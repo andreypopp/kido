@@ -130,9 +130,10 @@ test('dropping requires no owned message or paired command', () => {
 });
 test('a command pair protects its topic before and after the execution message', () => {
   const execution: SessionEntry = { type: 'message', id: '12345678', parentId: null, timestamp: new Date(8).toISOString(), message: { role: 'bashExecution', timestamp: 8, command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false } };
-  for (const records of [[entry(BASH, { topic: A }), execution], [execution, entry(BASH, { topic: A })]]) {
+  const sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba', pair = entry(BASH, { topic: A, sendId });
+  for (const records of [[pair, execution], [execution, pair]]) {
     const topics = foldTopics([made(A), ...records, edit(A, { type: 'dropped' })]);
-    assert.equal(hasTopic(topics, A), true); assert.equal(pairedBashTopic(topics, 0), A);
+    assert.equal(hasTopic(topics, A), true); assert.deepEqual(pairedBashTopic(topics, 0), { topic: A, sendId });
   }
   assert.equal(pairedBashTopic(foldTopics([execution]), 0), undefined);
 });
@@ -155,7 +156,7 @@ test('activity follows message timestamps through moves and merges', () => {
 });
 test('bash pairs follow completion order and aliases while an unpaired command stays session-wide', () => {
   const topics = foldTopics([made(A), made(B), entry(BASH, { topic: B }), entry(BASH, { topic: A }), edit(A, { type: 'merge', into: B })]);
-  assert.deepEqual([pairedBashTopic(topics, 0), pairedBashTopic(topics, 1), pairedBashTopic(topics, 2)], [B, B, undefined]);
+  assert.deepEqual([pairedBashTopic(topics, 0), pairedBashTopic(topics, 1), pairedBashTopic(topics, 2)], [{ topic: B }, { topic: B }, undefined]);
 });
 test('empty and incremental folds agree across messages edits pairs and session info', () => {
   const branch = [made(A), made(B), owned(A), user('Message'), named(A, 'Named'), entry(BASH, { topic: B }), owned(B), edit(A, { type: 'merge', into: B })];

@@ -31,6 +31,7 @@ import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { unreadCounts, type Ledger } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
+import { sorted } from './transcript/store.ts';
 import type { Done, Row } from './transcript/rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
@@ -77,7 +78,7 @@ let restoration: { sessionId: string; selection: RootSelection; anchor?: Anchor 
 try { queryAnchor = parseAnchor(JSON.parse(query.get('at') ?? 'null')); } catch {}
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && isRecord(stored.scroll) && Array.isArray(stored.scroll.positions) && stored.scroll.positions.every(saved => {
   if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || (saved.scope.type !== 'view' && (saved.scope.type !== 'root' || !isRecord(saved.scope.selection) || saved.scope.selection.type !== 'all' && (saved.scope.selection.type !== 'topic' || !parseTopicId(saved.scope.selection.topic)))) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || saved.epoch !== undefined && typeof saved.epoch !== 'string') return false;
-  if (saved.room !== undefined && (!isRecord(saved.room) || saved.room.type !== 'key' || typeof saved.room.key !== 'string'
+  if (saved.room !== undefined && (!isRecord(saved.room) || typeof saved.room.sendId !== 'string'
     || !Number.isSafeInteger(saved.room.after))) return false;
   return !('anchor' in saved) || parseAnchor(saved.anchor) !== undefined;
 }) && (stored.scroll.ledger === undefined || isRecord(stored.scroll.ledger) && typeof stored.scroll.ledger.view === 'string' && (stored.scroll.ledger.sessionId === undefined || typeof stored.scroll.ledger.sessionId === 'string') && typeof stored.scroll.ledger.epoch === 'string' && Number.isInteger(stored.scroll.ledger.last) && Array.isArray(stored.scroll.ledger.status) && stored.scroll.ledger.status.every(entry => Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && isRecord(entry[1]) && (entry[1].kind === 'user' || entry[1].kind === 'assistant') && (entry[1].state === 'read' || entry[1].state === 'unread' || entry[1].state === 'own') && (entry[1].topic === undefined || parseTopicId(entry[1].topic) !== undefined))) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined)) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && decodeDraftKey(entry[0]) !== undefined && isRecord(entry[1]) && typeof entry[1].text === 'string' && Number.isInteger(entry[1].revision) && isRecord(entry[1].selection) && Number.isInteger(entry[1].selection.anchor) && Number.isInteger(entry[1].selection.head) && isAttachmentFiles(entry[1].attachments));
@@ -686,6 +687,10 @@ function applyState(record: State) {
   else if (widgetRoot?.view.id !== record.view.path[0]?.id) widgetRoot = undefined;
   pendingSubmissions(); invalidateTopics();
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
+  if (restoration?.selection.type === 'topic' && restoration.sessionId === record.sessionId) {
+    const topic = aliases.get(restoration.selection.topic);
+    if (topic) restoration.selection = { type: 'topic', topic };
+  }
   if (record.view.type === 'root' && restoration && restoration.sessionId === record.sessionId && sameRootSelection(restoration.selection, record.view.selection)) {
     if (restoration.anchor) transcript.restore({ scope: { view: record.view.id, sessionId: record.sessionId, type: 'root', selection: record.view.selection }, anchor: restoration.anchor });
     restore = true; restoration = undefined; queryRestore = false;
@@ -1219,26 +1224,35 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const submitted = binding.draft, files = attachmentFiles(submitted.attachments), revision = submitted.revision;
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
-  const slash = slashCommand(text), builtin = slash && (state.builtinCommands?.includes(slash[1]) ?? true);
-  const minted = target.type === 'new' && !builtin ? parseTopicId(crypto.randomUUID()) : undefined;
-  const sendingTopic = target.type === 'topic' ? target.topic : minted;
+  const probe = target.type === 'new' && /^\s*\//.test(text);
+  let minted = target.type === 'new' && !probe ? parseTopicId(crypto.randomUUID()) : undefined;
   const sourceEditor = binding.editor, sendOrigin = binding.origin;
   const id = ++sendId, sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
   owner.submitting.add(key);
   invalidateTopics();
+  const slash = slashCommand(text), builtin = slash && (state.builtinCommands?.includes(slash[1]) ?? true);
   const bash = bashCommand(text);
-  const placed = (state.turn || state.compaction === 'running') && !bash && !builtin ? crypto.randomUUID() : undefined;
-  let boundary = -1;
-  for (const seq of store.items.keys()) boundary = Math.max(boundary, seq);
-  const destination = { after: boundary, topic: sendingTopic };
-  const room: Room = placed ? { after: boundary, type: 'key', key: 's' + placed }
-    : bash ? { ...destination, type: 'bash', command: bash.command, before: state.bash.map(card => card.id) }
-    : builtin ? { ...destination, type: 'command' } : { ...destination, type: 'prompt', text };
-  if (sendOrigin === 'reply') sourceEditor.keepScroll();
-  transcript.submit({ newTopic: minted !== undefined, id, topic: sendingTopic }, room, placed
-    ? { prompt: { id: placed, text, attachments: files, topic: sendingTopic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
-  if (minted) newTopicSend = { id, topic: minted, room, session: sendingSession, view: origin, phase: 'waiting' };
-  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(placed ? { sendId: placed } : {}), ...(sendingTopic ? { topic: sendingTopic } : {}) });
+  const working = state.turn || state.compaction === 'running';
+  const room = { sendId: crypto.randomUUID(), after: sorted(store).at(-1)?.seq ?? -1 };
+  const track = (topic: TopicId | undefined, placed: boolean) => {
+    if (sendOrigin === 'reply') sourceEditor.keepScroll();
+    transcript.submit({ newTopic: minted !== undefined, id, topic }, room, placed
+      ? { prompt: { id: room.sendId, text, attachments: files, topic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
+    if (minted) newTopicSend = { id, topic: minted, room, session: sendingSession, view: origin, phase: 'waiting' };
+  };
+  const post = (topic: TopicId | undefined) => fetchJSON('/prompt', {
+    sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}),
+  });
+  const currentView = () => submissions.get(origin) === owner && state.view.id === origin && state.sessionId === sendingSession;
+  const topic = target.type === 'topic' ? target.topic : minted;
+  track(topic, !probe && !!working && !bash && !builtin);
+  const response = probe ? post(undefined).catch(error => {
+    if (error?.status !== 400 || error.body?.kind !== 'topic_required' || !currentView()) throw error;
+    transcript.sendResult(id, 'failed', room);
+    minted = parseTopicId(crypto.randomUUID());
+    track(minted, !!working);
+    return post(minted);
+  }) : post(topic);
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;
@@ -1266,8 +1280,11 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
         switchingInput = false;
       }
     }
-    if (state.view.id !== origin || state.sessionId !== sendingSession) return;
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
+    if (!currentView()) {
+      if (outcome === 'handled') transcript.input({ type: 'cancel-sent', sendId: room.sendId });
+      return;
+    }
     transcript.sendResult(id, outcome, room);
     if (minted && newTopicSend?.id === id) {
       if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; selectSentTopic(); }
@@ -1293,7 +1310,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     if (submissions.get(origin) !== owner) return;
     const destination = target.type === 'topic' ? restoreKey(origin, target.topic, sendingSession) : key, restoreTarget = owner.deferred.has(key) ? key : destination, current = draftKey(inputTarget()) === restoreTarget ? activeBinding().editor.text() : draftText(restoreTarget);
     restoreQueued([{ text: current === text ? '' : text, attachments: files }], restoreTarget);
-    if (state.view.id === origin && state.sessionId === sendingSession) transcript.sendResult(id, 'failed', room);
+    if (currentView()) transcript.sendResult(id, 'failed', room);
+    else transcript.input({ type: 'cancel-sent', sendId: room.sendId });
     if (draftKey(inputTarget()) === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
   }
   finally { finishSubmission(origin, key, owner); }
@@ -1443,16 +1461,16 @@ function readyFonts() {
   fontKey = key;
   const commit = () => {
     if (generation !== fontGeneration) return;
-    const changing = root.style.getPropertyValue('--koa-font-size') !== '';
     root.style.setProperty('--koa-font-size', size);
     root.style.setProperty('--koa-font-family', family);
     resizeTopics();
-    if (changing) dockResized(element('dock').getBoundingClientRect().height);
+    dockResized(element('dock').getBoundingClientRect().height);
     transcript.fonts();
   };
   if (family && size) void document.fonts.load(size + ' ' + family).catch(() => []).then(() => document.fonts.ready).then(commit);
-  else void document.fonts.ready.then(commit);
+  else if (size || family || root.style.getPropertyValue('--koa-font-size') !== '') void Promise.resolve(document.fonts.ready).then(commit);
 }
 window.addEventListener('ko-theme', readyFonts);
+transcript.fonts();
 readyFonts();
 refreshComposer(); focusComposer(); void connect();

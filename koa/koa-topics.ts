@@ -16,7 +16,7 @@ type Data = {
   aliases: Map<string, TopicId>;
   receivers: Map<TopicId, TopicId>;
   bash: number[];
-  pairs: TopicId[];
+  pairs: { topic: TopicId; sendId?: string }[];
   firstEntry?: TopicId;
   first?: TopicId;
   sessionName?: string;
@@ -88,9 +88,9 @@ export function firstTopic(topics: Topics, keep?: ReadonlySet<TopicId>): TopicId
   const visible = new Set(topicList(topics, keep).map(row => row.id));
   for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
 }
-export function pairedBashTopic(topics: Topics, index: number): TopicId | undefined {
+export function pairedBashTopic(topics: Topics, index: number): { topic: TopicId; sendId?: string } | undefined {
   const pair = topics[state].pairs[index];
-  return pair === undefined ? undefined : resolveTopic(topics, pair);
+  return pair && { ...pair, topic: resolveTopic(topics, pair.topic) };
 }
 export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()): Topic[] {
   const { rows, occupied } = topicRows(topics);
@@ -116,8 +116,8 @@ function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   };
   if (data.first) touch(resolveTopic(topics, data.first), data.firstAt);
   for (const message of data.messages.values()) touch(resolveTopic(topics, message.topic), message.at);
-  for (const id of data.pairs) touch(resolveTopic(topics, id));
-  data.bash.forEach((at, index) => touch(pairedBashTopic(topics, index), at));
+  for (const pair of data.pairs) touch(resolveTopic(topics, pair.topic));
+  data.bash.forEach((at, index) => touch(pairedBashTopic(topics, index)?.topic, at));
   return { rows: [...rows.values()], occupied };
 }
 export function hasTopic(topics: Topics, topic: TopicId): boolean {
@@ -175,7 +175,7 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       data.messages.set(key, message);
     } else if (entry.customType === BASH && isRecord(entry.data)) {
       const topic = parseTopicId(entry.data.topic);
-      if (topic) data.pairs.push(topic);
+      if (topic) data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
     }
   } else if (entry.type === 'session_info') {
     data.sessionName = entry.name && entry.name !== 'koa' ? entry.name : undefined;

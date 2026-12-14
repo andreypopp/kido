@@ -62,10 +62,10 @@ export function createView(options: ViewOptions) {
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     return topicSnapshot(topics, activity, keep);
   };
-  const completedTopics: TopicId[] = [];
+  const completedTopics: { topic?: TopicId; sendId?: string }[] = [];
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, completedBash: () => completedTopics.shift(), activityChanged: () => publish() } : {}) });
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, activityChanged: () => publish() } : {}) });
   const syncTopics = (id: string | null) => {
     const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
     if (entry) { stepTopics(topics, entry); }
@@ -92,7 +92,7 @@ export function createView(options: ViewOptions) {
   const { attached } = options;
   const pendingPrompts = prompts(topic => resolveTopic(topics, topic));
   let compaction: { value: Root['value']; turn?: StateData["turn"] } | undefined;
-  let compactRequest: { ended: boolean; topic?: TopicId } | undefined;
+  let compactRequest: { ended: boolean; topic?: TopicId; sendId?: string } | undefined;
   let life: Life = { type: "starting" };
   let closed = false;
   const stopping = () => closed || options.closed();
@@ -138,7 +138,7 @@ export function createView(options: ViewOptions) {
   const running = () => !stopping() && life.type === "ready";
   const finishCompaction = (result: Extract<CommandResult, { type: "compaction" }>["state"] | { type: 'done' }, willRetry = false) => {
     if (compactRequest) compactRequest.ended = true;
-    if (result.type !== 'done') feed.command({ type: "compaction", state: result }, compactRequest?.topic);
+    if (result.type !== 'done') feed.command({ type: "compaction", state: result }, compactRequest?.topic, compactRequest?.sendId);
     if (compaction && !willRetry) {
       if (compaction.turn) state.turn = compaction.turn; else delete state.turn;
       status(result.type === "failed" ? "error" : compaction.value, lastText);
@@ -269,7 +269,7 @@ export function createView(options: ViewOptions) {
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
       case "tool_execution_end": if (["spawn_agent", "message_agent", "list_agents", "stop_agent"].includes(event.toolName)) options.agentsChanged(); feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
       case "agent_start": state.turn = { since: Date.now(), from: feed.items().length }; state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
-      case "compaction_start": compaction ??= { value: root.value, ...(state.turn ? { turn: state.turn } : {}) }; state.turn ??= { since: Date.now(), from: feed.items().length }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic); status("working", lastText); publish(); break;
+      case "compaction_start": compaction ??= { value: root.value, ...(state.turn ? { turn: state.turn } : {}) }; state.turn ??= { since: Date.now(), from: feed.items().length }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish(); break;
       case "agent_settled":
         delete state.turn; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
         status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
@@ -330,7 +330,7 @@ export function createView(options: ViewOptions) {
     setEditorText: value => ui(() => { state.editor = { id: randomUUID(), text: value }; publish(); }),
   };
   const setModel = async (model: Parameters<AgentSession["setModel"]>[0]) => { await options.agent().session.setModel(model); state.model = model; levels(false); publish(); };
-  const announce = (topic?: TopicId) => feed.notify(`model: ${state.model?.id ?? ""} · thinking ${state.thinking ?? "off"}`, "info", topic);
+  const announce = (topic?: TopicId, sendId?: string) => feed.notify(`model: ${state.model?.id ?? ""} · thinking ${state.thinking ?? "off"}`, "info", topic, sendId);
   const replaySwitching = () => { const buffered = switchingUI; switchingUI = undefined; for (const run of buffered ?? []) run(); };
   const replaced = (kind: Replaced) => {
     if (kind) {
@@ -408,7 +408,11 @@ export function createView(options: ViewOptions) {
         if (name) editTopic({ topic, change: { type: 'name', name, by: 'command' } });
       }
     },
-    completeCommand(topic: TopicId) { appendTopic(BASH, { topic }); completedTopics.push(topic); },
+    completeCommand(topic?: TopicId, sendId?: string) {
+      const owner = { ...(topic ? { topic } : {}), ...(sendId ? { sendId } : {}) };
+      if (topic) appendTopic(BASH, owner);
+      completedTopics.push(owner);
+    },
     async abort(target: AbortTarget): Promise<'done' | 'missing'> {
       const { session } = options.agent();
       switch (target) {
@@ -465,7 +469,7 @@ export function createView(options: ViewOptions) {
     get sessionStop() { return sessionStop.signal; },
     get compaction() { return compaction; },
     get compactRequest() { return compactRequest; },
-    set compactRequest(next: { ended: boolean; topic?: TopicId } | undefined) { compactRequest = next; },
+    set compactRequest(next: { ended: boolean; topic?: TopicId; sendId?: string } | undefined) { compactRequest = next; },
     wait(event: 'agent_start' | 'agent_settled') {
       const { promise: done, resolve } = Promise.withResolvers<'event' | 'stopped'>();
       const entry = { event, resolve };

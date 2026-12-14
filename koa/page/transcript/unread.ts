@@ -4,7 +4,7 @@ import { countedMessage } from '../../runs.ts';
 import { installStore, patchStore, putItem, retopic, type Store } from './store.ts';
 
 export type Status = { kind: 'user' | 'assistant'; topic?: TopicId; state: 'read' | 'unread' | 'own' };
-type Pending = { id: number; sendId?: string; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
+type Pending = { id: number; sendId?: string; placed?: boolean; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
 export type Line = { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
 export type Ledger = { view: string; sessionId?: string; epoch?: string; last: number; status: ReadonlyMap<number, Status>; pending: readonly Pending[];
   line: Line };
@@ -122,11 +122,11 @@ export function readShown(ledger: Ledger, shown: (seq: number) => boolean, topic
     || status.topic === undefined || status.topic === topic) ? [statusEntry(seq, { ...status, state: 'read' })] : []));
 }
 
-export function submitLedger(ledger: Ledger, send: { id: number; sendId?: string; topic?: TopicId; newTopic: boolean },
+export function submitLedger(ledger: Ledger, send: { id: number; sendId?: string; placed?: boolean; topic?: TopicId; newTopic: boolean },
   shown: (seq: number) => boolean): Ledger {
   const pending = [...ledger.pending.filter(other => other.sendId !== undefined || other.topic !== (send.topic ?? '')),
-    { id: send.id, sendId: send.sendId, topic: send.topic ?? '', state: 'sent' as const }];
-  if (send.newTopic || send.sendId !== undefined) return { ...ledger, pending };
+    { id: send.id, sendId: send.sendId, placed: send.placed, topic: send.topic ?? '', state: 'sent' as const }];
+  if (send.newTopic || send.placed) return { ...ledger, pending };
   return { ...readShown(ledger, shown, send.topic ?? ''), pending, line: { type: 'cleared' } };
 }
 
@@ -136,7 +136,7 @@ export function sendResult(ledger: Ledger, id: number, result: PromptResult['dis
   const pending = ledger.pending.flatMap(pending => pending.id !== id ? [pending] : result === 'handled' || result === 'failed' || result === 'row'
     || pending.state === 'shown' ? [] : result === 'queued' || result === 'started' ? [{ ...pending, state: result }] : [pending]);
   const next = { ...ledger, pending };
-  return send && send.sendId === undefined && (result === 'started' || result === 'row') ? readShown(next, shown, send.topic) : next;
+  return send && !send.placed && (result === 'started' || result === 'row') ? readShown(next, shown, send.topic) : next;
 }
 
 export function mergeLedger(ledger: Ledger, aliases: ReadonlyMap<string, TopicId>): Ledger {

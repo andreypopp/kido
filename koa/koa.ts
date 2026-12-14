@@ -459,16 +459,16 @@ Everything after -- is message text.
       }
     };
     const isRoot = (agent: Agent) => agent === root();
-    const rootOnly = (agent: Agent, command: string, topic?: TopicId): boolean => {
+    const rootOnly = (agent: Agent, command: string, topic?: TopicId, sendId?: string): boolean => {
       if (isRoot(agent)) return false;
-      agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic);
+      agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic, sendId);
       return true;
     };
-    const restartKoa = (agent: Agent, response: ServerResponse, topic?: TopicId) => {
+    const restartKoa = (agent: Agent, response: ServerResponse, topic?: TopicId, sendId?: string) => {
       const source = existsSync(new URL("page/page.ts", location));
       const found = source ? process.execPath : findOnPath("koa");
       if (!found) {
-        agent.view.feed.notify("/restart: koa was not found on PATH", "error", topic);
+        agent.view.feed.notify("/restart: koa was not found on PATH", "error", topic, sendId);
         respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row: true }));
         return;
       }
@@ -496,7 +496,7 @@ Everything after -- is message text.
       } catch (error) { v.fail(error); return false; }
     };
     let started = false;
-    const reload = async (agent: Agent, response: ServerResponse, topic?: TopicId) => {
+    const reload = async (agent: Agent, response: ServerResponse, topic?: TopicId, sendId?: string) => {
       const busy = reloadBusy();
       let failure: unknown;
       if (!busy) {
@@ -518,17 +518,17 @@ Everything after -- is message text.
       }
       const answer = (row: boolean) => respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row }));
       const feed = agent.view.feed;
-      if (failure !== undefined) { feed.notify(errorText(failure), "error", topic); answer(true); return; }
+      if (failure !== undefined) { feed.notify(errorText(failure), "error", topic, sendId); answer(true); return; }
       const page = await readPage(location).catch(() => undefined);
       const now = await installedIdentity(location).catch(() => undefined);
       const blocked = "a turn, a command, a queue, a dialog or an editor is open";
       if (identity !== undefined && now !== undefined && now !== identity) {
-        feed.notify(busy ? `agents not reloaded: ${blocked} · /restart needed to load the new koa` : "reloaded · /restart needed to load the new koa", busy ? "warning" : "info", topic);
-      } else if (!page) feed.notify("page could not be read · keeping the current page", "warning", topic);
+        feed.notify(busy ? `agents not reloaded: ${blocked} · /restart needed to load the new koa` : "reloaded · /restart needed to load the new koa", busy ? "warning" : "info", topic, sendId);
+      } else if (!page) feed.notify("page could not be read · keeping the current page", "warning", topic, sendId);
       else if (identity !== undefined && now === identity && page.hash !== served.hash) {
-        feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info", topic);
+        feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info", topic, sendId);
         swapPage(page);
-      } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info", topic);
+      } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info", topic, sendId);
       answer(busy || !page);
     };
     const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw new Error('pi session changed'); };
@@ -718,11 +718,14 @@ Everything after -- is message text.
       "/models": { method: "GET", access: "ready", scope: "agent", handle: (_value, response, { agent }) => respond(response, 200, JSON.stringify({ models: agent.session.modelRuntime.getAvailableSnapshot() })) },
       "/prompt": { method: "POST", access: "session", scope: "agent", handle: async (value, response, req) => {
         const { agent } = req, v = agent.view;
-        const builtin = isRecord(value) && typeof value.text === 'string' ? parseCommand(value.text, catalog) : undefined;
-        const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
+        const text = isRecord(value) && typeof value.text === 'string' ? value.text : '';
+        const builtin = parseCommand(text, catalog);
+        const extension = !builtin && text.startsWith('/') && agent.session.extensionRunner.getCommand(text.slice(1).split(' ', 1)[0]);
+        const prompt = promptBody((builtin || extension) && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (!agent.parent ? !topic && !builtin : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: !agent.parent ? 'A topic is required' : 'A subagent has no topics' })); return; }
+        if (!agent.parent && !topic && !builtin && !extension) { respond(response, 400, JSON.stringify({ kind: 'topic_required', error: 'A topic is required' })); return; }
+        if (agent.parent && isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: 'A subagent has no topics' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;
@@ -734,47 +737,48 @@ Everything after -- is message text.
           v.background((async () => {
             try {
               const id = v.nextBash();
-              running = { id, ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
+              running = { id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
               v.state.bash.push(running); v.publish();
               const result = await koaAgents.runBash(owner, shellCommand, excludeFromContext, id);
               if (owner !== agent.session || ownerSession !== v.state.sessionId || !running || !v.state.bash.includes(running)) return;
-              if (topic) v.completeCommand(topic);
-              const completed: Bash = { id: running.id, ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
+              v.completeCommand(topic, prompt.sendId);
+              const completed: Bash = { id: running.id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
               v.state.bash = v.state.bash.map(item => item === running ? completed : item);
               v.clearBashTimer(); v.publish();
               v.settleBash();
             } catch (error) {
-              if (running && v.state.bash.includes(running)) { v.state.bash = v.state.bash.filter(item => item !== running); v.publish(); v.feed.notify(errorText(error), 'error'); }
+              if (running && v.state.bash.includes(running)) { v.state.bash = v.state.bash.filter(item => item !== running); v.publish(); v.feed.notify(errorText(error), 'error', topic, prompt.sendId); }
               else if (owner === agent.session && ownerSession === v.state.sessionId) throw error;
             }
           })());
           respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: true })); return;
         }
         if (builtin) {
-          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic)) { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
+          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic, prompt.sendId)) {
+            respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: true })); return; }
           let row = false;
           const action = await dispatchCommand(builtin, {
             packageRoot, session: agent.session,
             lastAssistantText: () => v.feed.lastAssistantText(topic),
-            notify: (text, level) => { row = true; v.feed.notify(text, level, topic); },
-            outcome: result => { row = true; v.feed.command(result, topic); },
-            stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic); },
+            notify: (text, level) => { row = true; v.feed.notify(text, level, topic, prompt.sendId); },
+            outcome: result => { row = true; v.feed.command(result, topic, prompt.sendId); },
+            stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic, prompt.sendId); },
             thinking: async level => {
               const parsed = thinkingBody({ level: level.toLowerCase() }, v.state.levels);
-              if ('error' in parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic); return; }
-              agent.session.setThinkingLevel(parsed.level); v.announce(topic);
+              if ('error' in parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic, prompt.sendId); return; }
+              agent.session.setThinkingLevel(parsed.level); row = true; v.announce(topic, prompt.sendId);
             },
-            setModel: async model => { await v.setModel(model); v.announce(topic); },
+            setModel: async model => { await v.setModel(model); row = true; v.announce(topic, prompt.sendId); },
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
               row = true;
-              const request = { ended: false, topic }; v.compactRequest = request;
+              const request = { ended: false, topic, sendId: prompt.sendId }; v.compactRequest = request;
               v.background(agent.session.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
             },
           });
           if (action.type === 'quit') { await routes['/quit']?.handle({}, response, req); return; }
-          if (action.type === 'reload') { await reload(agent, response, topic); return; }
-          if (action.type === 'restart') { restartKoa(agent, response, topic); return; }
+          if (action.type === 'reload') { await reload(agent, response, topic, prompt.sendId); return; }
+          if (action.type === 'restart') { restartKoa(agent, response, topic, prompt.sendId); return; }
           respond(response, 200, JSON.stringify({ disposition: 'handled', action, row })); return;
         }
         const owner = agent.session;

@@ -4,6 +4,7 @@ import type { Bash, State, QueuedPrompt, WireItem } from '../../koa-records.ts';
 import type { RootSelection, TopicId } from '../../records.ts';
 
 export type RowKey = string;
+const keyForSend = (id: string) => 's' + id;
 export type Row =
   | { kind: 'user'; key: RowKey; seq: number }
   | { kind: 'waiting'; key: RowKey; seq?: undefined; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
@@ -18,7 +19,7 @@ export type Row =
   | { kind: 'ending'; key: RowKey; seq?: undefined }
   | { kind: 'log'; key: RowKey; seq: number };
 export type View = {
-  rows: readonly Row[]; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
+  rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
   messages: ReadonlyMap<number, readonly RowKey[]>; shared: ReadonlySet<number>; live: number; owners: ReadonlyMap<string, Source>;
   open: ReadonlySet<string>; work?: Work;
 };
@@ -68,7 +69,7 @@ export function project(input: Projection): View {
   }
   const queue = new Map<string, Extract<Row, { kind: 'waiting' }>>();
   if (!input.job) for (const [mode, prompts] of [['steer', input.queue.steering], ['follow-up', input.queue.followUp]] as const) {
-    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { kind: 'waiting', key: 's' + prompt.id, prompt, mode });
+    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { kind: 'waiting', key: keyForSend(prompt.id), prompt, mode });
   }
   for (const id of new Set([...(input.placements?.keys() ?? []), ...queue.keys()])) {
     const item = moved.get(id), waiting = queue.get(id);
@@ -98,7 +99,8 @@ export function project(input: Projection): View {
     groups = result.groups; breaks = result.breaks;
   }
   const items = new Map(list.filter(item => !pending.has(item.seq)).map(item => [item.seq, item]));
-  const cards = input.cards.toSorted((a, b) => a.ended - b.ended);
+  const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
+  const cards = input.cards.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
   const { owners, trailing, steps } = runs(list, breaks, filing, open);
   const shownNotice = (item: WireItem) => !!noticeOf(item) && !owners.has(sourceKey({ kind: 'item', seq: item.seq })) && !open.has(sourceKey({ kind: 'item',
@@ -119,21 +121,21 @@ export function project(input: Projection): View {
   for (const item of list) {
     while (cards.length && !pending.has(item.seq) && cards[0].ended <= item.at) {
       const card = cards.shift();
-      if (card) rows.push({ kind: 'card', key: 'c' + card.id, id: card.id });
+      if (card) rows.push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
     }
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, waiting = pending.get(seq), owning = firsts.get(seq), closing = lasts.get(seq);
     if (input.scope.type === 'root' && input.line === seq) rows.push({ kind: 'unread', key: 'new', seq });
     if (owning) {
       const id = groupKey(seq);
-      rows.push({ kind: 'title', key: id ? 'pending:s' + id : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
+      rows.push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
     }
     const trail = trailing.get(seq), alone = trail?.owner.kind === 'item' && trail.owner.seq === seq ? trail : undefined, open = alone
       && input.open(runFold(alone.owner));
     if (alone && (alone.failed || open)) runRow(alone.owner, seq, true);
     const counted = countedMessage(item), keys: RowKey[] = [];
     if (waiting) rows.push(waiting);
-    else if (item.kind === 'user') { const key = item.sendId ? 's' + item.sendId : 'u' + seq; rows.push({ kind: 'user', key, seq }); keys.push(key); }
+    else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; rows.push({ kind: 'user', key, seq }); keys.push(key); }
     else if (item.kind === 'assistant') {
       item.blocks.forEach((block, index) => {
         const source: Source = { kind: 'block', seq, index };
@@ -150,7 +152,7 @@ export function project(input: Projection): View {
       if (shownNotice(item)) rows.push({ kind: 'notice', key: 'n' + seq, seq });
     } else if (item.kind === 'agent' || item.kind === 'job') { const owner = owners.get(sourceKey({ kind: 'item', seq })); if (owner?.kind === 'item'
       && owner.seq === seq) runRow(owner, seq); }
-    else if (item.kind === 'bash') rows.push({ kind: 'bash', key: 'b' + seq, seq });
+    else if (item.kind === 'bash') rows.push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
     else if (shownNotice(item)) rows.push({ kind: 'notice', key: 'n' + seq, seq });
     if (input.warnings.has(seq)) rows.push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
@@ -160,7 +162,7 @@ export function project(input: Projection): View {
         newest: newest.get(closing.topic) === closing.first });
     }
   }
-  for (const card of cards) rows.push({ kind: 'card', key: 'c' + card.id, id: card.id });
+  for (const card of cards) rows.push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
   if (!input.job) rows.push({ kind: 'ending', key: 'end' });
   const moving = new Set(list.flatMap(item => item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction'
     && item.result.state.type === 'running' ? [item.seq] : []));
@@ -168,6 +170,16 @@ export function project(input: Projection): View {
   let liveFrom = rows.findIndex(row => row.kind === 'card' || row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(
     step => moving.has(step.seq)));
   if (liveFrom < 0) liveFrom = rows.length;
-  return { rows, index: new Map(rows.map((row, at) => [row.key, at])), items, messages, shared,
+  const sends = new Map<string, RowKey>(), cardIds = new Map(input.cards.map(card => [card.id, card.sendId]));
+  for (const row of rows) {
+    if (decoration(row) || row.kind === 'notice' && row.warning) continue;
+    if (row.kind === 'run') {
+      for (const step of row.steps) { const id = items.get(step.seq)?.sendId; if (id) sends.set(id, row.key); }
+    } else {
+      const id = row.kind === 'waiting' ? row.prompt.id : row.kind === 'card' ? cardIds.get(row.id) : items.get(row.seq)?.sendId;
+      if (id) sends.set(id, row.key);
+    }
+  }
+  return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages, shared,
     live: liveFrom, owners, open, ...(work ? { work } : {}) };
 }

@@ -1,5 +1,6 @@
 import type { PageRecord, RootState, WireItem } from "../../koa-records.ts";
 import { parseTopicId } from '../../records.ts';
+import { isRecord } from '../../text.ts';
 import { expect, next, type Scenarios } from "../scenario.ts";
 
 const stamp = 1700000000000;
@@ -12,7 +13,12 @@ const open: PageRecord[] = [
 ];
 const shortUser = { seq: 1, revision: 0, at: stamp + 1, final: true, kind: 'user' as const, text: 'A short turn.', images: [], attachments: [] };
 const shortOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, epoch: 'short', items: [{ seq: 0, revision: 0, at: stamp, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'Short history.' }], stop: 'stop', error: '' }] } : record);
-const sent = expect({ on: { method: "POST", path: "/prompt" }, reply: { status: 200, json: { disposition: "started" } } });
+function sent(item: Extract<WireItem, { kind: 'user' }>): [ReturnType<typeof expect>, ReturnType<typeof next>] {
+  const row = { ...item };
+  return [expect({ on: { method: 'POST', path: '/prompt', body: value => isRecord(value) && typeof value.sendId === 'string' },
+    reply: { status: 200, json: ({ body }) => { if (isRecord(body) && typeof body.sendId === 'string') row.sendId = body.sendId; return { disposition: 'started' }; } } }),
+  next([{ type: 'item', item: row }])];
+}
 
 const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 200, json: { epoch: "e1", from: 0, more: false, items: [
   { seq: 8, revision: 0, at: stamp - 2, final: true, kind: "user", text: Array(60).fill("Oldest message").join("\n\n"), images: [], attachments: [] },
@@ -52,12 +58,11 @@ export const scenarios: Scenarios = {
   testKoaWebviewScrollbarJumpMountsHistory: () => ({ open, steps: [], files: {} }),
   testKoaWebviewSelectAllCopiesTheWholeTranscript: () => ({ open, steps: [], files: {} }),
   testKoaWebviewFindSkippedHistory: () => ({ open, steps: [], files: {} }),
-  SendFollows: () => ({ open, steps: [sent,
-    next([{ type: 'item', item: { seq: 2, revision: 0, at: stamp + 2, final: true, kind: 'user', text: 'Show the next turn here.', images: [], attachments: [] } }]),
+  SendFollows: () => ({ open, steps: [
+    ...sent({ seq: 2, revision: 0, at: stamp + 2, final: true, kind: 'user', text: 'Show the next turn here.', images: [], attachments: [] }),
     next([{ type: 'item', item: { seq: 3, revision: 0, at: stamp + 3, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'A short reply follows the sent message.' }], stop: 'stop', error: '' } }]),
     next([{ type: 'item', item: { seq: 4, revision: 0, at: stamp + 4, final: true, kind: 'assistant', stop: 'stop', error: '',
       blocks: [{ type: 'text', text: Array(50).fill('The reply continues below the fold.').join('\n\n') }] } }]),
-    next(shortOpen), sent, next([{ type: 'item', item: shortUser }]),
-    sent, next([{ type: 'item', item: { ...shortUser, seq: 2, text: 'One more turn.' } }]),
+    next(shortOpen), ...sent(shortUser), ...sent({ ...shortUser, seq: 2, text: 'One more turn.' }),
   ], files: {} }),
 };

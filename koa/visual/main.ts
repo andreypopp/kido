@@ -27,7 +27,7 @@ const failures: string[] = [];
 const browser = await webkit.launch({ headless: true, timeout: 15000 });
 function message(error: unknown): string {
   if (error instanceof AggregateError) return `${error.message}: ${error.errors.map(message).join("; ")}`;
-  return error instanceof Error ? error.stack ?? error.message : String(error);
+  return error instanceof Error ? error.stack || error.message || error.name : String(error);
 }
 async function finish(context: Context): Promise<void> {
   try { await context.finish(); }

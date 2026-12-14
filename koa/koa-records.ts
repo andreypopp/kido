@@ -40,8 +40,8 @@ type ToolResult = Text & { images: ImageRef[] };
 type ToolState = { type: "pending" } | { type: "running"; result?: ToolResult } | { type: "done"; result: ToolResult; error: boolean } | { type: "not_run" };
 export type Block = ((({ type: "text" } | { type: "output" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; post?: { type: 'topic'; topic: TopicId } | { type: 'name'; name: string }; agent?: AgentCall; job?: JobRef });
 export type Annotation = { type: "question"; range: [number, number] } & ({ kind: "choice"; options: [number, number][] } | { kind: "yes_no" } | { kind: "open" });
-export type Item = { seq: number; revision: number; at: number; final: boolean } & (
-  { kind: "user"; sendId?: string; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
+export type Item = { seq: number; revision: number; at: number; final: boolean; sendId?: string } & (
+  { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
   { kind: "assistant"; post?: { call: string }; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
   { kind: "agent"; direction: "in"; from: AgentRef; text: Text; inbound: Inbound; topic?: TopicId } |
   { kind: "job"; topic?: TopicId; job: JobRef; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
@@ -66,7 +66,7 @@ export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "editor"; prefill?: string }
 );
 export type BashResult = { output: Text; exit?: number; cancelled: boolean; truncated: boolean; fullOutputPath?: string };
-export type Bash = { topic?: TopicId; id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });
+export type Bash = { sendId?: string; topic?: TopicId; id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });
 export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root"; selection: RootSelection } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });

@@ -5,7 +5,7 @@ import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { createStore, installStore, putItem, sorted, type Store } from './store.ts';
 import { project, runFold, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
 import { arrange, span, type Height, type Layout, type Spacing } from './layout.ts';
-import { anchorAt, following, place, reduce, remember, scrollInitial, type Anchor, type Room, type Scope, type Scroll, type ScrollInput,
+import { anchorAt, following, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
 import { arrive, createLedger, mergeLedger, placeLine, readShown, resetLedger, saveLedger, markSeen, sendResult, submitLedger, firstUnread,
   arrival, itemRow, patchRow, resetRows, offscreen, readable,
@@ -60,7 +60,7 @@ function edge(row: Element, last: boolean): number {
 export function createTranscript(env: Env, memory?: ScrollMemory) {
   const store: Store = createStore(), heights = new Map<RowKey, Height>(), mounted = new Map<RowKey, Mounted>(), marked = new Set<HTMLElement>();
   const orders = new WeakMap<View, { seqs: number[]; at: Map<number, number> }>();
-  const sends = new Map<string, { placement: SendPlacement; request: number; reported?: true;
+  const sends = new Map<string, { placement: SendPlacement; request: number; reported?: true; delivered?: true;
     pending?: { prompt: QueuedPrompt; mode: 'steer' | 'followUp' } }>();
   const discarded = new Set<string>();
   const inputs: ScrollInput[] = [], arrivals: { seq: number; appended: boolean }[] = [], waiters: (() => void)[] = [];
@@ -97,8 +97,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const row = view.rows[at], top = element('scroll').scrollTop, origin = originOf();
       const moved = line.isConnected ? line.getBoundingClientRect().top - before : 0;
       inputs.push({ type: 'toggle', anchor: { key: row.key, seq: row.seq ?? 0, offset: origin + layout.tops[at] - (top + moved) } });
-      cancel(); frame();
-      if (scroll.mode.kind === 'reader' && last && last.max - last.top <= 2) { inputs.push({ type: 'latest' }); cancel(); frame(); }
+      frame();
+      if (scroll.mode.kind === 'reader' && last && last.max - last.top <= 2) { inputs.push({ type: 'latest' }); frame(); }
     },
     trailing(post, open) {
       const source: Source = { kind: 'item', seq: post };
@@ -108,10 +108,19 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     schedule: () => schedule(),
   };
-  const resizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries =>
-    { for (const { target } of entries) if (target instanceof HTMLElement) marked.add(target);
-      if (marked.size && fontsReady) { cancel(); frame(); } })
-    : undefined;
+  const observeNext = new Set<HTMLElement>();
+  let resizing = false, observeFrame: number | undefined;
+  const resizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+    for (const { target } of entries) if (target instanceof HTMLElement) marked.add(target);
+    if (!marked.size || !fontsReady) return;
+    resizing = true;
+    try { frame(); } finally { resizing = false; }
+    if (observeNext.size && observeFrame === undefined) observeFrame = requestAnimationFrame(() => {
+      observeFrame = undefined;
+      for (const row of observeNext) resizes?.observe(row);
+      observeNext.clear();
+    });
+  }) : undefined;
   const shown = (item: WireItem) => { const scope = env.projection().scope; return scope.type === 'root' ? shownInTopic(item,
     scope.selection.type === 'topic' ? scope.selection.topic : env.projection().live) : item; };
   const originOf = () => element('transcript').offsetTop + element('items').offsetTop;
@@ -173,7 +182,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       entry = { row, view: rowView };
       mounted.set(row.key, entry);
       element('items').append(rowView.el);
-      resizes?.observe(rowView.el);
+      if (resizing) observeNext.add(rowView.el); else resizes?.observe(rowView.el);
       rowView.update(row, false);
       marked.add(rowView.el);
     }
@@ -187,7 +196,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const el = entry.view.el;
     for (const registry of [ctx.openers, ctx.fenceOpeners]) for (const [name, opener] of [...registry]) if (el.contains(opener.view)) registry.delete(name);
     for (const [name, memo] of [...ctx.texts]) if (el.contains(memo.view)) ctx.texts.delete(name);
-    entry.view.dispose(); resizes?.unobserve(el); el.remove(); marked.delete(el);
+    entry.view.dispose(); observeNext.delete(el); resizes?.unobserve(el); el.remove(); marked.delete(el);
   }
   function measure() {
     let changed = false;
@@ -252,26 +261,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const scrolledHeight = scroller.scrollHeight;
     const end = (scrolledHeight > viewport ? scrolledHeight : transcript.offsetTop + transcript.offsetHeight)
       + grown - viewport - roomHeight;
-    const room = scroll.room;
-    let key: RowKey | undefined;
-    if (room?.type === 'key') key = room.key;
-    else if (room) {
-      for (const [seq, item] of view.items) {
-        if (seq <= room.after || ('topic' in item ? item.topic : undefined) !== room.topic) continue;
-        if (room.type === 'prompt' && item.kind === 'user' && item.text === room.text
-          || room.type === 'bash' && item.kind === 'bash' && item.command === room.command
-          || room.type === 'command' && (item.kind === 'command' || item.kind === 'notify')) {
-          key = item.kind === 'user' ? item.sendId ? 's' + item.sendId : 'u' + seq : (item.kind === 'bash' ? 'b' : 'n') + seq;
-          if (key !== undefined) break;
-        }
-      }
-      if (!key && room.type === 'prompt') key = view.rows.find(row => row.kind === 'waiting'
-        && row.prompt.topic === room.topic && row.prompt.text === room.text)?.key;
-      if (!key && room.type === 'bash') {
-        const card = env.state().bash.find(value => value.topic === room.topic && value.command === room.command && !room.before.includes(value.id));
-        if (card) key = 'c' + card.id;
-      }
-    }
+    const room = scroll.mode.kind === 'landing' && scroll.mode.target.at === 'sent'
+      ? scroll.pending?.get(scopeKey(scroll.scope))?.room : scroll.room;
+    const key = room && view.sends.get(room.sendId);
     const at = key === undefined ? undefined : view.index.get(key);
     const sent = at === undefined ? undefined : (() => {
       const title = view.rows[at - 1], lead = title?.kind === 'title' ? at - 1 : at;
@@ -397,7 +389,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const rows = Array.from(env.job.rows()), tops = new Float64Array(rows.length), sizes = new Float64Array(rows.length);
     rows.forEach((row, at) => { const rect = row.getBoundingClientRect(); tops[at] = rect.top - box.top + top; sizes[at] = rect.height; });
     const jobRows: Row[] = rows.map(row => ({ kind: 'log', key: 'j' + row.dataset.byte, seq: Number(row.dataset.byte) }));
-    const jobView: View = { rows: jobRows, index: new Map(jobRows.map((row, at) => [row.key, at])), items: new Map(), messages: new Map(), shared: new Set(),
+    const jobView: View = { rows: jobRows, sends: new Map(), index: new Map(jobRows.map((row, at) => [row.key, at])),
+      items: new Map(), messages: new Map(), shared: new Set(),
       live: jobRows.length, owners: new Map(), open: new Set() };
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
@@ -488,7 +481,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     item(item: WireItem) {
       const send = item.kind === 'user' && item.sendId ? sends.get(item.sendId) : undefined;
-      if (send) delete send.pending;
+      if (send) { send.delivered = true; delete send.pending; }
       const next = itemRow(store, ledger, item);
       ledger = next.ledger;
       arrivals.push(next.arrival);
@@ -525,7 +518,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         sends.set(pending.prompt.id, { placement: { after: room.after, work: view.work?.steps ?? [] }, request: send.id, pending });
       }
       inputs.push({ type: 'sent', room });
-      ledger = submitLedger(ledger, pending ? { ...send, sendId: pending.prompt.id } : send, visible); viewKey = ''; schedule();
+      ledger = submitLedger(ledger, { ...send, sendId: room.sendId, placed: !!pending }, visible); viewKey = ''; schedule();
     },
     sendResult(id: number, result: PromptResult['disposition'] | 'row' | 'failed', room: Room) {
       ledger = sendResult(ledger, id, result, visible);
@@ -533,7 +526,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (local && (result === 'failed' || result === 'handled' || result === 'row')) {
         sends.delete(local[0]);
       }
-      if (result === 'failed' || result === 'handled') inputs.push({ type: 'cancel-sent', target: room });
+      if (result === 'failed' || result === 'handled') inputs.push({ type: 'cancel-sent', sendId: room.sendId });
       schedule();
     },
     queue(queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }) {
@@ -542,7 +535,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         if (ids.has(id)) { send.reported = true; delete send.pending; discarded.delete(id); }
         else if (send.reported) {
           discarded.add(id); delete send.reported;
-          if (![...store.items.values()].some(item => item.kind === 'user' && item.sendId === id)) inputs.push({ type: 'cancel-sent', target: 's' + id });
+          if (!send.delivered) inputs.push({ type: 'cancel-sent', sendId: id });
         }
       }
     },

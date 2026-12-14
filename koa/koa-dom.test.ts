@@ -159,28 +159,29 @@ test('unit3 all sends mint distinct topics without navigation', async () => {
 for (const command of [false, true]) test(`a new ${command ? '! command' : 'prompt'} selects its topic only after the send answer and first row`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let release: ((response: { ok: boolean; json: () => Promise<object> }) => void) | undefined, topic = '';
+  let release: ((response: { ok: boolean; json: () => Promise<object> }) => void) | undefined, topic = '', sendId = '';
   app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    assert.equal(path, '/prompt'); topic = JSON.parse(init?.body ?? '{}').topic;
+    assert.equal(path, '/prompt'); ({ topic, sendId } = JSON.parse(init?.body ?? '{}'));
     return new Promise(resolve => { release = resolve; });
   };
   evaluate("for(const record of records)apply(record);renderDirty();transcript.scroll.mode={kind:'reader',anchor:{key:'t3.0',seq:3,offset:19}};editor.setText('" + (command ? '! pwd' : 'New question') + "')");
   const sent = evaluate('send(activeBinding())');
-  Object.assign(app.context, { mintedTopic: topic });
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'" + (command ? 'bash' : 'user') + "',topic:mintedTopic," + (command ? "command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}" : "text:'New question',images:[],attachments:[]") + "}})");
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'" + (command ? 'bash' : 'user') + "',topic:mintedTopic,sendId:mintedSendId," + (command ? "command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}" : "text:'New question',images:[],attachments:[]") + "}})");
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
-  assert.equal(evaluate("transcript.scroll.mode.anchor?.seq"), 9);
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.seq"), 9, String(evaluate(
+    'JSON.stringify({mode:transcript.scroll.mode,pending:[...transcript.scroll.pending??[]],sends:[...transcript.view.sends],mintedSendId})')));
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
 });
 for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`a queued new topic ${action === 'none' ? 'does not select when its row arrives' : 'does not select after ' + action}`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let topic = '';
-  app.context.fetch = async (_path?: string, init?: { body?: string }) => { topic = JSON.parse(init?.body ?? '{}').topic; return { ok: true, json: async () => ({ disposition: 'queued' }) }; };
+  let topic = '', sendId = '';
+  app.context.fetch = async (_path?: string, init?: { body?: string }) => { ({ topic, sendId } = JSON.parse(init?.body ?? '{}')); return { ok: true, json: async () => ({ disposition: 'queued' }) }; };
   evaluate("for(const record of records)apply(record);renderDirty();editor.setText('Queued new question')");
   await evaluate('send(activeBinding())');
   assert.equal(evaluate('topics.shown().type'), 'all');
@@ -188,11 +189,36 @@ for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`
   if (action === 'scroll') evaluate("transcript.input({type:'input',direction:'up'})");
   if (action === 'topic') evaluate("showTopic('bbbbbbbb');showTopic('all')");
   if (action === 'blur') app.windowListeners.get('blur')?.();
-  Object.assign(app.context, { mintedTopic: topic });
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:mintedTopic,text:'Queued new question',images:[],attachments:[]}});renderDirty()");
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:mintedTopic,sendId:mintedSendId,text:'Queued new question',images:[],attachments:[]}});renderDirty()");
   assert.equal(evaluate('activeTopic()'), undefined);
   assert.equal(evaluate('transcript.ledger.status.get(9).state'), 'own');
   assert.equal(evaluate('transcript.ledger.pending.some(send=>send.topic===mintedTopic)'), false);
+});
+for (const working of [false, true]) test(`an unknown slash prompt from all topics retries once (${working ? 'working' : 'idle'})`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), working });
+  const bodies: { text: string; topic?: string; sendId?: string }[] = [];
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt');
+    const body = JSON.parse(init?.body ?? '{}');
+    bodies.push(body);
+    if (!body.topic) return { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+    return { ok: true, json: async () => ({ disposition: working ? 'queued' : 'started' }) };
+  };
+  evaluate("for(const record of records)apply(record);if(working)state={...state,turn:{since:1,from:3}};editor.setText('/x')");
+  await evaluate('send(activeBinding())');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].topic, undefined);
+  assert.equal(bodies[1].text, '/x');
+  assert.ok(bodies[1].topic);
+  assert.match(bodies[0].sendId ?? '', /^[\da-f-]{36}$/);
+  assert.equal(bodies[1].sendId, bodies[0].sendId);
+  if (working) {
+    assert.match(bodies[1].sendId ?? '', /^[\da-f-]{36}$/);
+    evaluate('renderDirty()');
+    assert.equal(evaluate(`transcript.mounted.has('s'+${JSON.stringify(bodies[1].sendId)})`), true);
+  }
 });
 test('a built-in from all topics neither mints nor selects a topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -226,7 +252,8 @@ test('unit3 unread precedes a group title and archive and paint changes refresh 
 test('unit3 older inline field owns one draft and inline send keeps focus and lands its row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
-  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({ disposition: 'started' }) }; };
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}'); Object.assign(app.context, { replySendId: body.sendId }); requests.push([path, body]); return { ok: true, json: async () => ({ disposition: 'started' }) }; };
   evaluate("for(const record of records)apply(record);renderDirty();transcript.scroll.mode={kind:'reader'};focusReply(0);activeBinding().editor.setText('Older Alpha draft')");
   assert.equal(evaluate('focusedReply.key'), 'f0');
   assert.equal(evaluate('replyText(6)'), '');
@@ -235,13 +262,13 @@ test('unit3 older inline field owns one draft and inline send keeps focus and la
   assert.equal(evaluate('replyText(6)'), 'Older Alpha draft');
   evaluate('focusReply(0)');
   await evaluate('send(activeBinding())');
-  evaluate("apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:'aaaaaaaa',text:'Older Alpha draft',images:[],attachments:[]}});renderDirty()");
+  evaluate("apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:'aaaaaaaa',sendId:replySendId,text:'Older Alpha draft',images:[],attachments:[]}});renderDirty()");
   assert.equal(evaluate('focusedReply.key'), 'f0');
   assert.equal(evaluate('activeBinding().editor.hasFocus()'), true);
   assert.equal(evaluate('activeBinding().editor.text()'), '');
-  assert.equal(evaluate("transcript.scroll.mode.anchor?.key"), 'u9');
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.key"), evaluate("'s'+replySendId"));
   assert.equal(evaluate('topics.shown().type'), 'all');
-  assert.deepEqual(requests.at(-1), ['/prompt', { sessionId: session, text: 'Older Alpha draft', mode: 'prompt', attachments: [], topic: A }]);
+  assert.deepEqual(requests.at(-1), ['/prompt', { sessionId: session, text: 'Older Alpha draft', mode: 'prompt', attachments: [], topic: A, sendId: evaluate('replySendId') }]);
 });
 test('all topics keeps the inline reply while a send is placed, queued and delivered', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -271,7 +298,9 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
 for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working lands without reading other topics (${text})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
-  app.context.fetch = async () => ({ ok: true, json: async () => ({ disposition: 'queued' }) });
+  app.context.fetch = async (_path?: string, init?: { body?: string }) => JSON.parse(init?.body ?? '{}').topic
+    ? { ok: true, json: async () => ({ disposition: 'queued' }) }
+    : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
   evaluate(`for(const record of records)apply(record);apply({...state,builtinCommands:['model'],turn:{since:1,from:0}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});renderDirty()`);
   assert.equal(evaluate("transcript.ledger.status.get(8)?.state"), 'unread');
@@ -467,7 +496,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   assert.equal(evaluate("draft.count"), 1);
   assert.equal(evaluate("window.chipsShown[0].name"), 'notes.md');
   await evaluate('send(activeBinding())');
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'], topic: fixtureTopic } });
+  assert.partialDeepStrictEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'], topic: fixtureTopic } });
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("rowOf(0).querySelector('.attach-chip')===undefined"), true);
@@ -490,7 +519,7 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true) {
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
     private nodeId = ""; get id() { return this.nodeId; } set id(value: string) { this.nodeId = value; elements.set(value, this); }
@@ -644,7 +673,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   }
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots,phase})', context));
-  Object.assign(document, { fonts: { ready: { then(resolve: () => void) { resolve(); } } } });
+  Object.assign(document, { fonts: { ready: { then(resolve: () => void) { if (fontsReady) resolve(); } } } });
   const fixtureSource = `
 function rowsOf(seq) { return [...element('items').children].filter(row => row.dataset.seq === String(seq)); }
 function rowOf(seq) { const rows = rowsOf(seq); if (rows.length === 1 || !rows.length && !transcript.view.items.has(seq)) return rows[0]; const group = new Node(); group.children = rows; group.dataset = { seq: String(seq) }; return group; }
@@ -2030,7 +2059,7 @@ test("file drops attach bytes without inserting text and send their ids", async 
   await complete; await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(prevented, true); assert.equal(app.text(), 'draft');
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'], topic: fixtureTopic } });
+  assert.partialDeepStrictEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'], topic: fixtureTopic } });
 });
 
 test("composer completion handler sends the selected mode", async () => {
@@ -2040,7 +2069,7 @@ test("composer completion handler sends the selected mode", async () => {
   evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
   app.handlers()?.send('follow_up');
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: fixtureTopic } }]);
+  assert.partialDeepStrictEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: fixtureTopic } }]);
 });
 
 async function connectSource(name: string) {
@@ -3840,6 +3869,24 @@ test('a reset replaces a completed command card with its finished row in one ren
 });
 
 
+test('a completed command lands and holds its row through the feed handoff', async () => {
+  const page = await flowPage();
+  page.evaluate("element('scroll').clientHeight=400");
+  page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate(`fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'handled',row:true,action:{type:'none'}}};
+    state={...state,life:{type:'ready'}};editor.setText('! pwd')`);
+  await page.evaluate('send(activeBinding())');
+  page.evaluate(`window.card={sendId:window.sent.sendId,id:'done',phase:'completed',command:'pwd',excludeFromContext:false,started:1,ended:99,
+    result:{exit:0,cancelled:false,truncated:false,output:{text:'/work',cut:0}}};apply({...state,type:'state',bash:[window.card]})`); page.settle();
+  const key = () => page.evaluate("transcript.scroll.mode.anchor?.key");
+  assert.equal(key(), page.evaluate("'s'+window.sent.sendId"));
+  assert.equal(page.evaluate('transcript.scroll.room?.sendId'), page.evaluate('window.sent.sendId'));
+  page.evaluate(`apply({type:'item',item:{kind:'bash',seq:10,at:99,revision:0,final:true,sendId:window.card.sendId,
+    command:window.card.command,excludeFromContext:false,result:window.card.result}})`); page.settle();
+  assert.equal(page.offset(10), 14);
+  assert.equal(key(), page.evaluate("'s'+window.sent.sendId"));
+});
+
 test('a finished command opens at the tail of its output', async () => {
   const page = await revealPage();
   page.evaluate("put({seq:1,at:1,kind:'bash',final:true,revision:0,command:'done',excludeFromContext:false,result:{exit:0,output:{text:'finished',cut:0}}})"); page.step(0);
@@ -4330,10 +4377,10 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length }, (_, seq) => page.text(seq))); page.settle();
   if (length > 1) page.reader(0);
-  page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('mine');state={...state,life:{type:'ready'}}");
+  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('mine');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())'); page.step(0);
   assert.equal(page.evaluate("transcript.scroll.mode.target?.at"), 'sent');
-  page.deliver({ type: 'item', item: page.own(length) }); page.settle();
+  page.deliver({ type: 'item', item: { ...page.own(length), sendId: page.evaluate('window.sent.sendId') } }); page.settle();
   assert.equal(page.offset(length), 14);
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
   const room = () => Number(page.evaluate("parseFloat(element('room').style.height)"));
@@ -4346,6 +4393,17 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
   page.settle();
   assert.deepEqual([page.top(), room()], [before, 0]);
   assert.ok(page.bottom() > before);
+});
+
+test('identical idle sends land only when the latest send ID arrives', async () => {
+  const page = await flowPage();
+  page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate("window.ids=[];fetchJSON=async(_path,body)=>{window.ids.push(body.sendId);return {disposition:'started'}};state={...state,life:{type:'ready'}}");
+  for (let i = 0; i < 2; i++) { page.evaluate("editor.setText('mine')"); await page.evaluate('send(activeBinding())'); }
+  page.deliver({ type: 'item', item: { ...page.own(10), sendId: page.evaluate('window.ids[0]') } }); page.settle();
+  assert.equal(page.evaluate('transcript.scroll.mode.target?.at'), 'sent');
+  page.deliver({ type: 'item', item: { ...page.own(11), sendId: page.evaluate('window.ids[1]') } }); page.settle();
+  assert.equal(page.offset(11), 14);
 });
 
 test('each working send lands its own grey row, and delivery keeps the second anchor', async () => {
@@ -4385,6 +4443,23 @@ test('restoration sends stored selection once and waits for a delayed host confi
   evaluate(`stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'aaaaaaaa'}}});renderDirty()`);
   assert.equal(evaluate("element('transcript').style.visibility"), '');
   assert.equal(evaluate('activeTopic()'), A);
+});
+
+test('chat rows mount while font readiness is held', async () => {
+  const app = await page(undefined, 'raw', false), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for(const record of records)apply(record);renderDirty()');
+  assert.ok(evaluate('rows().some(row=>row.dataset.seq!==undefined)'));
+});
+
+test('a topic merge during restoration reveals the canonical topic', async () => {
+  const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`fetchJSON=async()=>({});const initial=records.find(record=>record.type==='state');stateRecord(initial);stateRecord(initial);renderDirty()`);
+  assert.equal(evaluate("element('transcript').style.visibility"), 'hidden');
+  evaluate(`stateRecord({...state,merged:[['aaaaaaaa','bbbbbbbb']],view:{...state.view,selection:{type:'topic',topic:'bbbbbbbb'}}});renderDirty()`);
+  assert.equal(evaluate("element('transcript').style.visibility"), '');
+  assert.equal(evaluate('activeTopic()'), B);
 });
 
 test('query restoration retains its anchor until the requested host selection arrives', async () => {
@@ -5715,9 +5790,9 @@ test('a reply that arrives in the frame that leaves the end is unread', async ()
   page.evaluate("element('scroll').clientHeight=400");
   page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
   page.focus(true);
-  page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('go');state={...state,life:{type:'ready'}}");
+  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())');
-  page.deliver({ type: 'item', item: page.own(20) }); page.settle();
+  page.deliver({ type: 'item', item: { ...page.own(20), sendId: page.evaluate('window.sent.sendId') } }); page.settle();
   page.evaluate(`transcript.input({type:'input',direction:'up'});element('scroll').scrollTop=0;element('scroll').onscroll();apply({type:'item',item:${JSON.stringify(page.text(21))}});renderDirty()`);
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
   assert.equal(page.evaluate('transcript.ledger.status.get(21)?.state'), 'unread');

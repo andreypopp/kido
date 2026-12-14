@@ -362,7 +362,7 @@ if (context.fixture === 'TopicsWidget') {
   await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");await show('0');await js(web,"(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");await ready(web);
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-all)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
   await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
-  await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#dock').textContent.includes('Use the short form')");equal(await js(web,"document.querySelector('#topics .ko-dots,#topics .ko-dot-waiting')===null&&!document.querySelector('#dock').textContent.includes('waits for Stop the server on exit')"),true,'The queue belongs to this chat and the widget has no run status');await capture('waiting');
+  await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items .waiting')?.textContent.includes('Use the short form')");equal(await js(web,"document.querySelector('#topics .ko-dots,#topics .ko-dot-waiting')===null&&!document.querySelector('#dock').textContent.includes('Use the short form')"),true,'The queue belongs to this chat and the widget has no run status');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The narrow transcript uses the same title spacing');await capture('narrow');
   await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-name').hover();
@@ -651,9 +651,10 @@ const fixtureStateSource = "(()=>{const Source=EventSource;window.EventSource=cl
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
   if (shared && module === 'dots') {
     context.browser = shared;
+    await webviewJS(shared, `window.koaFollowEnabled=${follow}`);
     await shared.setViewportSize({ width: 680, height: 557 });
     await setTheme('light');
-    await webviewJS(shared, '(()=>{' + followHelpers + "window.koaFocused=true;window.dispatchEvent(new Event('focus'));window.koaFollowEnabled=true;push(view(root,[root]));push({type:'reset',epoch:'shared-'+Math.random(),more:false,items:[]});window.koaFollowCheck=(" + followMonitor.toString() + ")();return true})()");
+    await webviewJS(shared, '(()=>{' + followHelpers + "window.koaFocused=true;window.dispatchEvent(new Event('focus'));push(view(root,[root]));push({type:'reset',epoch:'shared-'+Math.random(),more:false,items:[]});window.koaFollowCheck=(" + followMonitor.toString() + ")();return true})()");
     return shared;
   }
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
@@ -923,7 +924,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await advance()
         await webviewUntil(web, `${koaIdle}`)
         const submitValue = JSON.stringify("/new")
-        await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:${submitValue},mode:'prompt',attachments:[]})}).then(r=>r.status)`)
+        await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:${submitValue},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.status)`)
         await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-warning)')?.textContent.includes(\"/new: only in @ko's view\")")
         await capture(prefix + "warning")
         await click(".assistant a.ko-mention")
@@ -1075,6 +1076,7 @@ async function testKoaWebviewPending() {
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
       await stable();
+      await pinComposerCaret(web, true);
       await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewPending()');
     }
   };
@@ -1497,6 +1499,7 @@ async function testKoaWebviewPaintRestore() {
   const memory = { topics: [['s1', selection]], drafts: [], scroll: { positions: [{ scope: { type: 'root', view: 's1', sessionId: 's1', selection },
     anchor, epoch: 'paint-restore' }] } };
   const setup = `history.replaceState(${JSON.stringify(memory)},'');
+    Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(()=>{})});
     window.restoreFrames=[];let frame;const originalFetch=window.fetch;
     const gates=new Map([['/view',Promise.withResolvers()],['/items',Promise.withResolvers()]]);
     window.restoreRequests={};window.releaseRestore=path=>gates.get(path).resolve();
@@ -1523,7 +1526,7 @@ async function testKoaWebviewPaintAtomic() {
   await web.setViewportSize({ width: 1080, height: 620 });
   const faults = await webviewJS<string[]>(web, '(async()=>{' + followHelpers + `
     const faults=[],frames=async sample=>{const values=[];for(let n=0;n<5;n++)values.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(sample()))));return values};
-    const check=(name,samples,bad)=>{if(samples.some(bad))faults.push(name+': '+JSON.stringify(samples))};
+    const check=(name,samples,bad,ready=()=>true)=>{if(samples.some(bad)||!samples.some(ready))faults.push(name+': '+JSON.stringify(samples))};
     const a='aaaaaaaa',b='bbbbbbbb',topics=[{id:a,name:'Alpha',colour:0,archived:false},{id:b,name:'Beta',colour:1,archived:false}];
     const topic=selection=>view(root,[root],{topics,view:{type:'root',id:root.id,path:[root],selection}});
     const rows=Array.from({length:64},(_,seq)=>({kind:'user',seq,revision:0,at:1,final:true,topic:seq>=42?b:a,text:'Row '+seq,images:[],attachments:[]}));
@@ -1532,18 +1535,18 @@ async function testKoaWebviewPaintAtomic() {
     await frames(gap);document.querySelector('#latest').click();await frames(gap);
     push(topic({type:'all'}));
     check('title removal while following',await frames(()=>[document.querySelector('#dock').dataset.selection,gap(),!!document.querySelector('#topics>.ko-topics-line')]),
-      x=>x[0]==='all'&&(x[1]>1||x[2]));
+      x=>x[0]==='all'&&(x[1]>1||x[2]),x=>x[0]==='all');
     reset(true);
-    check('earlier control while following',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>!x[0]&&x[1]>1);
+    check('earlier control while following',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>!x[0]&&x[1]>1,x=>!x[0]);
     reset(false);
-    check('earlier control removal',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>x[0]&&x[1]>1);
+    check('earlier control removal',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>x[0]&&x[1]>1,x=>x[0]);
     const reply=document.querySelector('[data-key="f0"]');
     const next=reply?.nextElementSibling;
     if(!reply||!next)throw Error('Reply geometry fixture did not mount');
     const space=()=>next.getBoundingClientRect().top-reply.getBoundingClientRect().bottom;
-    const before=space();
+    const before=space(), height=reply.getBoundingClientRect().height;
     reply.firstElementChild.style.minHeight='95px';
-    check('reply resize',await frames(space),x=>Math.abs(x-before)>1);
+    check('reply resize',await frames(()=>[space(),reply.getBoundingClientRect().height]),x=>Math.abs(x[0]-before)>1,x=>x[1]>height+1);
     const old=getComputedStyle(document.querySelector('#items')).fontSize;
     let release;Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(resolve=>release=resolve)});
     document.documentElement.style.setProperty('--ko-font-size','17px');dispatchEvent(new Event('ko-theme'));
@@ -1558,13 +1561,13 @@ async function testKoaWebviewPaintAtomic() {
     push(topic({type:'topic',topic:a}));await frames(gap);
     push(topic({type:'all'}));
     check('saved position without wide title',await frames(()=>[document.querySelector('#dock').dataset.selection,offset(allKey)]),
-      x=>x[0]==='all'&&(x[1]===null||Math.abs(x[1]-allOffset)>1));
+      x=>x[0]==='all'&&(x[1]===null||Math.abs(x[1]-allOffset)>1),x=>x[0]==='all'&&x[1]!==null);
     push(topic({type:'topic',topic:b}));await frames(gap);moveTo(30);await frames(gap);
     const shortOffset=offset('u42');
     push(topic({type:'topic',topic:a}));await frames(gap);document.querySelector('#latest').click();await frames(gap);
     push(topic({type:'topic',topic:b}));
     check('shorter destination saved position',await frames(()=>[document.querySelector('#transcript').dataset.topicColour,offset('u42')]),
-      x=>x[0]==='1'&&(x[1]===null||Math.abs(x[1]-shortOffset)>1));
+      x=>x[0]==='1'&&(x[1]===null||Math.abs(x[1]-shortOffset)>1),x=>x[0]==='1'&&x[1]!==null);
     return faults;
   })()`);
   equal(faults, [], 'Only complete layout states can paint');
@@ -1844,7 +1847,7 @@ echo release
         } else {
             await webviewUntil(web, `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`)
         }
-        await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark${scenario === 'latest' ? '' : ',#latest'}{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
+        await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
         if (scenario == "reveal") {
             await webviewJS(web, "(()=>{koaStep(0);return true})()")
             await webviewUntil(web, "document.querySelector('.ko-more')?.textContent==='Show 5 more lines'")
@@ -1919,7 +1922,7 @@ echo release
                 await advance()
                 await webviewUntil(web, "document.querySelectorAll('.cmdrun').length===0")
                 await resize(217)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')&&!document.querySelector('.cmdrun .live')")
                 await capture(prefix + "bang-running")
                 await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
@@ -1929,7 +1932,7 @@ echo release
                 await webviewJS(web, "(()=>{window.composer.setText('!git status --short');return true})()")
                 await capture(prefix + "bang-typing")
                 await webviewJS(web, `(()=>{Date.now=()=>${stamp + 14000};return true})()`)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[]})}).then(r=>{window.composer.setText('');return r.json()})")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>{window.composer.setText('');return r.json()})")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('git status --short')")
                 await capture(prefix + "bang-busy")
                 await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
@@ -1995,7 +1998,7 @@ echo release
                 const prefix = width < 600 ? "narrow-commands-" : "commands-"
                 async function submit(text: string) {
                     const value = JSON.stringify(text)
-                    await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:${fixtureTopicJSON},text:${value},mode:'prompt',attachments:[]})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
+                    await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:${fixtureTopicJSON},text:${value},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
                 }
                 await submit("/export " + join(home, "export.html"))
                 await webviewUntil(web, "document.querySelectorAll('.nrow').length===1")
@@ -2119,7 +2122,7 @@ echo release
                 await release("session-switch")
                 await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
                 await capture(prefix + "after")
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')")
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#dialogs .koa-question-detail')?.textContent==='a command is running; it will be cancelled.'")
@@ -2135,7 +2138,7 @@ echo release
                 await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'turn'})}).then(r=>r.json())})()")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('aborted')")
                 await webviewJS(web, "(()=>{window.composer.setText('/new');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelector('#items').textContent.includes('new session')&&!document.querySelector('#items').textContent.includes('Done:')")
+                await webviewUntil(web, `${koaIdle}&&window.composer.text()===''&&document.querySelector('#items').textContent.includes('new session')&&!document.querySelector('#items').textContent.includes('Done:')`)
                 await capture(prefix + "new")
 
             return
@@ -2598,9 +2601,9 @@ echo release
                 await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='0';dock.style.bottom='auto';dispatchEvent(new Event('resize'));return true})()");
                 await show('Ask ', '@si');
                 equal((await webviewJS<CompletionGeometry>(web, completionAtToken)).above, false, 'Completion flips under a line with no room over it');
-                await webviewJS(web, "(()=>{document.documentElement.style.setProperty('--ko-font-size','16px');dispatchEvent(new Event('resize'));return true})()");
+                await webviewJS(web, "(()=>{document.documentElement.style.setProperty('--ko-font-size','16px');dispatchEvent(new Event('ko-theme'));return true})()");
                 await webviewUntil(web, `(()=>{const value=${completionAtToken};return value.gap===5&&Math.abs(value.popup.top-value.token.bottom-value.gap)<1&&Math.abs(value.label-value.token.left)<1})()`);
-                await webviewJS(web, "(()=>{document.documentElement.style.removeProperty('--ko-font-size');dispatchEvent(new Event('resize'));return true})()");
+                await webviewJS(web, "(()=>{document.documentElement.style.removeProperty('--ko-font-size');dispatchEvent(new Event('ko-theme'));return true})()");
                 await key('Escape');
                 await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='';dock.style.bottom='';dispatchEvent(new Event('resize'));return true})()");
                 await show('word '.repeat(20), '@si', '', false, false);
@@ -2699,7 +2702,9 @@ echo release
         await webviewJS(web, "(()=>{getSelection().removeAllRanges();return true})()")
         await advance()
         await webviewUntil(web, "!document.querySelector('#work').hidden&&!!document.querySelector('.koa-work-name')&&!document.querySelector('table')")
+        await pinComposerCaret(web, false);
         await capture("run-running")
+        await webviewJS(web, "document.querySelector('.cm-cursorLayer').style.removeProperty('opacity')");
         await advance()
         await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('three sweep tests pass')`)
         await capture("run-done")

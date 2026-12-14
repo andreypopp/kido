@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { project, type View } from "./page/transcript/rows.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
-import { anchorAt, place, reduce, remember, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
+import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
 import { arrive, createLedger, firstUnread, markSeen, mergeLedger, placeLine, readShown, readable, resetLedger, saveLedger, sendResult, submitLedger, unreadCounts } from "./page/transcript/unread.ts";
 import { parseTopicId, type TopicId } from "./records.ts";
 import type { WireItem } from "./koa-records.ts";
@@ -265,6 +265,38 @@ test('a snapshot keeps its epoch whether it arrives before or after the scope bi
     const scroll: Scroll = reduce(scrollInitial(unbound), inputs, zero).scroll;
     assert.equal(scroll.epoch, 'e1', order.join(' then '));
   }
+});
+
+test('reload restores the room before or after the first snapshot', () => {
+  const room = { sendId: 'old', after: 2 };
+  for (const epoch of ['e1', 'e2']) for (const stateFirst of [true, false]) {
+    const initial = scrollInitial(unbound, { positions: [{ scope: agent, room, epoch: 'e1' }] });
+    const scope: ScrollInput = { type: 'scope', scope: agent }, reset: ScrollInput = { type: 'reset', epoch };
+    const scroll: Scroll = reduce(initial, stateFirst ? [scope, reset] : [reset, scope], zero).scroll;
+    assert.deepEqual(scroll.room, epoch === 'e1' ? room : undefined, `${epoch}, state first: ${stateFirst}`);
+  }
+});
+
+test('a history failure cannot replace a new send target', () => {
+  const room = { sendId: 'new', after: 2 };
+  const initial = { ...scrollInitial(agent), generation: 3 };
+  const scroll = reduce(initial, [{ type: 'sent', room }, { type: 'load-failed', generation: 3 }], zero).scroll;
+  assert.deepEqual(scroll.mode, { kind: 'landing', target: { at: 'sent' } });
+});
+
+test('cancel restores the prior reader room and anchor', () => {
+  const room = { sendId: 'new', after: 2 }, previous = { sendId: 'old', after: 1 };
+  const mode = { kind: 'reader' as const, anchor: { key: 'sold', seq: 1, offset: 14 } };
+  const initial = { ...scrollInitial(agent), room: previous, mode };
+  const scroll = reduce(initial, [{ type: 'sent', room }, { type: 'cancel-sent', sendId: room.sendId }], zero).scroll;
+  assert.deepEqual({ room: scroll.room, mode: scroll.mode }, { room: previous, mode });
+});
+
+test('switching away and back retains a pending send landing', () => {
+  const room = { sendId: 'new', after: 2 };
+  const scroll = reduce(scrollInitial(agent), [{ type: 'sent', room }, { type: 'scope', scope: { ...agent, view: 'elsewhere' } },
+    { type: 'scope', scope: agent }], zero).scroll;
+  assert.deepEqual({ room: scroll.pending?.get(scopeKey(agent))?.room, mode: scroll.mode }, { room, mode: { kind: 'landing', target: { at: 'sent' } } });
 });
 
 test('an unchanged ledger is reused, so its consumers see the same object', () => {

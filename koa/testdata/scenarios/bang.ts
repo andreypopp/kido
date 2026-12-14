@@ -1,4 +1,4 @@
-import { next, expect, same, type Step, type Scenarios } from "../scenario.ts";
+import { next, expect, same, anything, type Step, type Scenarios } from "../scenario.ts";
 import type { PageRecord, WireItem } from "../../koa-records.ts";
 import { stateIdleThird } from "../scenario-parts.ts";
 
@@ -106,14 +106,14 @@ export const scenarios: Scenarios = {
       nextResetOf2ItemsFifth(dir),
       nextResetOf2ItemsSixth(dir),
       nextResetOf1ItemsSecond(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, before: [
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, before: [
           stateWithBash(dir),
         ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           stateWithBashSecond(dir),
         ] }),
       abortStep(dir),
       nextResetOf1ItemsThird(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "!git status --short", mode: "prompt", attachments: [] }) }, before: [
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!git status --short", mode: "prompt", attachments: [] }) }, before: [
           { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
           assistantTheSweepNeedsSeq1Rev2,
         ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [

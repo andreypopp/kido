@@ -360,6 +360,50 @@ property that only one page needs (`LineField`'s `rest: 'none'` for
 kodiff's filter, the `Popup`'s `opener` and `align`) is still the library's: the
 designer adds it to the catalogue with its states.
 
+### Painting
+
+These rules apply to every webview page: koa's page, kodiff and the
+pages that follow. The user sees each painted frame, so a state that
+exists only between two steps of one change is a visible defect: a
+blink, a jump or a flash of old content.
+
+- **One change, one frame.** A change paints in the frame where it
+  starts, complete. Its DOM change, its measurement, its scroll
+  write and its position update happen in the same task, before the
+  browser paints. An `await`, a promise callback, a timer, a later
+  `requestAnimationFrame` or a `ResizeObserver` callback lets the
+  browser paint between two steps; none of them stands between the
+  insert of an element and the write that places it.
+- **Ready before shown.** An element appears only when its size,
+  position and content are final. A page that waits for data (a
+  history page, a restored selection, a font) keeps the previous
+  presentation until the data is there, then swaps in one frame.
+- **Reserve, do not correct.** A box whose size arrives later (an
+  image, a lazy block) reserves its size before it is inserted. A
+  control that appears or goes in the flow (a button, a title, a
+  spacer) is set for the destination state before the page measures,
+  not after.
+- **No shifts.** Nothing that the user reads moves up or down
+  because something else appears, changes or goes. Transient
+  elements (docks, status lines, "↓ Latest") cover the content and
+  do not push it. The user's own act (unfold, resize, a send) may
+  move content.
+- **No stale fades.** A transition never shows an old state: a
+  control that is no longer valid goes in the same frame, not by a
+  fade.
+
+A test of such a change records every painted frame (a
+`requestAnimationFrame` loop that logs the positions from the
+change on) and fails if any frame shows an intermediate state. A
+test that checks only the final state does not find these defects.
+koa's frame checks run in WebKit in `koa/visual/driver.ts`: a send
+(idle and while working), a switch to a shorter view, a restored
+selection and anchor, "Load earlier", a wide title, an inline reply
+that changes height, a font change, a job view and Latest. In koa,
+the transcript stays hidden while a restored selection or anchor is
+not ready, the old typography stays until the new font is ready, and
+a row's size change is measured and placed before the paint.
+
 ### Surfaces
 
 koa reads `view.surface` and runs on either. In a page pane (New
@@ -832,8 +876,10 @@ of the send, not pi's normalized content, so its height does not
 change. A "×" under the pointer, in the side margin, removes that
 message; only that row's control waits while its request runs.
 
-The page makes the send's id (a UUID, as a messenger's client id),
-so the row shows before any answer; the session side parses it once
+The page makes one id for each send (a UUID, as a messenger's client
+id), also for an idle prompt, a `!` command and a built-in command
+that writes a row, so a waiting row shows before any answer and the
+landing ("The send") finds its row by that id, never by its text; the session side parses it once
 from the prompt request. The id binds the send to pi's message
 object when pi queues it (`koa/koa-queue.ts`), never to its text,
 place or time. The id
@@ -927,9 +973,9 @@ Each frame reduces its events before it renders, so the frame mounts
 the rows of the new mode, and places after it measures, with one
 write. The state holds one mode: following, a reader, or a landing.
 A landing is a view that koa is placing: at the end, at the first
-unread message or at a saved anchor. It
+unread message, at a saved anchor, or at the user's sent row. It
 starts at the page's start, a reset, a resize, a view, session or
-selection switch and a find navigation (a reader's
+selection switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
@@ -937,8 +983,8 @@ history and catch-up are loaded, the target is resolved and
 mounted, and no marked row waits for measurement. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
-as following, however the view came there; one at an anchor or the
-unread message ends as a
+as following, however the view came there; one at an anchor, the
+unread message or the sent row ends as a
 reader, or as following when its target does not exist.
 
 **Two modes.** A view is *following* or it has a *reader*. A
@@ -953,9 +999,10 @@ reader into a follower by itself.
   Focus alone does not resume following.
 - A reader becomes a follower in three ways: a scroll down that ends
   within 2 px of the scroller's end, an input down there (a wheel at
-  the end makes no scroll event), Latest and the user's send ("The
-  send"). A reader that content brings to the bottom (a shrink, a
-  clamp, growth) stays a reader.
+  the end makes no scroll event), and Latest. A reader that content
+  brings to the bottom (a shrink, a clamp, growth) stays a reader.
+- The user's send does not follow: it lands the sent row at the top
+  ("The send"), and the view is then a reader.
 - A follower becomes a reader on a scroll or an input up. An input
   up with no scroll range changes nothing: a transcript shorter than
   the pane has no other place to show.
@@ -967,13 +1014,30 @@ same frame. Nothing glides: an animated follow and a streaming
 layout fight each other.
 
 **The send.** Every submit of the user (a prompt, a steer, a
-follow-up or a `!` command, idle or while the session works, in any
-view, also from a reply field on all topics) takes the view to the
-end in one write, and the view follows: the sent row stands at the
-chat's end and later output grows under it, as in a messenger (user
-decision). No room stands under a sent message. A send of the
-bottom composer of all topics follows the end of its new topic's
-chat (the selection switch below).
+follow-up, a `!` command or a built-in command that writes a row;
+idle or while the session works; in any view, also from a reply
+field on all topics) puts its row at the chat's end ("Waiting
+messages") and lands it at the top of the view: the row stands at
+the transcript's top padding, and when it starts a group on all
+topics, the group's name stands there with the row under it, so no
+name is cut under the pinned line (user decision). A second send
+while the first is worked on lands again. The landing paints in the
+row's first frame ("Painting"): the page inserts the row, measures
+it, sets the room and writes the position before the browser paints;
+for an idle send the target is set before the request, so the feed
+row lands when it comes. A send that fails or that a command handles
+without a row cancels its landing, and so does a queued send that
+leaves before its delivery. Under the content an empty *room* fills
+the view below the sent row while what follows it is shorter than
+the view. The reply and later output fill the room, so the reader's
+rows do not move, and the view does not follow past it; "↓ Latest"
+shows when they grow below the fold. The room is derived from the
+table in each frame; only the sent row is stored, with the view's
+position, so it survives a view round trip, a reload and a reset of
+the same epoch, and another epoch clears it. A send that is
+cancelled leaves the previous position, room and mode as they were. A send of the bottom
+composer of all topics lands in its new topic's chat (the selection
+switch below).
 
 **Reader.** A reader has an anchor: a row's key, its seq and the
 pixel offset of that row from the top of the view. Its position is
@@ -991,8 +1055,9 @@ position. A scrollbar jump into unmounted
 space uses the table to mount the destination.
 
 **Latest.** A click follows at once, in one write: the row hides in
-the same frame, and the view is at the end. Latest and the send
-have no glide (user decision). The row shows while the view is a reader and the content's end is
+the same frame, and the view is at the end, and the row goes in
+that frame with no fade ("Painting"). Latest and the send have no
+glide (user decision). The row shows while the view is a reader and the content's end is
 more than 2 px under the view's bottom; with
 unread messages below the view it shows as "↓ N new". It needs no
 hysteresis, because it is a row of the dock.
@@ -1009,8 +1074,8 @@ keeps that status through later restorations. The page knows its
 own sends by their ids, so a queued send is still its own when its
 row comes, on the screen or not. A
 message becomes unread when it arrives while the view is a reader,
-or without focus. A send follows the end ("The send"), so the
-follower's rule below reads the messages that the end shows. Unread state ends when a focused
+or without focus. The reply to the user's send is not new while the
+user reads the sent row. Unread state ends when a focused
 follower shows the bottom, when a focused, visible page shows at
 least min(100 px, the message's height) of the message in the view
 (user decision; the message is the box from its first row's top to
@@ -1513,10 +1578,14 @@ mounts; its look is the designer's.
 A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. The page mints the id of a
 new topic: the composer of all topics mints one id for each prompt
-or `!` command that it submits. A send and a `!` command make the
-topic when the session does not know their id; the edit routes
-refuse an unknown id, and a typed built-in command makes no topic.
-So no request has a "new" case and no answer returns an id.
+or `!` command that it submits. A built-in or registered extension
+slash command does not need a topic. Any other slash input is a
+prompt, including one that expands a prompt template or skill.
+The composer sends slash input without an id first. If the server
+refuses it because it needs a topic, the composer mints an id and
+sends it again. A prompt or `!` command makes the topic when the
+session does not know its id; the edit routes refuse an unknown id.
+No request has a "new" case and no answer returns an id.
 
 Everything that koa knows of topics is in the root's pi session, in
 three entry kinds that `koa/koa-topics.ts` names and parses: a
@@ -2034,11 +2103,11 @@ message's box for the read rule. One grouping (`projectRows` in
 projection reads, so a name, a field and a run cannot disagree
 about a group. The bottom composer is neutral and
 makes a new topic with each send, a prompt or a `!` command, and the
-view goes to that topic (the user's rule; a reply field and a typed
-built-in make no topic and stay). The switch is a selection switch
+view goes to that topic (the user's rule; a reply field and a known
+slash command make no topic and stay). The switch is a selection switch
 that waits for the send's answer, the topic in the state and its
-first feed row, so no empty chat shows; the view then follows the
-end of the topic's chat ("The send"), and all topics keeps its own
+first feed row, so no empty chat shows; the sent row then lands in
+the topic's chat as in "The send", and all topics keeps its own
 place and unread state. Only a `started` send (or one that wrote a
 row) switches; a `queued` send never does (user decision), and its
 new group shows on all topics at once, with its waiting row. The pending switch is

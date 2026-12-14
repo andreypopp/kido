@@ -1,4 +1,4 @@
-import { expect, next, same, type Scenario, type Scenarios, type Step } from "../scenario.ts";
+import { expect, next, same, anything, type Scenario, type Scenarios, type Step } from "../scenario.ts";
 import { stateIdle } from "../scenario-parts.ts";
 import type { PageRecord, State, StateData, WireItem } from "../../koa-records.ts";
 
@@ -39,8 +39,8 @@ const subagent = (dir: string): Scenario => ({
     next([viewState(dir, [root, reviewer], { agents: links(checker), turn: { since: at, from: 0 }, model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
     next([viewState(dir, [root, reviewer], { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
     expect({
-      on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
-      reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "none" } } },
+      on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
+      reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } },
       after: [{ type: "item", item: { seq: 2, revision: 0, at, final: true, kind: "notify", level: "warning", text: text("/new: only in @ko's view") } }],
     }),
     switchTo(dir, reviewer, checker, [root, reviewer, checker], "epoch3", checkerItems),

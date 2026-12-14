@@ -124,7 +124,7 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, completedBash, activityChanged }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; completedBash?: () => TopicId | undefined; activityChanged?: () => void }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, completedBash, activityChanged }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void }) {
   let bashIndex = 0;
   const userIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
@@ -457,15 +457,15 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         break;
       }
       case "bashExecution": {
-        const topic = topics ? branch ? pairedBashTopic(topics(), bashIndex) : completedBash?.() : undefined;
+        const owner = branch ? topics && pairedBashTopic(topics(), bashIndex) : completedBash?.();
         bashIndex++;
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...(topic ? { topic } : {}), command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...owner, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
       }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
       default: return;
     }
     const running = !branch && message.role === 'compactionSummary' ? items.findLast(value => value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running') : undefined;
-    if (running) { item.seq = running.seq; item.revision = running.revision; items[running.seq] = item; }
+    if (running) { item.seq = running.seq; item.revision = running.revision; if (running.sendId) item.sendId = running.sendId; items[running.seq] = item; }
     else items.push(item);
     if (!branch) { publish(item); flush(); }
   };
@@ -565,12 +565,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
   };
-  const append = (value: { kind: 'notify'; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>): void => {
+  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>): void => {
     flush();
     const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
     items.push(item); publish(item); flush();
   };
-  const notify = (text: string, level: NotifyLevel, topic?: TopicId): void => append({ kind: 'notify', ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
+  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
   const state = (record: State): void => { currentState = { ...record, type: "state" }; broadcast(currentState); };
   const toolRunning = (id: string, at: number): void => {
     flush();
@@ -634,11 +634,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (item?.kind === 'assistant') return pathArg(item.blocks[index]);
     if (item?.kind === 'command' && item.result.type === 'export' && index === 0) return item.result.path;
   };
-  const command = (result: CommandResult, topic?: TopicId): void => {
+  const command = (result: CommandResult, topic?: TopicId, sendId?: string): void => {
     flush();
     const current = result.type === 'compaction' ? items.findLast(item => item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') : undefined;
     if (current?.kind === 'command') { current.result = result; current.final = result.type !== 'compaction' || result.state.type !== 'running'; publish(current); flush(); }
-    else append({ kind: 'command', result, ...(topic ? { topic } : {}) });
+    else append({ kind: 'command', result, ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}) });
   };
   const attachmentPath = (seq: number, index: number): string | undefined => {
     const item = items[seq];

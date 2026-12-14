@@ -10,7 +10,7 @@ import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
 import { realFixture } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
-const send = (app: App, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
+const send = (app: App, text: string, sendId?: string) => app.post("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes(text));
 const compaction = (state: string) => ofType("item", record => record.item.kind === "command" && record.item.result.type === "compaction" && record.item.result.state.type === state);
 const idle = () => ofType("state", record => record.compaction === "idle" && !record.turn);
@@ -35,17 +35,24 @@ test("history comes from the whole transcript and omits consecutive duplicates",
   assert.equal(result.entries.at(-1), "prompt 10");
 });
 
-test("root built-ins need no topic but prompts and bash do", { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [] });
+test("root slash commands need no topic but prompts and bash do", { timeout: 20000 }, async t => {
+  const app = await realFixture(t, {
+    replies: [],
+    extensions: { 'probe.ts': `export default function(pi) { pi.registerCommand('probe', { handler: async (args, ctx) => ctx.ui.notify(args, 'info') }); }` },
+  });
   const post = (text: string) => app.post('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
   const response = await post('/resume');
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(await response.json(), { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } });
-  for (const text of ['Hello', '!echo hello']) {
+  for (const text of ['Hello', '!echo hello', '/x']) {
     const refused = await post(text);
     assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { error: 'A topic is required' });
+    assert.deepEqual(await refused.json(), { kind: 'topic_required', error: 'A topic is required' });
   }
+  const extension = await post('/probe topicless');
+  assert.equal(extension.status, 200, await extension.clone().text());
+  assert.deepEqual(await extension.json(), { disposition: 'handled', row: false, action: { type: 'none' } });
+  await app.until(note('topicless'));
   assert.deepEqual(app.provider.requests, []);
 });
 
@@ -68,8 +75,10 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   await app.until(note("thinking high"));
   assert.equal((await send(app, "/model fake/fake-model")).status, 200);
   await app.until(note("model: fake-model"));
-  assert.equal((await (await send(app, "/session")).json()).row, true);
+  const sendId = crypto.randomUUID();
+  assert.equal((await (await send(app, "/session", sendId)).json()).row, true);
   const stats = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "session"));
+  assert.equal(stats.item.sendId, sendId);
   assert.match(JSON.stringify(stats.item), /"userMessages":1/);
   assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'warning', text: 'No assistant response to copy.' } });
   const cursor = app.count();
@@ -125,8 +134,10 @@ test("a bang command streams once, is replayed once and stays out of the provide
   const app = await realFixture(t, { replies: [] });
   const events = new AbortController();
   t.after(() => events.abort());
-  assert.deepEqual(await (await send(app, "!echo bang-output")).json(), { disposition: 'handled', row: true, action: { type: 'none' } });
-  await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.output.text === "bang-output\n")));
+  const sendId = crypto.randomUUID();
+  assert.deepEqual(await (await send(app, "!echo bang-output", sendId)).json(), { disposition: 'handled', row: true, action: { type: 'none' } });
+  const complete = await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.output.text === "bang-output\n")));
+  assert.equal(complete.bash.find(item => item.phase === "completed")?.sendId, sendId);
   const fresh = sse(Readable.from((await fetch(app.base + "events", { signal: events.signal })).body ?? []));
   const replay = await fresh.until(ofType("reset"));
   assert.equal(JSON.stringify(replay.items).split("bang-output\\n").length, 2);
