@@ -315,15 +315,19 @@ private func selectedRecord(_ records: [KoSchema.ProgramRecord]) -> String? {
     records.first { !$0.id.isEmpty && $0.selection == .selected }?.id
 }
 
+private func selectedRecords(_ records: [KoSchema.ProgramRecord]) -> Set<String> {
+    Set(records.filter { !$0.id.isEmpty && $0.selection == .selected }.map(\.id))
+}
+
 public struct PendingRecordPick: Equatable, Sendable {
     public let pick: SidebarRow.Pick
-    private let before: String?
+    private let before: Set<String>
     private let serverInstance: ServerInstance?
 
     public init(pick: SidebarRow.Pick, snapshot: Snapshot?) {
         self.pick = pick
         serverInstance = snapshot?.serverInstance
-        before = selectedRecord(Self.item(for: pick, in: snapshot)?.pane.status?.programStatus.records ?? [])
+        before = selectedRecords(Self.item(for: pick, in: snapshot)?.pane.status?.programStatus.records ?? [])
     }
 
     private static func item(for pick: SidebarRow.Pick, in snapshot: Snapshot?) -> Item? {
@@ -335,8 +339,7 @@ public struct PendingRecordPick: Equatable, Sendable {
               let item = Self.item(for: pick, in: snapshot) else { return false }
         let records = item.pane.status?.programStatus.records ?? []
         guard pick.record.isEmpty || records.contains(where: { $0.id == pick.record }) else { return false }
-        let selected = selectedRecord(records)
-        return selected != (pick.record.isEmpty ? nil : pick.record) && selected == before
+        return selectedRecords(records) == before && selectedRecord(records) != (pick.record.isEmpty ? nil : pick.record)
     }
 }
 

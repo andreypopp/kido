@@ -2,6 +2,18 @@ import Testing
 import KoModel
 @testable import SidebarFeed
 
+@Test func pendingPickWaitsForFirstSelectedRecord() {
+    func snapshot(_ ids: [String]) -> Snapshot {
+        makeSnapshot([pane(0, records: ids.map {
+            .idle(.init(id: $0, selection: .selected))
+        })])
+    }
+    let before = snapshot(["z", "a"])
+    let pick = PendingRecordPick(pick: .init(pane: before.client, record: "a"), snapshot: before)
+    #expect(pick.isLive(in: before))
+    #expect(!pick.isLive(in: snapshot(["a", "z"])))
+}
+
 @Test func pendingPickResolution() {
     func snapshot(_ selected: String?, client: Int = 0, ids: [String] = ["a", "b", "c"]) -> Snapshot {
         makeSnapshot([pane(0, lifecycle: koaAgent(), records: ids.map {

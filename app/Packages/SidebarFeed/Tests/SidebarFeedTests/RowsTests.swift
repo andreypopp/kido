@@ -85,7 +85,7 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 }
 
 @Test func recordRowsKeepTheirMessageAfterSeen() {
-    let records: [KoSchema.ProgramRecord] = [.error(.init(id: "e", msg: "boom")), .done(.init(id: "d"))]
+    let records: [KoSchema.ProgramRecord] = [.done(.init(id: "d")), .error(.init(id: "e", msg: "boom"))]
     let rows = sidebarRows(makeSnapshot([pane(0, records: records, recordsSeen: true)]), expanded: [rootID])
     #expect(rows[1].status == .quiet)
     #expect(rows[2].second == .record(msg: "boom"))
@@ -285,12 +285,12 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 @Test(arguments: [nil, "", "  ", "\n\t"] as [String?])
 func recordSecondLineOnlyFallsBackToBlockedWord(msg: String?) {
     let records: [KoSchema.ProgramRecord] = [
-        .idle(.init(id: "idle", msg: msg)),
-        .working(.init(id: "working", msg: msg, promptable: true)),
-        .working(.init(id: "running", msg: msg)),
-        .done(.init(id: "done", msg: msg)),
         .blocked(.init(id: "blocked", msg: msg)),
-        .error(.init(id: "error", msg: msg))
+        .done(.init(id: "done", msg: msg)),
+        .error(.init(id: "error", msg: msg)),
+        .idle(.init(id: "idle", msg: msg)),
+        .working(.init(id: "running", msg: msg)),
+        .working(.init(id: "working", msg: msg, promptable: true))
     ]
     for seen in [false, true] {
         let rows = sidebarRows(makeSnapshot([pane(0, lifecycle: koaAgent(), records: records, recordsSeen: seen)]), expanded: [rootID]).dropFirst()
