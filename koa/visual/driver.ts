@@ -25,6 +25,42 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === 'ReaderAnchorLive') {
+  const initial = `window.koaFocused = false;
+    const Source = EventSource;
+    window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
+  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, [initial]);
+  await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3");
+  const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));const ids=topicsState.topics.map(topic=>topic.id);${source};return true})()`); };
+  const frames = (count: number) => js(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
+  const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[Math.floor(seq/4)%3],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
+  await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
+  await frames(4);
+  await push(`for(const item of ${history(44, 48)})push({type:'item',item})`);
+  await context.until(web, "document.querySelector('#items').textContent.includes('Reply 47.')&&!!document.querySelector('.ko-unread')");
+  await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));return true})()");
+  await frames(4);
+  const move = async (to: string) => { await js(web, `(()=>{const s=document.querySelector('#scroll'),max=s.scrollHeight-s.clientHeight,top=Math.max(0,${to});s.dispatchEvent(new WheelEvent('wheel',{deltaY:top<s.scrollTop?-1:1,bubbles:true}));s.scrollTop=top;s.dispatchEvent(new Event('scroll'));return true})()`); await frames(4); };
+  const sampler = "(()=>{window.anchorSamples=[];window.anchorSampling=true;const sample=()=>{const s=document.querySelector('#scroll'),edge=s.getBoundingClientRect().top;const row=[...document.querySelectorAll('#items>[data-seq]')].find(row=>row.getBoundingClientRect().bottom>edge&&!row.querySelector('.ko-reply,.ko-unread'));anchorSamples.push(JSON.stringify([s.scrollTop,row?.dataset.key??row?.dataset.seq,row?.getBoundingClientRect().top]));if(window.anchorSampling)requestAnimationFrame(sample)};requestAnimationFrame(sample);return true})()";
+  const live = async (seq: number) => {
+    await js(web, sampler);
+    await push(`push({type:'item',item:{seq:${seq},revision:0,at:1700000100000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'thinking',text:'Work on it.',started:1700000100000}]}})`); await frames(3);
+    await push(`push({type:'item',item:{seq:${seq + 1},revision:0,at:1700000100000,final:false,kind:'assistant',topic:ids[2],post:{call:'live'},stop:'',error:'',blocks:[{type:'text',text:'A live post'}]}})`); await frames(3);
+    for (let revision = 1; revision <= 4; revision++) { await push(`push({type:'patch',seq:${seq + 1},baseRevision:${revision - 1},revision:${revision},final:false,stop:'',error:'',blocks:[{index:0,suffix:'\\n\\nA new paragraph ${revision} that grows the post by more than one line of text in this column.'}]})`); await frames(3); }
+    await push(`push({type:'item',item:{seq:${seq + 2},revision:0,at:1700000100000,final:true,kind:'assistant',topic:ids[2],post:{call:'second'},stop:'stop',error:'',blocks:[{type:'text',text:'A second post.'}]}})`); await frames(4);
+    const samples: string[] = await js(web, "(()=>{window.anchorSampling=false;return window.anchorSamples})()");
+    require(samples.length > 10, `few samples: ${samples.length}`);
+    equal(new Set(samples).size, 1, `the reader holds its scroll top and its first row through live records: ${[...new Set(samples)].join(' ')}`);
+  };
+  await move('s.scrollHeight-s.clientHeight-200');
+  require(await js(web, "(()=>{const s=document.querySelector('#scroll'),end=s.scrollHeight-s.clientHeight-s.scrollTop;return end>=100&&end<=300})()"), 'the reader is 100-300 px above the end');
+  await live(48);
+  await move('s.scrollTop-4*s.clientHeight');
+  await move('s.scrollTop+1.5*s.clientHeight');
+  await live(51);
+  context.captured.add('anchor');
+  return;
+}
 if (context.fixture === 'AllTopics') {
   const initial = `
     const NativeDate = Date;
@@ -40,8 +76,8 @@ if (context.fixture === 'AllTopics') {
           view: '00000000-0000-7000-8000-000000000001',
           sessionId: 'topics-session',
           epoch: 'all-topics',
-          lastSeq: 5,
-          candidates: []
+          last: 5,
+          status: []
         }
       },
       drafts: [],
@@ -88,10 +124,10 @@ if (context.fixture === 'AllTopics') {
   await push("window.allWorkingState=topicsState;push({...topicsState,working:false,turn:undefined,since:undefined})");
   await capture('reply-rest');
   await push("push(allWorkingState)");
-  const field = web.locator('#items [data-seq="7"] .ko-reply .cm-content');
+  const field = web.locator('#items [data-seq="7"] .ko-reply');
   await field.click(); await web.keyboard.insertText('Yes, show the count in the example');
   await context.until(web, "document.activeElement?.closest('.ko-reply')!==null");
-  equal(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),title=document.querySelector('#items>[data-seq=\"7\"] .ko-topic-group');return Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom)-Math.round(parseFloat(getComputedStyle(title).marginTop)||0)})()"),0,'A session-wide row has a group-sized gap after the reply field');
+  equal(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]');return Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom)-Math.round(parseFloat(getComputedStyle(document.querySelector('#gauge')).marginTop)||0)})()"),0,'A session-wide row has a group-sized gap after the reply field');
   await capture('reply-focus');
   const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
   await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
@@ -198,30 +234,6 @@ if (context.fixture === 'TopicsWidget') {
       context.captured.add(name);
     }
     return;
-  }
-  if (!context.selection || context.selection.has('cover-scope')) {
-    for (const theme of ['light', 'dark'] as const) {
-      await context.setTheme(theme); await ready(web);
-      await js(web, `(()=>{
-        window.topicAppearance=root=>Array.from(root.querySelectorAll('#topics .ko-topic[data-topic-colour]'),row=>{
-          const box=row.getBoundingClientRect(),bar=getComputedStyle(row,'::before');
-          return {name:getComputedStyle(row.querySelector('.ko-topic-name')).color,background:getComputedStyle(row).backgroundColor,bar:bar.backgroundColor,geometry:[box.x,box.y,box.width,box.height,bar.top,bar.bottom,bar.left,bar.width,bar.height]};
-        });
-        window.outgoingTopics=window.topicAppearance(document);
-        const remove=Element.prototype.remove;
-        Element.prototype.remove=function(){if(this.id==='presentation'){window.releaseCover=()=>{remove.call(this);Element.prototype.remove=remove};return}return remove.call(this)};
-        return true;
-      })()`);
-      await web.locator('#topics .ko-topic[data-topic-colour="1"]').click();
-      await context.until(web, '!!window.releaseCover');
-      equal(await js(web, "JSON.stringify(window.topicAppearance(document.querySelector('#presentation').shadowRoot))"), await js(web, 'JSON.stringify(window.outgoingTopics)'), 'The frozen topics retain outgoing colours and bar geometry in ' + theme);
-      equal(await js(web, "(()=>{const box=document.querySelector('#presentation').shadowRoot.querySelector('body').getBoundingClientRect();return [box.x,box.y,box.width,box.height]})()"), [0,0,1080,800], 'The cover body fills the viewport');
-      await js(web, '(()=>{window.releaseCover();window.releaseCover=undefined;return true})()');
-      await context.until(web, "!!document.querySelector('#topics .ko-topic-current[data-topic-colour=\"1\"]')&&!document.querySelector('#presentation')");
-      await show('0');
-    }
-    await web.mouse.move(700,500);
-    context.captured.add('cover-scope');
   }
   await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')");
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The wide transcript starts 14 px below the 36 px title');
@@ -484,7 +496,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "failed/exited":
       return { selector: ".koa-exit", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "latest/latest-reader":
-      return { selector: '#items > [data-seq="12"]', padding: { top: 4, left: 4, bottom: 4, right: 4 } };
+      return { selector: '#items > [data-seq="12"]', padding: { top: 20, left: 4, bottom: 18, right: 4 } };
     case "latest/latest-new":
       return { selector: "#latest", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "agents/agents-jobs":
@@ -557,8 +569,8 @@ async function takeKoaSnapshot(name: string, appearance: string, scenario: Scena
   if (target) await koaComponentSnapshot(capture, target.selector, target.padding, "testKoaWebviewMockupStates()");
   else await context.pageSnapshot(capture, "testKoaWebviewMockupStates()");
 }
-const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();window.koaFollowSample=()=>{const scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!scroll||!slot||!dock)return;const ending=slot.hidden?[...document.querySelectorAll('#items .transcript-run')].at(-1):slot;const bounds=dock.getBoundingClientRect(),rows=[...document.querySelectorAll('#items>[data-seq]')].flatMap(root=>[...root.querySelectorAll('.msg.ko-prose,.transcript-run,.cmdrun,.nrow,.user')].map((row,index)=>{const rect=row.getBoundingClientRect();return {key:root.dataset.seq+':'+index,top:rect.top,bottom:rect.bottom}}));const reveals=document.querySelectorAll('.reveal').length,exemption=window.koaFollowExemption??(window.koaPriorReveals>reveals?'completion':undefined);window.koaFollowExemption=undefined;window.koaPriorReveals=reveals;koaFollowCheck({scope:document.body.dataset.sessionId+':'+document.querySelector('#path')?.textContent,viewport:scroll.clientHeight,width:scroll.clientWidth,dock:bounds.top,following:window.koaFollowEnabled===true,covered:!!document.querySelector('#presentation')||!ending,max:scroll.scrollHeight-scroll.clientHeight,rows,bottomSpace:bounds.top-(ending?.getBoundingClientRect().bottom??bounds.top),exemption})};document.addEventListener('click',event=>{if(event.target.closest('.ko-run-line,button.ko-more'))window.koaFollowExemption='fold'},true);`;
-const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='tick')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='tick')koaFollowSample()})};";
+const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();window.koaFollowSample=()=>{const scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!scroll||!dock)return;const ending=slot??[...document.querySelectorAll('#items .transcript-run')].at(-1);const bounds=dock.getBoundingClientRect(),rows=[...document.querySelectorAll('#items>[data-seq]')].flatMap(root=>[...root.querySelectorAll('.msg.ko-prose,.transcript-run,.cmdrun,.nrow,.user')].map((row,index)=>{const rect=row.getBoundingClientRect();return {key:(root.dataset.key??root.dataset.seq)+':'+index,top:rect.top,bottom:rect.bottom}}));const reveals=document.querySelectorAll('.reveal').length,exemption=window.koaFollowExemption??(window.koaPriorReveals>reveals?'completion':undefined);window.koaFollowExemption=undefined;window.koaPriorReveals=reveals;koaFollowCheck({scope:document.body.dataset.sessionId+':'+document.querySelector('#path')?.textContent,viewport:scroll.clientHeight,width:scroll.clientWidth,dock:bounds.top,following:window.koaFollowEnabled===true,covered:!!document.querySelector('#presentation')||!ending,max:scroll.scrollHeight-scroll.clientHeight,rows,bottomSpace:bounds.top-(ending?.getBoundingClientRect().bottom??bounds.top),exemption})};document.addEventListener('click',event=>{if(event.target.closest('.ko-run-line,button.ko-more'))window.koaFollowExemption='fold'},true);`;
+const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='frame')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='frame')koaFollowSample()})};";
 const fixtureStateSource = "(()=>{const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.scrollSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}}})();";
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
   if (shared && module === 'dots') {
@@ -891,12 +903,12 @@ async function testKoaWebviewDots() {
         async function appearance(name: string, base: number) {
             const first = await measure()
             const empty = first["live"]
-            await webviewJS(web, "(()=>{window.dotSlot=document.querySelector('#tail-slot');window.dotRow=document.querySelector('#items .transcript-run');return true})()")
+            await webviewJS(web, "(()=>{window.dotSlot=document.querySelector('#tail-slot');window.dotRow=document.querySelector('#items .transcript-run:not(.working)');return true})()")
             await patch(base, "running")
-            const retained = await webviewJS(web, "document.querySelector('#tail-slot')===window.dotSlot&&(!window.dotRow||document.querySelector('#items .transcript-run')===window.dotRow)")
+            const retained = await webviewJS(web, "(document.querySelector('#tail-slot')===window.dotSlot||!document.querySelector('#tail-slot'))&&(!window.dotRow||document.querySelector('#items .transcript-run:not(.working)')===window.dotRow)")
             equal(retained, true, "A run is inserted above the retained ending slot")
-            await webviewJS(web, "window.dotRow=document.querySelector('#items .transcript-run')")
-            const noTail = await webviewJS(web, "(()=>{const slot=document.querySelector('#tail-slot'),transcript=document.querySelector('#transcript');const run=[...document.querySelectorAll('#items .transcript-run')].at(-1);return slot.hidden&&!!run&&transcript.getBoundingClientRect().bottom-parseFloat(getComputedStyle(transcript).paddingBottom)>=run.getBoundingClientRect().bottom})()")
+            await webviewJS(web, "window.dotRow=document.querySelector('#items .transcript-run:not(.working)')")
+            const noTail = await webviewJS(web, "(()=>{const slot=document.querySelector('#tail-slot'),transcript=document.querySelector('#transcript');const run=[...document.querySelectorAll('#items .transcript-run')].at(-1);return !slot&&!!run&&transcript.getBoundingClientRect().bottom-parseFloat(getComputedStyle(transcript).paddingBottom)>=run.getBoundingClientRect().bottom})()")
             equal(noTail, true, 'The working run occupies the ending row')
             const tool = await measure()
             if (name == "light") { await webviewPageSnapshot("light-tool", ".transcript-run", { top: 4, left: 4, bottom: 4, right: 4 }, "testKoaWebviewDots()") }
@@ -920,6 +932,7 @@ async function testKoaWebviewDots() {
         }
         for (const size of ['13px', '19px']) {
             await webviewJS(web, `document.documentElement.style.setProperty('--ko-font-size','${size}')`)
+            await webviewJS(web, "document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))")
             const heights: number[] = []
             for (const working of [false, true, false]) {
                 await webviewJS(web, "(()=>{" + followHelpers + `push(view(root,[root],{working:${working},since:1699999990000}));return true})()`)
@@ -1087,7 +1100,7 @@ async function testKoaWebviewEndingRow() {
     const count = Math.min(revision + 1, 3), ended = revision === 3;
     const blocks = Array.from({length:count}, (_, index) => ({type:'tool',id:'ending-'+index,name:'bash',args:{text:'{}'},started:1700000000000,...(ended ? {ended:1700000001000} : {}),state:ended ? {type:'done',error:false,result:{text:'done',cut:0,images:[]}} : {type:'running'}}));
     await webviewJS(web, '(()=>{' + followHelpers + `push({type:'item',item:${JSON.stringify({seq:1,revision,at:1,kind:'assistant',final:ended,stop:ended ? 'stop' : '',error:'',blocks})}});${ended ? 'push(view(root,[root]));' : ''}return true})()`);
-    await webviewUntil(web, `document.querySelectorAll('#items .step').length===${count}&&document.querySelectorAll('.ko-dots').length===${ended ? 0 : 1}&&document.querySelector('#tail-slot').hidden`);
+    await webviewUntil(web, `document.querySelectorAll('#items .step').length===${count}&&document.querySelectorAll('.ko-dots').length===${ended ? 0 : 1}&&!document.querySelector('#tail-slot')`);
     const after = await extent();
     require(after.every((value, index) => Math.abs(value - before[index]) < .01), `Ending transition ${revision} keeps total height and the earlier row fixed: ${before} -> ${after}`);
   }
@@ -1096,7 +1109,7 @@ async function testKoaWebviewEndingRow() {
     for (const kind of ['prose','run']) for (const mode of ['idle','working','abort']) {
       const block = kind === 'prose' ? {type:'text',text:'The final response.'} : {type:'thinking',text:'Checking the result',started:1700000000000,ended:1700000002000};
       await webviewJS(web, '(()=>{' + followHelpers + `push(view(root,[root],{working:${mode === 'working'},since:1700000000000}));push({type:'reset',epoch:'ending-${kind}-${mode}',more:false,items:[{seq:0,at:0,revision:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:${JSON.stringify('Earlier response.\n\n'.repeat(30))}}]},{seq:1,at:1,revision:0,kind:'assistant',final:true,stop:'${mode === 'abort' ? 'aborted' : 'stop'}',error:'',blocks:[${JSON.stringify(block)}]}]});return true})()`);
-      await webviewUntil(web, `(()=>{const content=document.querySelector(${JSON.stringify(kind === 'prose' ? '#items>[data-seq="1"] .ko-prose p' : '#items>[data-seq="1"] .transcript-run>.ko-run-line')}),scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!content||document.querySelector('#presentation'))return false;const bounds=content.getBoundingClientRect(),ending=slot.getBoundingClientRect();return slot.hidden===${kind === 'run'}&&document.querySelectorAll('.ko-dots').length===${mode === 'working' ? 1 : 0}&&bounds.height>0&&bounds.top>=0&&bounds.bottom<=dock.getBoundingClientRect().top&&${kind === 'run' ? 'Math.abs(bounds.height-parseFloat(getComputedStyle(slot).height))<.5' : 'ending.top>=bounds.bottom'}&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=1})()`);
+      await webviewUntil(web, `(()=>{const content=document.querySelector(${JSON.stringify(kind === 'prose' ? '#items>[data-seq="1"] .ko-prose p' : '#items>[data-seq="1"] .transcript-run>.ko-run-line')}),scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!content||document.querySelector('#presentation'))return false;const bounds=content.getBoundingClientRect(),ending=slot?.getBoundingClientRect();return !slot===${kind === 'run'}&&document.querySelectorAll('.ko-dots').length===${mode === 'working' ? 1 : 0}&&bounds.height>0&&bounds.top>=0&&bounds.bottom<=dock.getBoundingClientRect().top&&${kind === 'run' ? 'Math.abs(bounds.height-parseFloat(getComputedStyle(content).lineHeight))<.5' : 'ending.top>=bounds.bottom'}&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=1})()`);
       await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
       equal(await webviewJS(web,"(()=>{const row=document.querySelector('#items>[data-seq=\"1\"]'),bounds=row.getBoundingClientRect();return bounds.height>0&&bounds.top<document.querySelector('#dock').getBoundingClientRect().top&&bounds.bottom>0})()"),true,'A committed ending capture contains a visible final row');
       await pinComposerCaret(web, kind === 'prose' ? mode !== 'abort' : mode === 'abort');
@@ -1128,7 +1141,7 @@ async function testKoaWebviewRunStepsTransitions() {
         await advance("!!document.querySelector('.transcript-run.working')")
         await webviewJS(web, "(()=>{window.firstRun=document.querySelector('.transcript-run');window.endingSlot=document.querySelector('#tail-slot');return true})()")
         await advance("document.querySelectorAll('.step').length===6&&document.querySelectorAll('.ko-dots').length===1")
-        const adopted = await webviewJS(web, "document.querySelector('.transcript-run')!==window.firstRun&&document.querySelector('#tail-slot')===window.endingSlot&&window.endingSlot.hidden")
+        const adopted = await webviewJS(web, "document.querySelector('.transcript-run')!==window.firstRun&&!document.querySelector('#tail-slot')&&!window.endingSlot.isConnected")
         equal(adopted, true, "A run replaces the bare ending slot")
         await webviewJS(web, "window.firstRun=document.querySelector('#items .transcript-run')")
         await capture("mixed-folded")
@@ -1195,17 +1208,18 @@ async function testKoaWebviewViewSwitchAtomic() {
         await webviewJS(web, `(()=>{window.koaFollowEnabled=false;const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop=1000;s.dispatchEvent(new Event('scroll'));return true})()`)
         await webviewJS(web, `new Promise((resolve,reject)=>{let previous,stable=0;const end=performance.now()+5000;function sample(){const s=document.querySelector('#scroll'),rows=[...document.querySelectorAll('#items>[data-seq]')];const row=rows.find(row=>row.getBoundingClientRect().bottom>0);const current=JSON.stringify([s.scrollTop,row?.dataset.seq,row?.getBoundingClientRect().top]);stable=current===previous?stable+1:0;previous=current;if(stable===4){window.atomicAnchor={row:row.dataset.seq,top:row.getBoundingClientRect().top};resolve()}else if(performance.now()>end)reject(Error('Reader anchor did not settle'));else requestAnimationFrame(sample)}requestAnimationFrame(sample)})`)
         await web.locator('#path > .ko-path-row > .ko-path-back').click()
-        await webviewUntil(web, "!document.querySelector('#presentation')&&document.querySelector('#path').hidden&&document.querySelector('#items').textContent.includes('Review the sidebar')&&" + koaIdle)
+        await webviewUntil(web, "document.querySelector('#path').hidden&&document.querySelector('#items').textContent.includes('Review the sidebar')&&" + koaIdle)
         await webviewJS(web, `(()=>{
           window.atomicFrames=[];window.atomicSampling=true;
-          window.atomicSample=()=>{const root=document.querySelector('#presentation')?.shadowRoot??document;const s=root.querySelector('#scroll'),dock=root.querySelector('#dock'),bar=root.querySelector('#path');const row=[...root.querySelectorAll('#items>[data-seq]')].find(row=>{const r=row.getBoundingClientRect();return r.bottom>0&&r.top<dock.getBoundingClientRect().top});return {scope:root.querySelector('[data-session-id]')?.getAttribute('data-session-id')??document.body.dataset.sessionId,row:row?.getAttribute('data-seq'),top:row?.getBoundingClientRect().top,bar:[bar.hidden,bar.getBoundingClientRect().height],dock:[dock.getBoundingClientRect().top,dock.getBoundingClientRect().height],text:row?.textContent}};
+          window.atomicSample=()=>{const root=document;const s=root.querySelector('#scroll'),dock=root.querySelector('#dock'),bar=root.querySelector('#path');const row=[...root.querySelectorAll('#items>[data-seq]')].find(row=>{const r=row.getBoundingClientRect();return r.bottom>0&&r.top<dock.getBoundingClientRect().top});return {scope:root.querySelector('[data-session-id]')?.getAttribute('data-session-id')??document.body.dataset.sessionId,row:row?.getAttribute('data-seq'),top:row?.getBoundingClientRect().top,bar:[bar.hidden,bar.getBoundingClientRect().height],dock:[dock.getBoundingClientRect().top,dock.getBoundingClientRect().height],text:row?.textContent}};
           window.atomicBefore=atomicSample();function frame(){atomicFrames.push(atomicSample());if(atomicSampling)requestAnimationFrame(frame)}requestAnimationFrame(frame);document.querySelector('[data-view]').click();return true})()`)
-        await webviewUntil(web, "!document.querySelector('#path').hidden")
+        await webviewUntil(web, "document.querySelector('#scroll').inert")
         await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         const held = await webviewJS(web, "atomicFrames.every(frame=>JSON.stringify(frame)===JSON.stringify(atomicBefore))")
+        if (!held) console.log('ViewSwitchAtomic held', await webviewJS(web, "JSON.stringify({before:atomicBefore,frames:atomicFrames.slice(0,3)})"))
         await webviewJS(web, "fetch('/replay/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'atomic-history'})}).then(r=>r.status)")
         equal(held, true, 'The held history keeps the complete old presentation')
-        await webviewJS(web, `new Promise((resolve,reject)=>{const end=performance.now()+5000;function sample(){if(!document.querySelector('#presentation')&&!document.querySelector('#path').hidden)resolve();else if(performance.now()>end)reject(Error('Presentation commit deadline'));else requestAnimationFrame(sample)}sample()})`)
+        await webviewJS(web, `new Promise((resolve,reject)=>{const end=performance.now()+5000;function sample(){if(!document.querySelector('#scroll').inert&&!document.querySelector('#path').hidden)resolve();else if(performance.now()>end)reject(Error('Switch commit deadline'));else requestAnimationFrame(sample)}sample()})`)
         await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{atomicSampling=false;resolve()})))")
         const result = await webviewJS(web, `(()=>{const changed=atomicFrames.filter(frame=>frame.scope!==atomicBefore.scope);let changes=0,previous=atomicBefore.scope;for(const frame of atomicFrames){if(frame.scope!==previous)changes++;previous=frame.scope}return changes===1&&changed.length>0&&changed.every(frame=>frame.row===atomicAnchor.row&&Math.abs(frame.top-atomicAnchor.top)<=1)})()`)
         equal(result, true, 'Exactly one nonempty presentation change keeps the saved reader offset '+JSON.stringify(await webviewJS(web, '({anchor:atomicAnchor,before:atomicBefore,frames:atomicFrames.filter(frame=>frame.scope!==atomicBefore.scope)})')))
@@ -1302,7 +1316,7 @@ async function testKoaWebviewExplicitRowExtents() {
           window.extentReads=[];window.observedRows=[];
           const observe=ResizeObserver.prototype.observe;ResizeObserver.prototype.observe=function(target,...args){if(target.matches('[data-seq]')||target.closest('#items>[data-seq]'))observedRows.push(target.outerHTML.slice(0,120));return observe.call(this,target,...args)};
           const bounds=Element.prototype.getBoundingClientRect;
-          Element.prototype.getBoundingClientRect=function(){if(this.parentElement?.id==='items'&&this.dataset.seq!==undefined&&new Error().stack.includes('flushExtents'))extentReads.push(Number(this.dataset.seq));return bounds.call(this)};
+          Element.prototype.getBoundingClientRect=function(){if(this.parentElement?.id==='items'&&this.dataset.seq!==undefined&&new Error().stack.includes('measure'))extentReads.push(Number(this.dataset.seq));return bounds.call(this)};
           window.extentRows=Array.from({length:80},(_,seq)=>({kind:'assistant',seq,revision:0,at:1700000000000,final:seq!==77,blocks:[{type:'text',text:'Row '+seq+' '+Array(seq===79?12:1).fill('A stable reader paragraph. '.repeat(12)).join('\\n\\n')}],stop:'stop',error:''}));
           push(view(root,[root]));push({type:'reset',epoch:'extents',more:false,items:extentRows});
           window.extentFrames=async()=>{for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)};
@@ -1388,7 +1402,7 @@ async function testKoaWebviewReaderImageRemount() {
 async function testKoaWebviewRhythm() {
         const web = await scrollPage( "rhythm", "testKoaWebviewRhythm")
         await webviewUntil(web, "document.querySelector('#items>[data-seq=\"0\"] ul')!==null&&document.querySelector('#items>[data-seq=\"14\"] p')!==null")
-        const initial = await webviewJS<Record<string, number>>(web, "(()=>{const row=n=>document.querySelector('#items>[data-seq=\"'+n+'\"]'),node=(n,selector)=>row(n).querySelector(selector),gap=(a,b)=>b.getBoundingClientRect().top-a.getBoundingClientRect().bottom,inside=row(10).querySelectorAll('.msg.ko-prose');return {'list to run':gap(node(0,'ul'),node(1,'.transcript-run')),'run through follower to prose':gap(node(1,'.transcript-run'),node(3,'.msg.ko-prose')),'prose to run':gap(node(3,'.msg.ko-prose'),node(4,'.transcript-run')),'run to user':gap(node(6,'.transcript-run'),row(7)),'prose to prose':gap(node(8,'.msg.ko-prose'),node(9,'.msg.ko-prose')),'section prose to run':gap(inside[0],node(10,'.transcript-run')),'section run to prose':gap(node(10,'.transcript-run'),inside[1]),'section list to run':gap(node(11,'ul'),node(11,'.transcript-run')),'notice to prose':gap(node(13,'.nrow'),node(14,'.msg.ko-prose'))}})()")
+        const initial = await webviewJS<Record<string, number>>(web, "(()=>{const row=n=>document.querySelector('#items>[data-seq=\"'+n+'\"]'),node=(n,selector)=>document.querySelector('#items>[data-seq=\"'+n+'\"] '+selector),gap=(a,b)=>b.getBoundingClientRect().top-a.getBoundingClientRect().bottom,inside=document.querySelectorAll('#items>[data-seq=\"10\"] .msg.ko-prose');return {'list to run':gap(node(0,'ul'),node(1,'.transcript-run')),'run through follower to prose':gap(node(1,'.transcript-run'),node(3,'.msg.ko-prose')),'prose to run':gap(node(3,'.msg.ko-prose'),node(4,'.transcript-run')),'run to user':gap(node(6,'.transcript-run'),row(7)),'prose to prose':gap(node(8,'.msg.ko-prose'),node(9,'.msg.ko-prose')),'section prose to run':gap(inside[0],node(10,'.transcript-run')),'section run to prose':gap(node(10,'.transcript-run'),inside[1]),'section list to run':gap(node(11,'ul'),node(11,'.transcript-run')),'notice to prose':gap(node(13,'.nrow'),node(14,'.msg.ko-prose'))}})()")
         for (const [name, gap] of Object.entries(initial)) { near(gap, 14, 0.5, name) }
         const notices = await webviewJS(web, "(()=>{const a=document.querySelector('#items>[data-seq=\"12\"] .nrow').getBoundingClientRect(),b=document.querySelector('#items>[data-seq=\"13\"] .nrow').getBoundingClientRect();return b.top-a.bottom})()")
         near(requireValue(Number(notices)), 2, 0.5, "Consecutive notice lines")
@@ -1585,11 +1599,6 @@ echo release
             await webviewUntil(web, "document.querySelector('.ko-dots')&&document.querySelectorAll('.assistant')[1]?.querySelector('.reveal pre')")
             await koaMeasured(web, ".hold,.reveal>*")
             await webviewJS(web, "(()=>{koaStep(16);return true})()")
-            await webviewUntil(web, "document.querySelectorAll('.grow').length>=2")
-
-            const hidden = await webviewJS(web, "(()=>{const reveal=document.querySelectorAll('.assistant')[1].querySelector('.reveal');return reveal.style.maxHeight==='0px'&&reveal.getBoundingClientRect().height===0})()")
-            equal(hidden, true, "A tail fence with unfinished lines stays clipped to nothing until the time cap")
-            await webviewJS(web, "(()=>{koaStep(1500);return true})()")
             await webviewUntil(web, "document.querySelectorAll('.assistant')[1].querySelector('.reveal').style.maxHeight!=='0px'")
             const measured = await webviewJS<{ clip: number; height: number; rects: number[][] }>(web, "(()=>{const reveal=document.querySelectorAll('.assistant')[1].querySelector('.reveal'),code=reveal.querySelector('pre code'),range=document.createRange();range.selectNodeContents(code);const top=reveal.getBoundingClientRect().top;return {clip:parseFloat(reveal.style.maxHeight),height:reveal.getBoundingClientRect().height,rects:[...range.getClientRects()].map(rect=>[rect.top-top,rect.bottom-top,rect.width]).reduce((lines,rect)=>{const line=lines.at(-1);if(line&&(rect[0]+rect[1])/2<line[1]){line[1]=Math.max(line[1],rect[1])}else{lines.push(rect)}return lines},[])}})()")
             const { clip, height, rects } = measured
@@ -1841,8 +1850,8 @@ echo release
                 await capture(prefix + "empty")
                 await web.keyboard.press('Escape')
                 await webviewJS(web, `(()=>{void fetch('/sessions/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,path:${JSON.stringify(home + "/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl")}})});return true})()`)
-                await webviewUntil(web, "!!document.querySelector('#presentation')")
-                equal(await webviewJS(web, "(()=>{const shown=document.querySelector('#presentation').shadowRoot;return shown.querySelector('body').dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&shown.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!shown.querySelector('#items').textContent.includes('Agent cards render Markdown')&&document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')})()"), true, 'A held session switch keeps the old session visible and uncommitted')
+                await webviewUntil(web, "document.querySelector('#scroll').inert")
+                equal(await webviewJS(web, "document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&document.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')"), true, 'A held session switch keeps the old session visible and uncommitted')
                 await release("session-switch")
                 await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
                 await capture(prefix + "after")

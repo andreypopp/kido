@@ -1,0 +1,128 @@
+import type { TopicId } from '../../records.ts';
+import type { PromptResult } from '../../koa-records.ts';
+
+export type Status = { kind: 'user' | 'assistant'; topic?: TopicId; state: 'read' | 'unread' | 'own' };
+export type Room = { after: number | undefined; epoch: string };
+export type Origin = 'composer' | 'reply' | 'new-topic';
+type Pending = Room & { id: number; topic: string; origin: Origin; state: 'sent' | 'shown' | 'started' | 'queued' };
+export type Line = { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
+export type Ledger = { view: string; sessionId?: string; epoch?: string; last: number; status: ReadonlyMap<number, Status>; pending: readonly Pending[];
+  line: Line };
+export type SavedLedger = { view: string; sessionId?: string; epoch: string; last: number; status: [number, Status][] };
+export type Arrival = { seq: number; kind: 'user' | 'assistant' | 'other'; topic?: TopicId; appended: boolean; attentive: boolean };
+
+export const createLedger = (view: string, sessionId: string | undefined, saved?: SavedLedger): Ledger =>
+  saved && saved.view === view && saved.sessionId === sessionId
+    ? { view, sessionId, epoch: saved.epoch, last: saved.last, status: new Map(saved.status), pending: [], line: { type: 'waiting' } }
+    : { view, sessionId, last: -1, status: new Map(), pending: [], line: { type: 'waiting' } };
+export const saveLedger = (ledger: Ledger): SavedLedger | undefined =>
+  ledger.epoch === undefined ? undefined : { view: ledger.view, sessionId: ledger.sessionId, epoch: ledger.epoch, last: ledger.last,
+    status: [...ledger.status] };
+
+function change(ledger: Ledger, entries: Iterable<[number, Status]>): Ledger {
+  let status: Map<number, Status> | undefined;
+  for (const [seq, next] of entries) {
+    const prior = ledger.status.get(seq);
+    if (prior && prior.kind === next.kind && prior.topic === next.topic && prior.state === next.state) continue;
+    status ??= new Map(ledger.status);
+    status.set(seq, next);
+  }
+  return status ? { ...ledger, status } : ledger;
+}
+
+export function resetLedger(ledger: Ledger, epoch: string): Ledger {
+  if (ledger.epoch === undefined || ledger.epoch === epoch) return { ...ledger, epoch };
+  return { ...ledger, epoch, last: -1, status: new Map(), pending: [], line: { type: 'waiting' } };
+}
+
+export function arrive(ledger: Ledger, arrivals: readonly Arrival[]): Ledger {
+  const status = new Map(ledger.status);
+  let pending = ledger.pending, last = ledger.last, changed = false;
+  for (const event of arrivals) {
+    const send = event.kind === 'user' && event.appended ? pending.filter(send => send.topic === (event.topic ?? '') && send.state !== 'shown')
+      .sort((a, b) => Number(a.state === 'queued') - Number(b.state === 'queued') || a.id - b.id)[0] : undefined;
+    const known = status.get(event.seq);
+    if (event.kind !== 'other') {
+      const arriving = event.appended || ledger.last >= 0 && event.seq > ledger.last;
+      const state = send ? 'own' : known?.state ?? (arriving && !event.attentive ? 'unread' : 'read');
+      if (!known || known.kind !== event.kind || known.topic !== event.topic || known.state !== state) {
+        status.set(event.seq, { kind: event.kind, ...(event.topic ? { topic: event.topic } : {}), state }); changed = true;
+      }
+    }
+    if (send) pending = pending.flatMap(other => other.id !== send.id ? [other] : send.state === 'sent' ? [{ ...other, state: 'shown' as const }] : []);
+    last = Math.max(last, event.seq);
+  }
+  return changed || pending !== ledger.pending || last > ledger.last ? { ...ledger, status: changed ? status : ledger.status, pending,
+    last: Math.max(last, ledger.last) } : ledger;
+}
+
+const statusEntry = (seq: number, status: Status): [number, Status] => [seq, status];
+
+export function markSeen(ledger: Ledger, seqs: Iterable<number>): Ledger {
+  return change(ledger, [...seqs].flatMap(seq => { const status = ledger.status.get(seq); return status?.state === 'unread' ? [statusEntry(seq, { ...status,
+    state: 'read' })] : []; }));
+}
+
+export function readShown(ledger: Ledger, shown: (seq: number) => boolean, topic?: string): Ledger {
+  return change(ledger, [...ledger.status].flatMap(([seq, status]) => status.state === 'unread' && shown(seq) && (topic === undefined
+    || status.topic === undefined || status.topic === topic) ? [statusEntry(seq, { ...status, state: 'read' })] : []));
+}
+
+export function submitLedger(ledger: Ledger, send: Room & { id: number; topic?: TopicId; origin: Origin }, shown: (seq: number) => boolean): Ledger {
+  const pending = [...ledger.pending.filter(other => other.topic !== (send.topic ?? '')), { ...send, topic: send.topic ?? '', state: 'sent' as const }];
+  if (send.origin === 'new-topic') return { ...ledger, pending };
+  return { ...readShown(ledger, shown, send.topic ?? ''), pending, line: { type: 'cleared' } };
+}
+
+export function sendResult(ledger: Ledger, id: number, result: PromptResult['disposition'] | 'row' | 'failed', lands: (topic: string) => boolean,
+  shown: (seq: number) => boolean): { ledger: Ledger; landing?: Room } {
+  const send = ledger.pending.find(pending => pending.id === id);
+  const pending = ledger.pending.flatMap(pending => pending.id !== id ? [pending] : result === 'handled' || result === 'failed' || result === 'row'
+    || pending.state === 'shown' ? [] : result === 'queued' || result === 'started' ? [{ ...pending, state: result }] : [pending]);
+  let next: Ledger = { ...ledger, pending }, landing: Room | undefined;
+  if (send && (result === 'started' || result === 'row')) {
+    if (send.origin === 'composer' && lands(send.topic) && !ledger.pending.some(other => other.topic === send.topic && other.state !== 'queued'
+      && other.id > send.id)) landing = { after: send.after, epoch: send.epoch };
+    next = readShown(next, shown, send.topic);
+  }
+  return { ledger: next, landing };
+}
+
+export function mergeLedger(ledger: Ledger, aliases: ReadonlyMap<string, TopicId>): Ledger {
+  const next = change(ledger, [...ledger.status].flatMap(([seq, status]) => { const topic = status.topic && aliases.get(status.topic); return topic
+    ? [statusEntry(seq, { ...status, topic })] : []; }));
+  return { ...next, pending: ledger.pending.map(send => ({ ...send, topic: aliases.get(send.topic) ?? send.topic })) };
+}
+
+export function retopicLedger(ledger: Ledger, ranges: readonly (readonly [number, number])[], topic: TopicId): Ledger {
+  return change(ledger, [...ledger.status].flatMap(([seq, status]) => status.topic !== undefined && status.topic !== topic && ranges.some(([first, last]) =>
+    seq >= first
+    && seq <= last) ? [statusEntry(seq, { ...status, topic })] : []));
+}
+
+export function placeLine(ledger: Ledger, shown: (seq: number) => boolean, arrived: boolean): Ledger {
+  if (ledger.line.type === 'cleared') return ledger;
+  const target = ledger.line.type === 'at' ? ledger.line.seq : undefined;
+  if (target !== undefined && !(arrived && !shown(target))) return ledger;
+  const first = firstUnread(ledger, shown, target ?? -1);
+  const line: Line = first === undefined ? { type: 'waiting' } : { type: 'at', seq: first };
+  return line.type === ledger.line.type && (line.type !== 'at' || ledger.line.type === 'at' && line.seq === ledger.line.seq) ? ledger : { ...ledger, line };
+}
+
+export const readable = (box: readonly [number, number], from: number, to: number) => Math.min(box[1], to) - Math.max(box[0], from) >= Math.min(100,
+  box[1] - box[0]);
+
+export function firstUnread(ledger: Ledger, shown: (seq: number) => boolean, after = -1): number | undefined {
+  let first: number | undefined;
+  for (const [seq, status] of ledger.status) if (seq > after && status.state === 'unread' && shown(seq) && (first === undefined || seq < first)) first = seq;
+  return first;
+}
+
+export function unreadCounts(ledger: Ledger, resolve: (topic: TopicId) => TopicId | undefined, live: ReadonlySet<TopicId>): Map<TopicId, number> {
+  const result = new Map<TopicId, number>();
+  for (const status of ledger.status.values()) {
+    const topic = status.topic && resolve(status.topic);
+    if (topic && live.has(topic) && status.kind === 'assistant' && status.state === 'unread') result.set(topic, (result.get(topic) ?? 0) + 1);
+  }
+  return result;
+}

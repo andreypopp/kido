@@ -22,7 +22,7 @@ def lexical(text):
         return re.sub(r'[^\n]', ' ', token)
     return re.sub(pattern, mask, text), comments
 
-ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/page/*.tsx') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/scripts/*.mjs') + glob.glob('kodiff/visual/*.ts')
+ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/page/transcript/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/page/*.tsx') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/scripts/*.mjs') + glob.glob('kodiff/visual/*.ts')
 signal_sites = {'koa/koa-agent.ts': {'function': 'signalJob', 'count': 0}, 'koa/koa-child.ts': {'function': 'signalChild', 'count': 0}}
 for path in ts_sources:
     text = pathlib.Path(path).read_text()
@@ -61,5 +61,21 @@ for path in ts_sources:
         for match in re.finditer(history, comment, re.I):
             report(path, text, offset + match.start(), 'comment history: ' + match.group())
 
+for path in glob.glob('koa/page/transcript/*.ts'):
+    for number, line in enumerate(pathlib.Path(path).read_text().split('\n'), 1):
+        if len(line) > 160:
+            print(f"{path}:{number}: line longer than 160 columns")
+            errors += 1
+
+scroll_writes = {'koa/page/transcript/engine.ts': 2}
+for path in glob.glob('koa/page/*.ts') + glob.glob('koa/page/transcript/*.ts'):
+    text = pathlib.Path(path).read_text()
+    code, _ = lexical(text)
+    found = list(re.finditer(r'\.scrollTop\s*=(?!=)|\.scrollTo\s*\(|\.scrollIntoView\s*\(', code))
+    if len(found) != scroll_writes.get(path, 0):
+        for match in found:
+            report(path, text, match.start(), 'scroll write: only the transcript engine writes scrollTop, once, and the tail of a command output')
+        if not found:
+            report(path, text, 0, 'expected the scroll writes of the transcript engine')
 
 raise SystemExit(1 if errors else 0)
