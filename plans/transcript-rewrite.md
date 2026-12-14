@@ -1,9 +1,9 @@
 # koa: the page transcript, written again
 
-Status: design proposal. No code exists. The user decides the items marked
-**[U]** ("Open questions") before a unit starts. The base is `aef28c81d`. The
-work lands on the branch `transcript-rewrite` and merges into `main` whole,
-after its closing demo.
+Status: approved design. The user decided every item marked **[U]** on
+2026-12-14 ("Decisions"); one question stays open there. No code exists. The
+base is `aef28c81d`. The work lands on the branch `transcript-rewrite` and
+merges into `main` whole, after its closing demo.
 
 ## The request
 
@@ -108,7 +108,7 @@ user sees no change. **[U]** is the user's decision.
 - **[U]** The reveal is paced (at most 0.4 of the view in one step, a 1.5 s
   wait) and each new block grows with a 220 ms animation, measured on every
   frame. Cost: `armCap`, `growing`, `measuredHolds`, `animating`, a timer;
-  about 90 lines and a per-frame measure. Recommendation: DROP the pacing and
+  about 90 lines and a per-frame measure. Decided: DROP the pacing and
   the grow; a complete unit shows in the frame in which it is complete.
 - The working dots stay one attached node that moves between the ending row,
   the run line and live steps (`reconcileWorking`, `Spot`). Cost: 45 lines of
@@ -133,11 +133,11 @@ user sees no change. **[U]** is the user's decision.
   resize, switch, find, send). KEEP, one target type.
 - **[U]** The sent turn goes to the top of the view, with an empty room below
   that shrinks as the reply grows; it survives a reload. Cost today: `Room`,
-  `inTurn`, `turnTop`, the `removed` lookup. Recommendation: KEEP. In the new
+  `inTurn`, `turnTop`, the `removed` lookup. Decided: KEEP. In the new
   layout the room is one derived number. The alternative, "a send follows the
   end", deletes the room, the sent landing and one unread rule.
 - **[U]** Latest and the sent turn glide for 150 ms. Cost: glide state in two
-  modes, a frame loop, the window follows the glide. Recommendation: DROP; both
+  modes, a frame loop, the window follows the glide. Decided: DROP; both
   are one write.
 - Elastic overscroll is not input; the page itself never scrolls. KEEP.
 - A switch away and back shows the same rows at the same places. KEEP; heights
@@ -154,8 +154,9 @@ user sees no change. **[U]** is the user's decision.
 - **[U]** A message is read when its whole row was in the view of a focused
   page. Cost: a list of rows with visibility for each candidate, fed by an
   `item` event for each changed row. A message taller than the view is read
-  only at the bottom. Recommendation: SIMPLIFY: read when its first row's top
-  is in the view.
+  only at the bottom. Decided: SIMPLIFY: read when at least min(100 px, the
+  message's height) of it is in the view; the message is the box from its
+  first row's top to its last row's bottom.
 - A focused follower at the bottom reads everything shown; a send reads its
   topic. KEEP.
 - The "new messages" line marks the first unread message for the whole visit.
@@ -208,14 +209,14 @@ user sees no change. **[U]** is the user's decision.
   newest group shows it at rest. KEEP.
 - Each reply field is a full editor instance, kept through regroups, with a
   case for IME composition. Cost: one editor for each mounted group (`replies`,
-  `syncReplies`, `placeDecorations`). **[U]** (with the designer) SIMPLIFY: a
+  `syncReplies`, `placeDecorations`). **[U]** (with the designer) Decided: SIMPLIFY: a
   field at rest is a static row ("Reply", "Steer" or the draft's text); one
   inline editor exists and moves into the field that takes the focus. A reply
   row is never moved in the DOM, so the IME case goes.
 - A send from the bottom composer of all topics makes a topic and the view goes
   there when its first row arrives. **[U]** A queued send switches only if the
   user did nothing since (`newTopicSend` with phases, cancelled by keys,
-  clicks, scrolls, focus). Recommendation: SIMPLIFY: a `started` send switches;
+  clicks, scrolls, focus). Decided: SIMPLIFY: a `started` send switches;
   a `queued` send never does.
 - A send from a reply field moves nothing. KEEP.
 - A moved message, a merge, an archive change the projection; an emptied topic
@@ -435,8 +436,10 @@ Rules:
     counts(ledger): Map<TopicId, number>
 
 The store tells the ledger of each counted message once (`arrive`). The frame
-tells it which unread messages are in the view (`seen`), from the layout: it
-checks only the unread seqs that the `View` shows. No per-row event exists.
+tells it which unread messages are read (`seen`), from the layout alone: those
+whose box (first row's top to last row's bottom) overlaps the view by at least
+min(100 px, its height). It checks only the unread seqs that the `View` shows.
+No per-row event exists.
 
 ### The engine: `transcript/engine.ts` and the row renderers
 
@@ -626,25 +629,32 @@ each unit's report lists them. Nothing merges into `main` before unit 7.
   on the generated session.
 - No new dependency: the generator is a seeded loop in the test.
 
-## 5. Open questions
+## 5. Decisions
 
-1. **[U] The reveal.** Drop the pacing (0.4 of the view, 1.5 s) and the 220 ms
-   grow animation, so a complete line shows in its frame?
-2. **[U] Glides.** Make Latest and the sent turn one write, with no glide?
-3. **[U] Read rule.** Is a message read when its start is in the view, in place
-   of its whole row?
-4. **[U] A queued new-topic send.** Should it never switch the view?
-5. **[U] Reply fields.** A static row at rest and one inline editor that moves
-   into the focused field? The designer checks the rest state.
-6. **[U] The sent turn.** Keep it at the top with its room (recommended), or
-   should a send follow the end?
-7. **[U] Line width.** A limit of 160 columns for the new modules, checked by
-   `koa/scripts/lint.py`? Without it, a line target means nothing.
-8. **[U] Reproductions.** Which sessions or steps show the grouping errors and
-   the scroll jumps? Unit 0 pins them as failing tests. The causes above
-   explain a class of faults; the named cases prove it.
-9. **[U] The time box.** Unit 0 changes how 354 DOM tests and the visual driver
-   find rows, and unit 2 writes the scroll tests again. Are these units exempt
-   from the 15-minute limit on test updates?
-10. **[U] Folds.** Should an opened run stay open over a reset of the same
-    epoch? It is free now.
+The user decided these on 2026-12-14. The inventory's **[U]** lines give the
+cost and the form of each.
+
+1. **The reveal.** The pacing (0.4 of the view, 1.5 s) and the 220 ms grow
+   animation go. A complete unit shows in the frame in which it is complete.
+2. **Glides.** Latest and the sent turn are one write, with no glide.
+3. **Read rule.** A message is read when at least min(100 px, the message's
+   height) of it is in the view of a focused, visible page. It is not its
+   start alone and not its whole row. A focused follower at the bottom still
+   reads everything shown.
+4. **A queued new-topic send** never switches the view. A `started` send
+   switches.
+5. **Reply fields.** A field at rest is a static row. One inline editor exists
+   and moves into the field that takes the focus. The designer checks the rest
+   state.
+6. **The sent turn** stays at the top with its room.
+7. **Line width.** The new modules have a limit of 160 columns, which
+   `koa/scripts/lint.py` checks.
+8. **The time box.** Units 0 and 2 are exempt from the 15-minute limit on
+   test updates.
+9. **Folds.** An opened run stays open over a reset of the same epoch.
+
+### Open
+
+- **Reproductions.** Which sessions or steps show the grouping errors and the
+  scroll jumps? Unit 0 pins them as failing tests. Until the user names them,
+  unit 0 pins the cases that the causes above predict.
