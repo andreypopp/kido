@@ -309,15 +309,13 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).filter(entry => entry.kind !== "topic").map(entry => {
-      const topic = entry.topic;
-      const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
-    });
-    const topicProjection = (agent: Agent) => {
-      const children = topicChildren(agent), keep = new Set(children.flatMap(child => child.topic ? [child.topic] : [])), selected = tree.view();
-      if (selected.type === 'root' && selected.root.type === 'topic') keep.add(selected.root.topic);
-      return { children, keep };
+    const topicProjection = (agent: Agent, selected = tree.view()) => {
+      const { children, snapshot, keep } = liveRecords(agent, selected);
+      return { snapshot, keep, children: children.map((entry): TopicChild => {
+        const topic = entry.topic;
+        const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
+        return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+      }) };
     };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
@@ -325,8 +323,8 @@ Everything after -- is message text.
       const view = agentViewOf(agent), selected = tree.view();
       const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
-      const { children, keep } = topicProjection(agent);
-      return { ...common, ...agent.view.topicsState(keep), children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
+      const { children, snapshot } = topicProjection(agent, selected);
+      return { ...common, ...snapshot, children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
