@@ -126,7 +126,7 @@ if (context.fixture === 'AllTopics') {
   equal(await field.evaluate(element => { const scroller = element.closest('.cm-scroller'); return scroller ? getComputedStyle(scroller).maxHeight : ''; }), await web.locator('#prompt .cm-scroller').evaluate(element => getComputedStyle(element).maxHeight), 'Both composers share their height limit');
   await field.fill('Yes, show the count in the example');
   await ready(web);
-  equal(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),title=document.querySelector('#items>[data-seq=\"7\"] .ko-topic-group');return Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom)-Math.round(parseFloat(getComputedStyle(title).marginTop)||0)})()"),0,'A session-wide row has a group-sized gap after the reply field');
+  require(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),title=document.querySelector('#items>[data-seq=\"7\"] .ko-topic-group'),gap=Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom);return !row.classList.contains('ko-shared-row')&&gap>=0&&gap<Math.round(parseFloat(getComputedStyle(title).marginTop)||0)})()"), 'A session-wide notice stays inside the group without a group-sized gap after the reply field');
   await capture('reply-focus');
   const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
   await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
@@ -200,6 +200,7 @@ if (context.fixture === 'AllTopics') {
   await web.setViewportSize({ width: 1080, height: 260 }); await ready(web);
   await js(web, "document.querySelector('#latest').click()"); await ready(web);
   equal(await js(web, "document.querySelector('.ko-topics-line')===null"), true, 'An empty session has no pinned title');
+  require(await js(web, "document.activeElement?.closest('#prompt')!==null"), 'Removing the focused reply returns focus to the bottom composer');
   await capture('empty'); return;
 }
 if (context.fixture === 'TopicsWidget') {
