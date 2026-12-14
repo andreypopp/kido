@@ -79,6 +79,16 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
   if (selection.type === 'topic') return { rows: selectTopicRows(source, given, reply, selection.topic, since, filed), groups: [], breaks: new Set() };
   const rows: T[] = [], groups: { topic: TopicId; first: number; last: number }[] = [], selected = new Set<number>(), breaks = new Set<number>();
   let group: (typeof groups)[number] | undefined;
+  let stretch: { topic: TopicId; seqs: number[]; message: boolean } | undefined;
+  const flush = () => {
+    if (!stretch) return;
+    if (stretch.message) {
+      group = { topic: stretch.topic, first: stretch.seqs[0], last: stretch.seqs[stretch.seqs.length - 1] };
+      groups.push(group); breaks.add(group.first);
+    } else if (group) group.last = stretch.seqs[stretch.seqs.length - 1];
+    else for (const seq of stretch.seqs) breaks.add(seq);
+    stretch = undefined;
+  };
   for (const item of source) {
     const place = given(item);
     if (place.kind === 'retopic') continue;
@@ -88,10 +98,14 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
     if (topic && !live.has(topic)) continue;
     rows.push(item); selected.add(item.seq);
     if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
+    if (stretch && stretch.topic !== topic) flush();
     if (!topic) { group = undefined; breaks.add(item.seq); }
-    else if (group?.topic === topic) group.last = item.seq;
-    else { group = { topic, first: item.seq, last: item.seq }; groups.push(group); breaks.add(item.seq); }
+    else {
+      stretch ??= { topic, seqs: [], message: false };
+      stretch.seqs.push(item.seq); stretch.message ||= isMessage(place);
+    }
   }
+  flush();
   return { rows, groups, breaks };
 }
 const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'command';

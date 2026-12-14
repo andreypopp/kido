@@ -79,6 +79,33 @@ test('all projection preserves A/B/A groups and standalone notices', () => {
   assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 1 }, { topic: A, first: 2, last: 2 }, { topic: A, first: 4, last: 4 }]);
   assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 2, 3, 4]);
 });
+test('all projection keeps another topic report in the current group until a message', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'agent' as const, topic: B }];
+  const topics = new Set([A, B]);
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, topics);
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 1 }]);
+  assert.deepEqual([...projection.breaks], [0]);
+  const post = { seq: 2, kind: 'assistant' as const, topic: B, blocks: [{ type: 'text' as const, text: 'B post' }] };
+  assert.deepEqual(projectRows([...rows, post], row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 2 }]);
+  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'topic', topic: B }, topics), { rows: [rows[1]], groups: [], breaks: new Set() });
+  const work = { seq: 2, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'A work' }] };
+  const joined = projectRows([...rows, work], row => row, () => undefined, { type: 'all' }, topics);
+  assert.deepEqual(joined.groups, [{ topic: A, first: 0, last: 2 }]);
+  assert.deepEqual([...joined.breaks], [0]);
+  const reportOnly = projectRows(rows.slice(1), row => row, () => undefined, { type: 'all' }, topics);
+  assert.deepEqual(reportOnly.groups, []);
+  assert.deepEqual([...reportOnly.breaks], [1]);
+  const firstWork = { ...work, seq: 0, topic: B }, message = { ...rows[0], seq: 1 };
+  const initial = projectRows([firstWork, message], row => row, () => undefined, { type: 'all' }, topics);
+  assert.deepEqual(initial.rows, [firstWork, message]);
+  assert.deepEqual(initial.groups, [{ topic: A, first: 1, last: 1 }]);
+  assert.deepEqual([...initial.breaks], [0, 1]);
+  const notice = { seq: 1, kind: 'notify' as const };
+  const afterNotice = projectRows([rows[0], notice, { ...firstWork, seq: 2 }], row => row, () => undefined, { type: 'all' }, topics);
+  assert.deepEqual(afterNotice.groups, [{ topic: A, first: 0, last: 0 }]);
+  assert.deepEqual([...afterNotice.breaks], [0, 1, 2]);
+});
 test('all work belongs once to its first closing post, or its open start', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const user: WireItem = { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] };
@@ -96,6 +123,19 @@ test('root history selections have distinct all and topic codecs', () => {
   assert.deepEqual(parseRootSelection(A), { type: 'topic', topic: A });
   assert.equal(parseTopicId('all'), undefined);
   assert.equal(parseRootSelection('invalid'), undefined);
+});
+test('all run ownership continues across another topic report', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, topic: A, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
+  const rows: WireItem[] = [
+    { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] },
+    work(1),
+    { kind: 'agent', seq: 2, topic: B, revision: 0, at: 0, final: true, direction: 'in', from: { name: 'kid' }, text: { text: 'done', cut: 0 }, inbound: { form: 'report', relation: 'child' } },
+    work(3),
+  ];
+  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
+  const context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => breaks.has(seq) };
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 0 }), { kind: 'block', seq: 1, index: 0 });
 });
 test('all run boundaries isolate shared notices and invalidate changed edges', () => {
   const work = (seq: number): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
