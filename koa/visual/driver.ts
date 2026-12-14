@@ -188,8 +188,8 @@ if (context.fixture === 'AllTopics') {
     const expected = expectedViews.shift();
     require(expected !== undefined, 'An unexpected view request');
     equal(JSON.stringify(request), JSON.stringify(expected), 'The send selects its topic, then returns to all topics');
-    await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(request.selection)}}})`);
     await route.fulfill({ json: {} });
+    await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(request.selection)}}})`);
   });
   await web.route('**/prompt', async route => {
     const request = JSON.parse(route.request().postData() ?? '{}');

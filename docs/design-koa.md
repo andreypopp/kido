@@ -508,27 +508,22 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
-A switch of view or session shows once. Until the new
-view is placed, the page shows a frozen copy of the old view as an
-opaque cover: the transcript, the bar, the dock and the composer.
-The copy keeps the attributes of the document element, so the rules
-that `.ko-ui` and the theme scope also match in it.
-Under the cover, the page applies the new state only when its
-snapshot arrives. It then renders and measures the rows, loads the
-required history and catch-up and restores the saved position. It
-removes the cover in the first frame in which all of that is done
-and the geometry did not change since the previous frame. So the
-user never sees old rows with new chrome, estimated row heights or
-an interim position. Live records still update the view under the
-cover, and a turn that continues does not delay the swap. While the
-cover shows, input reaches only the view links of the bar and the
-sidebar records; a second switch keeps the cover and starts the
-preparation again. A session replace or resume also sends the new
-session's state before its snapshot; while its life is `switching`,
-the cover stays until the ready or failed state.
-A history failure ends the preparation through the usual restore
-fallback, so the cover never stays. `pagehide` during a switch saves
-the memory of the view that the cover shows.
+A switch of view or session shows once. It is prepared as data and
+committed in one frame (`prepareSwitch` and `commitSwitch` in
+`koa/page/page.ts`). The old view stays as it is, with its
+transcript `inert`; the new state, its reset and the records after
+it collect in the pending switch, which no DOM reads. The page loads
+the older pages that the destination's saved anchor needs into the
+pending reset. When the reset has arrived, the session's life is not
+`switching`, and the anchor is loaded or its load failed, the page
+applies the state, installs the reset and its records and runs one
+frame, which mounts and measures the rows in the view and places
+them before paint. So the user never sees old rows with new chrome,
+estimated row heights or an interim position. A second switch
+replaces the pending one. A history failure ends the preparation as
+an anchor that is not loaded, so a switch never stays pending.
+`pagehide` during a switch saves the memory of the view that still
+shows. A selection switch needs no request: it is one frame.
 
 A reload of the same document entry keeps this memory: the saved
 positions with the current reader anchor, the non-empty drafts and
@@ -538,8 +533,8 @@ them to `history.state` on `pagehide`, so a `reload` record and the app's Reload
 and reads them once at start. `history.state` needs no storage
 permission or origin and ends with its entry. A following view saves
 its following intent, not an anchor. Restoration is the `restoring` path of a switch, so a
-position of another session is not used. Transcript folds do not survive,
-because their keys depend on the loaded range. Attachments, pickers
+position of another session is not used. Transcript folds do not survive
+a reload. Attachments, pickers
 and dialogs do not survive. A process replacement loads a new entry,
 so the memory is gone.
 
@@ -641,10 +636,10 @@ empty page, still move it. In the root view the request names a
 topic, the answer holds that topic's rows with the same rule (the
 hundredth counted message of the topic, a whole run of its own
 order) and the session-wide rows that it shows, and the page keeps
-one cursor for each topic ("Topics", "The page"). The page installs a page as one
-batch: it adds every row, then rebuilds run ownership, the
-projections and the order once. A live record keeps its own
-incremental path. The page asks for older history when its top comes into view. After
+one cursor for each topic ("Topics", "The page"). A page, a reset
+and a live record take the same path: they change the page's store,
+and the next frame projects and places once ("Windowing, scrolling,
+find and copy"). The page asks for older history when its top comes into view. After
 the first page (also when the initial state that follows the reset
 moves the scroll) and each older page, it asks for the
 next older page while its top is still in view, so a window that the
@@ -679,8 +674,12 @@ joins steps over the hidden rows of another topic, and the root's
 work shows in the topics that the projection files it into ("Topics",
 "Where the work shows"). The feed has no hole in its seqs, so the one real gap is the
 unloaded history above the lowest shown row, where the walk ends.
-`koa/runs.ts` assigns each run one owner for rendering, positioning,
-unread counts and find.
+A run is one row of the projection (`project` in
+`koa/page/transcript/rows.ts`), built by one walk over the shown
+parts; the host's "a page does not cut a run" reads the same rule in
+`koa/runs.ts`. A run never crosses a group of all topics. Its key
+names its first step, so its fold and its measured height survive
+every new projection and a reset of the same epoch.
 
 The grouping is independent of turn boundaries. A report received
 while idle can join the last run. Fold state is
@@ -717,8 +716,8 @@ text keep a tick from moving anything but the text's end.
 The transcript writes its own DOM, but its look is the component
 library's sheets ("The component library"): the engine's nodes wear
 the library's classes, and `koa/page/transcript.css` holds only what
-no sheet has (the windowing boxes, the reveal, the rhythm, the ending
-row, the job's output, and the parts that wait for the library). Its
+no sheet has (the row positioning, the reveal, the ending row, the
+job's output, and the parts that wait for the library). Its
 text takes the library's sizes, so every line box is whole pixels.
 A user message is a band with the accent bar; a run's chevron and a
 `!` command's mark stand left of the text edge; code, tables, steps
@@ -760,15 +759,15 @@ is closed, and a fence line that could close the fence waits until
 it is decided. The tail block's clip never decreases: when Markdown
 rewraps lines that were shown, the clip goes up to the next complete
 unit, or else holds its height, with the paint clipped to complete
-units, until the block completes. A block that a landing renders (a
-reset, a history page, a remount) shows all its
-complete units at once, so a fresh render shows as much as the live
-one. Remaining accepted reflows, which can make shown lines shorter: a
+units, until the block completes. A complete unit shows in the frame in
+which it is complete: the reveal has no pacing and no grow animation
+(user decision), so a fresh render (a reset, a history page, a
+remount) shows as much as the live one. Remaining accepted reflows, which can make shown lines shorter: a
 setext underline under a paragraph of several
 lines, a reference definition that arrives after its use, a list
 that turns loose, and unmatched syntax at the message's end, which
-the final render does not repair. `koa/page/reveal.ts` and the reveal settings in
-`koa/page/page.ts` define the units and limits.
+the final render does not repair. `koa/page/reveal.ts` defines the
+units.
 
 Record application schedules a frame rather than rebuilding DOM for
 every token. The frame reads the geometry for its scroll decision
@@ -777,51 +776,78 @@ changed item once. Hidden pages use a timer because WebKit pauses
 their animation frames. A visibility change transfers pending work between
 these mechanisms; pagehide cancels it.
 
-The working mark belongs to the turn, not a Markdown block. It moves
-between its own row and a running step without being rebuilt for each
-token. Run rows are patched in place. Keeping the node attached lets
-WebKit's compositor animate it while the main thread is busy. The
-transcript view always ends in one ending row. Under a message it is
-the empty slot `#tail-slot`; when the view's last visible element is a
-run, working or finished, the run is the ending row and the slot is hidden. A folded run's
-line has the slot's height and its ending margin is the slot's
-margin, so a run that replaces the slot changes no height; an open run
-only adds its steps. Prose or a message after the run goes below it,
-and the slot comes back below them: growth only. The dots stand on the
-slot while the turn works and the transcript ends in a message, on the
-run's line when it ends in a run, and go at the turn's end or an
-abort. The turn's one dots node stays first on the run's line, folded
-or open; an open run adds dots on each live step. So a
-turn's start, its tools and its end never change the transcript's
-height, in every view; a job view has no ending row. Reduced motion makes the dots static and disables grow and
-scroll glides; it does not disable chunking or fence folds.
+The working mark belongs to the turn, not a Markdown block. The
+projection names the one row that shows it; run rows are patched in
+place. Each dots animation takes its phase from the turn's start
+(`phase` in `koa/page/working.ts`), so dots that move to another row
+or a new indicator continue without a restart. The
+transcript view always ends in one ending row, a row kind of the
+projection. Under a message it is the empty slot `#tail-slot`; when
+the view's last visible row is a run, working or finished, the run
+is the ending row and the slot is absent. A folded run's
+line has the slot's height, so a run that replaces the slot changes
+no height; an open run only adds its steps. Prose or a message after
+the run goes below it, and the slot comes back below them: growth
+only. The dots stand on the slot while the turn works and the
+transcript ends in a message, on the run's line when it ends in a
+run, and go at the turn's end or an abort; an open run adds dots on
+each live step. So a turn's start, its tools and its end never
+change the transcript's height, in every view; a job view has no
+ending row. Reduced motion makes the dots static; it does not
+disable chunking or fence folds.
 
 ### Windowing, scrolling, find and copy
 
-The page retains loaded items in its model but mounts only rows near
-the viewport, the live tail, and rows needed by a drag selection.
-Runs that span items mount as a unit. A position table retains measured
-extents after rows unmount and estimates unseen extents. A width or
-line-height change invalidates measurements. Padding and gap boxes
-stand for absent rows. Mount work is time-bounded per frame.
+The transcript is one data flow, in `koa/page/transcript/`. Records
+change the store (`store.ts`); a pure projection (`rows.ts`) turns
+the store, the scope, the topics, the `!` cards, the "new messages"
+line and the working state into the final list of rows; a prefix sum
+(`layout.ts`) gives every row its top from a map of heights; the
+scroll state (`scroll.ts`) places the view over that table; the
+engine (`engine.ts`) mounts the rows near the place and writes. The
+DOM gives back one fact: the height of a row that was marked. No
+position comes from the DOM.
+
+The projection runs at most once in a frame, and only when what it
+reads changed: the store counts changes of an item's *shape* (its
+kind, topic, end, and the kind and visibility of each block), and a
+suffix of streamed text is no shape change. So a token does not
+project again, and a live record and a rebuild give the same rows,
+because only one path exists. Every row has a key that names its
+source, not its place, so the same source has the same key in every
+projection: a selection switch, a history page and a regroup keep
+every measured height and fold. The rows of the transcript, the
+group names, the reply fields, the "new messages" line, the `!`
+cards and the ending row are all rows of that one list.
+
+The page keeps every loaded item in the store but mounts only the
+rows in the view, the live tail, a focused reply field and the rows
+of a drag selection. Each mounted row is positioned absolutely at
+its top from the table, in row order for selection and the
+accessibility tree; no box stands for an absent row. The space
+between two rows is `gap` in `layout.ts`, from both rows' kinds, and
+the margins that collapse through a row's edge from its content are
+measured with its height. The rows in the view always mount in their
+frame; the overscan of one view on each side mounts within 8 ms and
+continues in the next frame. Heights live as long as the epoch. A
+width or line-height change keeps them as estimates until each row
+is measured again; unseen rows are estimated.
 
 WebKit keeps scroll positions in whole pixels, while measured and
-estimated extents are fractional. If the content's height had a
-fraction that depends on the estimates of absent rows, a change of
-those estimates would change that fraction and move every bottom-aligned row by part
-of a pixel. So the padding after the mounted rows also takes the
-correction that makes the content, with a visible ending row, a whole
-number of pixels. It is below the rows, not above them: above them,
-each change of the streaming tail's fractional height moved every
-row over it by part of a pixel. Rows keep their fractional extents.
+estimated heights are fractional. The list's height is the table's
+total rounded up, below the last row, so a fraction that depends on
+the estimates of absent rows never moves a bottom-aligned row by
+part of a pixel. Rows keep their fractional tops.
 
-A row is sized once. Its height is known when it is inserted, and
-koa measures it then, because only layout knows the height of
-wrapped text. Nothing inside a row changes its height by itself, so
-no observer remeasures rows: an unexpected change would move the
-reader's anchor, and no later correction could hide that frame. Every
-element whose box could change on its own has its size before
-insertion. An image thumbnail reserves its scaled box from the
+A row's height is known when it is inserted, and koa measures it
+then, because only layout knows the height of wrapped text. A
+renderer marks its row when it changes something that can change
+its height (a revised or streaming item, a reveal step, a fold, a
+fence expansion), and a resize observer marks a mounted row whose
+box changed otherwise (a growing reply field, a font change). The
+frame measures the marked rows once, arranges the table again and
+places the view before it paints. Every element whose box could
+change on its own has its size before insertion. An image thumbnail reserves its scaled box from the
 width and height that koa reads from the image's header when it
 publishes the item (`imageInfo` in `koa/koa-image.ts`); an image
 without them gets a fixed box, and a failed load keeps the box
@@ -829,23 +855,20 @@ without them gets a fixed box, and a failed load keeps the box
 embeds or asynchronous highlighting. The first rows mount after
 `document.fonts.ready`.
 
-The only later height changes are koa's own: a revised or streaming
-item, a reveal step and its grow animation, a fold, a fence
-expansion, rhythm and working-mark moves, a change of the transcript's width or line height, and a change of the
-page's font settings. The code that makes such a change marks its row
-(`dirtyExtent` in `koa/page/page.ts`); the frame measures the marked
-rows once and corrects the reader in the same frame, before it
-paints. A grow animation is measured on each frame only for its own
-rows, until it ends. Scrolling reads row positions to find the
-reader's anchor but never measures an extent.
+Scrolling reads the table to find the reader's anchor; it never
+measures a row.
 
 #### The scroll contract
 
-`koa/page/scroll.ts` is the one scroll owner for transcripts and job
-logs. It is a pure state machine. DOM code supplies events and
-measurements and applies its decisions; the one write of the
-scroller's position is in `applyScroll` in `koa/page/page.ts`.
-Browser scroll anchoring is disabled to avoid a second owner. The
+`koa/page/transcript/scroll.ts` is the one scroll owner for
+transcripts and job logs. It is pure: `reduce` takes the queued
+inputs, and `place` computes the position from the layout table. The
+one write of the scroller's position is in
+`koa/page/transcript/engine.ts`; `koa/scripts/lint.py` refuses any
+other scroll write in `koa/page/`, except the tail of a command's
+output. Browser scroll anchoring is disabled to avoid a second owner.
+The unread ledger and the "new messages" line are not scroll state:
+`koa/page/transcript/unread.ts` owns them. The
 rules below are the contract: what the user sees, and
 why.
 
@@ -860,8 +883,7 @@ reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
 history and catch-up are loaded, the target is resolved and
-mounted, and no marked row waits for measurement. The cover of a
-switch goes on the same fact. Settled
+mounted, and no marked row waits for measurement. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
 as following, however the view came there; one at an anchor, the
@@ -894,9 +916,8 @@ reader into a follower by itself.
   position outside the scroll range.
 
 **Following.** Growth puts the transcript at the new bottom in the
-same frame. Only Latest's start is animated; after it, a follow
-is not, because an animated follow and a streaming layout fight
-each other.
+same frame. Nothing glides: an animated follow and a streaming
+layout fight each other.
 
 **The sent turn.** When the answer of the page's own send says
 `started`, or `handled` with `row` (a `!` command, or a built-in
@@ -904,7 +925,7 @@ command that wrote a row: a notice, an outcome, the stats or a
 compaction), the turn that the send starts goes to the top of the
 view: its first row, the first row after the last sequence that the
 page knew at the submit, lands at the transcript's top padding in
-about 150 ms. The answer starts the move, not the row, so the order
+one write. The answer starts the move, not the row, so the order
 of answer and row does not matter. A `queued` answer, a delivered
 steer or follow-up, and a command that writes no row (`/model`,
 `/thinking`, `/resume`, `/reload`, `/restart`) move nothing. A send
@@ -918,12 +939,17 @@ in its own frame; then the view is a reader anchored at that row.
 Under the content an empty *room* fills the view below the sent
 turn while the turn is shorter than the view. The room shrinks by
 the amount that the reply grows, so the reader's rows do not move;
-it is the one blank space under the content. The room belongs to
+it is the one blank space under the content. Its height is derived
+from the table in each frame (the view's height, less the lead and
+the height of the sent turn); only the turn's boundary is stored. The room belongs to
 the view's memory: it survives a view round trip, a reload and a
 reset of the same epoch, and a reset with another epoch clears it.
 
-**Reader.** A reader has an anchor: an item, or a row inside it, and
-the pixel offset of that row from the top of the view. Layout
+**Reader.** A reader has an anchor: a row's key, its seq and the
+pixel offset of that row from the top of the view. Its position is
+the row's top in the table less the offset; when the key is gone,
+the first row at or after the seq takes its place. The anchor never
+names the "new messages" line, a reply field or the ending row. Layout
 changes above the anchor (older history, a remeasured row, a reveal,
 a fold, a resize) keep the anchor's offset. A reader's own scroll
 only captures the anchor again; koa never writes the position in
@@ -932,17 +958,14 @@ is never undone. koa writes a reader's position only for a layout
 change and for an instant placement (a restore, a navigation, a
 fold toggle). A fold toggle holds its header at the same screen
 position. A scrollbar jump into unmounted
-space uses the position table to mount the destination.
+space uses the table to mount the destination.
 
-**Latest.** A click follows at once: the row hides in the same
-frame, and the view glides about 150 ms to the moving end. A scroll
-or an input up ends the glide as a reader at the place it reached.
-The row shows while the view is a reader and the content's end is
+**Latest.** A click follows at once, in one write: the row hides in
+the same frame, and the view is at the end. Latest and the sent turn
+have no glide (user decision). The row shows while the view is a reader and the content's end is
 more than 2 px under the view's bottom, so never in the room; with
 unread messages below the view it shows as "↓ N new". It needs no
-hysteresis, because it is a row of the dock. Reduced motion, a
-hidden page and a distance of more than two view heights make a
-glide (Latest's and the sent turn's) one write.
+hysteresis, because it is a row of the dock.
 
 **Unread.** Only messages can be unread: a user item with content
 and the visible text blocks of an assistant item (`countedMessage`
@@ -958,9 +981,11 @@ when its row comes, on the screen or not. A
 message becomes unread when it arrives while the view is a reader
 whose top is not in the last sent turn, or without focus. The reply
 to the user's send is not new while the user reads that turn. Unread state ends when a focused
-follower shows the bottom, when a focused, visible page shows the
-message's whole row in the view, after a scroll or once the layout
-settles, so a topic whose unread messages fit on the screen is read
+follower shows the bottom, when a focused, visible page shows at
+least min(100 px, the message's height) of the message in the view
+(user decision; the message is the box from its first row's top to
+its last row's bottom, from the table), after a scroll or once the
+layout settles, so a topic whose unread messages fit on the screen is read
 when it opens or when its page gets focus, on a view or session switch, a reload,
 a restart and a new session. A send reads only the shown messages
 of its destination topic and the shown session-wide ones, never the
@@ -969,8 +994,7 @@ no topic's messages. A topic switch keeps it: a message of a
 topic that is not on the screen is unread until that topic shows it,
 and the topics list counts it. The topics list counts unread replies
 only: assistant messages, not another client's user messages. The
-state machine's candidates are the one store for both counts, the
-list's and Latest's.
+ledger is the one store for both counts, the list's and Latest's.
 
 **The "new messages" line** stands above the first unread message
 that a root screen shows when the screen opens, or above the first
@@ -978,11 +1002,9 @@ unread message that arrives while it shows, when none was unread.
 It marks the place for the whole visit: it stays while the user
 reads, goes on a send, and the next visit chooses it again. When
 its message goes (a move, an archive), it moves to the next unread
-message or goes. It is a decoration of its message's row, not a
-row of its own: its height is part of that message's extent, so the
-anchor correction of its frame includes it, and a reader's anchor
-never names it, only its message, so a return without the line puts
-the message where it stood. When the message also starts a group,
+message or goes. It is a row of its own (key `new`) before its
+message, and a reader's anchor never names it, only a content row,
+so a return without the line puts the message where it stood. When the message also starts a group,
 the line stands above the group's name. Child views have no line.
 
 **A selection switch** is a view switch, with one difference in its
@@ -1000,9 +1022,9 @@ these placed rows use the lead; a saved anchor is a measured offset
 and restores exactly, also for a row that the user left partly
 under the title.
 
-**A view switch is atomic** ("Views" gives the cover). The
-old presentation stays until the new one is rendered, measured,
-filled with the history that it needs and placed. Each agent view
+**A view switch is atomic** ("Views" gives the prepare and the
+commit). The old presentation stays until the new one is loaded and
+then rendered, measured and placed in one frame. Each agent view
 keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
 anchor's history when it is absent. A view left
@@ -1010,16 +1032,16 @@ following opens at the end with no count. The
 receipt cursor decides only for rows that the page did not
 know: a known row keeps its unread state.
 
-**A reset keeps what the page knows of its transcript.** The scroll
-state keeps the epoch that its candidates belong to, and each view's
+**A reset keeps what the page knows of its transcript.** The unread
+ledger keeps the epoch that its messages belong to, and each view's
 memory keeps the epoch of that view; the reset that comes before the
 page's first state gives the first view its epoch. A reset with
 that epoch (a reconnect, a revision gap, a history refetch) or the
 first reset in a view that has no known epoch keeps the read, unread
-and own status of every candidate, also of rows that are not
+and own status of every message, also of rows that are not
 loaded, and the reloaded rows show them again. A reset with another
 epoch is a rebuild,
-whose sequences can name other messages: it clears the candidates
+whose sequences can name other messages: it clears the ledger
 and the saved positions of the view's session. The current reader
 anchor stays, and a restoration in progress keeps its anchor without
 its saved last sequence.
@@ -1060,8 +1082,9 @@ was in it lands at the end.
 **A fresh render equals the live view.** A switch away and back, a
 reload or a reset shows the same rows at the same places and the
 same bottom space as the live view did. The scroll height can differ
-while rows outside the window are estimates, and folds that the user
-opened are forgotten at a reset.
+while rows outside the window are estimates. Folds that the user
+opened stay open over a reset of the same epoch (user decision);
+another epoch forgets them.
 
 **History.** Older history loads by itself while the top of the
 transcript is in or near the view, and a reader keeps their anchor
@@ -1076,8 +1099,12 @@ edges and passes no scroll to the page.
 
 **Rendering does not decide.** The streaming reveal ("Runs, Markdown
 and rendering") only changes row heights and marks its rows; it
-holds no scroll state. Each frame renders, measures the marked rows,
-and then makes one scroll decision and one write, before paint.
+holds no scroll state. Each frame reduces the inputs, projects when
+its input changed, mounts and updates the rows, measures the marked
+rows, arranges the table and then makes one scroll decision and one
+write, before paint. When the place shows a row that is not mounted
+or not measured, the frame mounts and measures it and places again,
+at most three times.
 
 Native find cannot search unmounted DOM. Under Kido the page's find
 hook searches its model, loads older history, opens the required folds,
@@ -1116,11 +1143,12 @@ continues the marker. In `!` mode it inserts a plain newline. The
 composer must never show a gap that the sent message lacks, so one
 Backspace after a paragraph break removes the whole break.
 
-A reply field of all topics is the same editor in its inline form,
-with no foot. It wraps and grows with its draft up to the bottom
-composer's maximum height, then scrolls inside. It sits below its
-group's last message, so its growth pushes only the rows below it;
-the row's extent is measured again when the field changes height.
+A reply field of all topics, when it has the focus, is the same
+editor in its inline form, with no foot. It wraps and grows with its
+draft up to the bottom composer's maximum height, then scrolls
+inside. It is a row below its group's last message, so its growth
+pushes only the rows below it; the row is measured again when the
+field changes height.
 
 The composer draws what the transcript draws. An empty line, also a
 quote's `>` alone, is compact, so one composer gap reads as one
@@ -1902,7 +1930,7 @@ so the step names the target and is hidden in the target's chat.
 
 The page keeps one store of every loaded row and shows a projection
 of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, which
-the host's topic window uses too). Runs, the position table, find
+the host's topic window uses too). Runs, the layout table, find
 and copy work on the projection.
 
 History is per selection. The reset's window and the live feed stay
@@ -1919,8 +1947,8 @@ The root's selection (`RootSelection` in `koa/records.ts`) is all
 topics or one topic; all topics is never a topic id. A new session,
 and a session with no saved selection and no `topic=` in its URL,
 opens on all topics. A selection switch is a view switch with no
-request: the cover, the projection, the landing, one write ("The
-scroll contract"). `koa/page/topics.ts` keeps, for each session, the
+request: one frame with the new projection, the landing and one
+write ("The scroll contract"). `koa/page/topics.ts` keeps, for each session, the
 selection, the topics of its last state and the aliases of merged
 topics, and it is the one owner of the aliases. All topics stays
 selected through a merge, a move, an archive and a send that makes
@@ -1934,20 +1962,21 @@ as groups; `app/design/topics/all.html` draws its states and the last
 section of `app/design/topics/NOTES.md` gives the rules. Each group has the topic's name before it, in the topic's
 colour, and a one-line reply field after it; a click on the name
 shows that topic. The name, the field and the "new messages" line
-are decorations of the group's first or last message, with row ids
-of their own (`RowId` in `koa/page/extent.ts`), so they are measured
-and windowed with that message but never count as its visibility. A
-group is not one windowing unit. The bottom composer is neutral and
+are rows of the projection, keyed by the group's first seq or by
+`new`, measured and windowed as every row and never part of a
+message's box for the read rule. One grouping (`projectRows` in
+`koa/runs.ts`) gives the groups and the run breaks that the
+projection reads, so a name, a field and a run cannot disagree
+about a group. The bottom composer is neutral and
 makes a new topic with each send, a prompt or a `!` command, and the
 view goes to that topic (the user's rule; a reply field and a typed
 built-in make no topic and stay). The switch is a selection switch
 that waits for the send's answer, the topic in the state and its
 first feed row, so no empty chat shows; the sent turn then lands in
 the topic's chat as in "The sent turn", and all topics keeps its own
-place and unread state. A `queued` send switches when its topic
-arrives only if the user did nothing since the send: no key, click
-or scroll, no view or topic change, no loss of focus; else the view
-stays and the new group shows on all topics. The pending switch is
+place and unread state. Only a `started` send (or one that wrote a
+row) switches; a `queued` send never does (user decision), and its
+new group shows on all topics when it arrives. The pending switch is
 `newTopicSend` in `koa/page/page.ts`.
 
 A draft, text, attachments and the editor's selection, belongs to
@@ -1961,8 +1990,13 @@ shows the draft, and the other fields show only "Steer" while the
 session works and "Reply" while it is idle. So there are never two
 writable copies. Keyboard entry to a topic's replies goes to its
 newest group; the fields are pointer stops, and the bottom composer
-stays the one Tab stop. A focused field keeps its group and its
-node through a regroup and a stream, and it is not windowed away.
+stays the one Tab stop. A field at rest is a static row that shows
+"Reply", "Steer" or the draft; one inline editor exists and moves
+into the field that takes the focus (user decision), so a reply row
+is never moved in the DOM and no editor exists for each group. A
+focused field keeps its row through a regroup and a stream, and it
+is not windowed away; when a reset removes it, the focus goes to the
+bottom composer.
 After an inline send the field is empty and keeps the focus; the
 view does not move ("The scroll contract").
 
@@ -1984,8 +2018,8 @@ and a late answer never attaches to another target.
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
 koa derives the facts and stores none: queued is a prompt in pi's
-queue that has the topic, and the unread count comes from the scroll
-state's candidates. The widget shows no working state of the turn:
+queue that has the topic, and the unread count comes from the unread
+ledger. The widget shows no working state of the turn:
 the session works in every chat.
 
 A topic's subagents and jobs stand under it in the widget; the
