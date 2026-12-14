@@ -172,7 +172,7 @@ for (const command of [false, true]) test(`a new ${command ? '! command' : 'prom
   assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
-  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.seq"), 9);
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
 });
@@ -223,7 +223,7 @@ test('unit3 unread precedes a group title and archive and paint changes refresh 
   assert.equal(evaluate('transcript.view.items.has(3)'),false);
   assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='title'&&row.topic==='bbbbbbbb')"),false);
 });
-test('unit3 older inline field owns one draft and inline send keeps focus and follows the end', async () => {
+test('unit3 older inline field owns one draft and inline send keeps focus and lands its row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({ disposition: 'started' }) }; };
@@ -234,11 +234,12 @@ test('unit3 older inline field owns one draft and inline send keeps focus and fo
   assert.equal(evaluate('replyText(0)'), '');
   assert.equal(evaluate('replyText(6)'), 'Older Alpha draft');
   evaluate('focusReply(0)');
-  await evaluate('send(activeBinding())'); evaluate('renderDirty()');
+  await evaluate('send(activeBinding())');
+  evaluate("apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:'aaaaaaaa',text:'Older Alpha draft',images:[],attachments:[]}});renderDirty()");
   assert.equal(evaluate('focusedReply.key'), 'f0');
   assert.equal(evaluate('activeBinding().editor.hasFocus()'), true);
   assert.equal(evaluate('activeBinding().editor.text()'), '');
-  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.key"), 'u9');
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.deepEqual(requests.at(-1), ['/prompt', { sessionId: session, text: 'Older Alpha draft', mode: 'prompt', attachments: [], topic: A }]);
 });
@@ -254,6 +255,7 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
   evaluate("renderDirty();window.waitingNode=transcript.mounted.get('s'+sendKey).view.el");
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').prompt.text"), 'ok');
   assert.equal(evaluate("ahead('s'+sendKey,'f6') && inline.hasFocus()"), true);
+  assert.equal(evaluate('transcript.scroll.mode.anchor?.key'), evaluate("'s'+sendKey"), 'extending the last group lands the sent row');
   evaluate("apply({...state,queue:{steering:[{id:sendKey,text:'ok',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
   assert.equal(evaluate('inline.hasFocus()'), true, 'the queue report keeps focus');
   evaluate("apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic:'bbbbbbbb',blocks:[{type:'text',text:'More Beta'}],stop:'stop',error:''}});renderDirty()");
@@ -266,7 +268,7 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
   assert.equal(evaluate('inline.hasFocus()'), true);
   assert.equal(evaluate('inline.text()'), '');
 });
-for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working follows and reads visible messages (${text})`, async () => {
+for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working lands without reading other topics (${text})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
   app.context.fetch = async () => ({ ok: true, json: async () => ({ disposition: 'queued' }) });
@@ -277,8 +279,8 @@ for (const text of ['Check the result', '/tmp/log contains the error']) test(`a 
   await evaluate('send(activeBinding())');
   evaluate('renderDirty();renderDirty()');
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.text"), text);
-  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
-  assert.equal(evaluate('transcript.ledger.status.get(8)?.state'), 'read');
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.key.startsWith('pending:s')"), true, 'a new group lands its title');
+  assert.equal(evaluate('transcript.ledger.status.get(8)?.state'), 'unread');
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -588,6 +590,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
       insert(text: string) { content.setRangeText(text); refresh(); callbacks.input(true); },
       readonly(value: boolean) { content.readOnly = value; },
       focus: () => { content.focus(); callbacks.focus?.(); },
+      keepScroll() {},
       hasFocus: () => document.activeElement === content,
       composing: () => false,
       placeholder(text: string) { content.placeholder = text; },
@@ -2615,7 +2618,7 @@ async function revealPage(clientHeight = 100) {
   const layout: { height?: () => number; elastic?: boolean; dock?: number; truncate?: boolean; flush: () => void } = { flush: () => {} };
   const natural = () => layout.height?.() ?? height;
   Object.defineProperty(app.context.document.getElementById('transcript'), 'offsetHeight', { get: natural });
-  const total = () => Math.max(client, natural());
+  const total = () => Math.max(client, natural() + (parseFloat(String(app.context.document.getElementById('room').style.height)) || 0));
   layout.flush = () => { if (layout.elastic) return; const next = Math.min(Math.max(0, total() - client), top); if (next !== top) { top = next; moved = true; } };
   Object.defineProperties(box, {
     scrollTop: { get: () => (hooks.read?.('scrollTop', box), layout.flush(), top), set: (value: number) => { layout.flush(); const before = top; top = Math.max(0, layout.truncate ? Math.trunc(Number(value)) : Number(value)); layout.flush(); hooks.wrote?.(); if (top !== before) moved = true; } },
@@ -4076,10 +4079,12 @@ test('a reload restores an unloaded reader anchor after reset arrives before sta
   assert.ok(requests.length > 0);
   assert.ok(requests.every(path => path.includes('sessionId=s')), JSON.stringify(requests));
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'landing');
+  assert.equal(page.evaluate("element('transcript').style.visibility"), 'hidden');
   for (const release of held) release({ ok: true, json: async () => ({ epoch: 'a', from: 2, more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) }) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
   assert.equal(page.offset(2), anchor);
+  assert.equal(page.evaluate("element('transcript').style.visibility"), '');
 });
 
 test('a reset replaces an in-flight anchor load without accepting its late result', async () => {
@@ -4320,35 +4325,45 @@ test('the pane focus override includes visibility for an off-screen webview', as
   assert.deepEqual([page.evaluate('transcript.scroll.mode.kind'), page.top() - page.bottom()], ['following', 0]);
 });
 
-for (const length of [1, 20]) test(`an idle submit follows a chat of ${length} rows without adding space`, async () => {
+for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat of ${length} rows`, async () => {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length }, (_, seq) => page.text(seq))); page.settle();
   if (length > 1) page.reader(0);
-  page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('go');state={...state,life:{type:'ready'}}");
-  await page.evaluate('send(activeBinding())');
+  page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('mine');state={...state,life:{type:'ready'}}");
+  await page.evaluate('send(activeBinding())'); page.step(0);
+  assert.equal(page.evaluate("transcript.scroll.mode.target?.at"), 'sent');
   page.deliver({ type: 'item', item: page.own(length) }); page.settle();
-  assert.deepEqual([page.evaluate('transcript.scroll.mode.kind'), page.top()], ['following', page.bottom()]);
-  assert.equal(page.top() > 0, length > 1);
-  assert.ok(page.evaluate("ahead('u" + length + "','end')"));
-  const before = page.top();
+  assert.equal(page.offset(length), 14);
+  assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
+  const room = () => Number(page.evaluate("parseFloat(element('room').style.height)"));
+  const before = page.top(), empty = room();
+  assert.ok(empty > 0);
   page.deliver({ type: 'item', item: page.text(length + 1) }); page.settle();
-  assert.equal(page.top(), page.bottom());
-  if (length > 1) assert.ok(page.top() > before);
-  assert.ok(page.evaluate("ahead('u" + length + "','t" + (length + 1) + ".0')"));
+  assert.equal(page.top(), before);
+  assert.ok(room() < empty);
+  for (let seq = length + 2; seq <= length + 6; seq++) page.deliver({ type: 'item', item: page.text(seq) });
+  page.settle();
+  assert.deepEqual([page.top(), room()], [before, 0]);
+  assert.ok(page.bottom() > before);
 });
 
-test('a queued send resumes following', async () => {
+test('each working send lands its own grey row, and delivery keeps the second anchor', async () => {
   const page = await flowPage();
-  page.pad.value = 900;
-  page.deliver({ type: 'item', item: page.text(0) });
+  page.evaluate("element('scroll').clientHeight=400");
+  page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'queued'}};state={...state,life:{type:'ready'},turn:{since:1,from:9}}");
+  const lead = () => page.evaluate("transcript.mounted.get('s'+window.sent.sendId).view.el.getBoundingClientRect().top");
+  page.evaluate("editor.setText('first')"); await page.evaluate('send(activeBinding())'); page.settle();
+  assert.equal(lead(), 14);
+  page.deliver({ type: 'item', item: page.text(10) }); page.settle();
+  const first = page.top();
+  page.evaluate("editor.setText('second')"); await page.evaluate('send(activeBinding())'); page.settle();
+  assert.equal(lead(), 14);
+  assert.ok(page.top() > first);
+  page.evaluate("apply({type:'item',item:{seq:11,revision:0,at:1,final:true,kind:'user',text:'second',sendId:window.sent.sendId,topic:window.sent.topic,images:[],attachments:[]}})");
   page.settle();
-  page.scroll(50);
-  page.evaluate("fetchJSON=async()=>({disposition:'queued'});editor.setText('go');state={...state,life:{type:'ready'}}");
-  await page.evaluate('send(activeBinding())');
-  page.settle();
-  assert.ok(page.top() > 50);
-  assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(lead(), 14);
 });
 
 
@@ -4365,7 +4380,10 @@ test('restoration sends stored selection once and waits for a delayed host confi
   evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};const initial=records.find(record=>record.type==='state');stateRecord(initial);stateRecord(initial)`);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), [['/view', { type: 'root', sessionId: session, selection: { type: 'topic', topic: A } }]]);
   assert.equal(evaluate('activeTopic()'), undefined);
-  evaluate(`stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'aaaaaaaa'}}})`);
+  evaluate('renderDirty()');
+  assert.equal(evaluate("element('transcript').style.visibility"), 'hidden', 'do not paint the server selection while restoring a different one');
+  evaluate(`stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'aaaaaaaa'}}});renderDirty()`);
+  assert.equal(evaluate("element('transcript').style.visibility"), '');
   assert.equal(evaluate('activeTopic()'), A);
 });
 

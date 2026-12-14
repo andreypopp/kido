@@ -128,6 +128,13 @@ test('a landing at the end follows once settled, and an unloaded anchor asks for
   assert.deepEqual(reduce(far, [{ type: 'load-failed', generation: 3 }], { top: 0, max: 0 }).scroll.mode, { kind: 'landing', target: { at: 'end' } });
 });
 
+test('a saved row lands on the first frame when the destination is shorter than the source', () => {
+  const w = world(items(15));
+  const scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u4', seq: 4, offset: 10 }, lead: false } } };
+  const landing = place(scroll, geometry(w, 5000, { extent: 6000 }));
+  assert.equal(landing.top, w.layout.tops[w.view.index.get('u4') ?? 0] - 10);
+});
+
 test('a reader whose row is gone takes the next row of a later item in place, without a write', () => {
   const w = world(items(10)), top = 450;
   const scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'reader', anchor: { key: 't3.0', seq: 3, offset: -20 } } };

@@ -1,4 +1,5 @@
-import type { PageRecord } from "../../koa-records.ts";
+import type { PageRecord, RootState, WireItem } from "../../koa-records.ts";
+import { parseTopicId } from '../../records.ts';
 import { expect, next, type Scenarios } from "../scenario.ts";
 
 const stamp = 1700000000000;
@@ -22,6 +23,22 @@ const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { .
 
 export const scenarios: Scenarios = {
   ReaderImageRemount: () => ({ open, steps: [], files: {} }),
+  PaintAtomic: () => ({ open, steps: [], files: {} }),
+  PaintRestore: () => {
+    const a = parseTopicId('aaaaaaaa'), b = parseTopicId('bbbbbbbb');
+    const base = open.find(record => record.type === 'state');
+    if (!a || !b || base?.view.type !== 'root' || !('topics' in base)) throw Error('Invalid restore fixture');
+    const state = (topic: typeof a): RootState & { type: 'state' } => ({ ...base, topics: [{ id: a, name: 'Alpha', colour: 0, archived: false },
+      { id: b, name: 'Beta', colour: 1, archived: false }], view: { ...base.view, selection: { type: 'topic', topic } } });
+    const row = (seq: number): WireItem => ({ seq, at: stamp, revision: 0, kind: 'user', final: true,
+      text: (seq < 30 ? 'Restored ' : 'Recent ') + seq, topic: seq % 2 ? a : b, images: [], attachments: [] });
+    return { open: [state(a), { type: 'reset', epoch: 'paint-restore', more: true, items: Array.from({ length: 60 }, (_, i) => row(i + 30)) }],
+      steps: [
+        expect({ on: { method: 'GET', path: '/items', body: value => value !== null && typeof value === 'object' && 'topic' in value && value.topic === b },
+          reply: { status: 200, json: {
+          epoch: 'paint-restore', from: 0, more: false, items: Array.from({ length: 15 }, (_, i) => row(i * 2)) } } }),
+      ], files: {} };
+  },
   ExplicitRowExtents: () => ({ open, steps: [], files: {} }),
   ReloadKeepsView: () => ({ open: [...open].reverse(), steps: [], files: {} }),
   testKoaWebviewPlaceInset: () => {
@@ -38,6 +55,9 @@ export const scenarios: Scenarios = {
   SendFollows: () => ({ open, steps: [sent,
     next([{ type: 'item', item: { seq: 2, revision: 0, at: stamp + 2, final: true, kind: 'user', text: 'Show the next turn here.', images: [], attachments: [] } }]),
     next([{ type: 'item', item: { seq: 3, revision: 0, at: stamp + 3, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'A short reply follows the sent message.' }], stop: 'stop', error: '' } }]),
+    next([{ type: 'item', item: { seq: 4, revision: 0, at: stamp + 4, final: true, kind: 'assistant', stop: 'stop', error: '',
+      blocks: [{ type: 'text', text: Array(50).fill('The reply continues below the fold.').join('\n\n') }] } }]),
     next(shortOpen), sent, next([{ type: 'item', item: shortUser }]),
+    sent, next([{ type: 'item', item: { ...shortUser, seq: 2, text: 'One more turn.' } }]),
   ], files: {} }),
 };
