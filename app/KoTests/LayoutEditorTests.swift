@@ -40,6 +40,12 @@ private final class Gate: @unchecked Sendable {
         XCTAssertEqual(session.floatEdit(pane, in: window, parent: PaneID(number: 99)), .unfloat(.init(edge: .right, pane: pane, target: PaneID(number: 2))))
     }
 
+    func testStoredZoomOnASoleTiledPaneDoesNotPreventDocking() throws {
+        let data = Data(#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","cols":80,"rows":24,"focus":"pane_1","zoom":"pane_1","vars":{},"tree":{"pane":"pane_1","cols":80,"rows":24}}],"floats":[{"pane":"pane_2","x":1,"y":1,"cols":20,"rows":6,"z":0,"border":false,"title":""}]}"#.utf8)
+        let session = try JSONDecoder().decode(KoSchema.OpenSession.self, from: data)
+        XCTAssertEqual(session.floatState(PaneID(number: 2), in: try XCTUnwrap(session.windows.first)), .dock)
+    }
+
     func testNewSessionUsesTheFocusedPaneDirectoryOrTheServerDefault() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let fixture = app.appendingPathComponent("Packages/PaneGeometry/Tests/PaneGeometryTests/Fixtures/ko-layout.json")

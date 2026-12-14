@@ -1742,23 +1742,38 @@ The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
 `PaneToolbar.width(for:)`): a tiled pane's toolbar has the grip, the
 splits, zoom, Float Pane and close in 171pt; a float's has only Dock Pane
 and close in 67pt (design: `app/design/floats/NOTES.md`, section F), because a
-float never splits or zooms and moves by its padding. While Find is open,
+float never splits or zooms and moves by its padding. Each button has its
+label as its tooltip; Float Pane's follows its title. A button that can do
+nothing is drawn disabled at 35%, never hidden (design:
+`app/design/pane-drag/NOTES.md`). While Find is open,
 the toolbar sits 48pt below the content's top, under the Find capsule; a
 float's toolbar otherwise rests at 8pt from the frame's top, in the move
 band, and Find stays in the content below the padding.
 The toolbar's grip drags a tiled pane: the target's outer quarters dock
 left, right, above or below; its centre swaps. A 22pt
 band inside the tiled area's outer edges takes precedence, docking across the whole
-window. Window edges preview the resulting half-window;
+window. The grip is disabled while the window is zoomed, and for a sole
+tiled pane when its session has no other window. Zoom has one predicate,
+`effectiveZoom`: more than one tiled pane and a stored zoom. A single pane's
+stored zoom, which ko_tui or `ko layout edit` can leave, counts as no zoom
+in each test (the grip, Float Pane, Dock Pane, and a destination of a float).
+From its 4pt start the drag holds the closed hand, also over the source,
+whose release puts the pane back; "not allowed" shows only over the chrome
+where a release cancels. Window edges preview the resulting half-window;
 centre drops preview the whole target for a swap. Pane edges show a 4pt
 insertion bar, not a predicted size: the server computes the sizes, and a
 prediction would duplicate its layout code. Window-edge drops let the
-server handle already-spanning panes; one tiled pane has no drop targets.
+server handle already-spanning panes; one tiled pane has no drop targets
+in its own window.
 The accent highlight follows
 the effective appearance. A drop sends one `swap`, `dock` or `dock_window` edit, and
-only the next layout moves the views. A click, Escape, a drop
-on the source or a floating pane cancels. A tiled pane does not drag while
-zoomed; a float does.
+only the next layout moves the views; when it lands, the dragged pane is the
+active pane, with no history entry. The mark on screen decides the release: a
+ghost pops out, a bar or a tint docks or swaps, neither cancels. A click,
+Escape, a plain release on the source, a release on a floating pane and a
+release on chrome (the docked sidebar, the floating sidebar card, the tabs
+band; with or without Option) cancel, send nothing and leave the layout as at
+the press. A tiled pane does not drag while zoomed; a float does.
 A tiled grip pops the pane out (design: `app/design/floats/NOTES.md`,
 section A). Outside every target and outside the source, a ghost follows
 the pointer after 4pt of movement. Its size is the pane's size, limited to
@@ -1844,6 +1859,15 @@ backing, toolbar and scroller frames and retains an installed mask rather
 than assigning it again. Escape stops further edits, not edits that the server already
 applied. A refused edit shows a transient card. Sidebar drops are not
 supported.
+
+The commit drags (the grip and a float's move or Option dock) send one edit
+on the drop, so a cancel restores the layout, the float's frame and the shown
+window of the press; a selection that the press made stays. The streamed
+drags are the one exception: a float's resize and a divider send their edits
+while they run, and a cancel keeps what the server applied. A float's move has
+no targets, so its release after 4pt commits at the release point wherever it
+is, the sidebar and the tabs band too; only Escape or a second click cancels
+it.
 
 Every gesture is one typed `Edit` (`KoSchema.Edit`) through the window's
 `LayoutEditor` (`App/Ko/LayoutEditor.swift`). One edit is in flight, on
@@ -3535,6 +3559,17 @@ same transaction. A window switch queued behind a pending selection
 gives the selection its own cause, so a superseded Back does not move
 the cursor. Before the first user navigation, the history takes the
 window's active pane as its start, so the first Back returns there.
+
+A relayout selects the pane that it moved (`selectedPane(by:)` in
+`App/Ko/LayoutEditor.swift`: a float, a dock, a dock at a window edge, the
+dragged pane of a swap). It records an entry only when the owner's shown ko
+window changes with it: a relayout inside the shown window, Float Pane and Dock
+Pane there included, has the cause `automatic`; Dock Pane into a window that the
+owner does not show records one. A float's Option dock into another Kido
+window records one entry in the receiving owner, from its current pane to the
+docked pane; the source owner selects the server's repaired focus of the
+window that it shows, a repair that records nothing. One relayout never
+records two entries.
 
 Back and Forward are a selection with the cause `history`, which carries
 its target entry: when it lands, the cursor moves to that entry only if it

@@ -174,6 +174,12 @@ import XCTest
             guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window else { return nil }
             return location.session.floatState(pane, in: window)
         }
+        session.acceptsPaneDrop = { _ in true }
+        session.canDrag = { [weak self] pane in
+            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
+            return location.session.canDrag(pane, in: window)
+        }
+        session.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
         session.canZoom = { [weak self] pane in
             guard case .tiled(let window)? = self?.koModel?.layout.layout.locate(pane)?.place else { return false }
             return window.canZoom(pane)

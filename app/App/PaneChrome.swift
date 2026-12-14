@@ -257,11 +257,10 @@ final class PaneToolbar: PaneCapsule {
             addSubview(button)
         }
         separatorX = [137]
-        float.toolTip = nil
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
+    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, canDrag: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
         let floating = (superview as? PaneChrome)?.kind == .floating
         for button in [grip, right, down, zoom] { button.isHidden = floating }
         float.frame.origin.x = floating ? 3 : 107
@@ -269,10 +268,11 @@ final class PaneToolbar: PaneCapsule {
         separatorX = [floating ? 33 : 137]
         float.isEnabled = floatState?.isEnabled == true
         float.image = Self.floatImages[floatState == .dock || floatState == .cannotDock ? 1 : 0]
-        float.setAccessibilityLabel(floatState == .dock || floatState == .cannotDock ? "Dock pane" : "Float pane")
+        float.toolTip = floatState == .dock || floatState == .cannotDock ? "Dock pane" : "Float pane"
+        float.setAccessibilityLabel(float.toolTip)
         float.invoke = { if floatState?.isEnabled == true { command(.float) } }
-        grip.isEnabled = !zoomed
-        grip.press = zoomed ? nil : drag
+        grip.isEnabled = canDrag
+        grip.press = canDrag ? drag : nil
         right.invoke = { command(.split(.right)) }
         down.invoke = { command(.split(.down)) }
         zoom.isEnabled = canZoom

@@ -537,7 +537,10 @@ final class WindowView: NSView {
         for overlay in view.chromeViews where overlay.superview !== chrome { chrome.addSubview(overlay); view.needsLayout = true }
         if let toolbar, toolbar.superview === chrome {
             if toolbar.frame != chrome.toolbarFrame { toolbar.frame = chrome.toolbarFrame }
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(),
+            toolbar.update(command: { command in
+                switch command { case .float: break; default: view.onSelect() }
+                view.onCommand(command)
+            }, zoomed: zoomed, canZoom: view.canZoom(), canDrag: session?.canDrag(view.pane) == true, floatState: view.floatState(),
                            drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         if case .terminal(let terminal) = view.paneContent { terminal.setRenderInsets(insets, paneView: view) }
@@ -580,7 +583,10 @@ final class WindowView: NSView {
                 chrome.addSubview(toolbar, positioned: find == nil ? .above : .below, relativeTo: find)
             }
             toolbar.frame = chrome.toolbarFrame
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
+            toolbar.update(command: { command in
+                switch command { case .float: break; default: view.onSelect() }
+                view.onCommand(command)
+            }, zoomed: zoomed, canZoom: view.canZoom(), canDrag: session?.canDrag(view.pane) == true, floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         guard let toolbar, toolbar.superview === chrome else { return }
         NSAnimationContext.runAnimationGroup { context in
@@ -649,7 +655,7 @@ final class WindowView: NSView {
         return box
     }
 
-    private var zoomed: Bool { shown?.visible.root.panes.count == 1 && (shown?.layout.root.panes.filter { $0.layer == .tiled }.count ?? 0) > 1 }
+    private var zoomed: Bool { windowID.map { session?.zoomed($0) == true } ?? false }
 
     private enum Edge { case left, right, top, bottom }
     private enum DropZone {
@@ -943,7 +949,7 @@ final class WindowView: NSView {
         if event.type != .leftMouseDown { updateDrag(input(event)); return }
         if paneDrag != nil { cancelDrag(); return }
         guard let pane = shown?.layout.root.panes.first(where: { $0.id == pane && $0.layer != .tiled }) ?? shown?.visible.root.panes.first(where: { $0.id == pane }),
-              pane.layer != .tiled || !zoomed else { return }
+              pane.layer != .tiled || session?.canDrag(pane.id) == true else { return }
         endDrag()
         guard claimPaneDrag() else { return }
         dragSource = event.window ?? window
@@ -1133,11 +1139,20 @@ final class WindowView: NSView {
         }
         guard case .tiled(let source, let origin, let grip) = paneDrag else { return }
         let point = viewPoint(input.point)
-        let moved = hypot(input.point.x - origin.x, input.point.y - origin.y) >= 4
-        var drop = moved ? dropTarget(at: point, source: source) : nil
+        if hypot(input.point.x - origin.x, input.point.y - origin.y) >= 4 { dragStarted = true }
+        let moved = dragStarted
+        let allowed = session?.acceptsPaneDrop(convert(point, to: nil)) == true
+        let onSource = displayed(source)?.chrome.frame.contains(point) == true && !input.flags.contains(.option)
+        if moved, dragWindow == nil, let window {
+            window.disableCursorRects()
+            if !background { NSCursor.closedHand.push() }
+            dragWindow = window
+        }
+        if moved, !background { (allowed ? NSCursor.closedHand : NSCursor.operationNotAllowed).set() }
+        var drop = moved && allowed && !onSource ? dropTarget(at: point, source: source) : nil
         var ghost: CGRect?
         let tiled = shown?.visible.root.panes.filter { $0.layer == .tiled } ?? []
-        if moved, tiled.count > 1, let placement, let cell = session?.cell, (drop == nil && displayed(source)?.chrome.frame.contains(point) != true) || input.flags.contains(.option) {
+        if moved, allowed, !onSource, tiled.count > 1, let placement, let cell = session?.cell, drop == nil || input.flags.contains(.option) {
             drop = nil
             let area = paneArea(tiled, placement)
             let chrome = displayed(source)?.chrome.frame ?? .zero
@@ -1167,7 +1182,7 @@ final class WindowView: NSView {
             #if KIDO_STRESS
             stressEvent("drag-completed", "\(edit)")
             #endif
-            session?.edit(edit, nil)
+            session?.editSelecting(edit)
         }
     }
 
@@ -1190,6 +1205,7 @@ final class WindowView: NSView {
 
     // The drop target under `point` and its insertion bar, for a tiled pane or a float that `source` drags.
     private func dropTarget(at point: NSPoint, source: PaneID) -> (zone: DropZone, rect: CGRect)? {
+        guard !zoomed, session?.acceptsPaneDrop(convert(point, to: nil)) == true else { return nil }
         let tiled = shown?.visible.root.panes.filter { $0.layer == .tiled } ?? []
         let screen = screenRect(CGRect(origin: point, size: .zero)).origin
         guard session?.hostWindows.contains(where: { $0.isVisible && $0.frame.contains(screen) && $0.content.pane != source }) != true else { return nil }

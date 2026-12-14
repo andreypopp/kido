@@ -240,22 +240,47 @@ Scope: one rule each, by every route. No new gesture.
   active pane; for a swap, the dragged pane. The grip's `dock`,
   `swap` and `dock_window` do not do it today.
 - Rule 2: a relayout inside one ko window records no history entry;
-  one that moves a pane to another ko window records one, the
-  float's Option dock too (it selects with `ko_client_select` today
-  and records nothing).
+  one that moves a tiled pane to another ko window records one, in
+  the owner that shows the destination. A float has no ko window, so
+  its dock records by effect: no entry when it docks into the window
+  that its owner shows (the moved pane is selected automatically);
+  one entry when the owner's shown window changes for the dock (D4)
+  or when another Kido window receives the Option drop, and then in
+  the receiving owner's history, through its `perform(.jump)`. The
+  source owner's selection of the repaired focus records nothing.
+  Never two entries for one relayout.
 - Rule 3: one predicate, "more than one tiled pane and a stored
   zoom", serves each zoom test (`WindowView.zoomed`, `floatEdit`,
   `floatDropView`). While zoomed, the grip, Float Pane and Dock Pane
-  are disabled and the window is no destination.
+  are disabled and the window is no destination. The predicate
+  exists (`effectiveZoom`) and already serves `floatEdit` and
+  `floatDropView`; the unit checks that every other zoom test uses
+  it. The test with a stored zoom on a single tiled pane is a guard,
+  not a test that fails first.
 - Rule 4: a control that can do nothing is disabled at 35%, never
   hidden. The grip of a sole tiled pane is enabled when the session
   has another window.
-- Rule 8: Escape, a second click, a release on the source and a
-  release on chrome (the sidebar, docked or floating, and the tabs
-  band) cancel each commit drag and restore the state at the press.
-  A pop out needs a release over the pane area or outside the
-  window. The streamed drags (a float's resize, a divider) keep what
-  they sent; `docs/design-app.md` states this one exception.
+- Rule 8, the tiled grip drag (the drag with targets): Escape, a
+  second click, a release on the source and a release on chrome (the
+  sidebar, docked or floating, and the tabs band) cancel and restore
+  the state at the press: the layout and the shown window. A pop out
+  needs a release over the pane area or outside the window. The
+  grip's press selects nothing, so a cancel restores no selection.
+  The source cancels only for the plain grip: with Option held, the
+  ghost shows and the release pops the pane out, also over the
+  source (rule 5). On chrome the release cancels with or without
+  Option. The mark on screen decides: a ghost is a pop out, a bar or
+  a tint is a dock or a swap, neither is a cancel.
+- Rule 8, a float's move (no targets): each release after 4pt of
+  movement commits the move at the release point, also inside the
+  float's frame at the press and over the sidebar or the tabs band,
+  because a float is its own window. Only Escape or a second click
+  cancels, and the float returns to its frame at the press. An
+  Option drag with no target under the pointer is a move, not a
+  cancel. The press selects the float at once, as a click, and a
+  cancel keeps that selection.
+- The streamed drags (a float's resize, a divider) keep what they
+  sent; `docs/design-app.md` states this one exception.
 - Rule 9, the cursor: each pane drag holds the closed hand from its
   4pt start; "not allowed" over a place where a release cancels.
 - Rule 11: each toolbar button has its label as a tooltip.
@@ -281,6 +306,9 @@ Tests that fail first:
   window add none (today they can).
 - `KoTests/LayoutEditorTests`: with a stored zoom on a single tiled
   pane, `floatState` of a float is `.dock`, not `.cannotDock`.
+- `KoTests/LayoutGestureTests`, the pair for rule 8: a float move
+  released over the sidebar sends one `float` edit and the float
+  keeps that frame; a tiled grip released there sends none.
 - `VisualTests/ToolbarTests`: the Float button has a tooltip; the
   disabled grip at 35%.
 

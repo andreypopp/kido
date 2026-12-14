@@ -62,7 +62,12 @@ extension KoSchema.Layout {
     }
     public var windows: [KoSchema.Window] { openSessions.flatMap(\.windows) }
     public func session(_ id: SessionID) -> KoSchema.OpenSession? { openSessions.first { $0.id == id } }
-    public func window(_ id: WindowID) -> KoSchema.Window? { windows.first { $0.id == id } }
+    public func window(_ id: WindowID) -> KoSchema.Window? {
+        for case .open(let session) in sessions {
+            if let window = session.windows.first(where: { $0.id == id }) { return window }
+        }
+        return nil
+    }
 
     public enum Place: Equatable, Sendable {
         case tiled(KoSchema.Window), float(KoSchema.Float)

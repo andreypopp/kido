@@ -5,7 +5,7 @@ import PaneGeometry
 // A move of the sidebar and the tabs, as SessionModel.select and the sidebar ask for it.
 enum Navigation: Equatable {
     case switchWindow(next: Bool), switchSession(next: Bool)
-    case jump(Snapshot.Position), selectWindow(SessionID, WindowID), selectSession(SessionID)
+    case jump(Snapshot.Position), relayout(Snapshot.Position), selectWindow(SessionID, WindowID), selectSession(SessionID)
     case releaseSideFocus
 }
 

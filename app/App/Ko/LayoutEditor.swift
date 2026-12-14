@@ -94,6 +94,9 @@ func selectedPane(by edit: KoSchema.Edit, _ edited: KoSchema.Edited) -> PaneID? 
     case (.split, .pane(let created)?), (.addFloat, .pane(let created)?): created.pane
     case (.float(let float), _): float.pane
     case (.unfloat(let unfloat), _): unfloat.pane
+    case (.dock(let dock), _): dock.pane
+    case (.dockWindow(let dock), _): dock.pane
+    case (.swap(let swap), _): swap.pane
     case (.toggleZoom(let toggle), _): edited.snapshot.layout.windows.contains { $0.zoom == toggle.pane } ? toggle.pane : nil
     default: nil
     }
@@ -145,6 +148,11 @@ extension KoSchema.Window {
 }
 
 extension KoSchema.OpenSession {
+    func canDrag(_ pane: PaneID, in window: KoSchema.Window) -> Bool {
+        let tiled = window.panes
+        return window.effectiveZoom == nil && tiled.contains(pane) && (tiled.count > 1 || windows.count > 1)
+    }
+
     func floatState(_ pane: PaneID, in window: KoSchema.Window) -> PaneFloatState {
         let floating = floats.contains { $0.pane == pane }
         if floatEdit(pane, in: window) == nil { return floating ? .cannotDock : .cannotFloat }

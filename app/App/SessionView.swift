@@ -47,6 +47,8 @@ final class SessionView: NSView {
     var editSelecting: (KoSchema.Edit) -> Void = { _ in }
     var floatState: (PaneID) -> PaneFloatState? = { _ in nil }
     var canZoom: (PaneID) -> Bool = { _ in false }
+    var canDrag: (PaneID) -> Bool = { _ in false }
+    var zoomed: (WindowID) -> Bool = { _ in false }
     var editing: () -> Bool = { false }
     var selectPane: (PaneID) -> Void = { _ in }
     var paneCommand: (PaneCommand, PaneID) -> Void = { _, _ in }
@@ -84,6 +86,7 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
+    var acceptsPaneDrop: (NSPoint) -> Bool = { _ in false }
     private(set) var updating = false
     let runtime: GhosttyRuntime
     private let metric: SessionMetric?
