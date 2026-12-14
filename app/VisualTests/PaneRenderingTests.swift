@@ -434,9 +434,9 @@ import XCTest
             XCTAssertFalse(terminal.paneCursorRects.contains { $0.1 === NSCursor.pointingHand && $0.0.intersects(rect) })
         }
         try await edit(.float(KoSchema.EditFloat(cols: 35, pane: PaneID(number: 2), rows: 10, x: 5, y: 2)))
-        try await wait("float for cursor priority") { terminal.visualLayout.contains("float pane_") }
+        try await wait("float for cursor priority") { self.session.floatLayer(of: PaneID(number: 2))?.hasFloats == true }
         try await settle()
-        let floatRects = terminal.floatCursorRects(PaneID(number: 2))
+        let floatRects = try XCTUnwrap(session.floatLayer(of: PaneID(number: 2))).floatCursorRects(PaneID(number: 2))
         XCTAssertTrue(floatRects.contains { $0.1 === NSCursor.openHand })
         for rects in [terminal.paneCursorRects, floatRects] {
             let linkRects = rects.filter { $0.1 === NSCursor.pointingHand }.map { $0.0 }

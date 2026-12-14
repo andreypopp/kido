@@ -210,9 +210,9 @@ import XCTest
     private func ready(_ owner: WindowOwner) async throws {
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         try await wait("pane geometry") {
-            owner.testSession?.windows.values.filter { !$0.isHidden }.allSatisfy { $0.visualGeometryReady && $0.displayedPanes.allSatisfy(\.visualReady) } == true
+            owner.testSession?.views.filter { !$0.isHidden }.allSatisfy { $0.visualGeometryReady && $0.displayedPanes.allSatisfy(\.visualReady) } == true
         }
-        for pane in owner.testSession?.windows.values.filter({ !$0.isHidden }).flatMap(\.displayedPanes) ?? [] {
+        for pane in owner.testSession?.views.filter({ !$0.isHidden }).flatMap(\.displayedPanes) ?? [] {
             (try terminalContent(pane)).scroller.isHidden = true
             await presentedFrame(pane)
         }
@@ -267,7 +267,7 @@ import XCTest
                 owner.sidebar.dismissFloating()
                 owner.sidebar.isCollapsed = state == "collapsed" || state == "floating" || state == "fullscreen-floating" || state == "fullscreen-collapsed"
                 if state == "floating" || state == "fullscreen-floating" { owner.sidebar.focusSidebar(nil); owner.focusSelected() }
-                let leaves = try XCTUnwrap(owner.testSession?.windows.values.first(where: { !$0.isHidden })).displayedPanes.map(\.pane).sorted { $0.number < $1.number }
+                let leaves = try XCTUnwrap(owner.testSession).views.flatMap(\.displayedPanes).map(\.pane).sorted { $0.number < $1.number }
                 XCTAssertEqual(leaves.count, 3)
                 let pane = leaves.map { #"{"pane":"\#($0)"}"# }
                 let tree: String = switch state {
@@ -306,7 +306,7 @@ import XCTest
                 }
                 if let anchored = owner.notices.testConfigCard ?? owner.notices.testCards.last { XCTAssertEqual(anchored.frame.minY, 16) }
                 if state == "float" {
-                    let float = try XCTUnwrap(owner.testSession?.windows.values.first(where: { !$0.isHidden })?.displayedPanes.first { $0.pane == leaves[2] })
+                    let float = try XCTUnwrap(owner.testSession?.floatLayer(of: leaves[2])?.displayedPanes.first { $0.pane == leaves[2] })
                     let card = try XCTUnwrap(cards.first)
                     let floatScreen = try XCTUnwrap(float.window).convertToScreen(float.convert(float.bounds, to: nil))
                     let cardScreen = try XCTUnwrap(card.window).convertToScreen(card.convert(card.bounds, to: nil))

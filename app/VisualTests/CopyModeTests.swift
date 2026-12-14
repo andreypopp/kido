@@ -1222,14 +1222,14 @@ import XCTest
         let third = try XCTUnwrap(terminal?.displayedPanes.first { $0 !== pane && $0 !== other })
         let lower = other.pane, upper = third.pane
         try await edit(.float(KoSchema.EditFloat(cols: 35, pane: lower, rows: 10, x: 5, y: 2)))
-        try await wait("lower floating pane", within: 2) { self.terminal?.visualLayout.contains("float \(lower)") == true }
+        try await wait("lower floating pane", within: 2) { self.session.floatLayer(of: lower)?.visualLayout.contains("float \(lower)") == true }
         try await edit(.float(KoSchema.EditFloat(cols: 35, pane: upper, rows: 10, x: 45, y: 2)))
-        try await wait("upper floating pane", within: 2) { self.terminal?.visualLayout.contains("float \(upper)") == true }
+        try await wait("upper floating pane", within: 2) { self.session.floatLayer(of: upper)?.visualLayout.contains("float \(upper)") == true }
         try await settle()
-        try await wait("floats restored", within: 2) { self.terminal?.displayedPanes.allSatisfy { !$0.restoring } == true }
+        try await wait("floats restored", within: 2) { self.session.floatLayer(of: lower)?.displayedPanes.allSatisfy { !$0.restoring } == true }
         try XCTUnwrap(client).select(KO_SELECT_PANE, pane.pane)
         try await waitForZ(lower, 0)
-        let lowerPane = try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == lower })
+        let lowerPane = try XCTUnwrap(session.pane(lower))
         (lowerPane.window ?? window).sendEvent(mouse(lowerPane, .leftMouseDown, x: 2, y: 2, mods: [.shift]))
         try await entered(lowerPane)
         try await waitForZ(lower, 1)

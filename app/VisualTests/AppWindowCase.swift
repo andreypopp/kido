@@ -147,7 +147,7 @@ import XCTest
         window.colorSpace = .displayP3
         session = SessionView(runtime: runtime)
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] _, _ in
-            self?.session?.windows.values.forEach { $0.updateFocusTreatment() }
+            self?.session?.views.forEach { $0.updateFocusTreatment() }
         }
         (window as? OwnerWindow)?.focusChanged = focusChanged
         session.hostFocusChanged = focusChanged
@@ -238,7 +238,7 @@ import XCTest
     }
 
     func hover(_ pane: PaneView, _ inside: Bool) async throws {
-        let chrome = try XCTUnwrap(terminal?.visualChromes.first { $0.pane == pane.pane })
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane.pane })
         let ended = chrome.subviews.compactMap { $0 as? PaneToolbar }.first?.visualAnimationsEnded ?? 0
         let point = inside ? NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.maxY + 4) : NSPoint(x: 20, y: chrome.bounds.maxY - 20)
         chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil), modifierFlags: [], timestamp: 0,
@@ -250,7 +250,7 @@ import XCTest
     }
 
     func assertFloatButton(_ pane: PaneView, enabled: Bool, label: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        let chrome = try XCTUnwrap(terminal?.visualChromes.first { $0.pane == pane.pane }, file: file, line: line)
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane.pane }, file: file, line: line)
         let toolbar = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first, file: file, line: line)
         let button = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first {
             ["Float pane", "Dock pane"].contains($0.accessibilityLabel() ?? "")
@@ -280,7 +280,7 @@ import XCTest
     func settle() async throws {
         try await wait("authoritative restore and presented frame") {
             guard let terminal = self.terminal else { return false }
-            return terminal.visualGeometryReady && !terminal.displayedPanes.isEmpty && terminal.displayedPanes.filter { !$0.isHidden }.allSatisfy(\.visualReady)
+            return !terminal.displayedPanes.isEmpty && self.session.views.filter { !$0.isHidden }.allSatisfy { $0.visualGeometryReady && $0.displayedPanes.filter { !$0.isHidden }.allSatisfy(\.visualReady) }
         }
     }
 
@@ -305,9 +305,8 @@ import XCTest
     // Waits until every shown pane presented a frame of what it holds.
     func presented() async throws {
         try await settle()
-        let terminal = try XCTUnwrap(terminal)
         window.contentView?.layoutSubtreeIfNeeded()
-        for pane in terminal.displayedPanes where !pane.isHidden {
+        for pane in session.views.flatMap(\.displayedPanes) where !pane.isHidden {
             guard case .terminal = pane.paneContent else { continue }
             await presentedFrame(pane)
         }
@@ -345,15 +344,18 @@ import XCTest
         XCTAssertFalse(window.isMainWindow)
         XCTAssertFalse(NSApp.isActive)
         CATransaction.flush()
-        for pane in terminal.displayedPanes {
+        for pane in session.views.flatMap(\.displayedPanes) {
             if case .terminal(let terminal) = pane.paneContent { terminal.scroller.isHidden = true }
         }
         CATransaction.flush()
-        terminal.hostWindows.forEach { $0.orderOut(nil) }
+        let layers = session.floatLayers.values.filter { $0.hasFloats }
+        let hosts = layers.flatMap(\.visualFloatHosts)
+        session.views.flatMap(\.hostWindows).forEach { $0.orderOut(nil) }
         if let view { checkSnapshot { verifyWindowView(view, named: name, record: $0, file: file, testName: testName) } }
-        else if terminal.visualFloatHosts.isEmpty && terminal.visualGhost == nil {
+        else if hosts.isEmpty && terminal.visualGhost == nil {
             checkSnapshot { verifySnapshot(of: terminal, as: .pixels, named: name, record: $0, file: file, testName: testName) }
-        } else { checkSnapshot { verifySnapshot(of: terminal, as: .family, named: name, record: $0, file: file, testName: testName) } }
-        checkSnapshot { verifySnapshot(of: terminal.visualLayout, as: .lines, named: name, record: $0, file: file, testName: testName) }
+        } else { checkSnapshot { verifySnapshot(of: familyImage(of: terminal, hosts: hosts + [terminal.visualGhostWindow].compactMap { terminal.visualGhost == nil ? nil : $0 }, extend: true), as: .pixels, named: name, record: $0, file: file, testName: testName) } }
+        let layout = ([terminal.visualLayout] + layers.map { "floats:\n" + $0.visualLayout }).joined(separator: "\n")
+        checkSnapshot { verifySnapshot(of: layout, as: .lines, named: name, record: $0, file: file, testName: testName) }
     }
 }

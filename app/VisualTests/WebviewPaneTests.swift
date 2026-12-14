@@ -858,11 +858,11 @@ import PaneGeometry
         let revision = model.layout.revision
         let document = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"\#(home)","name":"parent","tree":{"pane":"\#(parent)"}},{"id":"\#(other.id)","name":"other","tree":{"pane":"\#(otherPane)"}}],"floats":[{"pane":"\#(child)","border":true,"x":3,"y":2,"cols":30,"rows":8}]}]}}"#
         try await ko(layoutPut(document, dir: directory.path), dir: directory.path)
-        try await wait("child floats") { slot.hasFloats }
+        try await wait("child floats") { session.floatLayer(of: child)?.hasFloats == true }
         try owner.testClient?.select(KO_SELECT_PANE, otherPane)
         try await wait("parent window hidden and page released") { slot.isHidden && parentView.webviewView == nil }
         try await ko(["api", "-X", "DELETE", "/panes/\(child)"], dir: directory.path)
-        try await wait("last float removed") { !slot.hasFloats && !slot.displayedPanes.contains { $0.pane == child } }
+        try await wait("last float removed") { session.pane(child) == nil }
         try owner.testClient?.select(KO_SELECT_PANE, parent)
         try await wait("parent window shown") { !slot.isHidden }
         XCTAssertTrue(slot.displayedPanes.contains { $0.pane == parent }, "showing the window restores tiled membership")
@@ -890,7 +890,7 @@ import PaneGeometry
         try await wait("owner has float") { owner.testSession?.pane(PaneID(number: 3))?.window is FloatWindow }
         let session = try XCTUnwrap(owner.testSession)
         let stale = try XCTUnwrap(session.pane(PaneID(number: 1)))
-        let target = PaneID(number: 2)
+        let target = stale.pane
         let host = try XCTUnwrap(session.pane(PaneID(number: 3))?.window as? FloatWindow)
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)

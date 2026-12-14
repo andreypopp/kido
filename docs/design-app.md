@@ -3656,6 +3656,17 @@ pane, the window is gone and nothing is pushed for it. The
 spring-load and its cancel record nothing. An older entry of the
 moved pane follows it too, so a second Back can lead to it again.
 
+A float has no window, so its entry's window is not a fact of the
+float: `PaneProjection` gives a float of the shown session the window
+that the owner shows, and a float of another session that session's
+first window. Each model update recomputes it with the other entries.
+Back or Forward to a float selects the pane alone, so the server keeps
+the client's window (docs/protocol.md, section 3): the float comes up
+over the window that is shown now, or over the client's last window
+of its session, never over the window that was shown when the entry
+was recorded. A float that is docked meanwhile is a tiled pane, and
+its entry follows it into its window like any moved pane.
+
 Back and Forward are a selection with the cause `history`, which carries
 its target entry: when it lands, the cursor moves to that entry only if it
 is still the step's target, and nothing is pushed. A push equal to the
