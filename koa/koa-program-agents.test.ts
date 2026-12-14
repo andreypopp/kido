@@ -85,10 +85,11 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.ok('children' in current);
   const parent = current.children?.find(child => child.name === 'parent'), child = current.children?.find(child => child.name === 'kid');
   assert.ok(parent && child);
-  const kid = child.id, named = await app.subscribe(kid), parentView = await app.subscribe(parent.id);
+  const kid = child.view, named = await app.subscribe(kid), parentView = await app.subscribe(parent.view);
   const childState = await named.until(ofType('state')), parentState = await parentView.until(ofType('state'));
   assert.equal(parentState.turn !== undefined, false);
   assert.equal(childState.turn !== undefined, true);
+  assert.deepEqual([parent.view, kid], [parentState.view.id, childState.view.id]);
   for (const [row, view] of [[parent, parentState], [child, childState]] as const) {
     assert.ok(view.sessionFile);
     const header = JSON.parse((await readFile(view.sessionFile, 'utf8')).split('\n')[0] ?? '{}');
@@ -97,12 +98,17 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
   const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id.includes('/a/')) ?? [];
   assert.deepEqual(current.children?.map(row => [row.id, row.state]).sort(), published.map(record => [record.id, record.state]).sort());
-  assert.deepEqual(topicKids(current.children ?? [], id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [[parent.id, '@parent', 0, 'ended', undefined], [kid, '@kid', 1, 'works', child.started]]);
+  assert.deepEqual(topicKids(current.children ?? [], id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [[parent.view, '@parent', 0, 'ended', undefined], [kid, '@kid', 1, 'works', child.started]]);
+  assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic } })).status, 200);
+  await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic));
+  const departure = app.count();
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
-  await app.until(ofType('state', record => record.view.id === childState.view.id));
+  await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
+  const first = app.records().slice(departure).find(ofType('state'));
+  assert.equal(first?.view.id, kid, 'the selected stream must not render an outgoing all-topics state before the child');
   const cursor = app.count(), revisions = (await app.statusRevisions()).length;
   await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
-  const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.id === kid || child.id === parent.id)), cursor);
+  const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.view === kid || child.view === parent.view)), cursor);
   assert.equal(back.view.id, root);
   assert.deepEqual(await named.until(ofType('view_gone')), { type: 'view_gone', view: kid, parent: root });
   await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === recordId));

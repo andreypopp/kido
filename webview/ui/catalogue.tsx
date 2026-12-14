@@ -15,7 +15,7 @@ import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
-import type { TopicRow, TopicKid } from './topic-row.ts';
+import type { TopicRow, TopicKid, TopicCurrent } from './topic-row.ts';
 const day = new Date().setHours(14, 1, 0, 0);
 const topicRows: TopicRow[] = [
   { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
@@ -39,7 +39,8 @@ const childRows: TopicRow[] = [
   { id: 'side', name: 'Sidebar polish', colour: 3, archived: false, working: false, waiting: false, queued: false, unread: 2, at: day, kids: [kid('s1', '@x', 0, 'failed', ''), kid('s2', '@y', 0, 'waits', ''), ...['1', '2', '3', '4', '5', '6', '7'].map(id => kid('r' + id, '@r' + id, 0, 'works', ''))] },
 ];
 function TopicChildren(): ReactNode {
-  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" all="all" form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
+  const [current, setCurrent] = useState<TopicCurrent>('stop');
+  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current={current} all="all" form="wide" onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={child => setCurrent({ child, owner: childRows.find(row => row.kids.some(kid => kid.id === child))?.id })} /></div></section>;
 }
 function Topics(): ReactNode {
   const [rows, setRows] = useState(topicRows);

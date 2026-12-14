@@ -1058,15 +1058,15 @@ view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. The memory also holds one ledger of the shown feed for its
-epoch: the read, unread and own flag of each known message and the
+reader. The memory also holds one ledger of the root's feed for its
+epoch, kept while a child's view is shown ("The widget in a child's
+view"): the read, unread and own flag of each known message and the
 receipt cursor, the last seq that the page received. It is one
 ledger for every screen of the root, never a copy for each topic.
 After a reload, a known message keeps its flag, and an unknown
 message past the cursor is unread, also in a topic that is not on
 the screen; one at or below the cursor is history and read. A
-reset with another epoch, or another agent or session, drops the
-ledger.
+reset with another epoch, or another session, drops the ledger.
 
 **While following, nothing moves down and no blank space but the
 room appears at the bottom.** A follower's position is the content's bottom in every
@@ -1473,7 +1473,8 @@ Topics organise the messages between the user and the agent, and
 nothing else: a user's message has the topic of the chat that sent
 it, and a run, a step, a job and a subagent have none. The chat
 shows one topic or all topics ("The page"). A subagent's
-view and a job's view have no topics. `koa/koa-topics.ts` owns the
+view and a job's view have no topics of their own; they show the
+root's widget ("The widget in a child's view"). `koa/koa-topics.ts` owns the
 session side (the entries, the fold, the agent's topic references and
 the small model), `koa/runs.ts` the one rule of what a topic shows,
 and `koa/page/topics.ts` the page's selection. The widget is the
@@ -2056,12 +2057,14 @@ designer's notes ("Subagents and jobs under their topic" in
 A child stands under the topic of its `spawn_agent` or `async_bash`
 call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
-topic, or whose topic is not listed, is not in the widget. The
+topic, or whose topic is not listed, is unfiled: it stands after the
+live topics, under a "no topic" label, before the archived topics. The
 root's children are the sidebar records themselves: `topicChildren`
 in `koa/koa.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
-record's path as its id and the record's state; an ended job or a
+record's path as its id, its view's id (the id that `/view` and
+`state.view.id` use) as the row's key, and the record's state; an ended job or a
 stopped subagent leaves the widget in the same state that removes its
 record. A subagent whose turn settled stays, with the state `done`.
 The page maps the state to a mark only for the look. The selected
@@ -2107,6 +2110,43 @@ shows every queued prompt with its topic's name. A take-back gives
 the text to the draft of that prompt's topic. A queued prompt goes
 at its delivery, when it becomes a transcript row; a queued new
 topic has a widget row but no group until then.
+
+### The widget in a child's view
+
+A subagent's view and a job's view keep the root's widget, the same
+rows at the same places; only the chat column changes (the user's
+decision). The switch stays one frame: the widget's update for the
+new view is part of the switch's commit, so no frame shows the
+widget without its marks or with the previous child's.
+
+The mark follows the view, not the root's selection. The shown
+child's row has the strong band and the 3 px bar in its topic's
+colour, its topic's row the pale band and the pale bar, and no other
+row is marked (the designer's ruling: one strong row and one pale
+topic). The child's topic is open, also past "+ N more" when the
+child is under it. An unfiled child marks no topic; its row has the
+strong band and bar in the neutral tone. A topic row or "all topics"
+returns to the root view with that topic, a child row shows that
+child, and the shown child's row does nothing. Control-Tab from a
+child goes to the next topic in the root view, also from a job view,
+which has no composer. Rename, archive and merge name the root's view
+and session; a selection goes through `/view` as in the root.
+In the narrow form the path row carries the title line's marks at
+its right (the waiting dot, the count and "N topics"), and a click
+opens the same popup with the child marked; the crumbs take the room
+that is left.
+
+The page's one event stream follows the selected view, so the
+widget's data comes from a second stream: while a child's view is
+shown, the page opens one stream of the root's feed by its view id
+and keeps it across child switches; it closes when the root view
+commits or the page hides. That stream updates the widget's data and
+the root's unread ledger only, never the child's chat, its drafts or
+its state. The root's feed keeps its epoch when the view returns to
+it, so the return and a reconnect of that stream catch up by cursor;
+a rebuild still changes the epoch. Viewing a child marks nothing of
+the root as seen: a reply that arrives meanwhile is unread, and the
+counts go on.
 
 ### Limits
 

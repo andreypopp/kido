@@ -32,6 +32,41 @@ export const scenarios: Scenarios = {
     ];
     return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, turn: { since, from: 9 } }, { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
   },
+  ChildWidget: dir => {
+    const base = stateIdle(dir), path = [{ id: base.view.id, name: 'kido-main', type: 'agent' as const }];
+    const root: typeof base = { ...base, sessionId: session, view: { ...base.view, path, selection: { type: 'topic', topic: A } }, topics: [
+      { id: A, name: 'Stop the server only without clients', colour: 0, archived: false, at: since },
+      { id: B, name: 'Protocol docs, section 4', colour: 1, archived: false, at: since - 1 },
+      { id: C, name: 'Release 0.32', colour: 2, archived: false, at: since - 2 },
+    ], children: [
+      { id: 'topic/a/planner', view: 'planner', kind: 'agent', name: 'planner', state: 'working', started: now - 252000, topic: A },
+      { id: 'topic/a/planner/a/explorer', view: 'explorer', kind: 'agent', parent: 'topic/a/planner', name: 'explore-router', state: 'blocked', topic: A },
+      { id: 'topic/0/j/build', view: 'build', kind: 'job', name: 'make e2e', state: 'working', started: now - 65000, topic: A },
+      { id: 'z/a/unfiled', view: 'unfiled', kind: 'agent', name: 'unfiled', state: 'idle' },
+    ] };
+    const row = { seq: 0, revision: 1, at: since, final: true };
+    const user = (text: string): WireItem => ({ ...row, kind: 'user', text, images: [], attachments: [] });
+    const reply = (text: string): WireItem => ({ ...row, seq: 1, kind: 'assistant', blocks: [{ type: 'text', text }], stop: 'stop', error: '' });
+    const reset = (epoch: string, items: WireItem[]): PageRecord => ({ type: 'reset', epoch, more: false, items });
+    const choose = (from: string, id: string, after: PageRecord[]) => expect({ on: { method: 'POST', path: '/view', body: value => same(value, { type: 'record', sessionId: from, id }) }, reply: { status: 200, json: {} }, after });
+    const { topics, merged, ...common } = base;
+    const planner: PageRecord = { ...common, sessionId: 'planner-session', view: { id: 'planner', type: 'subagent', path: [...path, { id: 'planner', name: 'planner', type: 'agent' }] } };
+    const job: PageRecord = { ...common, sessionId: session, view: { id: 'build', type: 'job', path: [...path, { id: 'build', name: 'make e2e', type: 'job' }], record: 'topic/0/j/build', job: { name: 'make e2e', command: 'make e2e', service: false, startedAt: now - 65000, place: { type: 'mac' }, log: '/tmp/build' } } };
+    const unfiled: PageRecord = { ...common, sessionId: 'unfiled-session', view: { id: 'unfiled', type: 'subagent', path: [...path, { id: 'unfiled', name: 'unfiled', type: 'agent' }] } };
+    const log = Buffer.from('test server_keeps_clients ... ok\ntest client_reconnect_keeps_scroll ... running\n');
+    const plannerReset = reset('widget-agent', [user('Plan the refusal and the force flag.'), reply('The stop path needs one guard. @explore-router is checking the request boundary.')]);
+    return {
+      open: [root, reset('widget-root', [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A })))],
+      steps: [
+        next(['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index) => ({ type: 'item', item: { ...reply(text), seq: index + 2, topic: B } }))),
+        choose(session, 'planner', [planner]),
+        next([plannerReset]),
+        choose('planner-session', 'build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
+        choose(session, 'unfiled', [unfiled, reset('widget-unfiled', [user('Check which clients are attached.'), reply('The terminal client and the app both count.')])]),
+        choose(session, 'planner', [planner, plannerReset]),
+      ], files: {},
+    };
+  },
   nativeDrag: dir => {
     const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
       { id: A, name: 'Alpha', colour: 0 as const, archived: false, at: since },
@@ -42,7 +77,7 @@ export const scenarios: Scenarios = {
       { seq: 0, revision: 1, at: since, final: true, kind: 'user', topic: A, text: 'Move this turn', images: [], attachments: [] },
     ] }], steps: [
       expect({ on: { method: 'POST', path: '/topics/turn', body: value => same(value, { sessionId: session, epoch: 'native-drag', seq: 0, topic: B }) }, reply: { status: 200, json: {} } }),
-      expect({ on: { method: 'POST', path: '/topics/merge', body: value => same(value, { sessionId: session, from: C, into: B }) }, reply: { status: 200, json: {} } }),
+      expect({ on: { method: 'POST', path: '/topics/merge', body: value => same(value, { view: state.view.id, sessionId: session, from: C, into: B }) }, reply: { status: 200, json: {} } }),
     ], files: {} };
   },
   topics: dir => {

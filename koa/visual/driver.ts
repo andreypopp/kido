@@ -242,11 +242,51 @@ if (context.fixture === 'AllTopics') {
   require(await js(web, "document.activeElement?.closest('#prompt')!==null"), 'Removing the focused reply returns focus to the bottom composer');
   await capture('empty'); return;
 }
+const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
+if (context.fixture === 'ChildWidget') {
+  const initial = topicClock + `const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);if(new URL(url,location.href).searchParams.has('view'))this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.namedSelection=record.view.selection.type})}};`;
+  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial]);
+  const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
+  const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
+  const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
+  await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===4");
+  await advanceReplay(web);
+  await context.until(web, "document.querySelector('#topics .ko-topic-all .ko-count')?.textContent==='3'");
+  await capture('root');
+  await js(web, `(()=>{
+    const nodes=()=>[...document.querySelectorAll('#topics>.ko-topics .ko-topic,#topics>.ko-topics .ko-topic-kid')];
+    const first=nodes(), boxes=rows=>JSON.stringify(rows.map(row=>{const r=row.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}));
+    const baseline=boxes(first);window.widgetFrames=[];
+    function check(){const rows=nodes();if(rows.length!==first.length||rows.some((row,index)=>row!==first[index])||boxes(rows)!==baseline)window.widgetFrames.push(boxes(rows));window.widgetFrame=requestAnimationFrame(check)}
+    check();return true;
+  })()`);
+  await select('@planner');
+  await context.until(web, "window.namedSelection==='all'&&document.querySelector('#scroll').inert"); await ready(web);
+  equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'An outgoing all-topics state cannot change the visible widget before child commit');
+  await advanceReplay(web); await selected('@planner'); await capture('agent');
+  await select('@planner');
+  await select('make e2e'); await selected('make e2e');
+  await context.until(web, "document.querySelector('#jobv').textContent.includes('server_keeps_clients')"); await capture('job');
+  await web.locator('#topics .ko-topic-owner').click();
+  await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"); await ready(web);
+  equal(await js(web, '(cancelAnimationFrame(window.widgetFrame),JSON.stringify(window.widgetFrames))'), '[]', 'Every paint preserves every widget row and rectangle');
+  context.captured.add('geometry');
+  await select('@unfiled'); await selected('@unfiled'); await capture('unfiled');
+  await web.locator('#topics .ko-topic[data-topic-colour="0"]').click();
+  await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')");
+  await select('@planner'); await selected('@planner');
+  await web.setViewportSize({ width: 460, height: 580 });
+  await context.until(web, "!!document.querySelector('#path-topics>button span.ko-count')");
+  equal(await js(web, "(()=>{const path=document.querySelector('#path>.ko-path-row').getBoundingClientRect(),marks=document.querySelector('#path-topics>button').getBoundingClientRect();return path.top===marks.top&&path.height===marks.height&&path.right===marks.left&&marks.right===innerWidth})()"), true, 'The path and topic marks share one row without overlap');
+  await capture('narrow');
+  await web.locator('#path-topics>button').click(); await selected('@planner'); await capture('narrow-open');
+  return;
+}
 if (context.fixture === 'TopicsWidget') {
-  const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
+  const initial = topicClock + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
   const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!!document.querySelector(\'#topics .ko-topic-current[data-topic-colour="' + colour + '"]\')&&!document.querySelector("#presentation")'); await ready(web); };
-  const advance = async () => { equal(await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"),200); };
+  const advance = () => advanceReplay(web);
   const capture = async (name: string) => { for (const theme of ['light','dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme,'testKoaTopicsWidget()'); } };
   await context.until(web,"document.querySelectorAll('#topics .ko-topic').length===7&&!document.querySelector('#presentation')");
   equal(await js(web, "fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:'widget-session',selection:{type:'topic',topic:'aaaaaaaa'}})}).then(r=>r.status)"),200);

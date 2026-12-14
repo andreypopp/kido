@@ -38,17 +38,18 @@ export function createTopics(deps: { changed(): void }) {
   };
 }
 
-export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, time: (child: TopicChild) => string): Map<TopicId, TopicKid[]> {
-  const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId, TopicKid[]>();
+export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId | undefined, time: (start: number) => string): Map<TopicId | undefined, TopicKid[]> {
+  const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId | undefined, TopicKid[]>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
   for (const child of children) add(under, child.parent !== undefined && known.has(child.parent) ? child.parent : undefined, child);
   const visit = (parent: string | undefined, depth: number, hops: number) => {
     if (hops > 64) return;
     for (const child of under.get(parent) ?? []) {
-      const topic = child.topic && resolve(child.topic), visible = !!topic;
+      const topic = child.topic && resolve(child.topic);
       const status: TopicKid['status'] = child.state === 'working' || child.state === 'idle' ? 'works' : child.state === 'blocked' ? 'waits' : child.state === 'error' ? 'failed' : 'ended';
-      if (topic && visible) add(result, topic, { id: child.id, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: time(child), ...(status === 'works' && child.started !== undefined ? { clock: child.started } : {}) });
-      visit(child.id, visible ? depth + 1 : depth, hops + 1);
+      const clock = status === 'works' ? child.started : undefined;
+      add(result, topic, { id: child.view, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: clock === undefined ? '' : time(clock), ...(clock === undefined ? {} : { clock }) });
+      visit(child.id, depth + 1, hops + 1);
     }
   };
   visit(undefined, 0, 0);

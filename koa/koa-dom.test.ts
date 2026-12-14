@@ -577,8 +577,9 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
-  const mountTopics = (_host: unknown) => ({ order: () => topicOrder, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
+  const mountTopics = (_host: unknown) => ({ order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  Object.assign(context, { EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; } close() { this.closed = true; } } });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -646,7 +647,7 @@ function run(steps) { const made = runView(transcript.ctx, 'run:' + steps[0].key
 const editor=bottomEditor;
 const topicHost=createTopicHost();
 const restoredSessions=new Set();
-const stateRecord=applyState;applyState=record=>{let normalized=topicHost.accept([{...record,type:'state'}])[0];if(record.view.type==='root'&&record.sessionId&&!restoredSessions.has(record.sessionId)){restoredSessions.add(record.sessionId);const saved=memory?.topics.find(([id])=>id===record.sessionId)?.[1];if(saved){const reply=topicHost.request('/view',{type:'root',sessionId:record.sessionId,selection:saved});if(reply?.status===200&&reply.records.length)normalized=reply.records[0]}}stateRecord(normalized)};
+const stateRecord=applyState;applyState=record=>{let normalized=topicHost.accept({...record,type:'state'});if(record.view.type==='root'&&record.sessionId&&!restoredSessions.has(record.sessionId)){restoredSessions.add(record.sessionId);const saved=memory?.topics.find(([id])=>id===record.sessionId)?.[1];if(saved){const reply=topicHost.request('/view',{type:'root',sessionId:record.sessionId,selection:saved});if(reply?.status===200&&reply.records.length)normalized=reply.records[0]}}stateRecord(normalized)};
 const requestJSON=fetchJSON;fetchJSON=(path,body,...args)=>{const reply=topicHost.request(path,body);if(!reply)return requestJSON(path,body,...args);if(reply.status!==200)return Promise.reject({status:reply.status});for(const record of reply.records)apply(record);return Promise.resolve({})};
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
 function fixtureMemory(record) {
@@ -662,7 +663,7 @@ function fixtureRecord(record) {
   const next=fixture.records([record])[0];fixtureMemory(next);return next;
 }
 if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged,{type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;transcript.scope(currentScope())}
-const applyRecord=apply;apply=(record,origin)=>{if(record.type==='reset')topicHost.accept([record]);applyRecord(fixtureRecord(record),origin);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
+const applyRecord=apply;apply=(record,origin)=>{if(record.type==='reset')topicHost.accept(record);applyRecord(fixtureRecord(record),origin);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
   const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
@@ -712,7 +713,7 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.equal(evaluate('editor.text()'),'Alpha draft');
   const calls: unknown[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{ok:true,json:async()=>({})}}});
   evaluate('window.topicsShown.onName("aaaaaaaa","Renamed");window.topicsShown.onArchive("bbbbbbbb",true);window.topicsShown.onMerge("bbbbbbbb","aaaaaaaa")');
-  assert.deepEqual(calls,[['/topics/name',{sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{sessionId:session,topic:B,archived:true}],['/topics/merge',{sessionId:session,from:B,into:A}]]);
+  assert.deepEqual(calls,[['/topics/name',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topics/merge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
 test('wide topic titles are plain text and fresh topics have only a narrow title', async () => {
@@ -762,25 +763,119 @@ test('C4 a switch from a working agent to a job view clears the work line', asyn
   assert.equal(evaluate('state.view.type'), 'job');
   assert.equal(evaluate('workHost.hidden'), true);
 });
-test('path views do not render topic titles or the topic widget', async () => {
+test('a cold child and rapid child switches share the named root feed without reading its replies', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const initial=records.find(record=>record.type==='state'), snapshot=records.find(record=>record.type==='reset'), {topics,merged,...common}=initial;
+    const child=(type,id)=>({...common,sessionId:type==='job'?'agent-session':id+'-session', view:{type,id,path:[...initial.view.path,{id,name:id,type:type==='job'?'job':'agent'}],...(type==='job'?{record:'r',job:{name:id,command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job'}}:{})}});
+    const root={...initial,children:[{id:'topic/a/agent',view:'agent',kind:'agent',name:'agent',topic:'aaaaaaaa',state:'blocked'},{id:'topic/j/job',view:'job',kind:'job',name:'job',topic:'aaaaaaaa',state:'working'}]};
+    const send=(stream,record)=>stream.onmessage({data:JSON.stringify(record)});
+    const reset={type:'reset',epoch:'background',more:false,items:[{kind:'assistant',seq:0,revision:0,topic:'bbbbbbbb',at:1,final:false,stop:'pending',error:'',blocks:[]}]};
+    apply(child('subagent','agent'));apply({...reset,epoch:'child',items:[]});const stream=rootFeed.source;
+    Object.assign(window,{child,root,stream,send,reset});send(stream,root);send(stream,reset);renderDirty();`);
+  assert.match(String(evaluate('window.stream.url')), /\/events\?view=00000000-0000-7000-8000-000000000001&koa=/);
+  assert.equal(evaluate('JSON.stringify(window.topicsShown.current)'), JSON.stringify({ child: 'agent', owner: A }));
+  assert.equal(evaluate('element("dock").dataset.topicColour'), undefined);
+  evaluate(`const {child,send,stream}=window;apply(child('job','job'));apply({type:'job-reset',view:'job',epoch:'job',start:0,end:0,data:''});
+    const patch={type:'patch',seq:0,revision:1,baseRevision:0,final:true,stop:'stop',error:'',blocks:[{index:0,block:{type:'text',text:'Root reply'}}]};
+    window.patch=patch;send(stream,patch);send(stream,patch);renderDirty();`);
+  assert.equal(evaluate('rootFeed.source===window.stream'), true);
+  assert.equal(evaluate('JSON.stringify(window.topicsShown.current)'), JSON.stringify({ child: 'job', owner: A }));
+  assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
+  assert.equal(evaluate('JSON.stringify(unreadProjection.report.body)'), JSON.stringify({ sessionId: session, epoch: 'background', counts: [{ topic: B, count: 1 }] }));
+  assert.equal(evaluate('store.items.size'), 0);
+  const retries: (() => void)[] = [], timeout = app.context.setTimeout;
+  app.context.setTimeout = (callback, delay) => { if (delay === 200) { retries.push(callback); return; } return timeout(callback, delay); };
+  evaluate('window.send(window.stream,{...window.patch,baseRevision:2,revision:3})');
+  assert.equal(evaluate('window.stream.closed'), true);
+  assert.equal(retries.length, 1);
+  retries[0]();
+  evaluate(`const {send,root,reset,patch}=window;window.resumed=rootFeed.source;
+    send(window.resumed,root);send(window.resumed,{...reset,items:[{...reset.items[0],revision:1,blocks:[patch.blocks[0].block]}]});renderDirty();`);
+  assert.equal(evaluate('window.resumed!==window.stream'), true);
+  assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
+  evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};
+    window.topicsShown.onName('aaaaaaaa','Renamed');window.topicsShown.onArchive('aaaaaaaa',true);window.topicsShown.onMerge('aaaaaaaa','bbbbbbbb');`);
+  app.listeners.get('keydown')?.({ key: 'Tab', ctrlKey: true, preventDefault() {} });
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), [
+    ['/topics/name', { view: '00000000-0000-7000-8000-000000000001', sessionId: session, topic: A, name: 'Renamed' }],
+    ['/topics/archive', { view: '00000000-0000-7000-8000-000000000001', sessionId: session, topic: A, archived: true }],
+    ['/topics/merge', { view: '00000000-0000-7000-8000-000000000001', sessionId: session, from: A, into: B }],
+    ['/view', { type: 'root', sessionId: 'agent-session', selection: { type: 'topic', topic: B } }],
+  ]);
+  evaluate(`const {root,reset,patch,send,resumed}=window;apply({...root,view:{...root.view,selection:{type:'topic',topic:'aaaaaaaa'}}});apply({...reset,items:[{...reset.items[0],revision:1,blocks:[patch.blocks[0].block]}]});send(resumed,{...root,topics:[]});`);
+  assert.equal(evaluate('window.resumed.closed'), true);
+  assert.equal(evaluate('window.topicsShown.rows.length'), evaluate('window.root.topics.length'));
+  assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
+});
+test('the named root feed buffers records until the child commits and drops a superseded buffer', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const root=records.find(record=>record.type==='state'), reset=records.find(record=>record.type==='reset'), {topics,merged,...common}=root;
+    const child={...common,sessionId:'child-session',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
+    const changed={...root,topics:topics.map(row=>({...row,name:'Background'}))};
+    const start=()=>{apply(child);return rootFeed.source};
+    const send=(stream,record)=>stream.onmessage({data:JSON.stringify(record)});
+    apply(root);apply(reset);renderDirty();const first=start();send(first,changed);send(first,reset);
+    Object.assign(window,{root,reset,first,start,send,changed});`);
+  assert.equal(evaluate('state.view.type'), 'root');
+  assert.equal(evaluate('window.topicsShown.rows[0].name'), 'Alpha');
+  assert.equal(evaluate('rootFeed.pending.length'), 2);
+  evaluate(`apply(window.root);apply(window.reset);window.send(window.first,window.changed);`);
+  assert.equal(evaluate('window.first.closed'), true);
+  assert.equal(evaluate('window.topicsShown.rows[0].name'), 'Alpha');
+  evaluate(`const {start,send,changed,reset}=window;const stream=start();send(stream,changed);send(stream,reset);
+    send(stream,{type:'item',item:{...reset.items[4],seq:100,topic:'bbbbbbbb'}});
+    apply({type:'reset',epoch:'child',items:[],more:false});`);
+  assert.equal(evaluate('state.view.type'), 'subagent');
+  assert.equal(evaluate('window.topicsShown.rows[0].name'), 'Background');
+  assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
+  assert.equal(evaluate('store.items.size'), 0);
+});
+test('a topic picked from a cold child takes precedence over saved root selection', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate('for(const record of records)apply(record)');
-  for (const type of ['subagent', 'job']) {
-    evaluate(`applyState({...state,view:{id:'${type}',type:'${type}',path:[],job:{name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}});renderTopics()`);
-    assert.equal(evaluate('window.topicsShown'), undefined);
-  }
+  evaluate(`const root=records[0];stateRecord({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    rootFeed.source.onmessage({data:JSON.stringify(root)});window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};
+    showTopic('bbbbbbbb');stateRecord({...root,view:{...root.view,selection:{type:'topic',topic:'bbbbbbbb'}}});`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls.map(call=>call[1].selection))'))), [{ type: 'topic', topic: B }]);
+});
+test('a selected reconnect during a switch requests a reset even at the installed epoch', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const [root,reset]=records;apply(root);apply(reset);
+    apply({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});connect();`);
+  assert.equal(new URL(String(evaluate('source.url')), 'http://ko').searchParams.get('epoch'), null);
+  evaluate('apply(records[0]);apply(records[1]);');
+  assert.equal(evaluate('switching === undefined'), true);
+});
+test('a named reconnect requests every root row after the last complete row', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const root=records[0],reset={...records[1],items:records[1].items.map(item=>item.seq===7?{...item,final:false}:item)};apply(root);apply(reset);renderDirty();
+    apply({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    apply({type:'reset',epoch:'child',items:[],more:false});
+    const stream=rootFeed.source;stream.onmessage({data:JSON.stringify(root)});stream.onmessage({data:JSON.stringify(reset)});`);
+  const retries: (() => void)[] = [], timeout = app.context.setTimeout;
+  app.context.setTimeout = (callback, delay) => { if (delay === 200) { retries.push(callback); return; } return timeout(callback, delay); };
+  evaluate('rootFeed.source.onerror()');
+  retries[0]();
+  const query = new URL(String(evaluate('rootFeed.source.url')), 'http://ko').searchParams;
+  assert.equal(query.get('epoch'), 'topics');
+  assert.equal(query.get('after'), '6');
+  evaluate(`const stream=rootFeed.source;for(let seq=7;seq<160;seq++)stream.onmessage({data:JSON.stringify({type:'item',item:{...records[1].items[4],seq,revision:2,topic:'bbbbbbbb'}})});renderDirty();`);
+  assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 153);
 });
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  return <>')) + '\nreturn callbacks; }';
+  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const list = <')) + '\nreturn callbacks; }';
   for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
     const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
     let focused = 0;
     class Element { getAttribute() { return 'listbox'; } }
     const effects: (() => unknown)[] = [];
     const context = { HTMLElement: Element, useState: () => [undefined, () => {}], useRef: (current: unknown) => ({ current }), useLayoutEffect: (effect: () => unknown) => effects.push(effect), document: { addEventListener: (type: string, handler: () => void) => documentEvents.set(type, handler) } };
-    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { rows: [], focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, register() {}, order: { hold() {} } });
+    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { rows: [], focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, slot: { addEventListener() {} }, register() {}, order: { hold() {} } });
     for (const effect of effects) effect();
     const focus = hostEvents.get('focusin'); assert.ok(focus);
     focus({ target: new Element() }); assert.equal(focused, 1, 'Non-pointer and keyboard listbox focus returns at once');
@@ -1486,7 +1581,7 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   const error = { textContent: 'Reloading…' };
   let source: EventSource | undefined;
   class EventSource { onerror?: () => void; onopen?: () => void; constructor() { source = this; } close() {} }
-  runInNewContext(connect + ';connect()', { reloading: true, koaInstance: 'i1', EventSource, epoch: '', after: -1, delay: 200, element: () => error, setTimeout() {}, window: { addEventListener() {} } });
+  runInNewContext(connect + ';connect()', { switching: undefined, reloading: true, koaInstance: 'i1', EventSource, epoch: '', after: -1, delay: 200, element: () => error, setTimeout() {}, window: { addEventListener() {} } });
   source?.onopen?.(); source?.onerror?.();
   assert.equal(error.textContent, 'Reloading…');
 });
@@ -2172,7 +2267,7 @@ test("the transcript page hands each SSE record to apply at intake and reconnect
     let teardown: () => void = () => {};
     let restore: (event: { persisted: boolean }) => void = () => {};
     const error = { textContent: '' };
-    const context = { metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, EventSource, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
+    const context = { state: { view: { type: 'root' } }, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, EventSource, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
       if (record.type === "bad") throw Error("Apply failed");
       received.push(record);
       if (record.epoch) context.epoch = record.epoch;
@@ -2217,7 +2312,7 @@ test("stream metrics use the selected mode in a Kido page", async () => {
       onmessage?: (event: { data: string }) => void;
       constructor() { queueMicrotask(() => this.onmessage?.({ data: '{"type":"flush","id":7,"t":1000,"bytes":1234}' })); }
     }
-    runInNewContext(connect + ";connect()", { metrics, probe: undefined, document: { hidden: false }, koaInstance: "i1", EventSource, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {} });
+    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, document: { hidden: false }, koaInstance: "i1", EventSource, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {} });
     await Promise.resolve();
     assert.equal(metrics.waiting.length, mode === "frame" ? 1 : 0);
     for (const waiter of metrics.waiting.splice(0)) waiter();
@@ -2476,7 +2571,7 @@ async function revealPage(clientHeight = 100) {
     clientHeight: { get: () => (hooks.read?.('clientHeight', box), client), set: (value: number) => { client = value; layout.flush(); } },
   });
   const sources: { onmessage?: (event: { data: string }) => void }[] = [];
-  Object.assign(app.context, { EventSource: class { onmessage?: (event: { data: string }) => void; onerror = null; onopen = null; constructor() { sources.push(this); } close() {} } });
+  Object.assign(app.context, { EventSource: class { onmessage?: (event: { data: string }) => void; onerror = null; onopen = null; constructor(url: string) { if (!new URL(url, 'http://ko').searchParams.has('view')) sources.push(this); } close() {} } });
   let seen = '';
   const step = (ms: number) => {
     clock += ms;
@@ -3316,7 +3411,7 @@ async function latestPage() {
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});transcript.input({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
   const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
-  const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',path:[{id:'r',name:'ko'}${id === 'r' ? '' : ",{id:'" + id + "',name:'x'}"}]},life:{type:'ready'}})`);
+  const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',type:'subagent',path:[{id:'root',name:'ko',type:'agent'},{id:'${id}',name:'x',type:'agent'}]},life:{type:'ready'}})`);
   evaluate("apply({type:'reset',epoch:'a',more:false,items:[]});element('dock').getBoundingClientRect=()=>({top:100})");
   fixture.step(16); fixture.step(0);
   return { ...fixture, text, own, add, scroll, latest, focus, go, doc };
@@ -4242,7 +4337,7 @@ test('query restoration retains its anchor until the requested host selection ar
 test('an unchanged unread snapshot retries after a transient report failure', { timeout: 1000 }, async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   evaluate(`window.delivered=Promise.withResolvers();window.attempts=0;fetchJSON=async()=>{if(++window.attempts===1)throw Error('offline');window.delivered.resolve();return {}};
-    state={...state,sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}],merged:[],view:{...state.view,type:'root',selection:{type:'all'}}};topics.state('r',state.topics,[],{type:'all'});epoch='e';window.ledger=n=>{const status=new Map();for(let seq=1;seq<=n;seq++)status.set(seq,{topic:'aaaaaaaa',kind:'assistant',state:'unread'});window.current={view:state.view.id,sessionId:'r',epoch:'e',last:n,status,pending:[],line:{type:'waiting'}}};Object.defineProperty(transcript,'ledger',{get:()=>window.current,configurable:true});window.ledger(1);reportUnread()`);
+    widgetRoot={...state,aliases:new Map(),sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}]};window.current={view:state.view.id,sessionId:'r',epoch:'e',last:1,status:new Map([[1,{topic:'aaaaaaaa',kind:'assistant',state:'unread'}]])};Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});reportUnread()`);
   await evaluate('window.delivered.promise');
   assert.equal(evaluate('window.attempts'), 2);
 });
@@ -4251,8 +4346,8 @@ test('unread reports serialize one request and coalesce the latest ledger snapsh
   const app = await page(null, 'raw'), evaluate = app.repl();
   evaluate(`window.calls=[];window.second=Promise.withResolvers();let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
     fetchJSON=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;else window.second.resolve();return {}};
-    state={...state,sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}],merged:[],view:{...state.view,type:'root',selection:{type:'all'}}};
-    topics.state('r',state.topics,[],{type:'all'});epoch='e';window.ledger=n=>{const status=new Map();for(let seq=1;seq<=n;seq++)status.set(seq,{topic:'aaaaaaaa',kind:'assistant',state:'unread'});window.current={view:state.view.id,sessionId:'r',epoch:'e',last:n,status,pending:[],line:{type:'waiting'}}};Object.defineProperty(transcript,'ledger',{get:()=>window.current,configurable:true});
+    widgetRoot={...state,aliases:new Map(),sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}]};
+    window.ledger=n=>{const status=new Map();for(let seq=1;seq<=n;seq++)status.set(seq,{topic:'aaaaaaaa',kind:'assistant',state:'unread'});window.current={view:state.view.id,sessionId:'r',epoch:'e',status}};Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});
     window.ledger(1);reportUnread();window.ledger(2);reportUnread();window.ledger(3);reportUnread();`);
   assert.equal(evaluate('window.calls.length'), 1);
   evaluate('window.release()'); await evaluate('window.second.promise');

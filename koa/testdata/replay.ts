@@ -46,13 +46,14 @@ let tail: Promise<unknown> = Promise.resolve();
 const serial = <T>(run: () => Promise<T>): Promise<T> => { const result = tail.then(run); tail = result.catch(() => {}); return result; };
 const changed = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); waiting.add(() => { clearTimeout(timer); resolve(); }); });
 const held = new Map<string, () => void>();
-const subscribers = new Set<ServerResponse>();
+const subscribers = new Map<ServerResponse, string | null>();
 const items = new Map<number, WireItem>();
 const topicHost = createTopicHost();
 const queued = { steer: [] as Attachment[][], followUp: [] as Attachment[][] };
 
 const push = (records: PageRecord[]) => {
-  for (const record of topicHost.accept(records)) {
+  for (const input of records) {
+    const record = topicHost.accept(input);
     if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
     else if (record.type === "item") items.set(record.item.seq, record.item);
     else if (record.type === "patch") {
@@ -68,7 +69,7 @@ const push = (records: PageRecord[]) => {
       }
     }
     const line = `data: ${JSON.stringify(record)}\n\n`;
-    for (const response of subscribers) response.write(line);
+    for (const [response, view] of subscribers) if (view === null || topicHost.selectedRoot && view === topicHost.root?.view.id) response.write(line);
   }
 };
 const pathAt = (seq: number, block: number) => {
@@ -84,13 +85,22 @@ push(open);
 const events = (url: URL, response: ServerResponse) => {
   if (url.searchParams.has("koa") && url.searchParams.get("koa") !== instance) { respond(response, 200, `data: ${JSON.stringify({ type: "reload" } satisfies PageRecord)}\n\n`, "text/event-stream"); return; }
   response.writeHead(200, { "Content-Type": "text/event-stream" });
-  if (url.searchParams.get("epoch")) response.write(":\n\n");
+  const view = url.searchParams.get('view');
+  if (view !== null) {
+    const root = topicHost.root;
+    if (root?.view.id === view) {
+      const state = topicHost.selectedRoot ? root : { ...root, view: { ...root.view, selection: { type: 'all' } } };
+      const reset = topicHost.reset(), after = Number(url.searchParams.get('after') ?? -1);
+      const records = url.searchParams.get('epoch') === reset.epoch ? reset.items.filter(item => item.seq > after).map(item => ({ type: 'item', item })) : [reset];
+      for (const record of [state, ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
+    } else response.write(':\n\n');
+  } else if (url.searchParams.get("epoch")) response.write(":\n\n");
   else for (const record of open) {
     const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
     response.write(`data: ${JSON.stringify(current)}\n\n`);
   }
   response.once("close", () => subscribers.delete(response));
-  subscribers.add(response);
+  subscribers.set(response, view);
 };
 
 const control = async (request: IncomingMessage, response: ServerResponse, path: string) => {

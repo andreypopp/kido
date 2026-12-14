@@ -1,5 +1,7 @@
 import type { TopicId } from '../../records.ts';
-import type { PromptResult } from '../../koa-records.ts';
+import type { PageRecord, PromptResult, WireItem } from '../../koa-records.ts';
+import { countedMessage } from '../../runs.ts';
+import { installStore, patchStore, putItem, retopic, type Store } from './store.ts';
 
 export type Status = { kind: 'user' | 'assistant'; topic?: TopicId; state: 'read' | 'unread' | 'own' };
 export type Room = { after: number | undefined; epoch: string };
@@ -10,6 +12,58 @@ export type Ledger = { view: string; sessionId?: string; epoch?: string; last: n
   line: Line };
 export type SavedLedger = { view: string; sessionId?: string; epoch: string; last: number; status: [number, Status][] };
 export type Arrival = { seq: number; kind: 'user' | 'assistant' | 'other'; topic?: TopicId; appended: boolean; attentive: boolean };
+
+export function arrival(seq: number, item: WireItem | undefined, root: boolean, appended: boolean, attentive: boolean): Arrival {
+  const topic = root && item && 'topic' in item ? item.topic : undefined;
+  const counted = item && countedMessage(item) && (!root || topic !== undefined);
+  return { seq, kind: counted ? item.kind === 'user' ? 'user' : 'assistant' : 'other', topic, appended, attentive };
+}
+
+type RowArrival = { seq: number; appended: boolean };
+const newText = (item: WireItem, previous: WireItem | undefined) => !previous || !countedMessage(previous) && countedMessage(item);
+
+export function resetRows(store: Store, ledger: Ledger, epoch: string, rows: readonly WireItem[], previous: ReadonlyMap<number, WireItem> | undefined):
+  { ledger: Ledger; arrivals: RowArrival[] } {
+  installStore(store, epoch, rows);
+  ledger = resetLedger(ledger, epoch);
+  const arrivals = rows.map(item => {
+    if (item.kind === 'retopic') ledger = retopicLedger(ledger, item.ranges, item.topic);
+    const prior = previous?.get(item.seq);
+    return { seq: item.seq, appended: !!prior && newText(item, prior) };
+  });
+  return { ledger, arrivals };
+}
+
+export function itemRow(store: Store, ledger: Ledger, item: WireItem) {
+  const previous = putItem(store, item);
+  if (item.kind === 'retopic') { retopic(store, item); ledger = retopicLedger(ledger, item.ranges, item.topic); }
+  return { ledger, previous, arrival: { seq: item.seq, appended: newText(item, previous) } };
+}
+
+export function patchRow(store: Store, record: Extract<PageRecord, { type: 'patch' }>) {
+  const result = patchStore(store, record);
+  return result.type === 'applied' ? { type: result.type, arrival: { seq: record.seq, appended: newText(result.item, result.previous) } } : result;
+}
+
+export function offscreen(store: Store, ledger: Ledger, record: Extract<PageRecord, { type: 'reset' | 'item' | 'patch' }>): Ledger | undefined {
+  let arrivals: RowArrival[];
+  switch (record.type) {
+    case 'reset': ({ ledger, arrivals } = resetRows(store, ledger, record.epoch, record.items, store.epoch === record.epoch ? store.items : undefined)); break;
+    case 'item': {
+      const prior = store.items.get(record.item.seq);
+      if (prior && prior.revision >= record.item.revision) return ledger;
+      const next = itemRow(store, ledger, record.item); ledger = next.ledger; arrivals = [next.arrival]; break;
+    }
+    case 'patch': {
+      const result = patchRow(store, record);
+      if (result.type !== 'applied') {
+        return result.type === 'stale' || result.type === 'missing' && store.floor !== undefined && record.seq < store.floor ? ledger : undefined;
+      }
+      arrivals = [result.arrival]; break;
+    }
+  }
+  return arrive(ledger, arrivals.map(row => arrival(row.seq, store.items.get(row.seq), true, row.appended, false)));
+}
 
 export const createLedger = (view: string, sessionId: string | undefined, saved?: SavedLedger): Ledger =>
   saved && saved.view === view && saved.sessionId === sessionId
@@ -36,23 +90,24 @@ export function resetLedger(ledger: Ledger, epoch: string): Ledger {
 }
 
 export function arrive(ledger: Ledger, arrivals: readonly Arrival[]): Ledger {
-  const status = new Map(ledger.status);
-  let pending = ledger.pending, last = ledger.last, changed = false;
+  let status: Map<number, Status> | undefined;
+  let pending = ledger.pending, last = ledger.last;
   for (const event of arrivals) {
-    const send = event.kind === 'user' && event.appended ? pending.filter(send => send.topic === (event.topic ?? '') && send.state !== 'shown')
+    const known = (status ?? ledger.status).get(event.seq);
+    const send = !known && event.kind === 'user' && event.appended ? pending.filter(send => send.topic === (event.topic ?? '') && send.state !== 'shown')
       .sort((a, b) => Number(a.state === 'queued') - Number(b.state === 'queued') || a.id - b.id)[0] : undefined;
-    const known = status.get(event.seq);
     if (event.kind !== 'other') {
       const arriving = event.appended || ledger.last >= 0 && event.seq > ledger.last;
       const state = send ? 'own' : known?.state ?? (arriving && !event.attentive ? 'unread' : 'read');
       if (!known || known.kind !== event.kind || known.topic !== event.topic || known.state !== state) {
-        status.set(event.seq, { kind: event.kind, ...(event.topic ? { topic: event.topic } : {}), state }); changed = true;
+        status ??= new Map(ledger.status);
+        status.set(event.seq, { kind: event.kind, ...(event.topic ? { topic: event.topic } : {}), state });
       }
     }
     if (send) pending = pending.flatMap(other => other.id !== send.id ? [other] : send.state === 'sent' ? [{ ...other, state: 'shown' as const }] : []);
     last = Math.max(last, event.seq);
   }
-  return changed || pending !== ledger.pending || last > ledger.last ? { ...ledger, status: changed ? status : ledger.status, pending,
+  return status || pending !== ledger.pending || last > ledger.last ? { ...ledger, status: status ?? ledger.status, pending,
     last: Math.max(last, ledger.last) } : ledger;
 }
 
@@ -89,6 +144,7 @@ export function sendResult(ledger: Ledger, id: number, result: PromptResult['dis
 }
 
 export function mergeLedger(ledger: Ledger, aliases: ReadonlyMap<string, TopicId>): Ledger {
+  if (!aliases.size) return ledger;
   const next = change(ledger, [...ledger.status].flatMap(([seq, status]) => { const topic = status.topic && aliases.get(status.topic); return topic
     ? [statusEntry(seq, { ...status, topic })] : []; }));
   return { ...next, pending: ledger.pending.map(send => ({ ...send, topic: aliases.get(send.topic) ?? send.topic })) };

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow, type TopicKid } from './topic-row.ts';
+import { topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[]) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
@@ -54,7 +54,7 @@ test('a topic has one mark, by rank, and its time by the day', () => {
   assert.deepEqual(topicMark(row('a', { at: new Date(2025, 11, 11, 9, 5).getTime() }), now), { type: 'time', text: 'Dec 11' });
 });
 
-test('with no hold archived rows go last; a hold appends new rows to their group', () => {
+test('archived rows go last unless a hold keeps them in place', () => {
   const ids = (rows: TopicRow[], held?: string[]) => topicOrder(rows, held).map(item => item.id);
   assert.deepEqual(ids([row('x', { archived: true }), row('b'), row('a')]), ['b', 'a', 'x']);
   assert.deepEqual(ids([row('b'), row('a'), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
@@ -62,6 +62,7 @@ test('with no hold archived rows go last; a hold appends new rows to their group
   assert.deepEqual(ids([row('b'), row('m'), row('n'), row('a')], ['n', 'a', 'b']), ['n', 'a', 'b', 'm']);
   assert.deepEqual(ids([row('b'), row('a', { archived: true }), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
   assert.deepEqual(ids([row('new-live'), row('x', { archived: true }), row('new-archived', { archived: true }), row('a')], ['a', 'x']), ['a', 'new-live', 'x', 'new-archived']);
+  assert.deepEqual(ids([row('a', { archived: true }), row('b'), row('c')], ['a', 'c', 'b']), ['a', 'c', 'b']);
   assert.equal(topicLabel([row('a'), row('b')]), -1);
   assert.equal(topicLabel([row('a'), row('b', { archived: true }), row('c', { archived: true })]), 1);
   assert.equal(topicLabel([row('a', { archived: true }), row('b'), row('c', { archived: true })]), 2);
@@ -103,6 +104,34 @@ test('the wide list marks the topic on the screen and gives each row its colour'
   assert.ok(markup.indexOf('>archived<') > markup.indexOf('New topic') && markup.indexOf('>archived<') < markup.indexOf('>c<'));
   assert.match(list([row('a')], 'all'), /ko-topic-all ko-topic-current/);
   assert.doesNotMatch(list([row('a')], 'all'), />archived</);
+});
+
+test('a child marks its own row and opens its owner past the fold', () => {
+  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: 'works', time: '' }));
+  const rows = [row('a', { colour: 2, kids }), row('b', { unread: 2, waiting: true })];
+  const markup = list(rows, { child: 'kid7', owner: 'a' });
+  assert.match(markup, /ko-topic-owner[^>]*data-topic-colour="2"/);
+  assert.doesNotMatch(markup, /ko-topic-current|ko-topic-kid-more/);
+  assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
+  assert.match(markup, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid7</);
+  const unfiled = list(rows, { child: 'kid7' }, 'wide', [kids[7]]);
+  assert.doesNotMatch(unfiled, /ko-topic-owner|ko-topic-current/);
+  assert.match(unfiled, /ko-topic-unfiled[^>]*data-topic-colour="new"[^>]*>.*aria-current="true"/);
+  const narrow = list(rows, { child: 'kid7', owner: 'a' }, 'narrow');
+  assert.doesNotMatch(narrow, /ko-topics-line-name/);
+  assert.match(narrow, /ko-dot-waiting.*aria-label="2 new">2<.*>2 topics</);
+  assert.match(list([], { child: 'kid7' }, 'narrow'), />0 topics</);
+});
+
+test('the no-topic group stands between live and archived topics', () => {
+  const rows = [row('live'), row('old', { archived: true })];
+  const unfiled: TopicKid[] = [0, 1].map(depth => ({ id: `agent${depth}`, name: `@agent${depth}`, status: 'works', time: '', depth }));
+  const html = list(rows, { child: 'agent0' }, 'wide', unfiled);
+  assert.deepEqual([...html.matchAll(/>(live|no topic|@agent0|@agent1|archived|old)</g)].map(match => match[1]), ['live', 'no topic', '@agent0', '@agent1', 'archived', 'old']);
+  assert.match(html, /ko-topic-label" role="presentation">no topic/);
+  assert.match(html, /var\(--ko-unfiled-start\) \+ 0 \* var\(--s-5\)/);
+  assert.match(html, /var\(--ko-unfiled-start\) \+ 1 \* var\(--s-5\)/);
+  assert.doesNotMatch(list(rows, 'all'), />no topic</);
 });
 
 test('the narrow line names the topic and counts the other live ones', () => {

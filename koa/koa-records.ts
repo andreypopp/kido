@@ -72,7 +72,7 @@ type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root"; selection: RootSelection } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
 export type StateData = { jobs: string[]; pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; turn?: { since: number; from: number }; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { pane: string; editor: string }; life: Life };
 export type RecordState = components["schemas"]["StatusRecord"]["state"];
-export type TopicChild = { id: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; state: RecordState; started?: number };
+export type TopicChild = { id: string; view: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; state: RecordState; started?: number };
 export type RootState = StateData & { view: Extract<View, { type: 'root' }>; topics: Topic[]; merged: [from: TopicId, into: TopicId][]; first?: TopicId; children?: TopicChild[] };
 export type State = RootState | (StateData & { view: Exclude<View, { type: 'root' }> });
 export function pathArg(block: Block | undefined): string | undefined {

@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { listKey } from './list-key.ts';
-import { topicLabel, topicMark, createTopicOrder, kidDots, KID_LIMIT, type TopicRow, type TopicKid } from './topic-row.ts';
+import { topicLabel, topicMark, createTopicOrder, kidDots, KID_LIMIT, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
-export function TopicsList(props: { rows: readonly TopicRow[]; current: string; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -33,16 +33,18 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
   useEffect(() => () => { if (dragging.current !== undefined) onDrag.current(undefined); }, []);
   const live = props.rows.filter(row => !row.archived);
   const aggregate = live.reduce((sum, row) => sum + row.unread, 0);
+  const child = typeof props.current === 'string' ? undefined : props.current;
+  const expanded = typeof props.current === 'string' ? props.current : props.current.owner;
   if (props.form === 'narrow') {
-    const isAll = props.current === props.all;
-    if (isAll && props.rows.length === 0) return null;
+    const isAll = !!child || props.current === props.all;
+    if (!child && isAll && props.rows.length === 0) return null;
     const current = rows.find(row => row.id === props.current);
     if (!isAll && !current) return null;
     const others = isAll ? live : rows.filter(row => row.id !== props.current && !row.archived);
     const unread = isAll ? aggregate : others.reduce((sum, row) => sum + row.unread, 0);
-    return <button type="button" tabIndex={-1} className={`ko-topics-line${isAll ? ' ko-topics-line-all' : ''}`} data-topic-colour={current ? current.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
-      <span className="ko-topics-line-name">{isAll ? 'All topics' : current?.name ?? 'New topic'}</span>
-      {others.length > 0 && <span className="ko-topics-line-rest">{others.some(row => row.waiting) && <span className="ko-dot ko-dot-waiting" />}{unread > 0 && <span className="ko-count" aria-label={isAll ? `${unread} new` : undefined}>{unread}</span>}<span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span></span>}
+    return <button type="button" tabIndex={-1} className={`ko-topics-line${isAll ? ' ko-topics-line-all' : ''}${child ? ' ko-topics-line-child' : ''}`} data-topic-colour={current ? current.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
+      {!child && <span className="ko-topics-line-name">{isAll ? 'All topics' : current?.name ?? 'New topic'}</span>}
+      {(child || others.length > 0) && <span className="ko-topics-line-rest">{(others.some(row => row.waiting || child && row.kids.some(kid => kid.status === 'waits')) || child && props.unfiled?.some(kid => kid.status === 'waits')) && <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" />}{unread > 0 && <span className="ko-count" aria-label={isAll ? `${unread} new` : undefined}>{unread}</span>}<span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span></span>}
     </button>;
   }
   const now = new Date();
@@ -56,24 +58,29 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
     setEdit(undefined);
   };
   const label = topicLabel(rows);
-  if (more !== undefined && more !== props.current) setMore(undefined);
-  return <div ref={list} className="ko-topics" role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={mark === undefined ? undefined : `${id}-${all.indexOf(mark)}`} onPointerEnter={() => setPointer(true)} onPointerLeave={() => setPointer(false)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMarked(undefined); }} onKeyDown={event => {
+  if (more !== undefined && more !== expanded) setMore(undefined);
+  const kidRow = (kid: TopicKid, unfiled = false) => {
+    const current = child?.child === kid.id;
+    return <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} role="option" aria-selected={false} aria-current={current || undefined} style={{ paddingInlineStart: `calc(${unfiled ? 'var(--ko-unfiled-start)' : 'var(--side)'} + ${kid.depth} * var(--s-5))` }} onClick={current ? undefined : () => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>;
+  };
+  const unfiled = !!props.unfiled?.length && <><div className="ko-topic-label" role="presentation">no topic</div><div className="ko-topic-kids ko-topic-unfiled" data-topic-colour="new" role="presentation">{props.unfiled.map(kid => kidRow(kid, true))}</div></>;
+  return <div ref={list} className={`ko-topics${child ? ' ko-topics-child' : ''}`} role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={mark === undefined ? undefined : `${id}-${all.indexOf(mark)}`} onPointerEnter={() => setPointer(true)} onPointerLeave={() => setPointer(false)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMarked(undefined); }} onKeyDown={event => {
     if (editing) return;
     const row = rows.find(item => item.id === mark);
     if (event.key === 'Enter' && mark !== undefined) { event.preventDefault(); props.onShow(mark); return; }
     if (event.key === 'F2' && row) { event.preventDefault(); keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); return; }
     if ((event.key === 'Delete' || event.key === 'Backspace') && row && !row.working && !row.waiting) { event.preventDefault(); props.onArchive(row.id, !row.archived); return; }
-    const next = listKey(event.key, all.indexOf(mark ?? props.current), all.length, 'top');
+    const next = listKey(event.key, all.indexOf(mark ?? expanded ?? props.all), all.length, 'top');
     if (next === undefined) return;
     event.preventDefault();
     setMarked(all[next]);
   }}>
-    <div className={`ko-row ko-topic ko-topic-all${props.current === props.all ? ' ko-topic-current' : ''}`} id={`${id}-0`} role="option" data-topic-colour="new" aria-selected={mark === props.all} aria-current={props.current === props.all} onClick={() => props.onShow(props.all)}><span className="ko-topic-name">all topics</span>{aggregate > 0 && <span className="ko-topic-mark"><span className="ko-count" aria-label={`${aggregate} new`}>{aggregate}</span></span>}</div>
+    <div className={`ko-row ko-topic ko-topic-all${props.current === props.all ? ' ko-topic-current' : ''}`} id={`${id}-0`} role="option" data-topic-colour="new" aria-selected={mark === props.all} aria-current={child ? undefined : props.current === props.all} onClick={() => props.onShow(props.all)}><span className="ko-topic-name">all topics</span>{aggregate > 0 && <span className="ko-topic-mark"><span className="ko-count" aria-label={`${aggregate} new`}>{aggregate}</span></span>}</div>
     {rows.map((row, index) => {
-      const sign = topicMark(row, now);
-      return <div key={row.id} role="presentation">
+      const sign = topicMark(row, now), unfolded = more === row.id || row.id === child?.owner && row.kids.findIndex(kid => kid.id === child.child) >= KID_LIMIT;
+      return <Fragment key={row.id}>{index === label && unfiled}<div role="presentation">
         {index === label && <div className="ko-topic-label" role="presentation">archived</div>}
-        <div className={`ko-row ko-topic${row.id === props.current ? ' ko-topic-current' : ''}${row.archived ? ' ko-topic-archived' : ''}${mark === row.id ? ' ko-topic-marked' : ''}`} id={`${id}-${index + 1}`} role="option" data-topic-colour={row.colour} aria-selected={mark === row.id || over === row.id} aria-current={row.id === props.current} draggable={editing?.id !== row.id} onClick={() => props.onShow(row.id)} onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); dragging.current = row.id; setDrag(true); props.onDrag(row.id); }} onDragEnd={endDrag} onDragOver={event => { if (dragging.current === undefined || dragging.current === row.id) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(row.id); }} onDragLeave={() => setOver(undefined)} onDrop={event => {
+        <div className={`ko-row ko-topic${row.id === props.current ? ' ko-topic-current' : row.id === child?.owner ? ' ko-topic-owner' : ''}${row.archived ? ' ko-topic-archived' : ''}${mark === row.id ? ' ko-topic-marked' : ''}`} id={`${id}-${index + 1}`} role="option" data-topic-colour={row.colour} aria-selected={mark === row.id || over === row.id} aria-current={child ? undefined : row.id === props.current} draggable={editing?.id !== row.id} onClick={() => props.onShow(row.id)} onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); dragging.current = row.id; setDrag(true); props.onDrag(row.id); }} onDragEnd={endDrag} onDragOver={event => { if (dragging.current === undefined || dragging.current === row.id) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(row.id); }} onDragLeave={() => setOver(undefined)} onDrop={event => {
           const from = dragging.current;
           if (from === undefined || from === row.id) return;
           event.preventDefault();
@@ -91,17 +98,18 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
               list.current?.focus({ preventScroll: true });
             }} />
             : <span className="ko-topic-name" onDoubleClick={() => { keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); }}>{row.name ?? 'New topic'}</span>}
-          {row.id !== props.current && (() => { const { dots, more: rest } = kidDots(row.kids); return dots.length > 0 && <span className="ko-topic-dots">{dots.map((status, at) => <span key={at} className={`ko-dot ko-kid-${status}`} />)}{rest > 0 && <span className="ko-topic-dots-more">+{rest}</span>}</span>; })()}
+          {row.id !== expanded && (() => { const { dots, more: rest } = kidDots(row.kids); return dots.length > 0 && <span className="ko-topic-dots">{dots.map((status, at) => <span key={at} className={`ko-dot ko-kid-${status}`} />)}{rest > 0 && <span className="ko-topic-dots-more">+{rest}</span>}</span>; })()}
           <span className="ko-topic-mark">
             <span className="ko-topic-mark-rest">{sign?.type === 'working' ? <span className="ko-dots" role="img" aria-label="working"><span /><span /><span /></span> : sign?.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign?.type === 'queued' ? 'queued' : sign?.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign?.text}</span>
             {!row.working && !row.waiting && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={`${row.archived ? 'Restore' : 'Archive'} ${row.name ?? 'New topic'}`} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? 'restore' : 'archive'}</button>}
           </span>
         </div>
-        {row.id === props.current && row.kids.length > 0 && <div className="ko-topic-kids" data-topic-colour={row.colour} role="presentation">
-          {(more === row.id ? row.kids : row.kids.slice(0, KID_LIMIT)).map(kid => <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} style={{ paddingInlineStart: `calc(var(--side) + ${kid.depth} * var(--s-5))` }} onClick={() => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>)}
-          {more !== row.id && row.kids.length > KID_LIMIT && <div className="ko-topic-kid-more" onClick={() => setMore(row.id)}>+ {row.kids.length - KID_LIMIT} more</div>}
+        {row.id === expanded && row.kids.length > 0 && <div className="ko-topic-kids" data-topic-colour={row.colour} role="presentation">
+          {(unfolded ? row.kids : row.kids.slice(0, KID_LIMIT)).map(kid => kidRow(kid))}
+          {!unfolded && row.kids.length > KID_LIMIT && <div className="ko-topic-kid-more" onClick={() => setMore(row.id)}>+ {row.kids.length - KID_LIMIT} more</div>}
         </div>}
-      </div>;
+      </div></Fragment>;
     })}
+    {label < 0 && unfiled}
   </div>;
 }

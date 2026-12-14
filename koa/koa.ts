@@ -312,7 +312,7 @@ Everything after -- is message text.
     const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).filter(entry => entry.kind !== "topic").map(entry => {
       const topic = entry.topic;
       const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+      return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
     });
     const topicProjection = (agent: Agent) => {
       const children = topicChildren(agent), keep = new Set(children.flatMap(child => child.topic ? [child.topic] : [])), selected = tree.view();
@@ -395,13 +395,13 @@ Everything after -- is message text.
       const previous = tree.view();
       if (sameView(next, previous) || next.agent.stopping || !next.agent.runtime) return;
       void edits.cancel();
-      const holder = feedOf(previous);
+      const responses = previous.type === 'job' || next.type === 'job' || previous.agent !== next.agent ? feedOf(previous).release() : undefined;
       tree.select(next);
       const incoming = feedOf(next);
       next.agent.view.publish(true);
       if (previous.agent !== next.agent) previous.agent.view.publish();
       refreshRows(next.agent);
-      if (incoming !== holder) incoming.show(holder);
+      if (responses) incoming.show({ release: () => responses });
       if (previous.type === "job") retire(viewedId(previous));
     };
     const tree: Tree = koaAgents.createTree({

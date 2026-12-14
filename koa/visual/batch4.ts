@@ -216,6 +216,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await order(), held, 'A drag holds the order outside the list');
           await press('Reverse');
           await fire('Topic c', 'dragover');
+          await list.locator('.ko-topic[aria-selected="true"]', { hasText: 'Topic c' }).waitFor({ state: 'attached' });
           require((await marked())[0]?.startsWith('Topic c'), 'The target has the cursor lines');
           await fire('Topic c', 'drop');
           equal(await events(), ['drag:b', 'drag:undefined', 'merge:b>c'], 'The drag ends before the merge');
