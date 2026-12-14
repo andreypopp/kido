@@ -208,11 +208,14 @@ list is unavailable and the menu has Copy only.
   the rule of the palette's Prompt (design-app.md, "Prompt mode") for
   a source that is no agent. The button's agent is `review.agent`
   while it is a candidate, else the nearest.
-- **A row is "this"** when its agent shows together with the pane,
-  the scope of the server's implicit prompt target: for a tiled pane,
-  an agent tiled in its window or a float of the session; for a
-  floating pane, every candidate, because a float shows over every
-  window of its session. Every other row is "other".
+- **A row is "this"** when the pane is tiled and its agent shows
+  together with the pane, the scope of the server's implicit prompt
+  target: an agent tiled in the pane's window or a float of the
+  session. Every other row is "other". The "this" rows come first,
+  each group in the server's order, because the server lists the
+  session's floats after every window. A pane that floats in its
+  session is in no window, so the Send menu has no "This window"
+  group then, and every agent stands under its session's name.
 - The page loads `/agents` at its start and each time the Send menu
   opens. kodiff does not follow the layout between those times.
 - **Send** mints one message id and sends once, never again by

@@ -42,11 +42,11 @@ export function agents(from: string | undefined) {
           const pane = kind?.pane;
           const state = candidate.target.record || !pane || pane.type === "terminal" || pane.type === "program" ? undefined : pane.status.state;
           return { target: candidate.target.pane + (candidate.target.record ? `/${candidate.target.record}` : ""),
-            title: candidate.title, window: own === undefined || candidate.window === undefined || candidate.window === own ? "this" : "other",
+            title: candidate.title, window: own !== undefined && (candidate.window === undefined || candidate.window === own) ? "this" : "other",
             session: layout.layout.sessions.find(session => session.id === candidate.session)?.name ?? candidate.session, ...(state ? { state } : {}) };
         });
         const nearest = rows.find(row => row.target === pane.parent)?.target ?? rows[0]?.target;
-        return { type: "agents", rows, ...(nearest ? { nearest } : {}) };
+        return { type: "agents", rows: [...rows.filter(row => row.window === "this"), ...rows.filter(row => row.window === "other")], ...(nearest ? { nearest } : {}) };
       } catch { candidates = []; return { type: "unavailable", message: "ko returned an invalid agent list." }; }
     },
     async send(target: string, text: string): Promise<Exclude<Sent, { type: "sent" }> | { type: "sent"; at: number; title: string }> {

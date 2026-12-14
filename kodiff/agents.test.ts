@@ -30,19 +30,20 @@ test("program agents and send use checked wire targets, revisions and one-shot d
   try {
     let agents = await get<Agents>("agents"); assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents");
-    assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => [row.window, row.state?.type]), [["this", "running"], ["this", "idle"], ["this", "idle"], ["this", "waiting"]]);
+    assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => [row.window, row.state?.type]), [["other", "running"], ["other", "idle"], ["other", "idle"], ["other", "waiting"]]);
     plan.layout.layout.sessions[0].windows[0].tree = { split: "h", children: [{ pane: "pane_1" }, { pane: "pane_9" }] };
     plan.layout.layout.sessions[0].floats = [{ pane: "pane_2" }];
-    delete plan.candidates[1].window;
+    const floating = plan.candidates.splice(1, 1)[0]; delete floating.window; plan.candidates.push(floating);
     await writeFile(planPath, JSON.stringify(plan)); agents = await get<Agents>("agents");
     assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents for tiled caller");
     assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => row.window), ["this", "this", "other", "other"]);
+    assert.deepEqual(agents.rows.map(row => row.target), ["pane_1", "pane_2", "pane_3", "pane_4"]);
     plan.layout.layout.sessions[0].windows[0].tree = { pane: "pane_1" };
     await writeFile(planPath, JSON.stringify(plan)); agents = await get<Agents>("agents");
     assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents for unplaced caller");
-    assert.deepEqual(agents.rows.map(row => row.window), ["this", "this", "this", "this"]);
+    assert.deepEqual(agents.rows.map(row => row.window), ["other", "other", "other", "other"]);
     plan.candidates.push(...["pane_10","pane_11"].map(pane=>({...plan.candidates[0],target:{pane,record:""},title:"resolve/layout race"})));
     await writeFile(planPath,JSON.stringify(plan));
     const raced = await get<Agents>("agents");
