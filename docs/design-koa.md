@@ -1815,6 +1815,15 @@ item for a call that has a result with no error and an entry. A post
 does not end the turn: the agent can post several messages, into
 different topics, in one turn.
 
+If a root turn contains chat input, including a steer, koa expects a
+`post_message` call after the last user message. At the end of the
+turn, if there was no such call, koa starts one more turn with a
+hidden reminder. The reminder does not count as user input and
+cannot cause another reminder by itself. A turn with only slash or
+`!` commands does not need a post. Peer input and `ko prompt` do
+not count. koa does not send a reminder after an abort, an error,
+or a stop.
+
 - **The stream.** pi parses a tool call's partial arguments on each
   delta, but a partial string does not say whether it is complete: a
   prefix of a name can equal another topic's name or an old alias. So

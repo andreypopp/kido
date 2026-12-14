@@ -10,7 +10,7 @@ import { later } from "./koa-timer.ts";
 import { errorText, contentText, replaceControlCharacters } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { decodePrompt } from './prompt.ts';
-import type { Dialogs } from "./koa-agents.ts";
+import type { Agent, Dialogs } from "./koa-agents.ts";
 import type { Life, AbortTarget, State, StateData, Dialog, Bash, CommandResult, Attachment } from "./koa-records.ts";
 
 const FLUSH_MS = 50;
@@ -31,7 +31,7 @@ type ViewOptions = {
   name: string | undefined;
   cwd: string;
   home: string;
-  agent(): { session: AgentSession; runtime: AgentSessionRuntime };
+  agent(): { session: AgentSession; runtime: AgentSessionRuntime; extension?: Agent['extension'] };
   compose(own: Own): State;
   status(value: Root["value"] | "clear", message: string, dialog: string | undefined): void;
   title(own: Own): void;
@@ -234,6 +234,7 @@ export function createView(options: ViewOptions) {
             const index = feed.userIndex(event.message.timestamp);
             appendTopic(MESSAGE, { type: 'user', topic: sent.topic, at: event.message.timestamp, index });
             named(sent.topic, sent.text);
+            options.agent().extension?.chatMessage(sent.text);
           }
           userAttachments = sent?.attachments ?? []; userWarning = sent?.warning; attached.consume(userAttachments.map(file => file.id), "used");
         }

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { sse, ofType, selfPane, agentPane, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord } from "./koa-records.ts";
-import { realFixture } from "./koa-program-fixture.ts";
+import { postTool, realFixture } from "./koa-program-fixture.ts";
 import { topicKids } from './page/topics.ts';
 import { parseTopicId } from './records.ts';
 
@@ -30,7 +30,7 @@ const viewOf = (record: Listing, name: string): string => {
 const listed = (name: string) => ofType("state", record => record.agents.some(agent => agent.name === name));
 const sidebarId = (app: App, name: string): string => app.records().flatMap(record => record.type === 'state' && 'children' in record ? record.children ?? [] : []).findLast(child => child.name === name)?.id ?? `unpublished/${name}`;
 const items = (record: { items: object[] }) => JSON.stringify(record.items);
-const spawn = (name: string, task: string) => ({ tools: [{ name: "spawn_agent", args: { topic: 'Work', name, task } }], when: "spawn" });
+const spawn = (name: string, task: string) => ({ tools: [postTool("Work", "Started"), { name: "spawn_agent", args: { topic: 'Work', name, task } }], when: "spawn" });
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
 
@@ -322,7 +322,7 @@ test("a tree of three levels refuses a fourth, writes a record for each agent wi
   const app = await realFixture(t, {
     panes: [selfPane()],
     replies: [
-      { when: "spawn one", tools: [tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
+      { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
       { when: "kidwork", tools: [tool("spawn_agent", { name: "gk", task: "gkwork" })] },
       { when: "kidwork", text: "kid waits" },
@@ -356,13 +356,13 @@ test("a tree of three levels refuses a fourth, writes a record for each agent wi
 test("after an execve restart the children list as ended with 'koa restarted' and a message resumes one under its name, with its history", { timeout: 40000 }, async t => {
   const app = await realFixture(t, {
     replies: [
-      { when: "spawn one", tools: [tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
+      { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
       { when: "kidwork", text: "kid done" },
       { when: "notice from kid", text: "root noted" },
-      { when: "list them", tools: [tool("list_agents", {})] },
+      { when: "list them", tools: [postTool("aaaaaaaa", "Listed"), tool("list_agents", {})] },
       { when: "list them", text: "listed" },
-      { when: "continue kid", tools: [tool("message_agent", { to: "kid", message: "carry on" })] },
+      { when: "continue kid", tools: [postTool("aaaaaaaa", "Sent"), tool("message_agent", { to: "kid", message: "carry on" })] },
       { when: "continue kid", text: "sent" },
       { when: "carry on", text: "kid again" },
       { when: "notice from kid", text: "noted again" },
@@ -434,7 +434,7 @@ test("a creation that is pending while its parent is stopped does not survive th
     panes: [selfPane()],
     setup: inChildren(holdsSecond(gate)),
     replies: [
-      { when: "spawn one", tools: [tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
+      { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
       { when: "kidwork", tools: [tool("spawn_agent", { name: "gk", task: "gkwork" })] },
       { when: "kidwork", text: "kid ends" },
@@ -574,9 +574,9 @@ const requestText = (content: unknown): string => { assert.ok(typeof content ===
 test('two jobs and a child arriving together each arrive once with their explicit topic labels', { timeout: 25000 }, async t => {
   const command = gatedCommand('release-jobs');
   const app = await realFixture(t, { replies: [
-    { when: 'start A', tools: [{ name: 'async_bash', args: { topic: 'aaaaaaaa', name: 'job-A', command } }] }, { when: 'start A', text: 'A ready' },
-    { when: 'start B', tools: [{ name: 'async_bash', args: { topic: 'bbbbbbbb', name: 'job-B', command } }] }, { when: 'start B', text: 'B ready' },
-    { when: 'start C', tools: [{ name: 'spawn_agent', args: { topic: 'cccccccc', name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] }, { when: 'start C', text: 'C ready' },
+    { when: 'start A', tools: [postTool('aaaaaaaa', 'Started'), { name: 'async_bash', args: { topic: 'aaaaaaaa', name: 'job-A', command } }] }, { when: 'start A', text: 'A ready' },
+    { when: 'start B', tools: [postTool('bbbbbbbb', 'Started'), { name: 'async_bash', args: { topic: 'bbbbbbbb', name: 'job-B', command } }] }, { when: 'start B', text: 'B ready' },
+    { when: 'start C', tools: [postTool('cccccccc', 'Started'), { name: 'spawn_agent', args: { topic: 'cccccccc', name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] }, { when: 'start C', text: 'C ready' },
     { when: 'wait child', gate: 'child', text: 'child report' },
     { when: 'notice from', gate: 'notice1', text: 'notice one' }, { when: 'notice from', gate: 'notice2', text: 'notice two' }, { when: 'notice from', text: 'notice three' },
   ] });
@@ -615,7 +615,7 @@ test('two jobs and a child arriving together each arrive once with their explici
     }
     await app.until(ofType('state', record => !record.turn), app.count() - 1);
     const file = state(app).sessionFile; assert.ok(file);
-    const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom' && entry.customType === 'koa.message');
+    const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom' && entry.customType === 'koa.message' && isRecord(entry.data) && entry.data.type === 'user');
     assert.deepEqual(markers.length, 3);
     const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
     assert.deepEqual(deliveries.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);

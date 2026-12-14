@@ -5,8 +5,8 @@ import { mkdtemp, readFile, writeFile, rm, mkdir, cp, symlink } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
-import { pollUntil } from "./koa-agent-fixture.ts";
-import { realFixture, realPi } from "./koa-program-fixture.ts";
+import { ofType, pollUntil } from "./koa-agent-fixture.ts";
+import { posted, realFixture, realPi } from "./koa-program-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
 test('startup failures release the view before exiting', { timeout: 5000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-startup-failure-'));
@@ -65,7 +65,7 @@ test("attachments stream chunks into prompts", { timeout: 10000 }, async t => {
   const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==", "base64");
   const file = join(dir, "original.txt");
   await writeFile(file, "original");
-  const app = await realFixture(t, { replies: [{ text: "ok" }, { text: "ok" }] });
+  const app = await realFixture(t, { replies: [...posted("aaaaaaaa", "ok"), ...posted("aaaaaaaa", "ok")] });
   const created = await app.post("attachments", { name: "pixel.png", type: "text/html", size: image.length });
   assert.equal(created.status, 200);
   const uploaded = await created.json();
@@ -83,16 +83,19 @@ test("attachments stream chunks into prompts", { timeout: 10000 }, async t => {
   assert.equal((await app.post("attachments", { name: "large", size: 64 * 1024 * 1024 + 1, type: "" })).status, 413);
   const copy = await (await app.post("attachments", { name: "copied.txt", type: "text/plain", size: 4 })).json();
   await fetch(app.url(`attachments/${copy.id}/0`), { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from("copy")) });
-  assert.equal((await app.post("prompt", { text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
+  const compare = app.count();
+  assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "first prompt");
   const content = (n: number) => userParts(app.provider.requests[n]);
   assert.deepEqual(content(0).filter(part => part.type === "image_url").map(part => part.image_url?.url), [`data:image/png;base64,${image.toString("base64")}`]);
   const lines = (content(0).find(part => part.type === "text")?.text ?? "").split("\n");
   assert.equal(lines[0], "Compare");
   assert.equal(await readFile(lines.at(-1) ?? "", "utf8"), "copy");
-  assert.equal((await app.post("prompt", { text: "", mode: "prompt", attachments: [id] })).status, 200);
-  await pollUntil(() => app.provider.requests.length === 2, 5000, "second prompt");
-  assert.deepEqual(content(1).filter(part => part.type === "image_url"), content(0).filter(part => part.type === "image_url"));
+  const started = await app.until(ofType('state', record => !!record.turn), compare);
+  await app.until(ofType('state', record => !record.turn), app.records().indexOf(started) + 1);
+  assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "", mode: "prompt", attachments: [id] })).status, 200);
+  await pollUntil(() => app.provider.requests.length >= 3, 5000, "second prompt");
+  assert.deepEqual(content(2).filter(part => part.type === "image_url"), content(0).filter(part => part.type === "image_url"));
   const extra = await (await app.post("attachments", { name: 'extra', type: '', size: 0 })).json();
   assert.equal((await app.post(`attachments/${extra.id}/delete`)).status, 200);
   assert.equal((await fetch(app.url(`attachments/${extra.id}`))).status, 404);

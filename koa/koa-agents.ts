@@ -62,6 +62,7 @@ export type Extension = JobSink & {
   completionContext(signal: AbortSignal): Promise<CompletionContext>;
   receive(message: InProcessMessage): Promise<void>;
   scope(maxAgeMs: number, ended?: boolean): Promise<AgentRow[]>;
+  chatMessage(text: string): void;
   markWork(child: string): void;
   childState(child: string): { reported: boolean; text?: string };
   childTopic(child: string): TopicId | undefined;

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import { pollUntil, ofType, sse, selfPane, agentPane, exited } from "./koa-agent-fixture.ts";
-import { realFixture, writeSession } from "./koa-program-fixture.ts";
+import { posted, realFixture, writeSession } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, mode = "prompt") => app.post("prompt", { text, mode, attachments: [] });
@@ -177,11 +177,11 @@ test("completion lists extension commands, prompt templates and skills, and not 
 
 test("an extension command runs while a turn is busy and a template expands before the provider", { timeout: 30000 }, async t => {
   const app = await realFixture(t, {
-    replies: [{ gate: "turn", text: "slow" }, { text: "templated" }], resources: true,
+    replies: [...posted("aaaaaaaa", "slow", "turn"), { text: "templated" }], resources: true,
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("ping", { description: "ping", handler: async (_a, ctx) => { ctx.ui.notify("pong", "info"); } }); }\n` },
     setup: async ({ dir }) => { await mkdir(join(dir, "agent", "prompts"), { recursive: true }); await writeFile(join(dir, "agent", "prompts", "greet.md"), "---\ndescription: g\n---\nGreet $1 warmly\n"); },
   });
-  await send(app, "work");
+  await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] });
   await app.until(ofType("state", record => !!record.turn));
   assert.equal((await send(app, "/ping")).status, 200);
   await app.until(note("pong"));
@@ -189,8 +189,8 @@ test("an extension command runs while a turn is busy and a template expands befo
   app.provider.release("turn");
   await app.until(ofType("state", record => !record.turn), app.count());
   await send(app, "/greet bob");
-  await pollUntil(() => app.provider.requests.length === 2, 10000, "the template prompt");
-  assert.match(JSON.stringify(app.provider.requests[1]?.body.messages.at(-1)), /Greet bob warmly/);
+  await pollUntil(() => app.provider.requests.length === 3, 10000, "the template prompt");
+  assert.match(JSON.stringify(app.provider.requests[2]?.body.messages.at(-1)), /Greet bob warmly/);
 });
 
 test("project trust: the startup context has no UI; an untrusted project does not load, a granted one does", { timeout: 40000 }, async t => {

@@ -1593,6 +1593,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   // ---- delivering to this agent ----
 
   let settled = true;
+  let userReply: 'none' | 'needed' | 'posted' = 'none';
   let turnEndedByControl = false;
   let workGeneration = 0;
   const queuedInput: { type: "user" | typeof MESSAGE_CUSTOM_TYPE | typeof STEER_CUSTOM_TYPE; text: string; work: boolean }[] = [];
@@ -2042,7 +2043,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     pi.on('turn_end', ({ message, toolResults }) => {
       if (message.role !== 'assistant') return;
       for (const [block, call] of message.content.entries()) {
-        if (call.type !== 'toolCall' || call.name !== 'post_message' || typeof call.arguments.message !== 'string' || !toolResults.some(result => result.toolCallId === call.id && result.isError === false)) continue;
+        if (call.type !== 'toolCall' || call.name !== 'post_message') continue;
+        if (userReply === 'needed') userReply = 'posted';
+        if (typeof call.arguments.message !== 'string' || !toolResults.some(result => result.toolCallId === call.id && result.isError === false)) continue;
         const markdown = call.arguments.message;
         pi.events.emit('koa:post', { reply: { at: message.timestamp, block, length: Array.from(markdown).length }, markdown });
       }
@@ -2662,6 +2665,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     ending = { kind: "ended", text: "" };
     settled = true;
     turnEndedByControl = false;
+    userReply = 'none';
 
     await startRouted(ctx);
     completionReady = true;
@@ -2756,6 +2760,12 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     host.jobs.drain();
     settled = true;
     if (event?.aborted) ending = { kind: "aborted" };
+    const remind = userReply === 'needed' && ending.kind === 'ended' && !turnEndedByControl && !host.self.stopping;
+    userReply = 'none';
+    if (remind) host.deliver({ type: 'custom', mode: 'followUp', message: {
+      customType: 'koa.post-reminder', display: false,
+      content: "You ended your turn without post_message after the user's message. The user sees only posts: post your answer in the user's topic now.",
+    } }, () => {});
     for (const held of interrupted.splice(0)) deliverMessage(held);
     await reportIfPending();
   });
@@ -2791,6 +2801,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
     completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
+    chatMessage: text => {
+      if (userReply !== 'none' || !/^[!/]/.test(text.trimStart())) userReply = 'needed';
+    },
     markWork: (child) => { const known = children().find((c) => c.session === child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {
       append(ENTRY_REPORT, { child: child.session, name: child.name, text, interim });
