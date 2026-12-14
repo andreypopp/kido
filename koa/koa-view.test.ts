@@ -107,7 +107,7 @@ for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) 
   if (mode !== 'no-chat') view.ensureTopic(A);
   const deliver = (text: string, owned: boolean, at: number) => {
     const message = { role: 'user' as const, content: text, timestamp: at };
-    if (owned) view.prompts.add(text, 'prompt', [], undefined, A);
+    if (owned) view.prompts.started(view.prompts.add(text, [], undefined, A));
     view.hooks.onEvent({ type: 'message_start', message });
     view.hooks.onEvent({ type: 'message_end', message });
     if (mode === 'no-chat' && at === 1) assert.deepEqual(view.topicsState().topics, []);
@@ -257,7 +257,7 @@ test('root status keeps the latest visible message through work, errors and resu
   assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
   for (const text of ['/tmp/report.txt', ' \n/tmp/report.txt']) {
     const message = { role: 'user' as const, content: text, timestamp: 0 };
-    view.prompts.add(text, 'prompt', [{ id: 'file', name: 'report.txt', size: 1, path: '/tmp/report.txt', kind: 'file' }]);
+    view.prompts.started(view.prompts.add(text, [{ id: 'file', name: 'report.txt', size: 1, path: '/tmp/report.txt', kind: 'file' }]));
     view.hooks.onEvent({ type: 'message_start', message });
     view.hooks.onEvent({ type: 'message_end', message });
     assert.deepEqual(statuses.at(-1), ['error', 'Next request']);

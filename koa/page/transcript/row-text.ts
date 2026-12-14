@@ -152,13 +152,16 @@ function revealTail(memo: TextMemo) {
   tail.view.classList.toggle('dormant', tail.shown === 0);
 }
 
-export function messageTime(message: HTMLElement, at: number) {
+export function messageTime(message: HTMLElement, at: number | HTMLElement) {
   let time = message.querySelector<HTMLElement>('.message-time');
   if (!time) {
-    const stamp = node('time', undefined, 'message-time');
-    stamp.append(node('span', timestamp(at), 'ko-time'));
-    stamp.dateTime = new Date(at).toISOString();
-    time = stamp;
+    if (at instanceof HTMLElement) { time = at; time.classList.add('message-time'); }
+    else {
+      const stamp = node('time', undefined, 'message-time');
+      stamp.append(node('span', timestamp(at), 'ko-time'));
+      stamp.dateTime = new Date(at).toISOString();
+      time = stamp;
+    }
   }
   const first = message.firstElementChild === time ? time.nextElementSibling : message.firstElementChild;
   const block = first?.classList.contains('reveal') ? first.firstElementChild : first;

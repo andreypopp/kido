@@ -53,7 +53,8 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
 .ko-topic-group{margin-inline:calc(var(--side) * -1)}
 body:has(#dock[data-selection=all]):not(:has(#topics>.ko-topics-line)) #transcript{padding-top:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
-.ko-reply{margin-inline:calc(var(--side) * -1)}
+#transcript{--reply-height:round(calc(var(--px) * 28),1px)}
+.ko-reply{min-height:var(--reply-height);margin-inline:calc(var(--side) * -1)}
 .ko-reply-rest{font:var(--fs-ui)/var(--lh-ui) var(--prose);white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .ko-reply-rest.ko-reply-empty{color:var(--faint-text)}
 #dock[data-selection=all] .ko-band-bar-accent::before{background:var(--secondary)}

@@ -26,7 +26,7 @@ export type ScrollInput =
 export type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
   top: number; viewport: number; lead: number; origin: number; end: number; hold: number;
-  view: View; layout: Layout; focused: boolean; settled: boolean; unread?: RowKey; unloaded(seq: number): boolean;
+  view: View; layout: Layout; paper?: boolean; focused: boolean; settled: boolean; unread?: RowKey; unloaded(seq: number): boolean;
 };
 export type Placement = { scroll: Scroll; top: number; write: boolean; room: number; max: number; inTurn: boolean; load?: number };
 
@@ -147,7 +147,7 @@ function locateAnchor(g: Geometry, anchor: Anchor, exact: boolean): number | 'un
 export function place(scroll: Scroll, g: Geometry): Placement {
   const rowTop = (at: number) => g.origin + g.layout.tops[at];
   let roomTop: number | undefined, turn = -1;
-  if (scroll.room && scroll.room.epoch === scroll.epoch) {
+  if (!g.paper && scroll.room && scroll.room.epoch === scroll.epoch) {
     const after = scroll.room.after ?? -1;
     turn = g.view.rows.findIndex(row => !decoration(row) && row.seq !== undefined && row.seq > after);
     roomTop = turn >= 0 ? rowTop(turn) : g.unloaded(after + 1) ? undefined : g.origin + g.layout.total;

@@ -93,13 +93,13 @@ test("a queued steer and follow-up are removed one at a time, kept in order, and
   await send(app, "start");
   await app.until(ofType("state", record => !!record.turn));
   for (const [text, mode] of [["steer one", "steer"], ["steer two", "steer"], ["later", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
-  await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
-  assert.equal((await app.post("queue/remove", { kind: "steer", index: 0, text: "steer one" })).status, 200);
+  const queued = await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
+  assert.equal((await app.post("queue/remove", { id: queued.queue.steering[0].id })).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 1 && record.queue.steering[0].text === "steer two" && record.queue.followUp[0]?.text === "later"));
   const cleared = await (await app.post("queue/clear")).json();
   assert.deepEqual([cleared.steering.map((entry: { text: string }) => entry.text), cleared.followUp.map((entry: { text: string }) => entry.text)], [["steer two"], ["later"]]);
   await app.until(ofType("state", record => record.queue.steering.length === 0 && record.queue.followUp.length === 0));
-  assert.equal((await app.post("queue/remove", { kind: "steer", index: 0, text: "gone" })).status, 409);
+  assert.equal((await app.post("queue/remove", { id: queued.queue.steering[0].id })).status, 409);
 });
 
 test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", { timeout: 30000 }, async t => {
@@ -107,8 +107,8 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
   await send(app, "start");
   await app.until(ofType("state", record => !!record.turn));
   for (const [text, mode] of [["dup @ghost", "steer"], ["dup @ghost", "steer"], ["gone @phantom", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
-  await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
-  assert.equal((await app.post("queue/remove", { kind: "follow-up", index: 0, text: "gone @phantom" })).status, 200);
+  const queued = await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
+  assert.equal((await app.post("queue/remove", { id: queued.queue.followUp[0].id })).status, 200);
   app.provider.release("turn");
   const warnings = () => app.records().filter(ofType("item")).filter(record => record.item.kind === "notify" && record.item.text.text.includes("no agent")).map(record => record.item.kind === "notify" ? record.item.text.text : "");
   await pollUntil(() => warnings().length >= 2, 10000, "both warnings");

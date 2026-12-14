@@ -30,7 +30,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
-const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
 for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
   const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
@@ -60,7 +60,7 @@ test('unit3 next-work metadata uses the last post while closed work stays with t
 test('unit3 decorations have independent row identities', () => {
   const A = topicId('aaaaaaaa');
   const items: WireItem[] = [{ kind: 'user', seq: 10, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] }];
-  const view = project({ items, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, turn: undefined, job: false });
   assert.deepEqual(view.rows.map(row => row.kind + ':' + row.key), ['unread:new', 'title:g10', 'user:u10', 'reply:f10', 'ending:end']);
   assert.equal(new Set(view.rows.map(row => row.key)).size, view.rows.length);
 });
@@ -676,6 +676,36 @@ const card = (): Block => ({ ...step('message'), agent: { direction: 'out', to: 
 const assistant = (blocks: Block[], error = ''): WireItem => ({ ...base, kind: 'assistant', blocks, stop: '', error });
 const job: JobRef = { id: 'j', name: 'j', service: false, log: '', command: '', startedAt: 0, place: { type: 'mac' } };
 
+test('waiting rows follow delivery order without counting as messages', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const prompt = (id: string, topic: TopicId) => ({ id, topic, text: 'Same text', attachments: [] });
+  const queue = { steering: [prompt('a', A), prompt('b', B)], followUp: [prompt('c', A)] };
+  const waiting = agentView([], { queue });
+  assert.deepEqual(waiting.rows.map(row => row.key), ['sa', 'sb', 'sc', 'end']);
+  assert.deepEqual([...waiting.messages], []);
+  assert.deepEqual(agentView([], { queue, job: true }).rows, []);
+  const item: WireItem = { ...base, kind: 'user', sendId: 'a', topic: A, text: 'Same text', attachments: [], images: [] };
+  const delivered = agentView([item], { queue });
+  assert.deepEqual(delivered.rows.map(row => [row.kind, row.key]), [['user', 'sa'], ['waiting', 'sb'], ['waiting', 'sc'], ['ending', 'end']]);
+  assert.deepEqual([...delivered.messages], [[0, ['sa']]]);
+  const scope = { type: 'root' as const, selection: { type: 'topic' as const, topic: A } };
+  const view = agentView([item], { queue, scope, listed: new Set([A, B]), live: new Set([A, B]) });
+  assert.deepEqual(view.rows.map(row => row.key), ['sa', 'sc', 'end']);
+
+});
+
+test('a later waiting group moves the topic reply only until its first message arrives', () => {
+  const a = topicId('aaaaaaaa'), b = topicId('bbbbbbbb');
+  const user = (seq: number, topic: TopicId, sendId?: string): WireItem => ({ ...base, seq, kind: 'user', topic, sendId, text: 'message',
+    images: [], attachments: [] });
+  const items = [user(0, a), user(1, b)];
+  const root: Partial<Projection> = { scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([a, b]), live: new Set([a, b]),
+    queue: { steering: [{ id: 'later', text: 'message', attachments: [], topic: a }], followUp: [] } };
+  const replies = (view: ReturnType<typeof agentView>) => view.rows.filter(row => row.kind === 'reply').map(row => [row.key, row.source.type]);
+  assert.deepEqual(replies(agentView(items, root)), [['f1', 'recorded'], ['pending:flater', 'waiting']]);
+  assert.deepEqual(replies(agentView([...items, user(2, a, 'later')], root)), [['f0', 'recorded'], ['f1', 'recorded'], ['pending:flater', 'recorded']]);
+});
+
 test('the projection gives every item kind its rows', () => {
   const cases: [string, WireItem, string[]][] = [
     ['user', { ...base, kind: 'user', text: 'a\nb\nc', images: [], attachments: [] }, ['user']],
@@ -929,7 +959,7 @@ test('a notice inside the open segment goes to the work line with its steps', ()
 test('the new-messages line has no height and sits in the middle of the gap', () => {
   const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
-  const input = { items, scope: { type: 'root' as const, selection: { type: 'topic' as const, topic: A } }, listed: new Set([A]), live: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
+  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'root' as const, selection: { type: 'topic' as const, topic: A } }, listed: new Set([A]), live: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
   const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
   const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
   assert.equal(layout.total, plain.total);

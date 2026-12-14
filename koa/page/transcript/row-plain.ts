@@ -1,6 +1,6 @@
 import { noticeOf, noticeText, sessionFields, type NoticeData } from '../steps.ts';
 import { dots } from '../working.ts';
-import type { WireItem } from '../../koa-records.ts';
+import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
 import { node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timestamp } from './row-text.ts';
 import { fold, bareRun, thumbnails } from './row-run.ts';
@@ -90,19 +90,22 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
   return { view, update };
 }
 
-function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }>, slots: Map<string, HTMLButtonElement>) {
-  band.className = 'row msg user ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure';
+function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }> | QueuedPrompt,
+  slots: Map<string, HTMLButtonElement>, stamp?: HTMLElement) {
+  const sent = 'seq' in item ? item : undefined;
+  band.className = 'row msg user ko-band ko-band-width-measure ' + (sent ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   band.dataset.topicColour = colour(ctx, item.topic);
-  const message = prose(ctx, item.seq + ':user', item.text, true, undefined, 'user');
-  messageTime(message, item.at);
+  const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
+  if (sent) messageTime(message, sent.at); else if (stamp) messageTime(message, stamp);
   const text = node('div', undefined, 't'); text.append(message);
-  if (item.images.length) { const images = thumbnails(ctx, item.images, slots); images.load(); text.append(images.view); }
+  const refs = sent && !sent.sendId ? sent.images : item.attachments.filter(file => file.kind === 'image');
+  if (refs.length) { const images = thumbnails(ctx, refs, slots); images.load(); text.append(images.view); }
   if (item.attachments.some(file => file.kind === 'file')) {
     const attached = node('div', undefined, 'paths'), fragment = document.createDocumentFragment();
     for (const [index, file] of item.attachments.entries()) {
       if (file.kind !== 'file') continue;
       const line = document.createDocumentFragment(), row = node('div'); row.append(node('code', file.path, 'ko-path')); line.append(row);
-      if (ctx.host.state().pathEditor) decoratePaths(ctx, line, { seq: item.seq, index });
+      if (sent && ctx.host.state().pathEditor) decoratePaths(ctx, line, { seq: sent.seq, index });
       fragment.append(line);
     }
     attached.append(fragment); text.append(attached);
@@ -123,6 +126,28 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         const item = ctx.item(row.seq);
         if (item?.kind !== 'user' || !fresh(item, [colour(ctx, item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId].join())) return false;
         userRow(ctx, el, item, slots);
+        return true;
+      }
+      case 'waiting': {
+        if (!fresh(row.prompt, row.mode)) return false;
+        const { prompt, mode } = row, stamp = node('span', mode, 'waiting-mode'), remove = node('button', '×', 'waiting-remove');
+        remove.type = 'button'; remove.tabIndex = 0;
+        remove.setAttribute('aria-label', 'Remove from the queue');
+        remove.onmousedown = event => event.preventDefault();
+        const wait = (request: Promise<boolean>) => {
+          remove.disabled = true;
+          void request.finally(() => { remove.disabled = false; });
+        };
+        const existing = ctx.removals.get(prompt.id);
+        if (existing) wait(existing);
+        remove.onclick = () => {
+          if (ctx.removals.has(prompt.id)) return;
+          const request = ctx.host.unqueue(prompt.id, prompt.topic).finally(() => { ctx.removals.delete(prompt.id); });
+          ctx.removals.set(prompt.id, request);
+          wait(request);
+        };
+        stamp.append(remove);
+        userRow(ctx, el, prompt, slots, stamp);
         return true;
       }
       case 'notice': {
@@ -152,7 +177,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       }
       case 'reply': ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
-      case 'log': return false;
+      case 'log': case 'reply-gap': return false;
       case 'ending': return false;
     }
   };

@@ -32,7 +32,7 @@ export type Text = { text: string; cut: number };
 export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });
 export type UploadProgress = { received: number; attachment?: Attachment };
-export type QueuedPrompt = { text: string; attachments: Attachment[]; topic?: TopicId };
+export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };
 export type AgentCall = { direction: "out"; to: AgentRef; text: Text; call: { tool: "spawn"; model?: string; fork: boolean; runtime?: string } | { tool: "message"; mode: "message" | "steer" | "interrupt-and-steer" }; outcome?: AgentOutcome };
@@ -41,7 +41,7 @@ type ToolState = { type: "pending" } | { type: "running"; result?: ToolResult } 
 export type Block = ((({ type: "text" } | { type: "output" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; post?: { type: 'topic'; topic: TopicId } | { type: 'name'; name: string }; agent?: AgentCall; job?: JobRef });
 export type Annotation = { type: "question"; range: [number, number] } & ({ kind: "choice"; options: [number, number][] } | { kind: "yes_no" } | { kind: "open" });
 export type Item = { seq: number; revision: number; at: number; final: boolean } & (
-  { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
+  { kind: "user"; sendId?: string; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
   { kind: "assistant"; post?: { call: string }; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
   { kind: "agent"; direction: "in"; from: AgentRef; text: Text; inbound: Inbound; topic?: TopicId } |
   { kind: "job"; topic?: TopicId; job: JobRef; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |

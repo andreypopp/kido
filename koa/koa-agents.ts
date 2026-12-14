@@ -190,23 +190,72 @@ export function emittingSettled(session: AgentSession): boolean {
   return record._isEmittingAgentSettled;
 }
 
+type PiMessage = AgentSession['messages'][number];
+type QueueMode = 'steer' | 'followUp';
+const queueIdentity = Symbol();
+const queuedByPi = new WeakSet<PiMessage>();
+export const wasQueued = (message: PiMessage) => queuedByPi.has(message);
+type QueueOptions = { streamingBehavior?: QueueMode; [queueIdentity]?: (message: PiMessage) => void };
+
+function piQueue(session: AgentSession, mode: QueueMode): readonly PiMessage[] {
+  const agent: object = session.agent;
+  const key = mode === 'steer' ? 'steeringQueue' : 'followUpQueue';
+  const queue: unknown = Object.getOwnPropertyDescriptor(agent, key)?.value;
+  if (!isRecord(queue) || !Array.isArray(queue.messages)) throw new Error('pi changed: queue has no messages');
+  return queue.messages;
+}
+
+export function queuedMessages(session: AgentSession): PiMessage[] {
+  return [...piQueue(session, 'steer'), ...piQueue(session, 'followUp')];
+}
+
+export function clearPrompts(session: AgentSession, taken: ReadonlySet<PiMessage>) {
+  if (!taken.size) return;
+  const remaining = (['steer', 'followUp'] as const).map(mode => ({ mode, messages: piQueue(session, mode).filter(message => !taken.has(message)) }));
+  session.clearQueue();
+  for (const { mode, messages } of remaining) {
+    // pi tracks user queue text separately from the agent's message objects.
+    const key = mode === 'steer' ? '_steeringMessages' : '_followUpMessages';
+    const texts: unknown = Object.getOwnPropertyDescriptor(session, key)?.value;
+    if (!Array.isArray(texts)) throw new Error('pi changed: queue has no text list');
+    for (const message of messages) {
+      if (message.role === 'user') texts.push(contentText(message.content, ''));
+      session.agent[mode](message);
+      const restored = piQueue(session, mode).at(-1);
+      if (restored) queuedByPi.add(restored);
+    }
+  }
+}
+
 let queuePatched = false;
-function keepCustomMessagesOnClear(AgentSession: typeof import("@earendil-works/pi-coding-agent").AgentSession) {
+function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent").AgentSession) {
   if (queuePatched) return;
+  const prototype = AgentSession.prototype;
+  // pi's public steer and followUp methods can queue without calling _queuePrompt.
+  for (const [mode, key] of [['steer', '_queueSteer'], ['followUp', '_queueFollowUp']] as const) {
+    const enqueue: unknown = Object.getOwnPropertyDescriptor(prototype, key)?.value;
+    if (typeof enqueue !== 'function') throw new Error('pi changed: AgentSession has no ' + key);
+    Object.defineProperty(prototype, key, { value(this: AgentSession, text: string, images?: ImageContent[]) {
+      const before = piQueue(this, mode).at(-1), result = enqueue.call(this, text, images);
+      const message = piQueue(this, mode).at(-1);
+      if (message && message !== before) queuedByPi.add(message);
+      return result;
+    } });
+  }
+  const queuePrompt: unknown = Object.getOwnPropertyDescriptor(prototype, '_queuePrompt')?.value;
+  if (typeof queuePrompt !== 'function') throw new Error('pi changed: AgentSession has no _queuePrompt');
+  // pi inserts the AgentMessage synchronously inside _queuePrompt, before its first await.
+  Object.defineProperty(prototype, '_queuePrompt', { value(this: AgentSession, text: string, images: ImageContent[] | undefined, options: QueueOptions) {
+    const mode = options.streamingBehavior, bind = options[queueIdentity];
+    const before = mode && bind ? piQueue(this, mode).at(-1) : undefined;
+    const result = queuePrompt.call(this, text, images, options);
+    if (mode && bind) {
+      const queued = piQueue(this, mode).at(-1);
+      if (queued && queued !== before) bind(queued);
+    }
+    return result;
+  } });
   queuePatched = true;
-  const isQueue = (queue: unknown): queue is { messages: AgentSession["messages"] } => typeof queue === "object" && queue !== null && "messages" in queue && Array.isArray(queue.messages);
-  const clearQueue = AgentSession.prototype.clearQueue;
-  // pi's core/agent-session.js clearQueue() discards custom messages alongside editor text.
-  AgentSession.prototype.clearQueue = function () {
-    const agent: object = this.agent;
-    if (!("steeringQueue" in agent) || !("followUpQueue" in agent) || !isQueue(agent.steeringQueue) || !isQueue(agent.followUpQueue)) return clearQueue.call(this);
-    const steering = agent.steeringQueue.messages.filter(message => message.role === "custom");
-    const followUp = agent.followUpQueue.messages.filter(message => message.role === "custom");
-    const cleared = clearQueue.call(this);
-    for (const message of steering) this.agent.steer(message);
-    for (const message of followUp) this.agent.followUp(message);
-    return cleared;
-  };
 }
 
 function childSessionDir(agentDir: string, cwd: string): string {
@@ -218,7 +267,7 @@ export function createTree(options: TreeOptions): Tree {
   const { sdk, facts } = options;
   let parsed = options.args;
   const { pi } = sdk;
-  keepCustomMessagesOnClear(pi.AgentSession);
+  patchQueue(pi.AgentSession);
   if (parsed.offline || process.env.PI_OFFLINE) { process.env.PI_OFFLINE = "1"; process.env.PI_SKIP_VERSION_CHECK = "1"; }
   const { agentDir } = options;
   const dir = sessionDir(parsed, options.cwd);
@@ -681,10 +730,10 @@ export function createTree(options: TreeOptions): Tree {
   return tree;
 }
 
-export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; source?: "extension"; expandPromptTemplates?: false; accepted?(disposition: 'started' | 'queued' | 'handled'): void }): Promise<"started" | "queued" | "handled"> {
+export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; source?: "extension"; expandPromptTemplates?: false; accepted?(disposition: 'started' | 'queued' | 'handled'): void; queued?(message: PiMessage): void }): Promise<"started" | "queued" | "handled"> {
   return new Promise((resolve, reject) => {
     let accepted = false;
-    session.prompt(message, { ...options, source: options.source ?? "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
+    session.prompt(message, { ...options, ...{ [queueIdentity]: options.queued }, source: options.source ?? "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
       .catch(error => { if (accepted) notify(errorText(error), "error"); else reject(error); });
   });
 }

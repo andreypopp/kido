@@ -14,6 +14,7 @@ export const scenarios: Scenarios = {
   RevealTail: initial,
   UnreadGap: initial,
   WorkLine: initial,
+  Pending: initial,
   WorkedRun: initial,
   Transcript: initial,
 };

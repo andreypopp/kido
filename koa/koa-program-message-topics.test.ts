@@ -75,12 +75,18 @@ for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy 
     assert.equal(result.status, 200);
     assert.deepEqual((await result.json()).steering.map((row: { text: string }) => row.text), ['first', 'second']);
   } else {
-    assert.equal((await app.post('queue/remove', { topic: B, kind: 'steer', index: 0, text: 'first' })).status, 200);
+    const queued = await app.until(ofType('state', record => record.queue.steering.length === 2));
+    const [first, second] = queued.queue.steering;
+    assert.equal((await app.post('queue/remove', { topic: B, id: first.id })).status, 200);
     await app.post('topics/name', { topic: A, name: 'After remove' });
     const state = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && row.name === 'After remove')));
     assert.ok('topics' in state);
     assert.equal(state.topics.some(row => row.id === B), true);
-    assert.deepEqual(state.queue.steering.map(row => [row.text, row.topic]), [['second', B]]);
+    assert.deepEqual(state.queue.steering.map(row => [row.id, row.text, row.topic]), [[second.id, 'second', B]]);
+    assert.equal((await app.post('queue/clear', { topic: null })).status, 400);
+    const cleared = await app.post('queue/clear', { topic: undefined });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual((await cleared.json()).steering, state.queue.steering);
   }
 });
 
@@ -98,6 +104,25 @@ test('a failed resend returns the selected prompt and every undelivered prompt',
   assert.equal(response.status, 409);
   const body = await response.json();
   assert.deepEqual(body.unsent.steering.map((row: { text: string; topic: string }) => [row.text, row.topic]), [['selected', A], ['retained', B]]);
+});
+
+test('removing a page prompt preserves a queued extension prompt', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, {
+    replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }],
+    extensions: { 'external.ts': `export default function(pi) { pi.registerCommand('external', { description: 'fixture', handler: async () => {
+      pi.sendUserMessage('External prompt kept', { deliverAs: 'steer' });
+    } }); }` },
+  });
+  await app.post('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
+  await pollUntil(() => app.provider.requests.length === 1);
+  await app.post('prompt', { topic: A, text: '/external', mode: 'prompt', attachments: [] });
+  await app.post('prompt', { topic: A, text: 'Page prompt removed', mode: 'prompt', attachments: [] });
+  const queued = await app.until(ofType('state', record => record.queue.steering.length === 1));
+  assert.equal((await app.post('queue/remove', { topic: A, id: queued.queue.steering[0].id })).status, 200);
+  app.provider.release('hold');
+  await app.until(ofType('item', record => record.item.kind === 'user' && record.item.text === 'External prompt kept'));
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
+  assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
 test('real pi take-back preserves queued child reports and job notices exactly once', { timeout: 15000 }, async t => {
@@ -127,9 +152,16 @@ test('real pi keeps a queued first topic in every state through message start', 
   await pollUntil(() => app.provider.requests.length === 1);
   const cursor = app.count();
   await app.post('prompt', { topic: B, text: 'queued first send', mode: 'prompt', attachments: [] });
-  await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)), cursor);
+  const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)), cursor);
+  const id = queued.queue.steering[0].id;
   const accepted = app.records().findIndex((record, index) => index >= cursor && record.type === 'state' && record.queue.steering.some(row => row.topic === B));
   app.provider.release('hold');
-  await app.until(ofType('item', record => record.item.kind === 'user' && record.item.text === 'queued first send'), accepted);
+  const delivered = await app.until(ofType('item', record => record.item.kind === 'user' && record.item.sendId === id), accepted);
+  assert.equal(delivered.item.kind === 'user' && delivered.item.text, 'queued first send');
+  await app.until(ofType('state', record => record.queue.steering.length === 0), accepted);
+  const frames = app.records().slice(accepted);
+  const itemIndex = frames.indexOf(delivered);
+  assert.ok(itemIndex > 0);
+  for (const record of frames.slice(0, itemIndex)) if (record.type === 'state') assert.equal(record.queue.steering.some(row => row.id === id), true);
   for (const record of app.records().slice(accepted)) if (record.type === 'state' && 'topics' in record) assert.equal(record.topics.some(row => row.id === B), true);
 });

@@ -6,7 +6,7 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
   const web = await context.start(browser, 'composer', 'BandComposer', context.replayRoot(), { width: 900, height: 557 }, [
     "window.koaFocused=true;const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.bandSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.bandState=record})}};",
   ]);
-  await context.until(web, "window.bandState&&document.querySelectorAll('.ko-band-row').length===2");
+  await context.until(web, "window.bandState&&document.querySelectorAll('.waiting').length===2");
   await js(web, "(()=>{window.composer.setText('Then check the narrow pane and the dark theme.');window.composer.focus();return true})()");
   for (const [capture, width, editing] of [['work', 900, false], ['work-400', 400, false], ['edit', 900, true]] as const) {
     await web.setViewportSize({ width, height: 557 });
@@ -32,7 +32,7 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
       await js(web, "(()=>{window.ko.focus=pane=>{window.bandFocused=pane};document.querySelector('#model').click();return true})()");
       equal(await js(web, "window.bandFocused==='editor'&&document.querySelector('#picker').hidden"), true, 'An editing-band control focuses the editor instead of opening a picker');
     }
-    equal(await js(web, "document.querySelectorAll('.ko-band-row-remove[aria-label=\"Remove from the queue\"]').length"), 2, 'Each queue row has a remove action');
+    equal(await js(web, "document.querySelectorAll('.waiting-remove[aria-label=\"Remove from the queue\"]').length"), 2, 'Each queue row has a remove action');
     equal(await js(web, "document.querySelector('#model').getAttribute('aria-label')"), 'Choose model');
     equal(await js(web, "document.querySelector('[role=meter]').getAttribute('aria-valuenow')"), '42');
     for (const theme of ['light', 'dark'] as const) {
@@ -42,23 +42,24 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
     }
     context.captured.add(capture);
   }
-  await js(web, "(()=>{window.bandQueue=['first','second'];window.bandTopic=bandState.queue.steering[0]?.topic;window.bandPublish=()=>bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:undefined,queue:{steering:bandQueue.map(text=>({text,attachments:[],...(bandTopic?{topic:bandTopic}:{})})),followUp:[]}})}));bandPublish();return true})()");
+  await js(web, "(()=>{window.bandQueue=['first','second'];window.bandTopic=bandState.queue.steering[0]?.topic;window.bandPublish=()=>bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:undefined,queue:{steering:bandQueue.map(text=>({id:text,text,attachments:[],...(bandTopic?{topic:bandTopic}:{})})),followUp:[]}})}));bandPublish();return true})()");
   let requests = 0;
   await web.route('**/queue/remove', async route => {
     requests++;
     if (requests === 3) { await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Try the removal again' }) }); return; }
-    await js(web, "(()=>{bandQueue.shift();bandPublish();return true})()");
+    const { id } = route.request().postDataJSON();
+    await js(web, `(()=>{window.bandQueue=bandQueue.filter(text=>text!==${JSON.stringify(id)});bandPublish();return true})()`);
     await route.fulfill({ contentType: 'application/json', body: '{}' });
   });
-  await web.locator('.ko-band-row-remove').first().click();
-  await context.until(web, "document.querySelectorAll('#queue .ko-band-row').length===1");
-  equal(await js(web, "document.querySelector('.ko-band-row-remove').disabled"), false, 'The next entry keeps an enabled remove button');
-  await web.locator('.ko-band-row-remove').click();
-  await context.until(web, "!document.querySelector('#queue .ko-band-row')");
+  await web.locator('.waiting-remove').first().click();
+  await context.until(web, "document.querySelectorAll('.waiting').length===1");
+  equal(await js(web, "document.querySelector('.waiting-remove').disabled"), false, 'The next entry keeps an enabled remove button');
+  await web.locator('.waiting-remove').click();
+  await context.until(web, "!document.querySelector('.waiting')");
   await js(web, "(()=>{bandQueue=['retry'];bandPublish();return true})()");
-  await web.locator('.ko-band-row-remove').click();
-  await context.until(web, "document.querySelector('[role=alert]')?.textContent.includes('Try the removal again')&&!document.querySelector('.ko-band-row-remove').disabled");
-  await web.locator('.ko-band-row-remove').click();
-  await context.until(web, "!document.querySelector('#queue .ko-band-row')");
+  await web.locator('.waiting-remove').click();
+  await context.until(web, "document.querySelector('[role=alert]')?.textContent.includes('Try the removal again')&&!document.querySelector('.waiting-remove').disabled");
+  await web.locator('.waiting-remove').click();
+  await context.until(web, "!document.querySelector('.waiting')");
   equal(requests, 4, 'Successive removals and a refused removal can be retried');
 }

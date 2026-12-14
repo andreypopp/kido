@@ -28,7 +28,7 @@ export type Routes = {
   '/topics/merge': { request: Session & { from: TopicId; into: TopicId }; response: Empty };
   '/topics/turn': { request: Session & { epoch: string; seq: number; topic: TopicId }; response: Empty };
   '/queue/clear': { request: Session & { topic?: TopicId }; response: { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } };
-  '/queue/remove': { request: Session & { kind: 'steer' | 'follow-up'; index: number; text: string; topic?: TopicId }; response: Empty };
+  '/queue/remove': { request: Session & { id: string; topic?: TopicId }; response: Empty };
   '/agent/start': { request: Session; response: Empty };
   '/quit': { request: Session; response: Empty };
   '/view': { request: Session & ({ type: 'root'; selection: RootSelection } | { type: 'record'; id: string }); response: Empty };

@@ -729,7 +729,7 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const lastAboveDock = await webviewJS(web, "(()=>{const last=document.querySelector('#items').lastElementChild;return !last||last.getBoundingClientRect().bottom<=document.querySelector('#dock').getBoundingClientRect().top})()")
         if (!top && scenario != "latest") { equal(lastAboveDock, true, "dock space keeps the last message above the composer") }
         if (name.endsWith("queue")) {
-            const order = await webviewJS(web, "(()=>{const queue=document.querySelector('#queue'),attachments=document.querySelector('#attachments'),field=document.querySelector('#field');return queue.getBoundingClientRect().bottom<=(attachments.hidden?field:attachments).getBoundingClientRect().top+.5})()")
+            const order = await webviewJS(web, "(()=>{const queue=Array.from(document.querySelectorAll('#items .waiting')).at(-1),attachments=document.querySelector('#attachments'),field=document.querySelector('#field');return queue.getBoundingClientRect().bottom<=(attachments.hidden?field:attachments).getBoundingClientRect().top+.5})()")
             equal(order, true, "The queue precedes the attachment chips or draft")
         }
         await settleKoa(web, measured)
@@ -980,6 +980,195 @@ async function testKoaWebviewWorkedRun() {
     }
   }
 }
+async function testKoaWebviewPending() {
+  const web = await scrollPage('dots', 'Pending');
+  await web.emulateMedia({ reducedMotion: 'reduce' });
+  const a = 'aaaaaaaa', b = 'bbbbbbbb', at = 1700000012000;
+  const note = (seq: number, text: string, topic?: string) => ({ seq, at, revision: 0, kind: 'assistant', final: true, stop: 'stop', error: '',
+    blocks: [{ type: 'text', text }], topic });
+  const user = (seq: number, text: string, sendId?: string, topic?: string) => ({ seq, at, revision: 0, kind: 'user', final: true, text, sendId, topic,
+    images: [], attachments: [] });
+  const prompt = (id: string, value: string, topic?: string) => ({ id, text: value, attachments: [], topic });
+  const first = prompt('first', 'Also update the protocol.');
+  const middle = prompt('middle', 'Check the **changelog**, too.');
+  const last = prompt('last', 'Then run the tests.');
+  const queue = (steering: readonly object[], followUp: readonly object[] = []) => ({ steering, followUp });
+  const push = (body: string) => webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+  const child = (body: string) => push("const child={id:'pending-child',name:'review',type:'agent'};" + body);
+  const state = (pending = queue([]), bash: object[] = []) => `push(view(child,[root,child],{queue:${JSON.stringify(pending)},
+    turn:{since:${at},from:99},bash:${JSON.stringify(bash)}}))`;
+  const item = (row: object) => `push({type:'item',item:${JSON.stringify(row)}})`;
+  const reset = (key: string, rows: object[]) => `push({type:'reset',epoch:'pending-${key}',more:false,items:${JSON.stringify(rows)}})`;
+  const box = (key: string) => web.locator('#items > [data-key="' + key + '"]');
+  const rect = async (key: string) => {
+    const current = await box(key).boundingBox();
+    if (!current) throw Error('Missing row ' + key);
+    return current;
+  };
+  const still = async (key: string, before: Awaited<ReturnType<typeof rect>>) => {
+    const after = await rect(key);
+    near(after.y, before.y, .5, key + ' keeps its screen position');
+    near(after.height, before.height, .5, key + ' keeps its height');
+  };
+  const stable = () => webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
+  const capture = async (name: string) => {
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(theme);
+      await stable();
+      await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewPending()');
+    }
+  };
+
+  await child(state(queue([first, middle], [last])) + ';' + reset('tall', [
+    note(0, 'The tests check the session, the pane and the status report.\n\n'.repeat(18)), user(1, 'Review the patch.'), note(2, 'I checked the change.'),
+  ]));
+  await box('sfirst').waitFor();
+  await stable();
+  await capture('waiting');
+  const working = queue([first, middle], [last]);
+  await child(state(working, [{ id: 'check', command: 'make test', phase: 'running', started: at, output: { text: '', cut: 0 } }]));
+  await webviewUntil(web, "document.querySelector('#work').textContent.includes('make test')");
+  await capture('working');
+  await child(state(working));
+  await webviewUntil(web, "!document.querySelector('#work').textContent.includes('make test')");
+  const firstAt = await rect('sfirst');
+  await child(item(note(3, 'One more finding: the test needs a duplicate send.')));
+  await box('t3.0').waitFor();
+  await stable();
+  await still('sfirst', firstAt);
+  await capture('output');
+  await box('smiddle').hover();
+  await capture('hover');
+  await web.mouse.move(0, 0);
+  const rows = await Promise.all(['t3.0', 'sfirst', 'slast', 'end'].map(rect));
+  const delivered = user(4, first.text, first.id);
+  await child(item(delivered));
+  await webviewUntil(web, "document.querySelector('[data-key=sfirst] time')!==null");
+  await stable();
+  for (const [i, key] of ['t3.0', 'sfirst', 'slast', 'end'].entries()) await still(key, rows[i]);
+  await child(state(queue([middle], [last])));
+  await capture('before-removal');
+  const fixed = await rect('sfirst'), removed = await rect('smiddle'), remaining = await rect('slast'), slot = await rect('end');
+  await child(state(queue([], [last])));
+  await box('smiddle').waitFor({ state: 'detached' });
+  await stable();
+  await still('sfirst', fixed);
+  await still('end', slot);
+  near((await rect('slast')).y, remaining.y - (remaining.y - removed.y), .5, 'The row below the removal moves up');
+  await capture('after-removal');
+
+  await child(state() + ';' + reset('short', [user(0, 'Review the patch.')]));
+  await box('u0').waitFor();
+  await stable();
+  const head = await rect('u0');
+  await child(state(queue([first])));
+  await box('sfirst').waitFor();
+  await stable();
+  const waiting = await rect('sfirst');
+  await still('u0', head);
+  near(waiting.y + waiting.height, (await rect('end')).y, 1, 'In a short chat the waiting row is next to the slot');
+  await capture('short-waiting');
+  await child(item(note(1, 'I checked the change.')));
+  await box('t1.0').waitFor();
+  await stable();
+  await still('sfirst', waiting);
+  await still('u0', head);
+  await capture('short-output');
+  await child(item(user(2, first.text, first.id)) + ';' + state());
+  await webviewUntil(web, "document.querySelector('[data-key=sfirst] time')!==null");
+  await stable();
+  await still('sfirst', waiting);
+  await capture('short-delivered');
+
+  const topics = [{ id: a, name: 'Release notes', colour: 0, archived: false }, { id: b, name: 'Protocol', colour: 1, archived: false }];
+  const raw = 'record=>scrollSource.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(record)}))';
+  await push(`const send=${raw};send(view(root,[root],{topics:${JSON.stringify(topics)},view:{type:'root',id:root.id,path:[root],selection:{type:'all'}},
+    queue:${JSON.stringify(queue([prompt('other', 'Update the protocol wording.', b)]))},turn:{since:${at},from:99}}));
+    send({type:'reset',epoch:'pending-all',more:false,items:${JSON.stringify([user(0, 'Start with the changelog.', undefined, a)])}})`);
+  await box('pending:sother').waitFor();
+  await box('pending:fother').locator('.ko-reply').waitFor();
+  await capture('all');
+  equal(await webviewJS(web, "document.querySelector('#scroll').scrollTop <= 1"), true, 'A short All topics chat does not scroll');
+  const other = await rect('sother');
+  await push(`(${raw})({type:'item',item:${JSON.stringify(user(1, 'Update the protocol wording.', 'other', b))}})`);
+  await webviewUntil(web, "document.querySelector('[data-key=sother] time')!==null");
+  await stable();
+  await still('sother', other);
+
+  const repeated = [note(0, 'Past work.\n\n'.repeat(60)), user(1, 'Check release notes.', undefined, a), user(2, 'Check protocol.', undefined, b)];
+  const allState = (pending = queue([])) => `send(view(root,[root],{topics:${JSON.stringify(topics)},view:{type:'root',id:root.id,path:[root],selection:{type:'all'}},
+    turn:{since:${at},from:99},queue:${JSON.stringify(pending)}}))`;
+  for (const deliver of [false, true]) {
+    const id = deliver ? 'deliver' : 'remove', pending = queue([prompt(id, 'Check the notes again.', a)]);
+    await push(`const send=${raw};${allState(pending)};send({type:'reset',epoch:'pending-repeated-${id}',more:false,items:${JSON.stringify(repeated)}})`);
+    await box('s' + id).waitFor();
+    await stable();
+    const keys = ['u1', 'u2', 'end', ...(deliver ? ['s' + id] : [])], prior = await Promise.all(keys.map(rect));
+    if (deliver) {
+      await push(`(${raw})({type:'item',item:${JSON.stringify(user(3, 'Check the notes again.', id, a))}})`);
+      await box('s' + id).locator('time').waitFor();
+    } else {
+      await push(`const send=${raw};${allState()}`);
+      await box('s' + id).waitFor({ state: 'detached' });
+    }
+    await stable();
+    for (const [i, key] of keys.entries()) await still(key, prior[i]);
+  }
+
+  for (const stateFirst of [true, false]) {
+    const id = stateFirst ? 'state-first' : 'answer-first';
+    await child("push(view(child,[root,child]));" + reset(id, [user(0, 'Earlier question.')]));
+    await box('u0').waitFor();
+    const follow = prompt('before-' + id, 'Already waiting');
+    const withSteer = queue([prompt(id, 'Wait here')], [follow]);
+    await web.route('**/prompt', async route => {
+      const body = route.request().postDataJSON();
+      if (body.text === 'Start a turn') {
+        await child(item(user(1, body.text)) + ';' + state());
+        await route.fulfill({ json: { disposition: 'started' } });
+      } else {
+        if (stateFirst) {
+          await child(state(withSteer));
+          await box('s' + id).waitFor();
+          await stable();
+        }
+        await route.fulfill({ json: { disposition: 'queued' } });
+      }
+    });
+    try {
+      await webviewJS(web, "window.composer.setText('Start a turn')");
+      await web.locator('#prompt .cm-content').press('Enter');
+      await webviewUntil(web, "window.composer.text()===''&&document.querySelector('#room').getBoundingClientRect().height>0");
+      await child(state(queue([], [follow])));
+      await box('s' + follow.id).waitFor();
+      await stable();
+      await webviewJS(web, "window.composer.setText('Wait here')");
+      await web.locator('#prompt .cm-content').press('Enter');
+      await webviewUntil(web, "window.composer.text()===''");
+      if (!stateFirst) { await stable(); await child(state(withSteer)); }
+      await box('s' + id).waitFor();
+      await stable();
+      const wait = await rect('s' + id);
+      const last = await rect('s' + follow.id);
+      if (last.y - wait.y - wait.height > 20) throw Error('Short-chat space splits the waiting rows');
+      near(last.y + last.height, (await rect('end')).y, 1, 'A resumed short view puts the waiting rows next to the slot');
+      for (const height of [617, 557]) {
+        await web.setViewportSize({ width: 680, height });
+        await stable();
+        const slot = await rect('end');
+        const dock = await web.locator('.koa-dock > .ko-band').boundingBox();
+        near(slot.y + slot.height, dock?.y ?? 0, 1, 'The slot stays above the composer after resize');
+        equal(await webviewJS(web, "document.querySelector('#scroll').scrollTop <= 1"), true, 'A resumed short view does not scroll');
+      }
+      const slot = await rect('end');
+      await child(state());
+      await box('s' + id).waitFor({ state: 'detached' });
+      await stable();
+      await still('end', slot);
+    } finally { await web.unroute('**/prompt'); }
+  }
+}
+
 async function testKoaWebviewWorkLine() {
   const web = await scrollPage('dots', 'WorkLine', '', false);
   await web.emulateMedia({ reducedMotion: 'reduce' });
@@ -1026,15 +1215,6 @@ async function testKoaWebviewWorkLine() {
     await webviewUntil(web, "!document.querySelector('.koa-work-step')");
   }
   await setTheme('light');
-  const docked = await tops();
-  await push(state({ queue: { steering: [{ text: 'Also update docs/protocol.md', attachments: [] }, { text: 'And the changelog', attachments: [] }], followUp: [] } }));
-  await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===2");
-  await frames();
-  equal(JSON.stringify(await tops()), JSON.stringify(docked), 'A docked queue covers the chat: no row moves');
-  await push(state());
-  await webviewUntil(web, "!document.querySelector('#queue .ko-band-row')");
-  await frames();
-  equal(JSON.stringify(await tops()), JSON.stringify(docked), 'The queue leaves: no row moves');
   const ended = items.map(value => value.seq === 6 ? item(6, [done('b3', 'bash', { command: 'make e2e E2E=stop_ --nocapture' }, 58000, 60000), done('b4', 'bash', { command: 'make lint' }, 58000, 60000), done('b5', 'bash', { command: 'make verify' }, 58000, 61000)], { stop: 'stop' }) : value);
   await push(`push({type:'item',item:${JSON.stringify(ended[6])}});push(view(root,[root]))`);
   await webviewUntil(web, "!!document.querySelector('#items [data-key=\"r4.0\"]')&&document.querySelector('#work').hidden");
@@ -2049,11 +2229,11 @@ echo release
                 await advance()
                 await webviewUntil(web, `${koaWorking}`)
                 await webviewJS(web, "(()=>{window.composer.setText(\"skip the Linux check, I'll run it in CI\");document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===1&&window.composer.text()===''")
+                await webviewUntil(web, "document.querySelectorAll('#items .waiting').length===1&&window.composer.text()===''")
                 await webviewJS(web, "(()=>{dropAttachments([attachFiles.shot,attachFiles.diagram]);window.composer.setText('then compare with these two renders');return true})()")
                 await webviewUntil(web, "document.querySelectorAll('.ko-chip').length===2&&document.querySelectorAll('.ko-chip-icon img').length===2")
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',altKey:true,bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===2&&document.querySelector('#queue .ko-band-row-count')?.textContent.trim()==='· 2 files'&&document.querySelectorAll('.ko-chip').length===0")
+                await webviewUntil(web, "document.querySelectorAll('#items .waiting').length===2&&document.querySelectorAll('#items .waiting .thumbs .thumb').length===2&&document.querySelectorAll('.ko-chip').length===0")
                 await capture(prefix + "queue")
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',altKey:true,bubbles:true}));return true})()")
                 await advance()
@@ -2435,11 +2615,11 @@ echo release
         }
         async function controlsScenario() {
             await advance()
-            await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===3")
+            await webviewUntil(web, "document.querySelectorAll('#items .waiting').length===3")
             await capture("queue")
             await capture("narrow-queue")
             await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',altKey:true,bubbles:true}));return true})()")
-            await webviewUntil(web, "!document.querySelector('#queue .ko-band-row')&&window.composer.text().includes('release notes')")
+            await webviewUntil(web, "!document.querySelector('#items .waiting')&&window.composer.text().includes('release notes')")
             await webviewJS(web, "(()=>{window.composer.setText('');return true})()")
             await advance()
             await webviewUntil(web, "!document.querySelector('.user')")
@@ -2532,6 +2712,7 @@ const entries: Record<string, () => Promise<void>> = {
   "Transcript": testKoaWebviewTranscript,
   "WorkedRun": testKoaWebviewWorkedRun,
   "WorkLine": testKoaWebviewWorkLine,
+  "Pending": testKoaWebviewPending,
   "RevealTail": testKoaWebviewRevealTail,
   "SendToTop": testKoaWebviewSendToTop,
   "ScrollbarJumpMountsHistory": testKoaWebviewScrollbarJumpMountsHistory,

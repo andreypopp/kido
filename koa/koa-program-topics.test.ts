@@ -497,7 +497,10 @@ test('removing a queued prompt restores its attachments like a take-back', { tim
     const text = `held-${action}`;
     assert.deepEqual(await (await app.post('prompt', { topic, text, mode: 'prompt', attachments: [uploaded.id] })).json(), { disposition: 'queued' });
     assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 409);
-    const removed = await app.post(`queue/${action}`, action === 'clear' ? { topic } : { topic, kind: 'steer', index: 0, text });
+    const queued = await app.until(ofType('state', record => record.queue.steering.some(prompt => prompt.topic === topic && prompt.text === text)));
+    const prompt = queued.queue.steering.find(prompt => prompt.topic === topic && prompt.text === text);
+    assert.ok(prompt);
+    const removed = await app.post(`queue/${action}`, action === 'clear' ? { topic } : { topic, id: prompt.id });
     assert.deepEqual(removed.status, 200);
     assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 200, action);
   }

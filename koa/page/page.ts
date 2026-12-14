@@ -124,13 +124,13 @@ const transcript = createTranscript({
   },
   openJob: id => { fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id }).catch(reportError); },
   preview: (url, label, kind, name, bytes) => preview(scoped(url, state.sessionId), label, kind, composerFocus, name, bytes),
-  previewFile, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
+  previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
     scope: state.view.type === 'root' ? { type: 'root', selection: topics.shown() } : { type: 'agent' }, listed: listedTopics(), live: liveTopics(),
     first: 'topics' in state && state.first === activeTopic(), covered: state.view.type === 'root' ? transcriptHistory.covered : 0,
     cards: bashHere().filter((card): card is Done => card.phase === 'completed' && (!handedOff || !!state.turn)),
-    turn: state.turn?.from, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
+    turn: state.turn?.from, queue: state.queue, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
   }),
   history: { get more() { return transcriptHistory.more; }, get covered() { return transcriptHistory.covered; }, get pending() { return transcriptHistory.pending; }, fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: (seq, generation) => transcriptHistory.anchor(seq, generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
@@ -268,9 +268,17 @@ function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
   const view = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : node('div', undefined, 'ko-reply');
   if (!view.parentNode) el.append(view);
   view.dataset.topicColour = topicColour(row.topic);
+  const focusedAt = focusedReply && transcript.view.index.get(focusedReply.key);
+  const moveFocus = row.newest && focusedReply?.topic === row.topic
+    && (focusedAt === undefined || transcript.view.rows[focusedAt]?.kind !== 'reply');
+  if (moveFocus) { focusedReply = { key: row.key, topic: row.topic }; transcript.focusReply(row.key); }
   view.inert = composerBlocked();
   view.onmousedown = event => { event.preventDefault(); if (focusedReply?.key !== row.key) { const target = { key: row.key, topic: row.topic }; activateInput(target); } inline.focus(); };
-  if (focusedReply?.key === row.key) { if (inlineHost.parentNode !== view) view.replaceChildren(inlineHost); return; }
+  if (focusedReply?.key === row.key) {
+    if (inlineHost.parentNode !== view) view.replaceChildren(inlineHost);
+    if (moveFocus) inline.focus();
+    return;
+  }
   const text = focusedReply?.topic === row.topic || !row.newest ? '' : draftText(draftKey({ type: 'topic', topic: row.topic })) ?? '';
   let host = view.firstElementChild instanceof HTMLElement && view.firstElementChild !== inlineHost ? view.firstElementChild : undefined;
   if (!host) { host = node('div', undefined, 'ko-draft'); host.append(node('div', undefined, 'ko-reply-rest')); view.replaceChildren(host); }
@@ -321,9 +329,9 @@ function dialogs() {
   } : undefined);
   if (!request && previous) focusComposer();
 }
-function unqueue(kind: 'steer' | 'follow-up', index: number, text: string, topic = activeTopic()): Promise<boolean> {
+function unqueue(id: string, topic?: TopicId): Promise<boolean> {
   const origin = state.sessionId, view = state.view.id, owner = pendingSubmissions();
-  return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text, ...(topic ? { topic } : {}) }).then(() => true, error => {
+  return fetchJSON('/queue/remove', { sessionId: origin, id, ...(topic ? { topic } : {}) }).then(() => true, error => {
     if (submissions.get(view) !== owner) return false;
     const unsent = error?.body?.unsent, key = restoreKey(view, topic, origin);
     if (unsent) restoreUnsent([...unsent.steering, ...unsent.followUp], view, origin);
@@ -335,7 +343,7 @@ function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.
   const resolved = topic && topics.resolveTopic(sessionId, topic);
   return draftKey(topic === undefined ? { type: 'agent', view } : resolved ? { type: 'topic', topic: resolved } : { type: 'new' }, view, sessionId);
 }
-function restoreQueued(entries: QueuedPrompt[], key = draftKey(inputTarget())) {
+function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments'>[], key = draftKey(inputTarget())) {
   const visible = key === draftKey(inputTarget()), text = [visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
   if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
   draft.restore(entries.flatMap(entry => entry.attachments), key);
@@ -963,8 +971,6 @@ let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
 const dockBar = (): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : draft.hover && !state.edit || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
-  const queue: Dock['queue'][number][] = [];
-  for (const [kind, entries] of [['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const) entries.forEach((entry, index) => { if (state.view.type !== 'root' || topics.shown().type === 'all' || entry.topic === activeTopic()) queue.push({ kind, index, text: entry.text, attachments: entry.attachments.length, ...(entry.topic ? { topic: { id: entry.topic, ...(state.view.type === 'root' && topics.shown().type === 'all' ? { label: topicName(entry.topic) } : {}) } } : {}) }); });
   const context = state.context, percent = context?.percent;
   const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
   const drop = draft.hover && !state.edit;
@@ -975,7 +981,6 @@ function dockModel(): Dock {
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
     bar: dockBar(),
     latest: latestShown,
-    queue,
     foot: {
       model: state.model?.id ?? '', thinking: state.thinking ?? '',
       tokens: context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '',
@@ -988,7 +993,7 @@ function dockModel(): Dock {
   };
 }
 const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost, work: workHost }, {
-  latest: () => transcript.input({ type: 'latest' }), unqueue,
+  latest: () => transcript.input({ type: 'latest' }),
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
@@ -1180,6 +1185,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     if (state.view.id !== origin || state.sessionId !== sendingSession) return;
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     transcript.sendResult(id, outcome);
+    if (outcome === 'queued' && transcript.scroll.generation === generation) transcript.input({ type: 'latest' });
     if (minted && newTopicSend?.id === id) {
       if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; newTopicSend.result = outcome; selectSentTopic(); }
       else newTopicSend = undefined;

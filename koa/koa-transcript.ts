@@ -406,7 +406,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     dirty.clear();
     if (changedActivity) activityChanged?.();
   };
-  const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = []): void => {
+  const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): void => {
     const branch = phase === "branch";
     if (message.role === "toolResult") {
       if (phase === "end" || branch) {
@@ -440,8 +440,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     switch (message.role) {
       case "user": {
         const files = phase === "branch" ? [] : attachments;
-        const decoded = decodePrompt(contentText(message.content), files);
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", index: userIndices.get(message.timestamp) ?? 0, ...decoded, images: saveImages(String(seq), message.content), attachments: files };
+        const decoded = decodePrompt(send?.text ?? contentText(message.content), files);
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", index: userIndices.get(message.timestamp) ?? 0, ...decoded,
+          ...(send ? { sendId: send.id } : {}), images: saveImages(String(seq), message.content), attachments: files };
         userIndices.set(message.timestamp, item.index + 1); break;
       }
       case 'custom': {
@@ -561,7 +562,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const record = reset(), state = currentState && frame(JSON.stringify(currentState));
     for (const req of responses) { follow(subscribers, req, { type: "selected" }); if (state) body(req, state, "live"); body(req, record, "reset"); }
   };
-  const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[]) => void = applyMessage;
+  const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => void = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
   };

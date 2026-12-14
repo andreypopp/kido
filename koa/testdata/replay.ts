@@ -49,11 +49,12 @@ const held = new Map<string, () => void>();
 const subscribers = new Set<ServerResponse>();
 const items = new Map<number, WireItem>();
 const topicHost = createTopicHost();
-const queued = { steer: [] as Attachment[][], followUp: [] as Attachment[][] };
+let queued: import('../koa-records.ts').QueuedPrompt[] = [];
 
 const push = (records: PageRecord[]) => {
   for (const record of topicHost.accept(records)) {
     if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
+    else if (record.type === "state") queued = [...record.queue.steering, ...record.queue.followUp];
     else if (record.type === "item") items.set(record.item.seq, record.item);
     else if (record.type === "patch") {
       const item = items.get(record.seq);
@@ -150,13 +151,12 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
     }
     const step = steps[index], actual = `${request.method} ${url.pathname}`;
     if (!step || step.on === "next" || step.on.method !== request.method || step.on.path !== url.pathname || step.on.body && !step.on.body(value)) { mismatch(response, `expected ${step ? describe(step) : "no request"}, got ${actual} ${JSON.stringify(value)}`); return; }
-    const mode = isRecord(value) && value.mode === "follow_up" ? queued.followUp : queued.steer;
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
     let uploads: Attachment[] = [];
     if (step.on.path === "/prompt") {
       try { uploads = (await attached.prepare(ids)).files; } catch (error) { mismatch(response, `${actual}: ${errorText(error)}`); return; }
-    } else if (step.on.path === "/queue/clear") uploads = [...queued.steer, ...queued.followUp].flat();
-    else if (step.on.path === "/queue/remove" && isRecord(value) && typeof value.index === "number") uploads = (value.kind === "steer" ? queued.steer : queued.followUp)[value.index] ?? [];
+    } else if (step.on.path === "/queue/clear") uploads = queued.flatMap(row => row.attachments);
+    else if (step.on.path === "/queue/remove" && isRecord(value)) uploads = queued.find(row => row.id === value.id)?.attachments ?? [];
     const input: Input = { body: value, attachments: uploads };
     push(resolve(step.before, input));
     const send = () => {
@@ -164,12 +164,7 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
       const json = typeof step.reply.json === "function" ? step.reply.json(input) : step.reply.json;
       if (ok && step.on.path === "/prompt" && "disposition" in json && json.disposition !== "handled") {
         attached.consume(ids, json.disposition === "queued" ? "queued" : "used");
-        if (json.disposition === "queued") mode.push(uploads);
-      } else if (ok && step.on.path === "/queue/clear") { attached.restore(uploads.map(file => file.id)); queued.steer.length = queued.followUp.length = 0; }
-      else if (ok && step.on.path === "/queue/remove" && isRecord(value) && typeof value.index === "number") {
-        attached.restore(uploads.map(file => file.id));
-        (value.kind === "steer" ? queued.steer : queued.followUp).splice(value.index, 1);
-      }
+      } else if (ok && (step.on.path === "/queue/clear" || step.on.path === "/queue/remove")) attached.restore(uploads.map(file => file.id));
       if (!response.destroyed) respond(response, step.reply.status, JSON.stringify(json));
       push(resolve(step.after, input));
     };

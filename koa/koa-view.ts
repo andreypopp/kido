@@ -10,7 +10,7 @@ import { later } from "./koa-timer.ts";
 import { errorText, contentText, replaceControlCharacters } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { decodePrompt } from './prompt.ts';
-import type { Dialogs } from "./koa-agents.ts";
+import { wasQueued, type Dialogs } from "./koa-agents.ts";
 import type { Life, AbortTarget, State, StateData, Dialog, Bash, CommandResult, Attachment } from "./koa-records.ts";
 
 const FLUSH_MS = 50;
@@ -97,8 +97,7 @@ export function createView(options: ViewOptions) {
   let closed = false;
   const stopping = () => closed || options.closed();
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
-  const queue = () => pendingPrompts.view();
-  const own = (): Own => ({ ...state, queue: queue(), life });
+  const own = (): Own => ({ ...state, queue: pendingPrompts.view(), life });
   let root: Root = { value: "idle", message: "" };
   const nameSession = (session: AgentSession) => {
     if (options.name === undefined && !session.sessionName) session.setSessionName("koa");
@@ -211,8 +210,6 @@ export function createView(options: ViewOptions) {
     if (!first) return;
     for (const message of unrecorded.splice(0)) stepTopics(topics, { type: 'message', id: first.id, parentId: null, timestamp: new Date(message.timestamp).toISOString(), message });
   };
-  let userAttachments: Attachment[] = [];
-  let userWarning: string | undefined;
   let outcome: "done" | "error" = "done";
   const event = (event: AgentSessionEvent): void => {
     if (life.type === "failed" || stopping()) return;
@@ -229,13 +226,13 @@ export function createView(options: ViewOptions) {
       case "entry_appended": feed.annotation(event.entry); break;
       case "message_start": {
         if (event.message.role === "user") {
-          const sent = pendingPrompts.start(contentText(event.message.content));
+          const sent = pendingPrompts.start(event.message, wasQueued(event.message));
           if (options.root && sent?.topic) {
             const index = feed.userIndex(event.message.timestamp);
             appendTopic(MESSAGE, { type: 'user', topic: sent.topic, at: event.message.timestamp, index });
             named(sent.topic, sent.text);
           }
-          userAttachments = sent?.attachments ?? []; userWarning = sent?.warning; attached.consume(userAttachments.map(file => file.id), "used");
+          attached.consume(sent?.attachments.map(file => file.id) ?? [], "used");
         }
         feed.message(event.message, "start");
         if (event.message.role === "user") publish();
@@ -250,19 +247,21 @@ export function createView(options: ViewOptions) {
       }
       case "message_end": {
         if (options.root && (event.message.role === 'user' || event.message.role === 'assistant' || event.message.role === 'bashExecution')) { unrecorded.push(event.message); recordMessages(); }
-        const line = options.root && event.message.role === 'assistant' ? '' : messageLine(event.message, userAttachments);
+        const sent = event.message.role === 'user' ? pendingPrompts.current() : undefined;
+        const line = options.root && event.message.role === 'assistant' ? '' : messageLine(event.message, sent?.attachments ?? []);
         if (event.message.role === "custom" && event.message.display) options.agentsChanged();
-        feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, event.message.role === "user" ? userAttachments : []);
+        const user = event.message.role === "user";
+        feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, sent?.attachments,
+          sent?.sendId ? { id: sent.sendId, text: sent.text } : undefined);
         if (event.message.role === "user") {
-          userAttachments = [];
-          if (userWarning) hooks.notify(userWarning, "warning");
-          userWarning = undefined;
+          pendingPrompts.end(event.message);
+          if (sent?.warning) hooks.notify(sent.warning, "warning");
         }
         if (event.message.role === "assistant") {
           outcome = event.message.stopReason === "error" ? "error" : "done";
         }
         if (line) { lastText = line; status(root.value, line); }
-        if (options.root) publish();
+        if (options.root || user) publish();
         break;
       }
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
@@ -274,7 +273,6 @@ export function createView(options: ViewOptions) {
         delete state.turn; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
         status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
         break;
-      case "queue_update": pendingPrompts.update({ steering: event.steering, followUp: event.followUp }); publish(); break;
       case "thinking_level_changed": state.thinking = event.level; publish(); break;
       case "session_info_changed": {
         const entry = options.agent().session.sessionManager.getBranch().findLast(entry => entry.type === 'session_info');
@@ -298,7 +296,7 @@ export function createView(options: ViewOptions) {
     cancelNames(); wake('stopped');
     topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
     state.aborted = false; delete state.turn; delete state.editor; delete state.context;
-    options.cancelEditor(); dropBash(); pendingPrompts.reset(); userAttachments = []; userWarning = undefined; attached.reset();
+    options.cancelEditor(); dropBash(); pendingPrompts.reset(); attached.reset();
     compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
     status("idle", "");
   };
@@ -476,7 +474,7 @@ export function createView(options: ViewOptions) {
     nextBash: () => String(++bashSerial),
     title: () => options.title(own()),
     publish, status, background, running, stopping, newSessionScope, cancelDialogs, removeDialog, finishCompaction, fail, stats, levels, rebuild, refresh, resetSession,
-    replaySwitching, setModel, announce, serial, queue, reloadBusy, settleBash, dropBash,
+    replaySwitching, setModel, announce, serial, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
     close: () => { closed = true; cancelNames(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },

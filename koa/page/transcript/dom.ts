@@ -21,6 +21,7 @@ export type Host = {
   showTopic(id: TopicId): void;
   openPath(code: HTMLElement, seq: number, attachment?: { seq: number; index: number }): Promise<void>;
   openJob(id: string): void;
+  unqueue(id: string, topic?: TopicId): Promise<boolean>;
   preview(url: string, label: HTMLElement, kind: 'file' | 'image', name?: string, bytes?: number): void;
   previewFile(label: HTMLElement, url: string): void;
   reply(view: HTMLElement, row: Extract<Row, { kind: 'reply' }>): void;
@@ -41,6 +42,7 @@ export type Ctx = {
   toggle(line: HTMLElement, change: () => void): void;
   trailing(post: number, open: boolean): void;
   tails: Set<HTMLElement>;
+  removals: Map<string, Promise<boolean>>;
   schedule(): void;
 };
 export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; dispose(): void };

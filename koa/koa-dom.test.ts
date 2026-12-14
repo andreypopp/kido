@@ -253,14 +253,17 @@ test('all topics keeps the inline reply after a sent message, queued or delivere
     evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();focusReply(6);inline.setText('ok')");
     await evaluate('send(activeBinding())');
     if (queued) {
-      evaluate("apply({...state,queue:{steering:[{text:'ok',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
+      evaluate("apply({...state,queue:{steering:[{id:'one',text:'ok',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
       assert.equal(evaluate('replySeq(6)'), 7);
-      assert.equal(evaluate('window.dockShown.queue[0].text'), 'ok');
+      assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').prompt.text"), 'ok');
+      assert.equal(evaluate("ahead('sone','f6')"), true);
+      evaluate("window.waitingNode=transcript.mounted.get('sone').view.el");
       assert.equal(evaluate('inline.hasFocus()'), true);
     }
-    evaluate("apply({...state,queue:{steering:[],followUp:[]}});apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'user',topic:'aaaaaaaa',text:'ok',images:[],attachments:[]}});renderDirty();renderDirty()");
+    evaluate(`apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'user',topic:'aaaaaaaa',text:'ok',images:[],attachments:[],sendId:${queued ? "'one'" : 'undefined'}}});renderDirty();renderDirty()`);
+    if (queued) assert.equal(evaluate("window.waitingNode===transcript.mounted.get('sone').view.el&&!window.waitingNode.classList.contains('waiting')"), true);
     assert.equal(evaluate('replySeq(6)'), 8, queued ? 'delivered queued message precedes reply' : 'immediate message precedes reply');
-    assert.equal(evaluate("ahead('u8','f6')"), true);
+    assert.equal(evaluate(`ahead('${queued ? 'sone' : 'u8'}','f6')`), true);
     assert.equal(evaluate('replyEl(6).contains(inlineHost) && inline.hasFocus()'), true);
     assert.equal(evaluate('inline.text()'), '');
   }
@@ -314,22 +317,42 @@ test('unit3 a title landed at the lead follows a newly pinned header but message
   assert.equal(landedAtLead('g0'),true);
   assert.equal(landedAtLead('u0'),false);
 });
-test('unit3 all dock queue carries each destination and removes that topic', async () => {
+test('all topics files a waiting row at the end and removes it by id', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
-  evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{text:'Beta queued',topic:'bbbbbbbb',attachments:[]}],followUp:[]}})");
-  assert.equal(evaluate('window.dockShown.queue[0].topic.label'), 'Beta');
-  await evaluate("window.dockActions.unqueue('steer',0,'Beta queued','bbbbbbbb')");
-  assert.deepEqual(requests.at(-1), ['/queue/remove', { sessionId: session, kind: 'steer', index: 0, text: 'Beta queued', topic: B }]);
+  evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{id:'beta',text:'Beta queued',topic:'bbbbbbbb',attachments:[]}],followUp:[]}});renderDirty()");
+  assert.equal(evaluate("transcript.view.rows.slice(-4).map(row=>row.key).join()"), 'pending:sbeta,sbeta,pending:fbeta,end');
+  evaluate("transcript.mounted.get('sbeta').view.el.querySelector('.waiting-remove').onclick()");
+  assert.deepEqual(requests.at(-1), ['/queue/remove', { sessionId: session, id: 'beta', topic: B }]);
 });
-test('dock model carries the neutral focus, queue, alert and editor state without a status cell', async () => {
+test('a waiting remove control stays disabled across a queue update', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
+  app.context.fetch = async (path?: string) => {
+    assert.equal(path, '/queue/remove');
+    return new Promise(resolve => { release = resolve; });
+  };
+  evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{id:'one',text:'Original',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
+  const remove = "transcript.mounted.get('sone').view.el.querySelector('.waiting-remove')";
+  evaluate(remove + '.onclick()');
+  assert.equal(evaluate(remove + '.disabled'), true);
+  evaluate("applyState({...state,queue:{steering:[{id:'one',text:'Updated',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
+  assert.equal(evaluate(remove + '.disabled'), true);
+  assert.ok(release);
+  release({ ok: true, json: async () => ({}) });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(evaluate(remove + '.disabled'), false);
+});
+
+test('dock model carries the neutral focus, alert and editor state without a status cell', async () => {
   const app = await page(), evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'},model:{id:'model'},thinking:'high',context:{tokens:88000,window:200000,percent:76},cwd:'/home/test/project',home:'/home/test',statuses:{tests:'ok'},queue:{steering:[{text:'**Review**\\nnext',attachments:[{},{}]}],followUp:[]}};refreshComposer();setAlert('Problem')");
+  evaluate("state={...state,life:{type:'ready'},model:{id:'model'},thinking:'high',context:{tokens:88000,window:200000,percent:76},cwd:'/home/test/project',home:'/home/test',statuses:{tests:'ok'},queue:{steering:[],followUp:[]}};refreshComposer();setAlert('Problem')");
   const model = JSON.parse(String(evaluate('JSON.stringify(window.dockShown)')));
   assert.equal(model.bar, 'accent');
   assert.equal(model.alert, 'Problem');
-  assert.deepEqual(model.queue, [{kind:'steer',index:0,text:'**Review**\nnext',attachments:2,topic:{id:fixtureTopic}}]);
+  assert.equal('queue' in model, false);
   assert.deepEqual(model.foot, {model:'model',thinking:'high',tokens:'88k / 200k',percent:'76%',part:.76,high:true,extras:[['tests','ok']],cwd:['~/','project']});
   evaluate("state={...state,edit:{editor:'nano',pane:'p'}};refreshComposer()");
   assert.equal(evaluate('window.dockShown.editing'), 'nano');
@@ -349,14 +372,6 @@ test('dock bar gives questions and failures priority and stays off for jobs and 
   assert.equal(bar("edit:undefined,view:{type:'job',id:'job'}"), 'none');
 });
 
-test('dock queue removal keeps its kind, index, text and session', async () => {
-  const app = await page(), evaluate = app.repl(), requests: unknown[] = [];
-  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
-  evaluate("state={...state,sessionId:'s1',life:{type:'ready'}};editor.setText('draft')");
-  assert.equal(await evaluate("window.dockActions.unqueue('follow-up',2,'later')"), true);
-  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later',topic:fixtureTopic}]]);
-  assert.equal(app.text(), 'draft');
-});
 
 test('completion variants retain selection and suppress empty/pending menus', async t => {
   const f = await feedbackFixture(t, true);
@@ -430,8 +445,9 @@ test('attachment queue restores chips and separates sent paths', async () => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
     return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', topic: fixtureTopic, attachments: [file] }], followUp: [] } : { disposition: 'started' } };
   };
-  evaluate('apply({...state,type:"state",view:{type:"root",id:"root",path:[]},sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}});refreshComposer()');
-  assert.equal(evaluate("window.dockShown.queue[0].attachments"), 1);
+  evaluate('apply({...state,type:"state",view:{type:"root",id:"root",path:[]},sessionId:"s",life:{type:"ready"},queue:{steering:[{id:"review",text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}});refreshComposer()');
+  evaluate("renderDirty()");
+  assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.attachments.length"), 1);
   await evaluate('takeBack()');
   assert.equal(app.text(), 'Review');
   assert.equal(evaluate("draft.count"), 1);
@@ -2396,7 +2412,7 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
   app.context.fetch = async () => ({ ok: false, json: async () => ({ error: 'refused', unsent: { steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }) });
-  app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('steer',0,'x')");
+  app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{id:'one',text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('one')");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
   assert.equal(Reflect.get(app.context.window, 'dockShown').alert, 'refused');
@@ -4197,18 +4213,17 @@ test('Enter puts the sent message at the top with room under it', async () => {
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
 });
 
-test('a steer leaves the view in place when its user row arrives', async () => {
+test('a queued answer resumes following without a sent landing', async () => {
   const page = await flowPage();
   page.pad.value = 900;
   page.deliver({ type: 'item', item: page.text(0) });
   page.settle();
   page.scroll(50);
-  const before = page.top();
   page.evaluate("fetchJSON=async()=>({disposition:'queued'});editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())');
-  page.deliver({ type: 'item', item: page.own(1) });
   page.settle();
-  assert.equal(page.top(), before);
+  assert.ok(page.top() > 50);
+  assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'following');
   assert.equal(page.evaluate('transcript.scroll.room'), undefined);
 });
 
@@ -5414,7 +5429,7 @@ test('topic drag targets only user rows in another topic with epoch and sequence
 for (const topic of [A, B]) test(`saved topic ${topic} projects its chat and queue with the shared dialog`, async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: scenarios.topics('/tmp/topics-fixture').open });
-  const result = JSON.parse(String(evaluate(`for(const record of records)apply(record);renderDirty();JSON.stringify({order:orderOf(),queue:window.dockShown.queue,blocked:composerBlocked()})`)));
+  const result = JSON.parse(String(evaluate(`for(const record of records)apply(record);renderDirty();JSON.stringify({order:orderOf(),queue:transcript.view.rows.filter(row=>row.kind==='waiting').map(row=>({kind:row.mode,text:row.prompt.text})),blocked:composerBlocked()})`)));
   assert.deepEqual(result.order, topic === A ? [0,1,2,5,6,7] : [3,4,5,7]);
   assert.equal(result.blocked, true);
   assert.deepEqual(result.queue.map((row: { kind: string; text: string }) => [row.kind,row.text]), [['steer', topic === A ? 'Alpha steering' : 'Beta queued']]);

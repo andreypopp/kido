@@ -15,7 +15,7 @@ function shapeOf(item: WireItem): string {
       ? 'tool:' + block.state.type + (block.state.type === 'done' && block.state.error ? '!' : '') + (block.post ? ':' + JSON.stringify(block.post) : '')
       : block.type + ':' + (block.type === 'text'
         ? visibleText(block) : !!block.text.trim() + ':' + !!block.redacted + ':' + (block.ended !== undefined)))].join('|');
-    case 'user': return [item.kind, item.topic, countedMessage(item)].join('|');
+    case 'user': return [item.kind, item.topic, item.sendId, countedMessage(item)].join('|');
     case 'command': return [item.kind, item.result.type, item.result.type === 'compaction' ? item.result.state.type : ''].join('|');
     case 'agent': return [item.kind, item.topic, item.inbound.form].join('|');
     case 'annotations': return item.kind + '|' + item.reply.seq;

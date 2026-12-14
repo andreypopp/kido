@@ -5,7 +5,7 @@ import { stateIdle } from '../scenario-parts.ts';
 const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff'].map(value => { const id = parseTopicId(value); if (!id) throw Error(value); return id; });
 const widget: Scenarios[string] = dir => {
     const topics: Topic[] = ids.map((id, index) => ({ id, name: ['Stop the server on exit', 'Protocol docs, section 4', 'Release notes', 'Sidebar polish', 'Old investigation', undefined][index], colour: index % 6 as Topic['colour'], archived: index === 4, at: 1700000012000 - index * 10000 }));
-    const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, turn: { since: 1700000010000, from: 0 }, queue: { steering: [{ topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }], followUp: [] } };
+    const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, turn: { since: 1700000010000, from: 0 }, queue: { steering: [{ id: 'q1', topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }], followUp: [] } };
     const base = { revision: 0, at: 1700000010000, final: true };
     const items: WireItem[] = [];
     for (let index = 0; index < 2; index++) {

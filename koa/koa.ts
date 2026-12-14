@@ -531,7 +531,7 @@ Everything after -- is message text.
     const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw new Error('pi session changed'); };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { alive(agent, owner); if (!valid()) throw new Error('pi session changed'); };
     const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
-    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId) => {
+    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId, id?: string) => {
       const v = agent.view;
       validate();
       const message = [text, ...files.paths].filter(Boolean).join("\n");
@@ -542,13 +542,17 @@ Everything after -- is message text.
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
       return async () => {
         alive(agent, session);
-        const sending = v.state.turn ? requested === 'follow_up' ? 'followUp' : 'steer' : 'prompt';
-        const entry = v.prompts.add(message, sending, files.files, warning, topic);
+        const sending = requested === 'follow_up' ? 'followUp' : 'steer';
+        const entry = v.prompts.add(message, files.files, warning, topic, id);
         try {
-          const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== 'prompt' ? { streamingBehavior: sending } : {}), accepted: disposition => { if (disposition === 'started' && sending !== 'prompt') v.prompts.started(entry); } });
-          if (disposition === 'handled') { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); }
+          const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, {
+            ...(files.images.length ? { images: files.images } : {}), streamingBehavior: sending,
+            accepted: result => { if (result === 'started') v.prompts.started(entry, id !== undefined); },
+            queued: queued => { v.prompts.queued(entry, sending, queued); v.publish(); },
+          });
+          if (disposition === 'handled' && topic) v.dropEmptyTopic(topic, topicProjection(root()).keep);
           return disposition;
-        } catch (error) { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); throw error; }
+        } catch (error) { if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); throw error; }
       };
     };
     const changeQueue = (value: unknown, response: ServerResponse, req: Req, action: 'clear' | 'remove') => {
@@ -556,34 +560,44 @@ Everything after -- is message text.
       return v.serial(async () => {
         owned(req, owner);
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (!agent.parent && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
-        if (!isRecord(value) || action === 'remove' && (value.kind !== 'steer' && value.kind !== 'follow-up' || typeof value.index !== 'number' || !Number.isSafeInteger(value.index) || value.index < 0 || typeof value.text !== 'string')) { respond(response, 400, JSON.stringify({ error: 'A queue kind, index and text are required' })); return; }
-        const shown = v.queue(), list = value.kind === 'steer' ? shown.steering : shown.followUp;
-        const selected = action === 'remove' ? list[Number(value.index)] : undefined;
-        if (action === 'remove' && (!selected || selected.text !== value.text || topic !== undefined && selected.topic !== topic)) { respond(response, 409, JSON.stringify({ error: 'The queue changed' })); return; }
-        v.prompts.beginClear();
+        if (!isRecord(value) || value.topic !== undefined && !topic || !agent.parent && action === 'remove' && !topic) {
+          respond(response, 400, JSON.stringify({ error: 'Invalid queue topic' })); return;
+        }
+        const id = action === 'remove' && typeof value.id === 'string' && value.id ? value.id : undefined;
+        if (action === 'remove' && !id) { respond(response, 400, JSON.stringify({ error: 'A queue id is required' })); return; }
+        const restored = v.prompts.takeBack(koaAgents.queuedMessages(owner), { id, topic });
+        if (!restored) {
+          if (id) respond(response, 409, JSON.stringify({ error: 'The queue changed' }));
+          else respond(response, 200, JSON.stringify({ steering: [], followUp: [] }));
+          return;
+        }
+        let discarded: QueuedPrompt[] = [];
         try {
-          const restored = v.prompts.takeBack(owner.clearQueue());
+          koaAgents.clearPrompts(owner, restored.taken);
           const all = [...restored.steering.map(entry => ({ entry, behavior: 'steer' as const })), ...restored.followUp.map(entry => ({ entry, behavior: 'follow_up' as const }))];
-          const removed = (entry: QueuedPrompt, behavior: 'steer' | 'follow_up') => action === 'clear' ? !topic || entry.topic === topic : behavior === (value.kind === 'steer' ? 'steer' : 'follow_up') && (behavior === 'steer' ? restored.steering : restored.followUp).indexOf(entry) === value.index;
-          const returned = all.filter(({ entry, behavior }) => removed(entry, behavior)), keep = all.filter(({ entry, behavior }) => !removed(entry, behavior));
+          const removed = (entry: QueuedPrompt) => action === 'clear' ? !topic || entry.topic === topic : entry.id === id;
+          const returned = all.filter(({ entry }) => removed(entry)), keep = all.filter(({ entry }) => !removed(entry));
           restoreAttachments(v, all.map(({ entry }) => entry));
           for (const [done, { entry, behavior }] of keep.entries()) {
             try {
               owned(req, owner);
-              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(entry.attachments.map(file => file.id)), () => owned(req, owner), entry.topic);
+              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(entry.attachments.map(file => file.id)),
+                () => owned(req, owner), entry.topic, entry.id);
               const disposition = await send();
               if (disposition !== 'handled') v.attached.consume(entry.attachments.map(file => file.id), disposition === 'queued' ? 'queued' : 'used');
             } catch (error) {
               const unsent = all.filter(item => returned.includes(item) || keep.indexOf(item) >= done);
-              for (const { entry } of unsent) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
-              v.publish(); respond(response, 409, JSON.stringify({ error: errorText(error), unsent: { steering: unsent.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: unsent.filter(item => item.behavior === 'follow_up').map(item => item.entry) } })); return;
+              discarded = unsent.map(({ entry }) => entry);
+              respond(response, 409, JSON.stringify({ error: errorText(error), unsent: { steering: unsent.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: unsent.filter(item => item.behavior === 'follow_up').map(item => item.entry) } })); return;
             }
           }
-          for (const { entry } of returned) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
-          v.publish();
+          discarded = returned.map(({ entry }) => entry);
           respond(response, 200, JSON.stringify(action === 'remove' ? {} : { steering: returned.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: returned.filter(item => item.behavior === 'follow_up').map(item => item.entry) }));
-        } finally { v.prompts.endClear(); }
+        } finally {
+          v.prompts.endClear();
+          for (const entry of discarded) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
+          v.publish();
+        }
       });
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };

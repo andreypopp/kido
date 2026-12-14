@@ -18,7 +18,7 @@ test('single-topic adapter scopes a reset before its first root state', () => {
   const reset=singleTopicScenario(scenario).open[0];assert.ok(reset.type==='reset');
   assert.deepEqual(reset.items[0].kind==='user'&&reset.items[0].topic,fixtureTopic);
   const fixture = singleTopicTypedFixture([stateIdle('/tmp')]);
-  assert.deepEqual(fixture.response({ steering: [{ text: 'Restored draft', attachments: [] }], followUp: [] }), { steering: [{ text: 'Restored draft', attachments: [], topic: fixtureTopic }], followUp: [] });
+  assert.deepEqual(fixture.response({ steering: [{ id: 'q1', text: 'Restored draft', attachments: [] }], followUp: [] }), { steering: [{ id: 'q1', text: 'Restored draft', attachments: [], topic: fixtureTopic }], followUp: [] });
 });
 const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 
@@ -91,7 +91,7 @@ test("a real upload goes through prompt, the queue and its take-back", async t =
   assert.equal(queue.queue.steering[0]?.attachments[0]?.id, created.body.id);
   assert.equal(queue.queue.steering[0]?.attachments[0]?.path, created.body.path);
   assert.equal((await app.json("attachments/" + created.body.id + "/delete", {})).status, 409);
-  assert.equal((await app.json("queue/remove", { topic: fixtureTopic, sessionId: "s1", kind: "steer", index: 0, text: "later" })).status, 200);
+  assert.equal((await app.json("queue/remove", { topic: fixtureTopic, sessionId: "s1", id: "q1" })).status, 200);
   const back = await feed.until(ofType("item", record => record.item.seq === 1));
   assert.equal(back.item.kind === "user" && back.item.attachments[0]?.id, created.body.id);
   assert.equal((await app.json("prompt", prompt)).body.disposition, "started");

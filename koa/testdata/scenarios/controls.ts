@@ -18,9 +18,9 @@ const nextResetOf2ItemsSeventh = (dir: string): Step => (next([
   { type: "item", item: { seq: 2, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
   { type: "item", item: { seq: 2, revision: 2, at: 1794177120000, final: false, kind: "assistant", blocks: [{ type: "tool", id: "call_5_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "pending" } }], stop: "toolUse", error: "", ended: 1794177120000 } },
   { type: "patch", seq: 2, baseRevision: 2, revision: 3, blocks: [{ index: 0, block: { type: "tool", id: "call_5_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "running" }, started: 1794177120000 } }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [] } },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ text: "skip the Linux check, I'll run it in CI", attachments: [] }, { text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [] } },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ text: "skip the Linux check, I'll run it in CI", attachments: [] }, { text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ text: "then draft the release notes from the commits since 0.31", attachments: [] }] } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [] } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [] } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 }, queue: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } },
   { type: "patch", seq: 2, baseRevision: 3, revision: 4, blocks: [{ index: 0, block: { type: "tool", id: "call_5_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "running", result: { text: "", cut: 0, images: [] } }, started: 1794177120000 } }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
 ]));
 
@@ -98,7 +98,7 @@ export const scenarios: Scenarios = {
       nextResetOf5ItemsSecond(dir),
       nextStateWithWorkingAndSinceSecond(dir),
       nextResetOf2ItemsSeventh(dir),
-      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { status: 200, json: { steering: [{ text: "skip the Linux check, I'll run it in CI", attachments: [] }, { text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
+      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { status: 200, json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
         ] }),
@@ -152,7 +152,7 @@ export const scenarios: Scenarios = {
       nextResetOf2ItemsSeventh(dir),
       expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
-        ], reply: { status: 200, json: { steering: [{ text: "skip the Linux check, I'll run it in CI", attachments: [] }, { text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
+        ], reply: { status: 200, json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
         ] }),
       next([

@@ -52,7 +52,7 @@ export const scenarios: Scenarios = {
       { id: C, name: 'Gamma', colour: 2 as const, archived: false, at: 0 },
     ], turn: { since, from: 0 },
     dialogs: [{ method: 'confirm' as const, id: 'alpha-question', title: 'Alpha decision', message: 'Continue Alpha?' }],
-    queue: { steering: [{ topic: A, text: 'Alpha steering', attachments: [] }, { topic: B, text: 'Beta queued', attachments: [] }], followUp: [{ topic: C, text: 'Gamma queued', attachments: [] }] } };
+    queue: { steering: [{ id: 'q1', topic: A, text: 'Alpha steering', attachments: [] }, { id: 'q2', topic: B, text: 'Beta queued', attachments: [] }], followUp: [{ id: 'q3', topic: C, text: 'Gamma queued', attachments: [] }] } };
     const base = { revision: 1, at: since - 10000, final: true };
     const items: WireItem[] = [
       { ...base, seq: 0, kind: 'user', topic: A, text: 'Work on Alpha', images: [], attachments: [] },

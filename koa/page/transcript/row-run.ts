@@ -1,6 +1,6 @@
 import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../steps.ts';
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
-import { pathArg, type WireItem } from '../../koa-records.ts';
+import { pathArg, type Attachment, type WireItem } from '../../koa-records.ts';
 import { runParts, sourceKey, type Source } from '../../runs.ts';
 import { scoped } from '../http.ts';
 import { node, setText, type Ctx, type RowView } from './dom.ts';
@@ -54,7 +54,8 @@ export function jobOpen(ctx: Ctx, ref: JobRef) {
   return link;
 }
 
-export function thumbnails(ctx: Ctx, refs: ImageRef[], slots: Map<string, HTMLButtonElement>, name?: string) {
+export function thumbnails(ctx: Ctx, refs: readonly (ImageRef | Extract<Attachment, { kind: 'image' }>)[], slots: Map<string, HTMLButtonElement>,
+  name?: string) {
   const view = node('div', undefined, 'thumbs');
   return { view, load() {
     if (view.childNodes.length) return;
@@ -65,8 +66,8 @@ export function thumbnails(ctx: Ctx, refs: ImageRef[], slots: Map<string, HTMLBu
       if (!saved) { thumb.type = 'button'; thumb.append(node('img')); slots.set(key, thumb); }
       const image = thumb.firstElementChild;
       if (!(image instanceof HTMLImageElement)) throw Error('Invalid image slot');
-      const base = '/images/' + encodeURIComponent(ref.id) + '?e=' + encodeURIComponent(ctx.host.epoch()) + '&r=' + ref.revision, src = scoped(base,
-        ctx.host.state().sessionId);
+      const id = encodeURIComponent(ref.id), base = 'kind' in ref ? '/attachments/' + id : '/images/' + id + '?e=' + encodeURIComponent(ctx.host.epoch())
+        + '&r=' + ref.revision, src = scoped(base, ctx.host.state().sessionId);
       thumb.setAttribute('data-base', base);
       if (image.getAttribute('src') !== src) {
         thumb.classList.remove('gone',
@@ -89,7 +90,7 @@ export function thumbnails(ctx: Ctx, refs: ImageRef[], slots: Map<string, HTMLBu
         image.setAttribute('src', src);
       }
       const target = thumb;
-      target.onclick = () => { if (!target.disabled) ctx.host.preview(base, target, 'image', name, ref.bytes); };
+      target.onclick = () => { if (!target.disabled) ctx.host.preview(base, target, 'image', name, 'kind' in ref ? ref.size : ref.bytes); };
       view.append(thumb);
     }
   } };

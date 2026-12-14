@@ -187,7 +187,7 @@ export const scenarios: Scenarios = {
   BandComposer: dir => ({
     open: [
       { type: 'reset', epoch: 'band', items: [{ seq: 0, revision: 0, at: 1794330720000, final: true, kind: 'user', text: 'Check the composer and its queued work.', images: [], attachments: [] }], more: false },
-      { ...stateIdleSixth(dir), turn: { since: 0, from: 0 }, queue: { steering: [{ text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ text: 'Then check the tests', attachments: [] }] } },
+      { ...stateIdleSixth(dir), turn: { since: 0, from: 0 }, queue: { steering: [{ id: 'q1', text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ id: 'q2', text: 'Then check the tests', attachments: [] }] } },
     ],
     steps: [], files: {},
   }),

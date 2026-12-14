@@ -32,61 +32,43 @@ import type { Attachment } from './koa-records.ts';
 const a: Attachment = { id: 'a', name: 'a.png', path: '/tmp/a.png', kind: 'image', mimeType: 'image/png', size: 1 };
 const b: Attachment = { ...a, id: 'b', name: 'b.png', path: '/tmp/b.png' };
 
-test('queued topic activity keeps each send time until delivery or take-back', t => {
+test('equal queued texts keep their identity through take-back and delivery', t => {
   const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
   let at = 100;
   t.mock.method(Date, 'now', () => at);
-  const queue = prompts();
-  queue.add('first', 'steer', [], undefined, topic);
-  at = 200; queue.add('second', 'followUp', [], undefined, topic);
-  queue.update({ steering: ['first'], followUp: ['second'] });
+  const queue = prompts(topic => topic);
+  const first = { role: 'user' as const, timestamp: 0, content: '' };
+  const second = { ...first }, follow = { ...first };
+  const A = queue.add('', [a], undefined, topic, 'first');
+  at = 200;
+  const B = queue.add('', [b], undefined, topic, 'second');
+  queue.queued(A, 'steer', first);
+  queue.queued(B, 'steer', second);
+  queue.queued(queue.add('', [b], undefined, topic, 'later'), 'followUp', follow);
   assert.deepEqual([...queue.topics()], [[topic, 200]]);
-  at = 300; queue.update({ steering: [], followUp: ['second'] });
-  assert.deepEqual([...queue.topics()], [[topic, 200]]);
-  queue.start('first');
-  queue.beginClear(); queue.takeBack({ steering: [], followUp: ['second'] }); queue.endClear();
+  assert.equal(queue.start(first)?.id, A.id);
+  assert.deepEqual(queue.view().steering.map(row => row.id), [A.id, B.id]);
+  assert.equal(queue.takeBack([second, follow], { id: A.id, topic }), undefined);
+  const cleared = queue.takeBack([second, follow], { id: B.id, topic });
+  assert.deepEqual(cleared?.steering.map(row => row.id), [B.id]);
+  const replacement = { ...second };
+  queue.queued(B, 'steer', replacement);
+  assert.deepEqual(queue.view().steering.map(row => row.id), [A.id, B.id]);
+  queue.end(first);
+  queue.endClear();
+  assert.deepEqual(queue.view().steering.map(row => row.id), [B.id]);
+  assert.equal(queue.start(replacement)?.id, B.id);
+  queue.end(replacement);
   assert.deepEqual([...queue.topics()], []);
 });
 
-test('equal prompt texts follow pi queue mode, not submission order', () => {
-  const queue = prompts();
-  queue.add('same', 'followUp', [a]); queue.add('same', 'steer', [b]);
-  queue.update({ steering: [], followUp: ['same'] });
-  queue.update({ steering: ['same'], followUp: ['same'] });
-  queue.update({ steering: [], followUp: ['same'] });
-  assert.deepEqual((queue.start('same')?.attachments ?? []), [b]);
-  queue.update({ steering: [], followUp: [] });
-  assert.deepEqual((queue.start('same')?.attachments ?? []), [a]);
-  queue.add('', 'followUp', [a]); queue.add('', 'steer', [b]);
-  assert.deepEqual((queue.start('')?.attachments ?? []), [b]); assert.deepEqual((queue.start('')?.attachments ?? []), [a]);
-});
-
-test('delivered empty texts do not remain in the queue or return in take-back', () => {
-  const queue = prompts();
-  queue.add('', 'followUp', [a]); queue.update({ steering: [], followUp: [''] });
-  queue.add('', 'steer', [b]); queue.update({ steering: [''], followUp: [''] });
-  assert.deepEqual((queue.start('')?.attachments ?? []), [b]);
-  assert.deepEqual(queue.view(), { steering: [], followUp: [{ text: '', attachments: [a] }] });
-  assert.deepEqual((queue.start('')?.attachments ?? []), [a]);
-  assert.deepEqual(queue.view(), { steering: [], followUp: [] });
-  queue.beginClear();
-  assert.deepEqual(queue.takeBack({ steering: [''], followUp: [''] }), { steering: [], followUp: [] });
-  queue.endClear();
-  queue.add('', 'steer', [a]); queue.update({ steering: [''], followUp: ['external'] });
-  queue.update({ steering: [], followUp: ['external'] });
-  assert.deepEqual((queue.start('')?.attachments ?? []), [a]);
-  queue.add('', 'steer', [b]); queue.update({ steering: [''], followUp: ['external'] });
-  assert.deepEqual(queue.view(), { steering: [{ text: '', attachments: [b] }], followUp: [{ text: 'external', attachments: [] }] });
-});
-
-test('a delivering duplicate is not in the visible queue or taken back', () => {
-  const queue = prompts();
-  queue.add('same', 'steer', [a]); queue.add('same', 'steer', [b]);
-  queue.update({ steering: ['same', 'same'], followUp: [] });
-  queue.update({ steering: ['same'], followUp: [] });
-  assert.deepEqual(queue.view(), { steering: [{ text: 'same', attachments: [b] }], followUp: [] });
-  queue.beginClear(); queue.update({ steering: [], followUp: [] });
-  assert.deepEqual(queue.takeBack({ steering: ['same'], followUp: [] }), { steering: [{ text: 'same', attachments: [b] }], followUp: [] });
-  queue.endClear();
-  assert.deepEqual((queue.start('same')?.attachments ?? []), [a]);
+test('an unbound queued delivery does not consume metadata for a page send', () => {
+  const queue = prompts(topic => topic);
+  const sent = queue.add('Page text', [a], undefined, undefined, 'page-id');
+  queue.started(sent, true);
+  const unbound = { role: 'user' as const, timestamp: 0, content: 'Other text' };
+  assert.equal(queue.start(unbound, true), undefined);
+  queue.end(unbound);
+  const delivered = queue.start({ ...unbound, content: sent.text });
+  assert.deepEqual([delivered?.sendId, delivered?.text, delivered?.attachments], ['page-id', 'Page text', [a]]);
 });

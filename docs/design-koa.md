@@ -798,6 +798,58 @@ At the chat's end the work line covers only the slot. So a turn's
 start, its steps and its end never change the transcript's height.
 No dots stand in the chat.
 
+#### Waiting messages
+
+A steer or a follow-up that the user sends while the session works
+is a row of the chat at once, a `waiting` row of the projection
+(`koa/page/transcript/rows.ts`), not a row of the dock. The design is
+the last section of `app/design/koa2/NOTES.md` (approved by the
+user). Waiting rows are the chat's end area: the rows, then the
+waiting rows, then the free room, then the reply field or its space,
+then the ending slot. Steers stand above follow-ups, each in send
+order, because pi delivers them in that order. Output that comes
+while a message waits enters above the waiting rows. On all topics a
+waiting row always stands at the end: in the final group when that
+group is its topic, else in a new group of its topic with the
+group's name, and that group's reply field moves to it. A topic that
+a bottom-composer send made exists from that send (its `made` edit),
+so its new group has its working reply field at once. A topic's
+chat shows only its own waiting rows, a subagent's view shows its
+own, and a job's view has none. A waiting row is never unread, never
+a reader's anchor and never part of the ledger.
+
+The row is the user's message in grey: the neutral band, a faint
+bar, the secondary text and the media at 50%, with the word `steer`
+or `follow-up` in the time's place. It has the delivered row's
+padding, type and gaps, because delivery must move nothing: the
+waiting row and its delivered user row have one key, the send's id,
+so the same row takes the topic's band, the text colour and the time
+in one frame. The delivered row shows the text and the attachments
+of the send, not pi's normalized content, so its height does not
+change. A "×" under the pointer, in the side margin, removes that
+message; only that row's control waits while its request runs.
+
+The send's id binds the send to pi's message object when pi queues
+it (`koa/koa-queue.ts`), never to its text, place or time. The id
+survives a clear and resend. The feed publishes the delivered item
+before the queue without the entry, so no frame shows the message
+twice or not at all.
+
+When the end area gets shorter, the height goes to one spacer type
+(`Spacer` in `koa/page/transcript/layout.ts`), plain paper with
+nothing drawn, so no delivered row moves. A waiting row that leaves
+(the "×", a take-back, a refusal, a stop) lets the waiting rows
+under it move up, and its height becomes free room after the last
+waiting row. A reply field that moves to a new end group leaves its
+height in its old group for as long as it is away. In a chat shorter than the view, the free room
+stands above the waiting rows while the view follows, so they stand
+still above the composer from the send on; it is exactly the height
+that the content lacks, so it never adds a scroll range. Growth uses
+the free room before it scrolls: output above the waiting rows, and
+after delivery growth under the delivered row, shrink it by the same
+height. What is left goes when the reader scrolls away from the end,
+at the user's next send, at a view switch and at a reset.
+
 ### Windowing, scrolling, find and copy
 
 The transcript is one data flow, in `koa/page/transcript/`. Records
@@ -929,8 +981,10 @@ compaction), the turn that the send starts goes to the top of the
 view: its first row, the first row after the last sequence that the
 page knew at the submit, lands at the transcript's top padding in
 one write. The answer starts the move, not the row, so the order
-of answer and row does not matter. A `queued` answer, a delivered
-steer or follow-up, and a command that writes no row (`/model`,
+of answer and row does not matter. A `queued` answer takes the view
+to the end, as Latest does, and the view follows ("Waiting
+messages"). A delivered steer or follow-up and a command that writes
+no row (`/model`,
 `/thinking`, `/resume`, `/reload`, `/restart`) move nothing. A send
 from a reply field on all topics moves nothing either: the user
 reads where the field is (the designer's rule). A send of the
@@ -1069,7 +1123,8 @@ reset with another epoch, or another agent or session, drops the
 ledger.
 
 **While following, nothing moves down and no blank space but the
-room appears at the bottom.** A follower's position is the content's bottom in every
+room and the free room of the end area ("Waiting messages") appears
+at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
 rules): the ending slot stays, no block gets shorter, and the
@@ -1173,8 +1228,7 @@ history browsing; moving past its newest entry restores the draft.
 The dock is one band of the component library (`koa/page/dock.tsx`).
 Above it, out of flow, stand the Latest row, the work line's opened
 list and the work line ("The work line"). In the band, from the top:
-a question or the exit, the queued
-rows (pi's queue, each prompt in the chat of its topic), the alert line, the "Drop to attach" row, the attachments,
+a question or the exit, the alert line, the "Drop to attach" row, the attachments,
 the draft and the foot (or a job's foot in its view). The page
 computes one model of it from its state and renders it with a
 synchronous commit, because the frame measures the dock's height
@@ -1202,8 +1256,7 @@ DOM element has focus. While an editor (Ctrl-G) owns the draft, the
 band's content is at 45% once, with no bar and no word; the editor's
 name is its tooltip, and a click goes to the editor's pane. The
 alert line shows three lines at most, with the whole text as its
-tooltip. A queued row's removal is pending until its request ends,
-and only that row's control waits. The dock covers the transcript's
+tooltip. The dock covers the transcript's
 end; the engine gives the transcript bottom padding so that the last
 row can scroll above the dock ("The scroll contract"). The foot drops information by available
 field width, not window width. Hidden picker cells remain available
@@ -1232,9 +1285,11 @@ custom agent messages that pi would otherwise discard with user text.
 Remove the patch only when pi supplies that guarantee.
 
 A single-entry removal must clear and resend pi's queue because pi
-has no single-entry removal API. koa verifies the displayed entry,
-serializes removals, take-backs and sends, and returns unsent entries
-to the composer after a failed resend. The accepted race is that pi
+has no single-entry removal API. koa verifies the entry by its send
+id and topic against pi's live queue before it clears, serializes
+removals, take-backs and sends, keeps the entries that no page send
+bound (an external prompt) and returns unsent entries to the
+composer after a failed resend. The accepted race is that pi
 can consume an entry or end a turn between clear and resend.
 `koa/koa-queue.ts` owns attachment matching, including images-only
 messages and pi's queue-update-before-message ordering.
@@ -2004,7 +2059,8 @@ first feed row, so no empty chat shows; the sent turn then lands in
 the topic's chat as in "The sent turn", and all topics keeps its own
 place and unread state. Only a `started` send (or one that wrote a
 row) switches; a `queued` send never does (user decision), and its
-new group shows on all topics when it arrives. The pending switch is
+new group shows on all topics at once, at the end, with its waiting
+row. The pending switch is
 `newTopicSend` in `koa/page/page.ts`.
 
 A draft, text, attachments and the editor's selection, belongs to
@@ -2101,12 +2157,11 @@ chat, in this order: a running `!` command that shows there; else,
 while the session works, the stop of the run, which gives the queued
 prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt
-is a row of the dock, never of a group: a topic's chat shows only
-the prompts of its topic (`QueuedPrompt.topic`), and all topics
-shows every queued prompt with its topic's name. A take-back gives
-the text to the draft of that prompt's topic. A queued prompt goes
-at its delivery, when it becomes a transcript row; a queued new
-topic has a widget row but no group until then.
+is a waiting row of the chat ("Waiting messages"): a topic's chat
+shows only the prompts of its topic (`QueuedPrompt.topic`), and all
+topics shows every queued prompt in a group of its topic at the end.
+A take-back gives the text to the draft of that prompt's topic. At
+its delivery the waiting row becomes the transcript row in place.
 
 ### Limits
 

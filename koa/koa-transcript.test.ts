@@ -860,6 +860,19 @@ test("delivered attachment paths are data and a rebuild never guesses them", t =
   view.close();
 });
 
+test("queued delivery keeps the submitted text and attachments through pi image normalization", t => {
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
+  const lines = request(view, "/events");
+  const image = { id: 'image', name: 'image.png', path: '/tmp/image.png', kind: 'image' as const, size: 15, mimeType: 'image/png' };
+  const file = { id: 'file', name: 'report.txt', path: '/tmp/report.txt', kind: 'file' as const, size: 3 };
+  view.message({ role: 'user', timestamp: 1, content: '[image resized]' }, 'end', undefined, [image], { id: 'one', text: '' });
+  view.message({ role: 'user', timestamp: 2, content: 'Inspect\n/tmp/report.txt\n\n[image dropped]' }, 'end', undefined, [file, image],
+    { id: 'two', text: 'Inspect\n/tmp/report.txt' });
+  assert.deepEqual(lines.map(record).flatMap(row => row.type === 'item' ? [[row.item.sendId, row.item.text, row.item.attachments]] : []),
+    [['one', '', [image]], ['two', 'Inspect', [file, image]]]);
+  view.close();
+});
+
 test("identical image partials emit no patch and changed bytes advance the wire revision", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const lines = request(view, "/events");
