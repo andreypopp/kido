@@ -52,6 +52,8 @@ import XCTest
             let toolbar = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first)
             toolbar.alphaValue = 1
             let grip = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Drag pane" })
+            XCTAssertTrue(grip.isEnabled)
+            XCTAssertFalse(toolbar.mouseDownCanMoveWindow)
             let point = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
             if index == 0 {
                 XCTAssertGreaterThan(point.y, window.contentLayoutRect.maxY, "the top grip is in the titlebar band")

@@ -230,6 +230,7 @@ class PaneCapsule: NSView {
 }
 
 final class PaneToolbar: PaneCapsule {
+    override var mouseDownCanMoveWindow: Bool { false }
     private let grip = IconButton("line.3.horizontal", "Drag pane", size: 15)
     private let zoom = IconButton("arrow.up.left.and.arrow.down.right", "Zoom pane", size: 15)
     private let right = IconButton("rectangle.split.2x1", "Split right", size: 15)
