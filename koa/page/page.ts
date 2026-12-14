@@ -681,7 +681,9 @@ function applyState(record: State) {
   }
 }
 function leaveView() {
+  const replyFocused = !!focusedReply && inline.hasFocus();
   activateInput();
+  if (replyFocused) bottomEditor.focus();
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
   topicsView.render(undefined); topicsDirty = true;

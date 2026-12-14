@@ -242,6 +242,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     if (env.state().view.type === 'job') { jobFrame(); return; }
     if (!fontsReady || element('items').hidden) { for (const resolve of waiters.splice(0)) resolve(); return; }
     const scroller = element('scroll'), viewport = scroller.clientHeight, origin = originOf(), top = scroller.scrollTop;
+    if (last && (viewport !== last.viewport || element('items').clientWidth !== metrics.width)) inputs.push({ type: 'resize' });
     const reduced = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor: anchorAt(view, layout,
       top - origin) });
     scroll = reduced.scroll;

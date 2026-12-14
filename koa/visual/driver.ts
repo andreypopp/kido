@@ -119,15 +119,51 @@ if (context.fixture === 'AllTopics') {
     }
   };
   const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${source};return true})()`); await ready(web); };
+  const replyGrowth = async () => {
+    await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'reply-growth',more:false,items:rows})`);
+    await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
+    await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
+    const following = "(()=>{const scroll=document.querySelector('#scroll'),field=document.querySelector('#items>[data-seq=\"399\"] .ko-reply');return !!field&&!document.querySelector('#latest').classList.contains('show')&&Math.abs(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop)<=1&&field.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().bottom+1})()";
+    await context.until(web, following);
+    require(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), 'Reply growth uses a windowed transcript');
+    const reply = web.locator('#items>[data-seq="399"] .ko-reply');
+    await reply.click();
+    await web.keyboard.insertText('First paragraph');
+    await web.keyboard.press('Shift+Enter');
+    await web.keyboard.insertText('Second paragraph');
+    await ready(web);
+    await context.until(web, following);
+    await web.locator('#items>[data-seq="399"] .ko-reply .cm-content').fill('');
+    await ready(web);
+    await context.until(web, following);
+    context.captured.add('reply-growth');
+  };
+  if (context.selection?.has('reply-growth')) { await replyGrowth(); return; }
   await js(web, "(()=>{const scroll=document.querySelector('#scroll');scroll.scrollTop=0;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));return true})()"); await ready(web);
   await capture('all');
   await push("window.allWorkingState=topicsState;push({...topicsState,working:false,turn:undefined,since:undefined})");
   await capture('reply-rest');
   await push("push(allWorkingState)");
   const field = web.locator('#items [data-seq="7"] .ko-reply');
-  await field.click(); await web.keyboard.insertText('Yes, show the count in the example');
+  await field.click();
   await context.until(web, "document.activeElement?.closest('.ko-reply')!==null");
-  equal(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]');return Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom)-Math.round(parseFloat(getComputedStyle(document.querySelector('#gauge')).marginTop)||0)})()"),0,'A session-wide row has a group-sized gap after the reply field');
+  const content = web.locator('#items [data-seq="7"] .ko-reply .cm-content');
+  const replyHeight = await content.evaluate(element => element.closest('.ko-reply')?.getBoundingClientRect().height ?? 0);
+  const rowHeight = await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().height ?? 0);
+  const rowTop = await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().top ?? 0);
+  await web.keyboard.press('Shift+Enter');
+  await web.keyboard.insertText('A second paragraph');
+  await ready(web);
+  require(await content.evaluate(element => element.closest('.ko-reply')?.getBoundingClientRect().height ?? 0) > replyHeight, 'An inline reply grows after Shift-Enter');
+  require(await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().height ?? 0) > rowHeight, 'The reply row extent grows with its editor');
+  near(await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().top ?? 0), rowTop, 1, 'Reply growth holds the content above the field');
+  await content.fill('A long reply that wraps across the available width. '.repeat(60));
+  await ready(web);
+  require(await content.evaluate(element => { const scroller = element.closest('.cm-scroller'); return !!scroller && scroller.scrollWidth <= scroller.clientWidth + 1 && scroller.scrollHeight > scroller.clientHeight; }), 'A long inline reply wraps and scrolls inside its height limit');
+  equal(await content.evaluate(element => { const scroller = element.closest('.cm-scroller'); return scroller ? getComputedStyle(scroller).maxHeight : ''; }), await web.locator('#prompt .cm-scroller').evaluate(element => getComputedStyle(element).maxHeight), 'Both composers share their height limit');
+  await content.fill('Yes, show the count in the example');
+  await ready(web);
+  await context.until(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),gap=Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom);return gap>=0&&gap<Math.round(parseFloat(getComputedStyle(document.querySelector('#gauge')).marginTop)||0)})()");
   await capture('reply-focus');
   const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
   await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
@@ -196,10 +232,12 @@ if (context.fixture === 'AllTopics') {
   }
   equal(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), true, 'Long all history stays windowed');
   await capture('long');
+  await replyGrowth();
   await push("push({...topicsState,sessionId:'empty-session',sessionFile:'/tmp/empty.jsonl',topics:[],working:false,turn:undefined,since:undefined,held:[],queue:{steering:[],followUp:[]}});push({type:'reset',epoch:'all-empty',more:false,items:[]})");
   await web.setViewportSize({ width: 1080, height: 260 }); await ready(web);
   await js(web, "document.querySelector('#latest').click()"); await ready(web);
   equal(await js(web, "document.querySelector('.ko-topics-line')===null"), true, 'An empty session has no pinned title');
+  require(await js(web, "document.activeElement?.closest('#prompt')!==null"), 'Removing the focused reply returns focus to the bottom composer');
   await capture('empty'); return;
 }
 if (context.fixture === 'TopicsWidget') {

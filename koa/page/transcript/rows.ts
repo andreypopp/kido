@@ -55,9 +55,8 @@ export function project(input: Projection): View {
   const absent = all && !!edge?.topic && !group;
   const working = input.working && !input.job;
   const stirring = (sources: readonly Source[]) => sources.some(source => { const item = items.get(source.seq); return !!item && live(item, source); });
-  const liveRuns = new Set([...steps].filter(([, sources]) => stirring(sources)).map(([key]) => key));
   const tailKey = tail && sourceKey(tail);
-  const dotted = (key: string) => working && (liveRuns.has(key) || !liveRuns.size && key === tailKey);
+  const dotted = (key: string) => working && key === tailKey;
   const newest = new Map<TopicId, number>();
   for (const group of groups) newest.set(group.topic, group.first);
   const firsts = new Map(groups.map(group => [group.first, group])), lasts = new Map(groups.map(group => [group.last, group]));

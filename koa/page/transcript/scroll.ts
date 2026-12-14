@@ -21,6 +21,7 @@ export type ScrollInput =
   | { type: 'restore'; saved: Saved }
   | { type: 'reset'; epoch: string }
   | { type: 'arrival' }
+  | { type: 'resize' }
   | { type: 'load-failed'; generation: number };
 export type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
@@ -59,7 +60,7 @@ export function remember(scroll: Scroll): ScrollMemory['positions'] {
 export function anchorAt(view: View, layout: Layout, y: number): Anchor | undefined {
   for (let at = Math.max(0, rowAt(layout, y)); at < view.rows.length; at++) {
     const row = view.rows[at];
-    if (decoration(row) || row.seq === undefined || layout.tops[at] + layout.heights[at] <= y) continue;
+    if (decoration(row) && row.kind !== 'title' || row.seq === undefined || layout.tops[at] + layout.heights[at] <= y) continue;
     return { key: row.key, seq: row.seq, offset: layout.tops[at] - y };
   }
 }
@@ -83,6 +84,7 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
       case 'sent': scroll = { ...scroll, room: input.room, mode: { kind: 'landing', target: { at: 'sent' } } }; break;
       case 'navigate': scroll = { ...scroll, mode: { kind: 'landing', target: { at: 'row', anchor: input.anchor, lead: input.lead } } }; break;
       case 'arrival': if (mode.kind === 'following') scroll = { ...scroll, mode: { kind: 'reader' } }; break;
+      case 'resize': if (mode.kind === 'following') scroll = { ...scroll, mode: { kind: 'landing', target: { at: 'end' } } }; break;
       case 'restore': {
         const target: Target | undefined = input.saved.anchor && scopeKey(input.saved.scope) === scopeKey(scroll.scope) && mode.kind === 'landing'
           ? { at: 'row', anchor: input.saved.anchor, lead: false } : undefined;

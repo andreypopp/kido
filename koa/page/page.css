@@ -38,7 +38,7 @@ html,body{overflow:hidden;overscroll-behavior:none}
 body{margin:0;height:100dvh;position:relative;background:var(--ko-bg);color:var(--ko-fg);font:var(--fs-ui)/var(--lh-ui) var(--prose)}
 button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;cursor:pointer}button:disabled{cursor:default}[hidden]{display:none!important}
 
-#prompt .cm-bang{color:var(--ko-color-4);font-weight:600}#prompt .cm-bang.quiet{color:var(--secondary);font-weight:400}#prompt .cm-content ::selection,#prompt .cm-content::selection{color:var(--ko-selection-fg)}#prompt .cm-empty{line-height:4px;height:4px}#prompt .cm-quote-line{padding-left:calc(var(--q)*14px);color:var(--secondary);background:repeating-linear-gradient(to right,var(--line-color) 0 2px,transparent 2px 14px);background-size:calc(var(--q)*14px) 100%;background-repeat:no-repeat}.sp{flex:1}
+.ko-draft .cm-bang{color:var(--ko-color-4);font-weight:600}.ko-draft .cm-bang.quiet{color:var(--secondary);font-weight:400}.ko-draft .cm-content ::selection,.ko-draft .cm-content::selection{color:var(--ko-selection-fg)}.ko-draft .cm-empty{line-height:4px;height:4px}.ko-draft .cm-quote-line{padding-left:calc(var(--q)*14px);color:var(--secondary);background:repeating-linear-gradient(to right,var(--line-color) 0 2px,transparent 2px 14px);background-size:calc(var(--q)*14px) 100%;background-repeat:no-repeat}.sp{flex:1}
 
 @keyframes breathe{50%{opacity:.35}}
 
@@ -57,8 +57,6 @@ body:has(#dock[data-selection=all]):not(:has(#topics>.ko-topics-line)) #transcri
 .ko-reply-rest{font:var(--fs-ui)/var(--lh-ui) var(--prose);white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .ko-reply-rest.ko-reply-empty{color:var(--faint-text)}
 #dock[data-selection=all] .ko-band-bar-accent::before{background:var(--secondary)}
-.ko-reply .cm-scroller{overflow-x:auto;overflow-y:hidden}
-.ko-reply .cm-content{white-space:pre}
 .topic-over{box-shadow:inset 0 1px 0 var(--accent),inset 0 -1px 0 var(--accent)}
 #picker{position:fixed;inset:0;pointer-events:none;z-index:40}
 #picker>.ko-popup{pointer-events:auto}
