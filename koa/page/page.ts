@@ -1204,17 +1204,31 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const submitted = binding.draft, files = attachmentFiles(submitted.attachments), revision = submitted.revision;
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
-  const minted = target.type === 'new' && !/^\s*\//.test(text) ? parseTopicId(crypto.randomUUID()) : undefined;
-  const sendingTopic = target.type === 'topic' ? target.topic : minted;
+  const probe = target.type === 'new' && /^\s*\//.test(text);
+  let minted = target.type === 'new' && !probe ? parseTopicId(crypto.randomUUID()) : undefined;
   const sourceEditor = binding.editor, sendOrigin = binding.origin;
   const id = ++sendId, sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
   owner.submitting.add(key);
   invalidateTopics();
   let boundary: number | undefined;
   for (const seq of store.items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
-  transcript.submit({ origin: minted ? 'new-topic' : sendOrigin, id, topic: sendingTopic, after: boundary, epoch });
-  if (minted) newTopicSend = { id, topic: minted, after: boundary, epoch, session: sendingSession, view: origin, phase: 'waiting', result: 'started' };
-  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(sendingTopic ? { topic: sendingTopic } : {}) });
+  const track = (topic: TopicId | undefined) => {
+    transcript.submit({ origin: minted ? 'new-topic' : sendOrigin, id, topic, after: boundary, epoch });
+    if (minted) newTopicSend = { id, topic: minted, after: boundary, epoch, session: sendingSession, view: origin, phase: 'waiting', result: 'started' };
+  };
+  const post = (topic: TopicId | undefined) => fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(topic ? { topic } : {}) });
+  const currentView = () => submissions.get(origin) === owner && state.view.id === origin && state.sessionId === sendingSession;
+  const topic = target.type === 'topic' ? target.topic : minted;
+  if (!probe) track(topic);
+  const response = probe ? post(undefined).then(result => {
+    if (currentView()) track(undefined);
+    return result;
+  }, error => {
+    if (error?.status !== 400 || error.body?.kind !== 'topic_required' || !currentView()) throw error;
+    minted = parseTopicId(crypto.randomUUID());
+    track(minted);
+    return post(minted);
+  }) : post(topic);
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;

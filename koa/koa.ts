@@ -699,11 +699,14 @@ Everything after -- is message text.
       "/models": { method: "GET", access: "ready", scope: "agent", handle: (_value, response, { agent }) => respond(response, 200, JSON.stringify({ models: agent.session.modelRuntime.getAvailableSnapshot() })) },
       "/prompt": { method: "POST", access: "session", scope: "agent", handle: async (value, response, req) => {
         const { agent } = req, v = agent.view;
-        const builtin = isRecord(value) && typeof value.text === 'string' ? parseCommand(value.text, catalog) : undefined;
-        const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
+        const text = isRecord(value) && typeof value.text === 'string' ? value.text : '';
+        const builtin = parseCommand(text, catalog);
+        const extension = !builtin && text.startsWith('/') && agent.session.extensionRunner.getCommand(text.slice(1).split(' ', 1)[0]);
+        const prompt = promptBody((builtin || extension) && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (!agent.parent ? !topic && !builtin : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: !agent.parent ? 'A topic is required' : 'A subagent has no topics' })); return; }
+        if (!agent.parent && !topic && !builtin && !extension) { respond(response, 400, JSON.stringify({ kind: 'topic_required', error: 'A topic is required' })); return; }
+        if (agent.parent && isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: 'A subagent has no topics' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;

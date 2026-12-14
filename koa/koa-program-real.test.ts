@@ -35,17 +35,24 @@ test("history comes from the whole transcript and omits consecutive duplicates",
   assert.equal(result.entries.at(-1), "prompt 10");
 });
 
-test("root built-ins need no topic but prompts and bash do", { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [] });
+test("root slash commands need no topic but prompts and bash do", { timeout: 20000 }, async t => {
+  const app = await realFixture(t, {
+    replies: [],
+    extensions: { 'probe.ts': `export default function(pi) { pi.registerCommand('probe', { handler: async (args, ctx) => ctx.ui.notify(args, 'info') }); }` },
+  });
   const post = (text: string) => app.post('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
   const response = await post('/resume');
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(await response.json(), { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } });
-  for (const text of ['Hello', '!echo hello']) {
+  for (const text of ['Hello', '!echo hello', '/x']) {
     const refused = await post(text);
     assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { error: 'A topic is required' });
+    assert.deepEqual(await refused.json(), { kind: 'topic_required', error: 'A topic is required' });
   }
+  const extension = await post('/probe topicless');
+  assert.equal(extension.status, 200, await extension.clone().text());
+  assert.deepEqual(await extension.json(), { disposition: 'handled', row: false, action: { type: 'none' } });
+  await app.until(note('topicless'));
   assert.deepEqual(app.provider.requests, []);
 });
 

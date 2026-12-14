@@ -196,6 +196,24 @@ for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`
   assert.equal(evaluate('transcript.ledger.status.get(9).state'), 'own');
   assert.equal(evaluate('transcript.ledger.pending.some(send=>send.topic===mintedTopic)'), false);
 });
+test('an unknown slash prompt from all topics mints a topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  const bodies: { text: string; topic?: string }[] = [];
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt');
+    const body = JSON.parse(init?.body ?? '{}');
+    bodies.push(body);
+    if (!body.topic) return { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+    return { ok: true, json: async () => ({ disposition: 'started' }) };
+  };
+  evaluate("for(const record of records)apply(record);editor.setText('/x')");
+  await evaluate('send(activeBinding())');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].topic, undefined);
+  assert.equal(bodies[1].text, '/x');
+  assert.ok(bodies[1].topic);
+});
 test('a built-in from all topics neither mints nor selects a topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });

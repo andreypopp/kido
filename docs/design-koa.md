@@ -1491,10 +1491,14 @@ mounts; its look is the designer's.
 A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. The page mints the id of a
 new topic: the composer of all topics mints one id for each prompt
-or `!` command that it submits. A send and a `!` command make the
-topic when the session does not know their id; the edit routes
-refuse an unknown id, and a typed built-in command makes no topic.
-So no request has a "new" case and no answer returns an id.
+or `!` command that it submits. A built-in or registered extension
+slash command does not need a topic. Any other slash input is a
+prompt, including one that expands a prompt template or skill.
+The composer sends slash input without an id first. If the server
+refuses it because it needs a topic, the composer mints an id and
+sends it again. A prompt or `!` command makes the topic when the
+session does not know its id; the edit routes refuse an unknown id.
+No request has a "new" case and no answer returns an id.
 
 Everything that koa knows of topics is in the root's pi session, in
 three entry kinds that `koa/koa-topics.ts` names and parses: a
@@ -2012,8 +2016,8 @@ message's box for the read rule. One grouping (`projectRows` in
 projection reads, so a name, a field and a run cannot disagree
 about a group. The bottom composer is neutral and
 makes a new topic with each send, a prompt or a `!` command, and the
-view goes to that topic (the user's rule; a reply field and a typed
-built-in make no topic and stay). The switch is a selection switch
+view goes to that topic (the user's rule; a reply field and a known
+slash command make no topic and stay). The switch is a selection switch
 that waits for the send's answer, the topic in the state and its
 first feed row, so no empty chat shows; the sent turn then lands in
 the topic's chat as in "The sent turn", and all topics keeps its own
