@@ -158,7 +158,7 @@ import XCTest
     }
 
     func testToolbarFloatAndDockUseTheMenuCommand() throws {
-        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]}]"#)
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep),\#(sleep)]}}]}]"#)
         let session = try XCTUnwrap(owner.testSession)
         let first = PaneID(number: 1), second = PaneID(number: 2)
         let item = try floatItem()
@@ -191,7 +191,7 @@ import XCTest
         button.invoke()
         wait("the float docks to the right of the first tiled pane") {
             let panes = self.panes(client)
-            return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [first, second]
+            return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [first, second, PaneID(number: 3)]
                 && panes[1].geometry.x > panes[0].geometry.x
         }
         wait("the docked pane stays active") { (try? client.model())?.selection.pane == second }
@@ -292,6 +292,9 @@ import XCTest
         wait("the sole pane is zoomed") { owner.testModel?.layout.layout.windows.first?.zoom == one }
         try check(false)
         XCTAssertNil(try XCTUnwrap(windows(client).first).effectiveZoom)
+        let cleared = try client.edit(.zoom(.init(pane: nil, window: try XCTUnwrap(windows(client).first).id)))
+        wait("the cleared zoom reaches the owner") { owner.testModel?.layout.revision == cleared.snapshot.revision }
+        ownerCaughtUp(owner, client)
         session.paneCommand(.split(.right), one)
         wait("another tiled pane") { self.panes(client).count == 2 }
         ownerCaughtUp(owner, client)

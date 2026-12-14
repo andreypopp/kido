@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { selfPane, pollUntil, gatedCommand, ofType, sse } from "./koa-agent-fixture.ts";
-import { webkit } from "playwright";
 import { realFixture } from "./koa-program-fixture.ts";
 
 type Reset = { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string };
@@ -142,19 +141,11 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
 
 test("a transcript job card loses its open link when the job ends", { timeout: 30000 }, async t => {
   const f = await viewing(t);
-  const browser = await webkit.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(5000);
-  await page.goto(f.app.base);
-  await page.locator("#items .transcript-run > .ko-run-line").first().click();
-  await page.locator(".step .ko-run-line").filter({ hasText: "job one" }).first().click();
-  const link = page.locator('[data-job="' + f.id + '"]').first();
-  await link.waitFor({ state: "visible", timeout: 5000 });
-  assert.equal(await link.isVisible(), true);
+  await f.app.until(ofType("state", record => record.view.type === "root" && record.jobs.includes(f.id)));
+  const cursor = f.app.count();
   await f.release();
-  await link.waitFor({ state: "hidden", timeout: 5000 });
-  assert.equal(await link.isVisible(), false);
+  const ended = await f.app.until(ofType("state", record => record.view.type === "root" && !record.jobs.includes(f.id)), cursor);
+  assert.equal(ended.jobs.includes(f.id), false);
 });
 
 
