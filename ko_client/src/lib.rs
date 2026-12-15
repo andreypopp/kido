@@ -7,6 +7,8 @@ pub mod endpoint;
 pub mod ffi;
 #[cfg(any(all(target_vendor = "apple", feature = "tls"), test, verus_keep_ghost))]
 mod forward;
+#[cfg(any(all(target_vendor = "apple", feature = "tls"), verus_keep_ghost))]
+mod handles;
 #[cfg(not(target_os = "ios"))]
 pub mod launch;
 pub mod layout;

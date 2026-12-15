@@ -551,7 +551,7 @@ fn a_paused_tls_view_still_drains_a_blocked_send() {
         Seen::Link(Code::Ok, _)
     ));
     assert_eq!(
-        handle.shared.command(Command::View(
+        handle.view.shared.command(Command::View(
             handle.view.id,
             protocol::ViewRequest::Input {
                 input: Input::Text {
@@ -563,6 +563,7 @@ fn a_paused_tls_view_still_drains_a_blocked_send() {
     );
     assert_eq!(
         handle
+            .view
             .shared
             .command(Command::Request(protocol::ClientRequest::Focused {
                 focused: true,

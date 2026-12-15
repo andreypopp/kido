@@ -182,7 +182,10 @@ impl Task {
         self.idle.notify_all();
     }
     fn cancel(self: &Arc<Self>, shared: &Shared) {
-        self.closed.store(true, Ordering::SeqCst);
+        {
+            let _posts = locked(&shared.posts);
+            self.closed.store(true, Ordering::SeqCst);
+        }
         self.ended();
         shared.lifecycle(Lifecycle::WebviewStop(Arc::clone(self)));
         let mut joined = locked(&self.joined);
@@ -292,12 +295,12 @@ impl WebviewDelivery {
         self.event.bytes()
     }
 
-    pub(super) fn deliver(&self, shared: &Shared) {
-        if self.task.cancelled() {
-            return;
-        }
+    pub(super) fn live(&self) -> bool {
+        !self.task.cancelled()
+    }
+
+    pub(super) fn deliver(&self) {
         let user = self.task.user.0;
-        RUNNING.set(shared as *const Shared);
         // SAFETY: callbacks and user follow ko_client.h; all buffers live through this call.
         unsafe {
             match (&self.task.callbacks, &self.event) {
@@ -348,7 +351,6 @@ impl WebviewDelivery {
                 _ => {}
             }
         }
-        RUNNING.set(std::ptr::null());
     }
 }
 #[derive(Debug)]
@@ -357,22 +359,51 @@ pub struct WebviewHandle {
     shared: Arc<Shared>,
 }
 
-static WEBVIEWS: Mutex<BTreeMap<usize, Arc<WebviewHandle>>> = Mutex::new(BTreeMap::new());
+#[derive(Debug)]
+struct WebviewCall {
+    handle: Arc<WebviewHandle>,
+    _call: Call,
+}
 
-fn webview_handle(handle: *const WebviewHandle, kind: TaskKind) -> Option<Arc<WebviewHandle>> {
-    locked(&WEBVIEWS)
-        .get(&handle.addr())
-        .filter(|handle| handle.task.kind() == kind)
-        .cloned()
+impl std::ops::Deref for WebviewCall {
+    type Target = WebviewHandle;
+
+    fn deref(&self) -> &WebviewHandle {
+        &self.handle
+    }
+}
+
+fn webview_call(handle: *const WebviewHandle, kind: TaskKind) -> Result<WebviewCall, Code> {
+    let handle = match locked(&HANDLES).get(handle.addr()) {
+        Some(HandleEntry::Webview(handle)) if handle.task.kind() == kind => Arc::clone(handle),
+        _ => return Err(Code::Argument),
+    };
+    let call = handle.shared.acquire()?;
+    if handle.task.cancelled() {
+        return Err(Code::Closed);
+    }
+    Ok(WebviewCall {
+        handle,
+        _call: call,
+    })
+}
+
+macro_rules! webview_call {
+    ($handle:expr, $kind:expr) => {
+        match webview_call($handle, $kind) {
+            Ok(handle) => handle,
+            Err(code) => return code,
+        }
+    };
 }
 
 impl WebviewHandle {
     fn write(&self, len: usize, message: impl FnOnce() -> tungstenite::Message) -> Code {
         let mut sending = locked(&self.task.sending);
-        if self.shared.cancel.is_set() {
+        let mut commands = locked(&self.shared.commands);
+        if !self.shared.open() {
             return Code::Closed;
         }
-        let mut commands = locked(&self.shared.commands);
         let charge = if self.task.forward() {
             None
         } else {
@@ -407,7 +438,7 @@ impl WebviewHandle {
 
     fn close(&self, code: CloseCode, reason: protocol::CloseReason) -> Code {
         let mut sending = locked(&self.task.sending);
-        if self.shared.cancel.is_set() || self.task.cancelled() || !sending.close() {
+        if !self.shared.open() || self.task.cancelled() || !sending.close() {
             return Code::Closed;
         }
         self.shared.lifecycle(Lifecycle::WebviewWrite(
@@ -498,7 +529,7 @@ fn opened(
         },
     );
     let mut commands = locked(&shared.commands);
-    if shared.cancel.is_set() || !shared.up.load(Ordering::SeqCst) {
+    if !shared.open() || !shared.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
     let Some(slot) = Slot::acquire(&shared.task_slots) else {
@@ -507,11 +538,12 @@ fn opened(
     if !commands.reserve(bytes) {
         return Code::Refused;
     }
-    let Some(handle_id) = next_handle() else {
+    let Some(reservation) = Reservation::new() else {
         commands.release(bytes);
         return Code::Io;
     };
-    let id = shared.handles.fetch_add(1, Ordering::SeqCst);
+    let handle_id = reservation.0;
+    let id = handle_id as u64;
     let sending = Sending::new(callbacks.kind() == TaskKind::Forward);
     let task = Arc::new(Task {
         id,
@@ -529,7 +561,10 @@ fn opened(
         task: Arc::clone(&task),
         shared: Arc::clone(shared),
     });
-    locked(&WEBVIEWS).insert(handle_id, handle);
+    if reservation.publish(HandleEntry::Webview(handle)).is_err() {
+        commands.release(bytes);
+        return Code::Io;
+    }
     // SAFETY: each entry point checked out and its caller supplies writable storage.
     unsafe { out.write(std::ptr::without_provenance_mut(handle_id)) };
     commands.enqueue(Command::WebviewStart(task, request), Some(bytes));
@@ -538,15 +573,12 @@ fn opened(
     Code::Ok
 }
 fn cancel(handle: *mut WebviewHandle, kind: TaskKind) -> Code {
-    let mut registry = locked(&WEBVIEWS);
-    let std::collections::btree_map::Entry::Occupied(entry) = registry.entry(handle.addr()) else {
+    let Some(HandleEntry::Webview(handle)) = remove_handle(
+        handle.addr(),
+        |entry| matches!(entry, HandleEntry::Webview(handle) if handle.task.kind() == kind),
+    ) else {
         return Code::Argument;
     };
-    if entry.get().task.kind() != kind {
-        return Code::Argument;
-    }
-    let handle = entry.remove();
-    drop(registry);
     handle.task.cancel(&handle.shared);
     Code::Ok
 }
@@ -683,12 +715,10 @@ pub unsafe extern "C" fn ko_webview_ws_send(
     let scope = ();
     // SAFETY: data is readable for len bytes during this call by contract.
     let data = unsafe { slice_of(data, len, &scope) };
-    let (Some(handle), Some(data)) = (webview_handle(handle, TaskKind::Socket), data) else {
+    let Some(data) = data else {
         return Code::Argument;
     };
-    if handle.shared.cancel.is_set() {
-        return Code::Closed;
-    }
+    let handle = webview_call!(handle, TaskKind::Socket);
     if len > protocol::EXEC_CHUNK {
         return Code::Invalid;
     }
@@ -709,13 +739,10 @@ pub unsafe extern "C" fn ko_webview_ws_close(
     let scope = ();
     // SAFETY: reason is NUL-terminated for this call by contract.
     let reason = unsafe { text_of(reason, &scope) };
-    let (Some(handle), Some(reason), Ok(code)) = (
-        webview_handle(handle, TaskKind::Socket),
-        reason,
-        CloseCode::try_from(code),
-    ) else {
+    let (Some(reason), Ok(code)) = (reason, CloseCode::try_from(code)) else {
         return Code::Argument;
     };
+    let handle = webview_call!(handle, TaskKind::Socket);
     let Ok(reason) = protocol::CloseReason::try_from(reason.to_owned()) else {
         return Code::Invalid;
     };
@@ -725,7 +752,7 @@ pub unsafe extern "C" fn ko_webview_ws_close(
 /// The handle is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_webview_ws_buffered_amount(handle: *const WebviewHandle) -> usize {
-    webview_handle(handle, TaskKind::Socket).map_or(0, |handle| handle.task.buffered())
+    webview_call(handle, TaskKind::Socket).map_or(0, |handle| handle.task.buffered())
 }
 /// # Safety
 /// The handle is live and no other call uses it during cancellation.
@@ -792,9 +819,7 @@ pub unsafe extern "C" fn ko_forward_write(
     data: *const u8,
     len: usize,
 ) -> Code {
-    let Some(handle) = webview_handle(handle, TaskKind::Forward) else {
-        return Code::Argument;
-    };
+    let handle = webview_call!(handle, TaskKind::Forward);
     if len == 0 || len > protocol::EXEC_CHUNK {
         return Code::Invalid;
     }
@@ -809,11 +834,9 @@ pub unsafe extern "C" fn ko_forward_write(
 /// The handle is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_forward_shutdown(handle: *const WebviewHandle) -> Code {
-    let Some(handle) = webview_handle(handle, TaskKind::Forward) else {
-        return Code::Argument;
-    };
+    let handle = webview_call!(handle, TaskKind::Forward);
     let mut sending = locked(&handle.task.sending);
-    if handle.shared.cancel.is_set() {
+    if !handle.shared.open() {
         return Code::Closed;
     }
     let serial = match sending.shutdown() {
@@ -834,13 +857,14 @@ pub unsafe extern "C" fn ko_forward_shutdown(handle: *const WebviewHandle) -> Co
 /// The handle is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_forward_pause(handle: *const WebviewHandle, pause: bool) -> Code {
-    let Some(handle) = webview_handle(handle, TaskKind::Forward) else {
-        return Code::Argument;
-    };
-    if handle.shared.cancel.is_set() || locked(&handle.task.sending).is_ended() {
+    let handle = webview_call!(handle, TaskKind::Forward);
+    if locked(&handle.task.sending).is_ended() {
         return Code::Closed;
     }
     let mut receiving = locked(&handle.task.receiving);
+    if !handle.shared.open() {
+        return Code::Closed;
+    }
     if receiving.paused != pause {
         receiving.paused = pause;
         handle
@@ -854,9 +878,7 @@ pub unsafe extern "C" fn ko_forward_pause(handle: *const WebviewHandle, pause: b
 /// The handle is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_forward_close(handle: *const WebviewHandle) -> Code {
-    let Some(handle) = webview_handle(handle, TaskKind::Forward) else {
-        return Code::Argument;
-    };
+    let handle = webview_call!(handle, TaskKind::Forward);
     handle.close(CloseCode::NORMAL, protocol::CloseReason::EMPTY)
 }
 

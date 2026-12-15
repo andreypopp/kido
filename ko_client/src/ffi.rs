@@ -21,14 +21,14 @@ pub use webview::*;
 
 use crate::endpoint::Endpoint;
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::num::NonZeroU16;
 #[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -42,6 +42,7 @@ use ko_wire::protocol::{
 };
 
 use crate::bounded::Budget;
+use crate::handles::{AcquireError, CallPermit, DeliveryPermit, Gate, Registry};
 use crate::model::{Model, Notice};
 use crate::resume::Restored;
 use view::View;
@@ -569,11 +570,8 @@ struct Shared {
     up: AtomicBool,
     model_pending: AtomicBool,
     decoders: Mutex<Vec<Arc<View>>>,
-    handles: AtomicU64,
     navigation: Mutex<crate::model::NavigationIds>,
-    calls: Mutex<usize>,
     idle: Condvar,
-    running: Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -582,48 +580,122 @@ pub struct Client {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-#[derive(Debug)]
-pub struct ViewHandle {
-    view: Arc<View>,
-    shared: Arc<Shared>,
+impl Client {
+    fn close(&self) {
+        let shared = &self.shared;
+        let own = std::ptr::eq(RUNNING.get(), Arc::as_ptr(shared));
+        shared.cancel();
+        drop(
+            shared
+                .idle
+                .wait_while(locked(&shared.posts), |posts| !posts.gate.drained(own))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if let Some(worker) = locked(&self.worker).take() {
+            let _ = worker.join();
+        }
+        let views = std::mem::take(&mut *locked(&shared.decoders));
+        for view in views {
+            view.shut();
+        }
+    }
 }
 
 #[derive(Debug)]
-struct ClientCall(Arc<Client>);
+pub struct ViewHandle {
+    view: Arc<View>,
+}
+
+#[derive(Debug)]
+struct ClientCall {
+    client: Arc<Client>,
+    _call: Call,
+}
 
 impl std::ops::Deref for ClientCall {
     type Target = Client;
 
     fn deref(&self) -> &Client {
-        &self.0
+        &self.client
     }
 }
 
-impl Drop for ClientCall {
+#[derive(Debug)]
+struct Call {
+    shared: Arc<Shared>,
+    permit: Option<CallPermit>,
+}
+
+impl Drop for Call {
     fn drop(&mut self) {
-        let mut calls = locked(&self.shared.calls);
-        *calls -= 1;
-        if *calls == 0 && self.shared.cancel.is_set() {
+        if let Some(permit) = self.permit.take()
+            && locked(&self.shared.posts).gate.release(permit)
+        {
             self.shared.idle.notify_all();
         }
     }
 }
 
-static NEXT_HANDLE: Mutex<usize> = Mutex::new(1);
-static CLIENTS: Mutex<BTreeMap<usize, Arc<Client>>> = Mutex::new(BTreeMap::new());
-static VIEWS: Mutex<BTreeMap<usize, Arc<ViewHandle>>> = Mutex::new(BTreeMap::new());
+#[derive(Debug)]
+enum HandleEntry {
+    Client(Arc<Client>),
+    View(Arc<ViewHandle>),
+    Webview(Arc<webview::WebviewHandle>),
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Posting {
-    Open,
-    Overflow,
-    Closed,
+static HANDLES: Mutex<Registry<HandleEntry>> = Mutex::new(Registry::new());
+
+#[derive(Debug)]
+struct Reservation(usize);
+
+impl Reservation {
+    fn new() -> Option<Self> {
+        locked(&HANDLES).reserve().map(Self)
+    }
+
+    fn publish(self, entry: HandleEntry) -> Result<(), HandleEntry> {
+        locked(&HANDLES).publish(self.0, entry)?;
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        locked(&HANDLES).remove(self.0);
+    }
+}
+
+fn remove_handle(id: usize, kind: impl FnOnce(&HandleEntry) -> bool) -> Option<HandleEntry> {
+    let mut registry = locked(&HANDLES);
+    if registry.get(id).is_some_and(kind) {
+        registry.remove(id)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug)]
+struct Running<'a> {
+    shared: &'a Shared,
+    previous: *const Shared,
+    permit: Option<DeliveryPermit>,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        RUNNING.set(self.previous);
+        if let Some(permit) = self.permit.take() {
+            locked(&self.shared.posts).gate.finish(permit);
+            self.shared.idle.notify_all();
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Posts {
     budget: Budget,
-    state: Posting,
+    gate: Gate,
 }
 
 #[derive(Debug)]
@@ -648,20 +720,51 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     fn cancel(&self) -> Code {
         let mut posts = locked(&self.posts);
-        let code = if self.cancel.is_set() {
-            Code::Closed
-        } else {
-            Code::Ok
-        };
-        posts.state = Posting::Closed;
+        let open = posts.gate.cancel();
         self.cancel.wake();
-        code
+        if open { Code::Ok } else { Code::Closed }
+    }
+
+    fn open(&self) -> bool {
+        locked(&self.posts).gate.open()
+    }
+
+    fn acquire(self: &Arc<Self>) -> Result<Call, Code> {
+        let permit = locked(&self.posts)
+            .gate
+            .acquire()
+            .map_err(|error| match error {
+                AcquireError::Closed => Code::Closed,
+                AcquireError::Exhausted => Code::Io,
+            })?;
+        Ok(Call {
+            shared: Arc::clone(self),
+            permit: Some(permit),
+        })
+    }
+
+    fn admit(&self, posted: &Posted) -> Option<Running<'_>> {
+        let mut posts = locked(&self.posts);
+        let child_live = match posted {
+            Posted::View(view, _) => !view.closed.load(Ordering::SeqCst),
+            Posted::Webview(delivery) => delivery.live(),
+            _ => true,
+        };
+        let permit = posts.gate.admit(child_live)?;
+        Some(Running {
+            shared: self,
+            previous: RUNNING.replace(std::ptr::from_ref(self)),
+            permit: Some(permit),
+        })
     }
 
     fn barrier(&self) {
-        if !std::ptr::eq(RUNNING.get(), self) {
-            drop(locked(&self.running));
-        }
+        let own = std::ptr::eq(RUNNING.get(), self);
+        drop(
+            self.idle
+                .wait_while(locked(&self.posts), |posts| !posts.gate.callback_idle(own))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
 
     fn command(&self, command: Command) -> Code {
@@ -671,7 +774,7 @@ impl Shared {
             _ => return Code::Argument,
         };
         let mut commands = locked(&self.commands);
-        if self.cancel.is_set() {
+        if !self.open() {
             return Code::Closed;
         }
         if !commands.reserve(bytes) {
@@ -684,7 +787,7 @@ impl Shared {
 
     fn lifecycle(&self, next: Lifecycle) {
         let mut commands = locked(&self.commands);
-        if self.cancel.is_set() {
+        if !self.open() {
             return;
         }
         commands.lifecycle(next);
@@ -698,14 +801,14 @@ fn string(text: &str) -> CString {
 
 fn post(shared: &Arc<Shared>, posted: Posted) {
     let mut posts = locked(&shared.posts);
-    if posts.state != Posting::Open {
+    if !posts.gate.open() {
         return;
     }
     let bytes = posted.bytes();
     let (posted, charge) = if posts.budget.reserve(bytes) {
         (posted, Some(bytes))
     } else {
-        posts.state = Posting::Overflow;
+        posts.gate.overflow();
         shared.cancel.wake();
         (
             Posted::Failed(Code::Refused, string("client callback queue is full")),
@@ -739,19 +842,16 @@ extern "C" fn deliver(context: *mut c_void) {
     // dispatch runs each work item once.
     let item = unsafe { Box::from_raw(context.cast::<Delivery>()) };
     let shared = &item.shared;
-    let _running = locked(&shared.running);
-    if locked(&shared.posts).state == Posting::Closed {
+    let Some(_running) = shared.admit(&item.posted) else {
         return;
-    }
+    };
     let call = |event: Event| {
-        RUNNING.set(Arc::as_ptr(shared));
         // SAFETY: the caller promised that the callback accepts this user pointer
         // and an event that is valid until the callback returns.
         unsafe { (shared.callback)(shared.user.0, &event) };
-        RUNNING.set(std::ptr::null());
     };
     match &item.posted {
-        Posted::Webview(delivery) => delivery.deliver(shared),
+        Posted::Webview(delivery) => delivery.deliver(),
         Posted::Welcome {
             client,
             instance,
@@ -911,9 +1011,6 @@ extern "C" fn deliver(context: *mut c_void) {
             });
         }
         Posted::View(view, feed) => {
-            if view.closed.load(Ordering::SeqCst) {
-                return;
-            }
             let user = view.user.0;
             match feed {
                 ViewEvent::Restored { generation, result } => call(Event {
@@ -991,25 +1088,20 @@ unsafe fn put(out: *mut Buffer, bytes: Vec<u8>) {
     }
 }
 
-fn next_handle() -> Option<usize> {
-    let mut next = locked(&NEXT_HANDLE);
-    let id = *next;
-    *next = next.checked_add(1)?;
-    Some(id)
+fn client_handle(handle: *const Client) -> Option<Arc<Client>> {
+    match locked(&HANDLES).get(handle.addr()) {
+        Some(HandleEntry::Client(client)) => Some(Arc::clone(client)),
+        _ => None,
+    }
 }
 
-fn client(client: *const Client) -> Result<ClientCall, Code> {
-    let client = locked(&CLIENTS)
-        .get(&client.addr())
-        .cloned()
-        .ok_or(Code::Argument)?;
-    let mut calls = locked(&client.shared.calls);
-    if client.shared.cancel.is_set() {
-        return Err(Code::Closed);
-    }
-    *calls += 1;
-    drop(calls);
-    Ok(ClientCall(client))
+fn client(handle: *const Client) -> Result<ClientCall, Code> {
+    let client = client_handle(handle).ok_or(Code::Argument)?;
+    let call = client.shared.acquire()?;
+    Ok(ClientCall {
+        client,
+        _call: call,
+    })
 }
 
 macro_rules! client_call {
@@ -1023,7 +1115,10 @@ macro_rules! client_call {
 pub(super) use client_call;
 
 fn view_handle(view: *const ViewHandle) -> Option<Arc<ViewHandle>> {
-    locked(&VIEWS).get(&view.addr()).cloned()
+    match locked(&HANDLES).get(view.addr()) {
+        Some(HandleEntry::View(view)) => Some(Arc::clone(view)),
+        _ => None,
+    }
 }
 
 // SAFETY: pointer is null or readable and NUL-terminated for the lifetime of scope.
@@ -1072,7 +1167,7 @@ fn request(client: &Client, command: Command) -> Code {
         _ => return client.shared.command(command),
     };
     let mut commands = locked(&client.shared.commands);
-    if client.shared.cancel.is_set() {
+    if !client.shared.open() {
         return Code::Closed;
     }
     if !commands.reserve(bytes) {
@@ -1234,9 +1329,8 @@ fn start(
     user: User,
     watchdog: Duration,
 ) -> Result<*mut Client, Code> {
-    let Some(handle_id) = next_handle() else {
-        return Err(Code::Io);
-    };
+    let reservation = Reservation::new().ok_or(Code::Io)?;
+    let handle_id = reservation.0;
     let (Ok(cancel), Ok(wake)) = (Wake::new(), Wake::new()) else {
         return Err(Code::Io);
     };
@@ -1254,7 +1348,7 @@ fn start(
         queue,
         posts: Mutex::new(Posts {
             budget: Budget::new(POST_COUNT, POST_BYTES),
-            state: Posting::Open,
+            gate: Gate::new(),
         }),
         callback,
         user,
@@ -1275,11 +1369,8 @@ fn start(
         up: AtomicBool::new(false),
         model_pending: AtomicBool::new(false),
         decoders: Mutex::new(Vec::new()),
-        handles: AtomicU64::new(0),
         navigation: Mutex::new(crate::model::NavigationIds::default()),
-        calls: Mutex::new(0),
         idle: Condvar::new(),
-        running: Mutex::new(()),
     });
     let worker = Arc::clone(&shared);
     let Ok(worker) = std::thread::Builder::new()
@@ -1293,7 +1384,13 @@ fn start(
         worker: Mutex::new(Some(worker)),
     });
     let handle = std::ptr::without_provenance_mut(handle_id);
-    locked(&CLIENTS).insert(handle_id, client);
+    if reservation
+        .publish(HandleEntry::Client(Arc::clone(&client)))
+        .is_err()
+    {
+        client.close();
+        return Err(Code::Io);
+    }
     Ok(handle)
 }
 
@@ -1339,7 +1436,7 @@ pub unsafe extern "C" fn ko_client_version(out: *mut VersionInfo) -> Code {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ko_client_cancel(client_: *const Client) -> Code {
-    let Some(client) = locked(&CLIENTS).get(&client_.addr()).cloned() else {
+    let Some(client) = client_handle(client_) else {
         return Code::Argument;
     };
     client.shared.cancel()
@@ -1356,31 +1453,18 @@ pub extern "C" fn ko_client_path_changed(client_: *const Client) -> Code {
 ///
 /// `client` is null or a handle from `ko_client_connect` that no earlier call
 /// closed, and no other call on it starts during this one.
+/// The call is not made from inside a restore or feed callback.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_client_close(client: *mut Client) -> Code {
     if client.is_null() {
         return Code::Argument;
     }
-    let Some(client) = locked(&CLIENTS).remove(&client.addr()) else {
+    let Some(HandleEntry::Client(client)) = remove_handle(client.addr(), |entry| {
+        matches!(entry, HandleEntry::Client(_))
+    }) else {
         return Code::Argument;
     };
-    let shared = &client.shared;
-    let mut calls = locked(&shared.calls);
-    shared.cancel();
-    while *calls > 0 {
-        calls = shared
-            .idle
-            .wait(calls)
-            .unwrap_or_else(PoisonError::into_inner);
-    }
-    drop(calls);
-    shared.barrier();
-    if let Some(worker) = locked(&client.worker).take() {
-        let _ = worker.join();
-    }
-    for view in std::mem::take(&mut *locked(&shared.decoders)) {
-        view.shut();
-    }
+    client.close();
     Code::Ok
 }
 
@@ -1415,7 +1499,7 @@ fn navigate(
     out: &mut u64,
     make: impl FnOnce(protocol::NavigationId) -> ClientRequest,
 ) -> Code {
-    if !client.shared.up.load(Ordering::SeqCst) || client.shared.cancel.is_set() {
+    if !client.shared.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
     let mut navigation = locked(&client.shared.navigation);
@@ -1426,7 +1510,7 @@ fn navigate(
     let request = make(id);
     let bytes = encoded_bytes(&request);
     let mut commands = locked(&client.shared.commands);
-    if client.shared.cancel.is_set() {
+    if !client.shared.open() {
         return Code::Closed;
     }
     if !commands.reserve(bytes) {
@@ -1832,7 +1916,7 @@ pub unsafe extern "C" fn ko_view_open(
         return Code::Refused;
     }
     let mut commands = locked(&shared.commands);
-    if shared.cancel.is_set() {
+    if !shared.open() {
         return Code::Closed;
     }
     let Some(slot) = Slot::acquire(&shared.view_slots) else {
@@ -1841,25 +1925,31 @@ pub unsafe extern "C" fn ko_view_open(
     if !commands.reserve(0) {
         return Code::Refused;
     }
-    let Some(handle_id) = next_handle() else {
+    let Some(reservation) = Reservation::new() else {
         commands.release(0);
         return Code::Io;
     };
-    let id = shared.handles.fetch_add(1, Ordering::SeqCst);
+    let handle_id = reservation.0;
+    let id = handle_id as u64;
     let history = if history { History::All } else { History::None };
     let Ok(view) = View::start(shared, id, pane, history, (restore, feed), User(user), slot) else {
         commands.release(0);
         return Code::Io;
     };
     locked(&shared.decoders).push(Arc::clone(&view));
-    commands.enqueue(Command::Open(Arc::clone(&view)), Some(0));
-    shared.wake.wake();
     let handle = Arc::new(ViewHandle {
-        view,
-        shared: Arc::clone(shared),
+        view: Arc::clone(&view),
     });
+    if reservation.publish(HandleEntry::View(handle)).is_err() {
+        commands.release(0);
+        drop(commands);
+        view.shut();
+        locked(&shared.decoders).retain(|known| known.id != view.id);
+        return Code::Io;
+    }
     let pointer = std::ptr::without_provenance_mut(handle_id);
-    locked(&VIEWS).insert(handle_id, handle);
+    commands.enqueue(Command::Open(view), Some(0));
+    shared.wake.wake();
     // SAFETY: out is non-null and writable by contract.
     unsafe { out.write(pointer) };
     Code::Ok
@@ -1868,19 +1958,22 @@ pub unsafe extern "C" fn ko_view_open(
 /// # Safety
 ///
 /// `view` is null or a handle from `ko_view_open` that no earlier call closed.
-/// The call is not made from inside the view's restore callback.
+/// The call is not made from inside a restore or feed callback.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_view_close(view: *mut ViewHandle) -> Code {
     if view.is_null() {
         return Code::Argument;
     }
-    let Some(handle) = locked(&VIEWS).remove(&view.addr()) else {
+    let Some(HandleEntry::View(handle)) =
+        remove_handle(view.addr(), |entry| matches!(entry, HandleEntry::View(_)))
+    else {
         return Code::Argument;
     };
-    let ViewHandle { view, shared } = &*handle;
+    let view = &handle.view;
+    let shared = &view.shared;
     shared.lifecycle(Lifecycle::Close(Arc::clone(view)));
-    locked(&shared.decoders).retain(|known| known.id != view.id);
     view.shut();
+    locked(&shared.decoders).retain(|known| known.id != view.id);
     shared.barrier();
     Code::Ok
 }
@@ -1893,9 +1986,13 @@ pub unsafe extern "C" fn ko_view_resync(view: *const ViewHandle, history: bool) 
     let Some(handle) = view_handle(view) else {
         return Code::Argument;
     };
-    if !handle.view.up.load(Ordering::SeqCst) {
+    let Some(_view_call) = handle.view.call() else {
         return Code::Closed;
-    }
+    };
+    let _call = match handle.view.shared.acquire() {
+        Ok(call) => call,
+        Err(code) => return code,
+    };
     handle
         .view
         .resync(if history { History::All } else { History::None });
@@ -1918,10 +2015,14 @@ pub unsafe extern "C" fn ko_view_input(
     let (Some(handle), Some(data)) = (view_handle(view), data_bytes) else {
         return Code::Argument;
     };
-    if !handle.view.up.load(Ordering::SeqCst) {
+    let Some(_view_call) = handle.view.call() else {
         return Code::Closed;
-    }
-    handle.shared.command(Command::View(
+    };
+    let _call = match handle.view.shared.acquire() {
+        Ok(call) => call,
+        Err(code) => return code,
+    };
+    handle.view.shared.command(Command::View(
         handle.view.id,
         protocol::ViewRequest::Input {
             input: Input::Text {
@@ -3026,7 +3127,7 @@ mod tests {
             open_view(handle.0, Decoder::new(|_| Restored::Ok), true).addr()
         });
         until("the view open has entered", || {
-            shared.handles.load(Ordering::SeqCst) == 1
+            locked(&shared.view_slots).high(1, 1)
         });
         let closing_handle = Handle(fixture.probe.client.load(Ordering::SeqCst));
         let (done, closed) = channel();
@@ -3178,8 +3279,25 @@ mod tests {
         assert!(matches!(fixture.next(), Seen::Layout(..)));
         let handle = open_view(client, Decoder::new(|_| Restored::Ok), true);
         let entry = view_handle(handle).unwrap();
+        until("the view is up", || entry.view.up.load(Ordering::SeqCst));
         let weak = Arc::downgrade(&entry);
-        close_view(handle);
+        let call = entry.view.call().unwrap();
+        let addr = handle.addr();
+        let (done, done_rx) = channel();
+        let closing = std::thread::spawn(move || {
+            close_view(std::ptr::without_provenance_mut(addr));
+            done.send(()).unwrap();
+        });
+        until("view close started", || {
+            entry.view.closed.load(Ordering::SeqCst)
+        });
+        assert_eq!(
+            done_rx.recv_timeout(QUIET),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        drop(call);
+        done_rx.recv_timeout(WAIT).unwrap();
+        closing.join().unwrap();
         assert!(!entry.view.up.load(Ordering::SeqCst));
         assert!(weak.upgrade().is_some());
         drop(entry);
@@ -6322,6 +6440,47 @@ mod tests {
         );
         assert_eq!(blocked.decoder.ran_on().len(), 1);
         close(blocked.client);
+    }
+
+    #[test]
+    fn both_closes_wait_for_the_same_running_restore() {
+        let blocked = blocked_view("both-close");
+        let view = Arc::clone(&handle_of(blocked.view).view);
+        let shared = Arc::clone(&client(blocked.client).unwrap().shared);
+        let view_addr = blocked.view.addr();
+        let client_addr = blocked.client.addr();
+        let (view_done, view_closed) = channel();
+        let (client_done, client_closed) = channel();
+        let closing_view = std::thread::spawn(move || {
+            close_view(std::ptr::without_provenance_mut(view_addr));
+            view_done.send(()).unwrap();
+        });
+        until("view close started", || view.closed.load(Ordering::SeqCst));
+        let closing_client = std::thread::spawn(move || {
+            close(std::ptr::without_provenance_mut(client_addr));
+            client_done.send(()).unwrap();
+        });
+        until("client close started", || shared.cancel.is_set());
+        let client_returned = client_closed.recv_timeout(QUIET).is_ok();
+        let view_returned = view_closed.try_recv().is_ok();
+        blocked.release.send(()).unwrap();
+        if !client_returned {
+            client_closed.recv_timeout(WAIT).unwrap();
+        }
+        if !view_returned {
+            view_closed.recv_timeout(WAIT).unwrap();
+        }
+        closing_view.join().unwrap();
+        closing_client.join().unwrap();
+        assert!(
+            !view_returned,
+            "view close returned while the restore was blocked"
+        );
+        assert!(
+            !client_returned,
+            "client close returned while the restore was blocked"
+        );
+        assert!(blocked.ended.load(Ordering::SeqCst));
     }
 
     #[test]

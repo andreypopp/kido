@@ -1,6 +1,6 @@
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use ko_pane_wire::{frame::History, ring::SLICE_MAX};
@@ -182,11 +182,12 @@ pub(super) struct View {
     pub(super) user: User,
     pub(super) up: AtomicBool,
     pub(super) closed: AtomicBool,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     restore: RestoreFn,
     feed: FeedFn,
     state: Mutex<State>,
     changed: Condvar,
+    calls: Mutex<()>,
     decoder: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -263,6 +264,7 @@ impl View {
                 resume: Resume::new(),
             }),
             changed: Condvar::new(),
+            calls: Mutex::new(()),
             decoder: Mutex::new(None),
         });
         let worker = Arc::clone(&view);
@@ -570,8 +572,17 @@ impl View {
         state.work_paused = false;
     }
 
+    pub(super) fn call(&self) -> Option<MutexGuard<'_, ()>> {
+        let call = locked(&self.calls);
+        (!self.closed.load(Ordering::SeqCst) && self.up.load(Ordering::SeqCst)).then_some(call)
+    }
+
     pub(super) fn shut(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        {
+            let _posts = locked(&self.shared.posts);
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        drop(locked(&self.calls));
         self.up.store(false, Ordering::SeqCst);
         {
             let mut state = locked(&self.state);
@@ -579,10 +590,8 @@ impl View {
             self.discard_work(&mut state);
             self.changed.notify_all();
         }
-        let decoder = locked(&self.decoder).take();
-        if let Some(handle) = decoder
-            && handle.thread().id() != std::thread::current().id()
-        {
+        let mut decoder = locked(&self.decoder);
+        if let Some(handle) = decoder.take() {
             let _ = handle.join();
         }
     }

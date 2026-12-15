@@ -73,7 +73,7 @@ extern "C" {
  * server ended, and cancels a blocked call on another thread, also one that
  * is writing a request, which then returns KO_ERR_CLOSED. Either may be called from
  * inside an event callback of the same client. Neither may be called from
- * inside a ko_restore_fn.
+ * inside a ko_restore_fn or a ko_feed_fn.
  *
  * Reconnect. The core connects again by itself after the connection ended,
  * with a delay that grows to two seconds, except after KO_EVENT_MISMATCH or

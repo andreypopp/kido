@@ -334,7 +334,8 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
 `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
 the server's forward machine (`state/forward/machine.rs`),
-`ko_client::forward`, `ko_client::bounded` and `ko_client::resume` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
+`ko_client::forward`, `ko_client::bounded`, `ko_client::resume` and
+`ko_client::handles` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
 because `verus!` erases the ghost code. Specs and proofs are in
@@ -456,6 +457,29 @@ counter the machine closes. The adapter is trusted to pass the true
 result of the restore callback, the slice's fields and the byte
 lengths, to pair each start of a feed with the return of its
 callback, and to hold the lock across each transition.
+
+**The FFI's handles.** `ko_client::handles` holds the lifetime of the
+Apple FFI's handles. `Registry` is the one table of client, view and
+webview task handles: a handle is minted from a counter that refuses at
+its end, a reserved handle is not found until it is published, and
+Verus proves that a handle that left the table is never found or
+minted again, so no handle is reused. `Gate` is each client's
+lifetime: its phase (open, overflowed or closed, which is sticky), its
+calls in flight and its running callback. A call and a callback enter
+only through a permit that `acquire` or `admit` returns, which is not
+`Copy`, and `release` and `finish` consume it, so the adapter cannot
+release what it did not acquire. Verus proves that a call is admitted
+only while the client is open, that a callback starts only while the
+client is not closed and no other runs, and that a close waits until
+no call is in flight and no callback runs, except the callback that
+called the close. The adapter (`ffi.rs`, `ffi/view.rs`,
+`ffi/webview.rs`) is trusted for the locks, the condition variable and
+the wakes, for holding a permit for the whole call or callback, for
+the thread-local identity of the running callback, for
+`dispatch_async_f` running each item once with its box, for the joins
+of the I/O and decoder threads, and for the C caller's promises in the
+header of `ko_client.h`: no call on a handle during its close, and no
+close from a restore or a feed callback. Liveness is not proved.
 
 **The server's forward.** `ko_server/src/state/forward/machine.rs`
 holds the state machine of one forward on the server (`Machine`):

@@ -13,7 +13,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const IMAGE: &str = "ko-quic-test:debian13";
@@ -1682,7 +1682,7 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
     drop(rejected);
     let live = handle_of(view.0);
     assert_eq!(
-        live.shared.command(Command::View(
+        live.view.shared.command(Command::View(
             live.view.id,
             protocol::ViewRequest::Input {
                 input: protocol::Input::Text {
