@@ -8,9 +8,69 @@ import { TopicsList } from './topics-list.tsx';
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[]) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[], order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide', reading?: string) => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} reading={reading} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+
+const archive = Array.from({ length: 10 }, (_, index) => row(`a${index + 1}`, { archived: true }));
+const names = (markup: string) => [...markup.matchAll(/class="ko-topic-name">([^<]*)</g)].map(match => match[1]);
+
+test('archived topics fold only when at least two rows would be hidden', () => {
+  const six = list(archive.slice(0, 6), 'all'), seven = list(archive.slice(0, 7), 'all');
+  assert.deepEqual(names(six), ['all topics', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
+  assert.doesNotMatch(six, /ko-topic-archive-control/);
+  assert.deepEqual(names(seven), ['all topics', 'a1', 'a2', 'a3', 'a4', 'a5']);
+  assert.match(seven, />show 2 more<\/button><\/div>$/);
+});
+
+test('archived exceptions stay in order without raising the cap', () => {
+  const rows = archive.map(row => row.id === 'a7' ? { ...row, unread: 2 } : row);
+  for (const current of ['a9', { child: 'kid', owner: 'a9' }]) {
+    const markup = list(rows, current);
+    assert.deepEqual(names(markup), ['all topics', 'a1', 'a2', 'a3', 'a4', 'a5', 'a7', 'a9']);
+    assert.match(markup, />show 3 more<\/button>/);
+  }
+});
+
+test('the archive setting belongs to the order, not a list mount', () => {
+  const order = createTopicOrder(), rows = archive.slice(0, 7);
+  assert.match(list(rows, 'all', 'wide', undefined, order), />show 2 more</);
+  order.setArchiveOpen(true);
+  assert.doesNotMatch(list(rows, 'all', 'narrow', undefined, order), /ko-topic-archive-control/);
+  assert.match(list(rows, 'all', 'wide', undefined, order), />show less</);
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  order.setArchiveOpen(false);
+  assert.match(list(rows, 'all', 'wide', undefined, order), />show 2 more</);
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
+});
+
+test('a hold keeps a just-archived row visible until the hold ends', () => {
+  const order = createTopicOrder(), holder = {}, rows = archive.slice(0, 7);
+  order.rows([row('live'), ...rows]);
+  order.hold(holder, true);
+  const update = [...rows, row('live', { archived: true })];
+  assert.match(list(update, 'all', 'wide', undefined, order), />live<.*>show 2 more</);
+  order.hold(holder, false);
+  const markup = list(update, 'all', 'wide', undefined, order);
+  assert.doesNotMatch(markup, />live</);
+  assert.match(markup, />show 3 more</);
+});
+
+test('a hold does not freeze exceptions that appear during it', () => {
+  const order = createTopicOrder(), holder = {}, rows = archive.slice(0, 7);
+  order.rows(rows);
+  order.hold(holder, true);
+  order.rows(rows.map(row => row.id === 'a7' ? { ...row, unread: 2 } : row));
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  order.rows(rows);
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
+  order.rows(rows.map(row => row.id === 'a7' ? { ...row, archived: false } : row));
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  order.rows(rows.slice(0, 6));
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
+  order.rows(rows);
+  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
+});
 
 test('all aggregates live unread even while working, with a neutral selection', () => {
   const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);

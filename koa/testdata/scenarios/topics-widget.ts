@@ -29,4 +29,19 @@ const widget: Scenarios[string] = dir => {
       expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
     ] };
   };
-export const scenarios: Scenarios = { widget, drag: dir => ({ ...widget(dir), steps: [] }) };
+export const scenarios: Scenarios = {
+  widget,
+  drag: dir => ({ ...widget(dir), steps: [] }),
+  archived: dir => {
+    const replay = widget(dir), state = replay.open[0];
+    if (state?.type !== 'state' || !('topics' in state)) throw Error('Expected root state');
+    const archives: Topic[] = ['Socket cleanup', 'Menu layout', 'Shell status', 'Window titles', 'Build notes', 'Test plan', 'Old release'].map((name, index) => {
+      const id = parseTopicId(`ddddddd${index}`);
+      if (!id) throw Error(name);
+      return { id, name, colour: index % 6 as Topic['colour'], archived: true, at: 1700000000000 - index * 10000 };
+    });
+    const six = { ...state, topics: [...state.topics, ...archives.slice(0, 5)] };
+    const eight = { ...six, topics: [...state.topics, ...archives] };
+    return { ...replay, open: [six, ...replay.open.slice(1)], steps: [next([eight]), next([six]), next([eight])] };
+  },
+};

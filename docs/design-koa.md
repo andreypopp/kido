@@ -2505,6 +2505,21 @@ focus goes to the bottom composer, which is koa's only Tab stop, and
 koa gives the focus back to the composer of the destination after
 each action of the widget.
 
+The list shows the first five archived topics in its order and folds
+the rest under a "show N more" row; open, it ends with "show less".
+The fold shows only when it hides two rows or more, so a sixth
+archived topic never hides behind its own control. An archived topic
+that is current, owns the shown child, has the mark, is in rename or
+has unread replies stays shown in its place, beyond the five. The
+open state is one for the page, in the order that the sidebar and the
+narrow form's popup share (`createTopicOrder` in
+`webview/ui/topic-row.ts`); only "show less" folds it, and a reload
+folds it. A hold freezes the rows that it found shown, so an archive
+under the pointer does not take its row away. The arrows go over the
+shown rows and stop last on the control, which Return or Space
+toggles; a drag that rests on "show N more" for 600 ms opens it.
+The designer's notes (`app/design/koa2/NOTES.md`) give the look.
+
 The work line and a dialog of the agent show in every chat while
 the session works (`state.turn`). Escape and the stop act in every
 chat, in this order: a running `!` command that shows there; else,

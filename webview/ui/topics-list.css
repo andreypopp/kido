@@ -63,6 +63,20 @@
 .ko-topic-act:hover { color: var(--ko-fg); }
 .ko-topic:is(:hover, .ko-topic-marked) .ko-topic-act { display: inline; }
 .ko-topic:is(:hover, .ko-topic-marked) .ko-topic-mark-rest:has(+ .ko-topic-act) { display: none; }
+.ko-topic-archive-control {
+  display: block;
+  width: 100%;
+  height: var(--lh-ui);
+  padding: 0 var(--s-5);
+  border: 0;
+  background: transparent;
+  color: var(--faint-text);
+  cursor: pointer;
+  font: var(--fs-mini)/var(--lh-ui) var(--prose);
+  text-align: start;
+}
+.ko-popup .ko-topic-archive-control { padding-inline: var(--popup-row-inset); }
+.ko-topic-archive-control:is(:hover, .ko-topic-marked) { color: var(--ko-fg); }
 .ko-topic-label {
   box-sizing: border-box;
   height: var(--h-row);

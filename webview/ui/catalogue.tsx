@@ -15,7 +15,7 @@ import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
-import type { TopicRow, TopicKid, TopicCurrent } from './topic-row.ts';
+import { createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const day = new Date().setHours(14, 1, 0, 0);
 const topicRows: TopicRow[] = [
   { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
@@ -25,6 +25,9 @@ const topicRows: TopicRow[] = [
   { id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [] },
   { id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000, kids: [] },
 ];
+const archiveRows: TopicRow[] = ['Socket cleanup', 'Menu layout', 'Shell status', 'Window titles', 'Build notes', 'Test plan'].map((name, index) => ({
+  id: `archive-${index}`, name, colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - (7 + index) * 86400000, kids: [],
+}));
 const keyGroups: KeyGroup[] = [
   { name: 'Move', rows: [{ chips: ['j', '↓'], label: 'Next row' }, { chips: ['k', '↑'], label: 'Previous row' }, { chips: ['J'], label: 'Next file' }, { chips: ['n'], label: 'Next change' }] },
   { name: 'Comment', rows: [{ chips: ['c'], label: 'Comment on the row' }, { chips: ['Shift', '↓'], label: 'Extend the range down' }, { chips: ['⌫', 'Delete'], label: 'Delete the comment' }] },
@@ -43,7 +46,8 @@ function TopicChildren(): ReactNode {
   return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current={current} all="all" form="wide" onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={child => setCurrent({ child, owner: childRows.find(row => row.kids.some(kid => kid.id === child))?.id })} /></div></section>;
 }
 function Topics(): ReactNode {
-  const [rows, setRows] = useState(topicRows);
+  const [order] = useState(createTopicOrder);
+  const [rows, setRows] = useState(() => [...topicRows, ...archiveRows]);
   const [current, setCurrent] = useState('docs');
   const [anchor, setAnchor] = useState<Anchor>();
   const narrow = useRef<HTMLDivElement>(null);
@@ -54,7 +58,7 @@ function Topics(): ReactNode {
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
     return () => pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList order={order} rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;

@@ -550,6 +550,118 @@ if (context.fixture === 'ChildWidget') {
   await web.locator('#path-topics>button').click(); await selected('@planner'); await capture('narrow-open');
   return;
 }
+if (context.fixture === 'ArchivedTopics') {
+  const revealClock = `(()=>{
+    const set = window.setTimeout, clear = window.clearTimeout, pending = new Map();
+    let next = -1, now = 0;
+    window.setTimeout = (fn, delay, ...args) => {
+      if (delay !== 600) return set(fn, delay, ...args);
+      const id = next--; pending.set(id, {at: now + delay, run: () => fn(...args)}); return id;
+    };
+    window.clearTimeout = id => { if (!pending.delete(id)) clear(id); };
+    window.pendingArchiveReveals = () => pending.size;
+    window.tickArchiveReveal = duration => {
+      now += duration;
+      for (const [id, timer] of pending) if (timer.at <= now) { pending.delete(id); timer.run(); }
+    };
+  })();`;
+  const web = await context.start(browser, 'topics-widget', 'archived', context.replayRoot(), { width: 1080, height: 800 }, [topicClock, revealClock]);
+  const wide = web.locator('#topics > .ko-topics'), popup = web.locator('#topics .ko-popup .ko-topics');
+  const control = (list: typeof wide, name: string) => list.getByRole('button', { name, exact: true });
+  const key = (key: string) => wide.dispatchEvent('keydown', { key, bubbles: true });
+  const mark = async (text: string) => {
+    await context.until(web, `document.getElementById(document.querySelector('#topics > .ko-topics')?.getAttribute('aria-activedescendant'))?.textContent.startsWith(${JSON.stringify(text)})`);
+  };
+  const capture = async (name: string) => {
+    for (const theme of ['light', 'dark'] as const) {
+      const capture = `${name}-${theme}`;
+      if (context.selection && !context.selection.has(capture)) continue;
+      await context.setTheme(theme);
+      await context.pageSnapshot(capture, 'ArchivedTopics');
+    }
+  };
+  const alignment = async (list: typeof wide, label: string) => {
+    const [control, topic] = await list.evaluate(node => ['.ko-topic-archive-control', '.ko-topic-archived .ko-topic-name'].map(selector => {
+      const text = node.querySelector(selector)?.firstChild;
+      if (!text) throw Error(`Missing text: ${selector}`);
+      const range = document.createRange(); range.selectNodeContents(text);
+      return range.getBoundingClientRect().left;
+    }));
+    console.log(`ArchivedTopics ${label}: control=${control}px topic=${topic}px`);
+    require(Math.abs(control - topic) <= 0.5, `${label} control and topic names align`);
+  };
+  await context.until(web, "document.querySelectorAll('#topics > .ko-topics .ko-topic-archived').length===6");
+  equal(await wide.locator('.ko-topic-archive-control').count(), 0);
+  await capture('six');
+  await advanceReplay(web);
+  await control(wide, 'show 3 more').waitFor();
+  await alignment(wide, 'sidebar');
+  await capture('folded');
+  await web.locator('#prompt .cm-content').focus();
+  await web.keyboard.press('Control+Shift+Tab');
+  await context.until(web, "document.querySelector('#topics .ko-topic-current .ko-topic-name')?.textContent==='New topic'&&!document.querySelector('#presentation')");
+  await web.keyboard.press('Control+Tab');
+  await context.until(web, "!!document.querySelector('#topics .ko-topic-all.ko-topic-current')&&!document.querySelector('#presentation')");
+  await key('End'); await mark('show 3 more');
+  await key('ArrowUp'); await mark('Window titles');
+  await key('ArrowDown'); await mark('show 3 more');
+  await key('Enter'); await mark('Build notes');
+  await control(wide, 'show less').waitFor();
+  await capture('open');
+  await web.setViewportSize({ width: 520, height: 800 });
+  const line = web.locator('#topics > .ko-topics-line');
+  await line.click(); await control(popup, 'show less').waitFor();
+  await web.keyboard.press('Escape'); await popup.waitFor({ state: 'detached' });
+  await line.click(); await control(popup, 'show less').waitFor();
+  await web.setViewportSize({ width: 1080, height: 800 });
+  await popup.waitFor({ state: 'detached' });
+  await control(wide, 'show less').waitFor();
+  await key('End'); await mark('show less');
+  await key(' '); await mark('show 3 more');
+  await wide.dispatchEvent('focusout', { relatedTarget: null });
+  await web.locator('#prompt .cm-content').focus();
+  equal(await js(web, "fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:'widget-session',selection:{type:'topic',topic:'ddddddd6'}})}).then(r=>r.status)"), 200);
+  await wide.locator('.ko-topic-current.ko-topic-archived', { hasText: 'Old release' }).waitFor();
+  await control(wide, 'show 2 more').waitFor();
+  equal(await wide.locator('.ko-topic-archive-control.ko-topic-marked').count(), 0);
+  equal(await wide.getByText('Build notes', { exact: true }).count(), 0);
+  await capture('exception');
+  await web.setViewportSize({ width: 520, height: 800 });
+  await line.click(); await control(popup, 'show 2 more').waitFor();
+  await alignment(popup, 'popup');
+  await capture('narrow-popup');
+
+  await web.setViewportSize({ width: 1080, height: 800 });
+  await popup.waitFor({ state: 'detached' });
+  const folded = wide.getByRole('button', { name: /^show \d+ more$/ });
+  await folded.waitFor();
+  const tick = (duration: number) => js(web, `window.tickArchiveReveal(${duration})`);
+  const source = wide.locator('.ko-topic[draggable=true]').first();
+  const startDrag = async () => {
+    const dataTransfer = await web.evaluateHandle(() => new DataTransfer());
+    await source.dispatchEvent('dragstart', { dataTransfer });
+    await wide.locator('.ko-topic-archive-control').dispatchEvent('dragover', { dataTransfer });
+    await dataTransfer.dispose();
+    equal(await js(web, 'window.pendingArchiveReveals()'), 1, 'Drag over schedules one reveal');
+  };
+  await startDrag();
+  await tick(599);
+  equal(await folded.count(), 1, 'The control does not open before 600 ms');
+  await tick(1);
+  await control(wide, 'show less').waitFor();
+  await source.dispatchEvent('dragend');
+  await control(wide, 'show less').click();
+  await startDrag();
+  await advanceReplay(web);
+  await wide.locator('.ko-topic-archive-control').waitFor({ state: 'detached' });
+  equal(await js(web, 'window.pendingArchiveReveals()'), 0, 'Removing the control cancels the reveal');
+  await tick(600);
+  await advanceReplay(web);
+  await folded.waitFor({ timeout: 5000 });
+  await source.dispatchEvent('dragend');
+  context.captured.add('drag-reveal');
+  return;
+}
 if (context.fixture === 'TopicsWidget') {
   const initial = topicClock + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);

@@ -29,11 +29,31 @@ export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | 
 }
 export function createTopicOrder() {
   let ids: readonly string[] | undefined;
-  const holds = new Set<object>();
+  let folded: ReadonlySet<string> | undefined, shown: readonly TopicRow[] = [];
+  let open = false;
+  const holds = new Set<object>(), listeners = new Set<() => void>();
   return {
     hold(owner: object, active: boolean) { if (active) holds.add(owner); else holds.delete(owner); },
-    rows(rows: readonly TopicRow[]) { const ordered = topicOrder(rows, holds.size ? ids : undefined); ids = ordered.map(row => row.id); return ordered; },
-    ids: () => ids ?? [],
+    rows(rows: readonly TopicRow[], current?: string, marked?: string, editing?: string) {
+      const ordered = topicOrder(rows, holds.size ? ids : undefined);
+      ids = ordered.map(row => row.id);
+      const held = holds.size ? folded : undefined;
+      const hidden = ordered.filter(row => row.archived).slice(held ? 0 : 5).filter(row =>
+        !held?.has(row.id) && row.id !== current && row.id !== marked && row.id !== editing && row.unread === 0);
+      const excluded = new Set(hidden.length >= 2 ? hidden.map(row => row.id) : []);
+      const foldedRows = excluded.size ? ordered.filter(row => !excluded.has(row.id)) : ordered;
+      if (!held) folded = new Set(foldedRows.map(row => row.id));
+      shown = open ? ordered : foldedRows;
+      return { shown, hidden: excluded.size ? hidden : [] };
+    },
+    ids: () => shown.map(row => row.id),
+    archiveOpen: () => open,
+    setArchiveOpen(next: boolean) {
+      if (open === next) return;
+      open = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
 }
 export function topicLabel(rows: readonly TopicRow[]): number {

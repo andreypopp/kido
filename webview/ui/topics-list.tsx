@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { listKey } from './list-key.ts';
 import { topicLabel, topicMark, createTopicOrder, kidDots, KID_LIMIT, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
+const archiveControl = Symbol();
 export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; reading?: string; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
@@ -13,17 +14,26 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const order = props.order ?? (localOrder.current ??= createTopicOrder());
   const [pointer, setPointer] = useState(false);
   const [drag, setDrag] = useState(false);
-  const [marked, setMarked] = useState<string>();
+  const [marked, setMarked] = useState<string | typeof archiveControl>();
   const [edit, setEdit] = useState<{ id: string; name: string }>();
   const [over, setOver] = useState<string>();
   const [more, setMore] = useState<string>();
+  const heldReveal = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const open = useSyncExternalStore(order.subscribe, order.archiveOpen, order.archiveOpen);
+  const child = typeof props.current === 'string' ? undefined : props.current;
+  const expanded = typeof props.current === 'string' ? props.current : props.current.owner;
   const holder = props.holder ?? owner.current;
   order.hold(holder, !!(props.hold || props.form === 'wide' && (pointer || drag || edit || marked)));
-  const rows = order.rows(props.rows), ids = rows.map(row => row.id);
+  const { shown: rows, hidden } = order.rows(props.rows, expanded, props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined);
+  const ids = rows.map(row => row.id);
+  const canReveal = props.form === 'wide' && hidden.length > 0 && !open;
+  const cancelReveal = () => { clearTimeout(heldReveal.current); heldReveal.current = undefined; };
+  useLayoutEffect(() => canReveal ? cancelReveal : undefined, [canReveal]);
   useEffect(() => () => order.hold(holder, false), [order, holder]);
   const endDrag = () => {
     if (dragging.current === undefined) return;
     dragging.current = undefined;
+    cancelReveal();
     setDrag(false);
     setOver(undefined);
     onDrag.current(undefined);
@@ -33,14 +43,12 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   useEffect(() => () => { if (dragging.current !== undefined) onDrag.current(undefined); }, []);
   const live = props.rows.filter(row => !row.archived);
   const aggregate = live.reduce((sum, row) => sum + row.unread, 0);
-  const child = typeof props.current === 'string' ? undefined : props.current;
-  const expanded = typeof props.current === 'string' ? props.current : props.current.owner;
   if (props.form === 'narrow') {
     const isAll = !!child || props.current === props.all;
     if (!child && isAll && props.rows.length === 0) return null;
     const current = rows.find(row => row.id === props.current);
     if (!isAll && !current) return null;
-    const reading = props.current === props.all ? rows.find(row => row.id === props.reading) : undefined;
+    const reading = props.current === props.all ? props.rows.find(row => row.id === props.reading) : undefined;
     const shown = reading ?? current;
     const others = isAll ? live : rows.filter(row => row.id !== props.current && !row.archived);
     const unread = isAll ? aggregate : others.reduce((sum, row) => sum + row.unread, 0);
@@ -50,8 +58,13 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     </button>;
   }
   const now = new Date();
-  const all = [props.all, ...ids];
+  const all: (string | typeof archiveControl)[] = [props.all, ...ids];
+  if (hidden.length) all.push(archiveControl);
   const mark = marked !== undefined && all.includes(marked) ? marked : undefined;
+  const toggleArchive = () => {
+    setMarked(open ? archiveControl : hidden[0]?.id);
+    order.setArchiveOpen(!open);
+  };
   if (edit && !ids.includes(edit.id)) setEdit(undefined);
   const editing = edit && ids.includes(edit.id) ? edit : undefined;
   const done = (keep: boolean) => {
@@ -66,10 +79,11 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     return <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} role="option" aria-selected={false} aria-current={current || undefined} style={{ paddingInlineStart: `calc(${unfiled ? 'var(--ko-unfiled-start)' : 'var(--side)'} + ${kid.depth} * var(--s-5))` }} onClick={current ? undefined : () => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>;
   };
   const unfiled = !!props.unfiled?.length && <><div className="ko-topic-label" role="presentation">no topic</div><div className="ko-topic-kids ko-topic-unfiled" data-topic-colour="new" role="presentation">{props.unfiled.map(kid => kidRow(kid, true))}</div></>;
-  return <div ref={list} className={`ko-topics${child ? ' ko-topics-child' : ''}`} role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={mark === undefined ? undefined : `${id}-${all.indexOf(mark)}`} onPointerEnter={() => setPointer(true)} onPointerLeave={() => setPointer(false)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMarked(undefined); }} onKeyDown={event => {
+  return <div ref={list} className={`ko-topics${child ? ' ko-topics-child' : ''}`} role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={mark === undefined ? undefined : `${id}-${all.indexOf(mark)}`} onPointerEnter={() => setPointer(true)} onPointerLeave={event => { setPointer(false); if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) setMarked(undefined); }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMarked(undefined); }} onKeyDown={event => {
     if (editing) return;
     const row = rows.find(item => item.id === mark);
-    if (event.key === 'Enter' && mark !== undefined) { event.preventDefault(); props.onShow(mark); return; }
+    if (mark === archiveControl && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); toggleArchive(); return; }
+    if (event.key === 'Enter' && typeof mark === 'string') { event.preventDefault(); props.onShow(mark); return; }
     if (event.key === 'F2' && row) { event.preventDefault(); keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); return; }
     if ((event.key === 'Delete' || event.key === 'Backspace') && row && !row.working && !row.waiting) { event.preventDefault(); props.onArchive(row.id, !row.archived); return; }
     const next = listKey(event.key, all.indexOf(mark ?? expanded ?? props.all), all.length, 'top');
@@ -113,5 +127,8 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       </div></Fragment>;
     })}
     {label < 0 && unfiled}
+    {hidden.length > 0 && <button type="button" className={`ko-topic-archive-control${mark === archiveControl ? ' ko-topic-marked' : ''}`} tabIndex={-1} id={`${id}-${all.length - 1}`} aria-expanded={open} onMouseDown={event => event.preventDefault()} onClick={toggleArchive} onDragOver={() => {
+      if (canReveal && dragging.current !== undefined && heldReveal.current === undefined) heldReveal.current = setTimeout(() => { cancelReveal(); order.setArchiveOpen(true); }, 600);
+    }} onDragLeave={cancelReveal}>{open ? 'show less' : `show ${hidden.length} more`}</button>}
   </div>;
 }
