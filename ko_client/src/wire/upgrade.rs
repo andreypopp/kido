@@ -95,7 +95,7 @@ impl Connecting {
                 response::Event::Head(head) => self.response = Some(head),
                 response::Event::Body(bytes) => {
                     if let Some(response) = &mut self.response {
-                        response.body.extend(bytes);
+                        super::append_reply(&mut response.body, &bytes, ko_wire::http::MAX_BODY)?;
                     }
                 }
                 response::Event::End => {

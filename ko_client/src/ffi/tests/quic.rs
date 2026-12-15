@@ -1111,7 +1111,7 @@ fn an_idle_expiry_during_a_stall_rejoins_at_once_and_resumes_the_view() {
         shared.wake.wake();
         std::thread::sleep(IDLE * 2);
         if hint {
-            commands.push_back(Command::PathChanged);
+            commands.enqueue(Command::Lifecycle(Lifecycle::PathChanged), None);
         }
         drop(commands);
         let resumed = Instant::now();
@@ -1681,12 +1681,17 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
     ));
     drop(rejected);
     let live = handle_of(view.0);
-    live.shared.command(Command::Input(
-        live.view.id,
-        protocol::Input::Text {
-            data: protocol::Text(b"cap\n".to_vec()),
-        },
-    ));
+    assert_eq!(
+        live.shared.command(Command::View(
+            live.view.id,
+            protocol::ViewRequest::Input {
+                input: protocol::Input::Text {
+                    data: protocol::Text(b"cap\n".to_vec()),
+                }
+            },
+        )),
+        Code::Ok
+    );
     let offset = bytes(decoder, b"cap") + 3;
     assert_eq!(bytes(second, b"cap") + 3, offset);
     assert_eq!(offset, first_offset + 3);

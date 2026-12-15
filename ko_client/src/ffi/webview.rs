@@ -99,15 +99,24 @@ impl Callbacks {
         }
     }
 }
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Receiving {
-    bytes: usize,
-    count: usize,
+    budget: Budget,
     paused: bool,
+    ended: bool,
+}
+impl Default for Receiving {
+    fn default() -> Self {
+        Self {
+            budget: Budget::new(POST_COUNT - 1, POST_BYTES),
+            paused: false,
+            ended: false,
+        }
+    }
 }
 impl Receiving {
     fn blocked(&self) -> bool {
-        self.count >= MAX_DELIVERIES || self.bytes >= MAX_DELIVERY_BYTES
+        self.budget.high(MAX_DELIVERIES, MAX_DELIVERY_BYTES)
     }
 }
 impl From<SendError> for Code {
@@ -122,6 +131,7 @@ impl From<SendError> for Code {
 #[derive(Debug)]
 pub(super) struct Task {
     pub(super) id: u64,
+    _slot: Slot,
     callbacks: Callbacks,
     user: User,
     shared: Weak<Shared>,
@@ -171,10 +181,10 @@ impl Task {
         *locked(&self.joined) = true;
         self.idle.notify_all();
     }
-    fn cancel(&self, shared: &Shared) {
+    fn cancel(self: &Arc<Self>, shared: &Shared) {
         self.closed.store(true, Ordering::SeqCst);
         self.ended();
-        shared.command(Command::WebviewStop(self.id));
+        shared.lifecycle(Lifecycle::WebviewStop(Arc::clone(self)));
         let mut joined = locked(&self.joined);
         while !*joined {
             joined = self
@@ -189,7 +199,7 @@ impl Task {
 pub(super) enum WebviewEvent {
     ForwardOpen,
     ForwardEof,
-    ForwardDrained(usize),
+    ForwardDrained,
     ForwardClose(Code, ForwardEnd),
     Response {
         status: u16,
@@ -215,7 +225,7 @@ impl WebviewEvent {
             }),
             Self::ForwardOpen
             | Self::ForwardEof
-            | Self::ForwardDrained(_)
+            | Self::ForwardDrained
             | Self::ForwardClose(..) => 0,
             Self::Body(bytes) => bytes.len(),
             Self::Message { data, .. } => data.len(),
@@ -227,35 +237,61 @@ impl WebviewEvent {
 pub(super) struct WebviewDelivery {
     task: Arc<Task>,
     event: WebviewEvent,
+    charge: Option<usize>,
 }
 impl Drop for WebviewDelivery {
     fn drop(&mut self) {
+        let Some(charge) = self.charge else {
+            return;
+        };
         let mut pending = locked(&self.task.receiving);
         let blocked = pending.blocked();
-        pending.count = pending.count.saturating_sub(1);
-        pending.bytes = pending.bytes.saturating_sub(self.event.bytes());
-        let resume = blocked && !pending.blocked();
+        pending.budget.release(charge);
+        let resume = !pending.ended && blocked && !pending.blocked();
         drop(pending);
         if resume && let Some(shared) = self.task.shared.upgrade() {
-            shared.command(Command::WebviewResume(self.task.id));
+            shared.lifecycle(Lifecycle::WebviewResume(Arc::clone(&self.task)));
         }
     }
 }
-pub(super) fn post_webview(shared: &Arc<Shared>, task: &Arc<Task>, event: WebviewEvent) {
-    {
-        let mut pending = locked(&task.receiving);
-        pending.count = pending.count.saturating_add(1);
-        pending.bytes = pending.bytes.saturating_add(event.bytes());
+pub(super) fn post_webview(
+    shared: &Arc<Shared>,
+    task: &Arc<Task>,
+    event: WebviewEvent,
+) -> Result<(), ()> {
+    let mut pending = locked(&task.receiving);
+    if pending.ended {
+        return Err(());
     }
+    let charge = if matches!(
+        event,
+        WebviewEvent::End(..) | WebviewEvent::Close { .. } | WebviewEvent::ForwardClose(..)
+    ) {
+        pending.ended = true;
+        None
+    } else {
+        let bytes = event.bytes();
+        if !pending.budget.reserve(bytes) {
+            return Err(());
+        }
+        Some(bytes)
+    };
+    drop(pending);
     post(
         shared,
         Posted::Webview(WebviewDelivery {
             task: Arc::clone(task),
             event,
+            charge,
         }),
     );
+    Ok(())
 }
 impl WebviewDelivery {
+    pub(super) fn bytes(&self) -> usize {
+        self.event.bytes()
+    }
+
     pub(super) fn deliver(&self, shared: &Shared) {
         if self.task.cancelled() {
             return;
@@ -294,14 +330,7 @@ impl WebviewDelivery {
                     data(user, bytes.as_ptr(), bytes.len())
                 }
                 (Callbacks::Forward { eof, .. }, WebviewEvent::ForwardEof) => eof(user),
-                (Callbacks::Forward { drained, .. }, WebviewEvent::ForwardDrained(count)) => {
-                    for _ in 0..*count {
-                        if self.task.cancelled() {
-                            break;
-                        }
-                        drained(user);
-                    }
-                }
+                (Callbacks::Forward { drained, .. }, WebviewEvent::ForwardDrained) => drained(user),
                 (Callbacks::Socket { message, .. }, WebviewEvent::Message { data, binary }) => {
                     message(user, data.as_ptr(), data.len(), bool::from(*binary))
                 }
@@ -343,17 +372,36 @@ impl WebviewHandle {
         if self.shared.cancel.is_set() {
             return Code::Closed;
         }
+        let mut commands = locked(&self.shared.commands);
+        let charge = if self.task.forward() {
+            None
+        } else {
+            let bytes = len.saturating_add(14);
+            if !commands.reserve(bytes) {
+                return Code::Refused;
+            }
+            Some(bytes)
+        };
         let serial = match sending.reserve(len, self.task.cancelled()) {
             Ok(serial) => serial,
-            Err(error) => return error.into(),
+            Err(error) => {
+                if let Some(bytes) = charge {
+                    commands.release(bytes);
+                }
+                return error.into();
+            }
         };
-        self.shared.command(Command::WebviewWrite(
-            self.task.id,
-            Write::Send {
-                serial,
-                message: message(),
-            },
-        ));
+        commands.enqueue(
+            Command::WebviewWrite(
+                Arc::clone(&self.task),
+                Write::Send {
+                    serial,
+                    message: message(),
+                },
+            ),
+            charge,
+        );
+        self.shared.wake.wake();
         Code::Ok
     }
 
@@ -362,8 +410,8 @@ impl WebviewHandle {
         if self.shared.cancel.is_set() || self.task.cancelled() || !sending.close() {
             return Code::Closed;
         }
-        self.shared.command(Command::WebviewWrite(
-            self.task.id,
+        self.shared.lifecycle(Lifecycle::WebviewWrite(
+            Arc::clone(&self.task),
             Write::Close { code, reason },
         ));
         Code::Ok
@@ -436,17 +484,38 @@ fn opened(
     out: *mut *mut WebviewHandle,
 ) -> Code {
     let shared = &client.shared;
-    let Some(handle_id) = next_handle() else {
-        return Code::Io;
-    };
+    let (method, target) = request.route.to_request();
+    let bytes = request.headers.pairs().iter().fold(
+        request
+            .body
+            .len()
+            .saturating_add(method.len())
+            .saturating_add(target.as_str().len()),
+        |sum, (name, value)| {
+            sum.saturating_add(name.len())
+                .saturating_add(value.len())
+                .saturating_add(4)
+        },
+    );
     let mut commands = locked(&shared.commands);
     if shared.cancel.is_set() || !shared.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
+    let Some(slot) = Slot::acquire(&shared.task_slots) else {
+        return Code::Refused;
+    };
+    if !commands.reserve(bytes) {
+        return Code::Refused;
+    }
+    let Some(handle_id) = next_handle() else {
+        commands.release(bytes);
+        return Code::Io;
+    };
     let id = shared.handles.fetch_add(1, Ordering::SeqCst);
     let sending = Sending::new(callbacks.kind() == TaskKind::Forward);
     let task = Arc::new(Task {
         id,
+        _slot: slot,
         callbacks,
         user,
         shared: Arc::downgrade(shared),
@@ -463,7 +532,7 @@ fn opened(
     locked(&WEBVIEWS).insert(handle_id, handle);
     // SAFETY: each entry point checked out and its caller supplies writable storage.
     unsafe { out.write(std::ptr::without_provenance_mut(handle_id)) };
-    commands.push_back(Command::WebviewStart(task, request));
+    commands.enqueue(Command::WebviewStart(task, request), Some(bytes));
     drop(commands);
     shared.wake.wake();
     Code::Ok
@@ -751,8 +820,8 @@ pub unsafe extern "C" fn ko_forward_shutdown(handle: *const WebviewHandle) -> Co
         Ok(serial) => serial,
         Err(error) => return error.into(),
     };
-    handle.shared.command(Command::WebviewWrite(
-        handle.task.id,
+    handle.shared.lifecycle(Lifecycle::WebviewWrite(
+        Arc::clone(&handle.task),
         Write::Send {
             serial,
             message: tungstenite::Message::Binary(tungstenite::Bytes::new()),
@@ -776,7 +845,7 @@ pub unsafe extern "C" fn ko_forward_pause(handle: *const WebviewHandle, pause: b
         receiving.paused = pause;
         handle
             .shared
-            .command(Command::WebviewResume(handle.task.id));
+            .lifecycle(Lifecycle::WebviewResume(Arc::clone(&handle.task)));
     }
     Code::Ok
 }
@@ -807,6 +876,7 @@ pub(super) mod tests {
         unsafe extern "C" fn close(_: *mut c_void, _: Code, _: u16, _: *const c_char) {}
         let task = Arc::new(Task {
             id: 0,
+            _slot: Slot::acquire(&Arc::new(Mutex::new(Budget::new(1, 0)))).unwrap(),
             callbacks: Callbacks::Socket {
                 open,
                 message,

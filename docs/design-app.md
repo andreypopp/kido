@@ -163,6 +163,27 @@ the app only through `dispatch_async_f` on the caller's serial queue.
 KoClientKit turns each into a `KoEvent`, the view events included; the
 app's `KoClient.connect` gives the view events to their `KoView`.
 
+**Bounds.** The command queue, the callback queue, each view's work
+and snapshot slices, the WebSocket send queue and every reply body
+that the core reads whole have a bound, and the core refuses or closes
+at the bound; they never grow further. `ko_client::bounded` owns the admission and the accounting,
+and the adapters own the limits. A call whose command the full queue
+refuses returns `KO_ERR_REFUSED` and changes nothing. A close, a stop
+or a resume of a view or a task is never refused: each view and each
+task holds a slot for its lifecycle commands, and so does each forward
+write that the forward's own send queue admitted, because that queue
+already gives the `drained` callback for a refusal. Callbacks that the
+queue has not run yet have a budget for each client; at the budget the
+core stops and posts one final failure, which it reserved, so the app
+sees the end and no event is lost silently; an explicit cancel
+suppresses that failure with the other queued callbacks. A view pauses its reads at
+a high mark of its work and its snapshot slices, counted in entries as
+well as bytes, so empty slices and markers count too, and resumes below
+a low mark; past the high mark by more than one record, the view takes
+its outage path. A streamed upload, download or page response has no
+limit, because it flows to its writer. `ko_wire::http` limits the
+body of a refused blocking upgrade itself, outside Verus.
+
 **The network path.** `PathMonitor` in KoClientKit wraps
 `NWPathMonitor` for every app that uses the package: its first update
 is the baseline, and each later update whose status is satisfied calls

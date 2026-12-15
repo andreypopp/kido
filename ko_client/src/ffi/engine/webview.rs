@@ -18,7 +18,7 @@ enum Receive {
 }
 
 pub(super) fn failed(shared: &Arc<Shared>, task: &Arc<Task>, code: Code, message: &str) {
-    post_webview(
+    let _ = post_webview(
         shared,
         task,
         if task.socket() {
@@ -183,8 +183,8 @@ impl Engine<'_> {
         for open in std::mem::take(&mut self.webview) {
             open.dispose(&mut self.poll);
         }
-        let batch = std::mem::take(&mut *locked(&self.shared.commands));
-        for command in batch {
+        let batch = locked(&self.shared.commands).shutdown();
+        for (command, _) in batch {
             if let Command::WebviewStart(task, _) = command {
                 task.finish();
             }
@@ -262,11 +262,15 @@ impl Open {
         }
         Ok(())
     }
-    fn progress(&self, shared: &Arc<Shared>) {
-        let count = self.task.progress(self.upstream.written());
-        if count != 0 {
-            post_webview(shared, &self.task, WebviewEvent::ForwardDrained(count));
+    fn progress(&self, shared: &Arc<Shared>) -> Result<(), Failed> {
+        for _ in 0..self.task.progress(self.upstream.written()) {
+            if shared.cancel.is_set() || self.task.cancelled() {
+                break;
+            }
+            post_webview(shared, &self.task, WebviewEvent::ForwardDrained)
+                .map_err(|()| (Code::Refused, "webview callback queue is full".to_owned()))?;
         }
+        Ok(())
     }
 
     fn reads(&self) -> bool {
@@ -295,7 +299,7 @@ impl Open {
         }
         if ready.write || (ready.read && !self.upstream.drained()) {
             self.upstream.flush(poll).map_err(|error| failure(&error))?;
-            self.progress(shared);
+            self.progress(shared)?;
         }
         if token != self.upstream.token() {
             return Ok(false);
@@ -309,7 +313,7 @@ impl Open {
                     .upstream
                     .next(poll)
                     .map_err(|error| failure(&error.into()))?;
-                self.progress(shared);
+                self.progress(shared)?;
                 let Some(event) = event else {
                     break;
                 };
@@ -335,7 +339,11 @@ impl Open {
                     }
                     Event::Body(bytes) => WebviewEvent::Body(bytes),
                     Event::End => {
-                        post_webview(shared, &self.task, WebviewEvent::End(Code::Ok, string("")));
+                        let _ = post_webview(
+                            shared,
+                            &self.task,
+                            WebviewEvent::End(Code::Ok, string("")),
+                        );
                         return Ok(true);
                     }
                     Event::Message { data, binary } => match &mut self.receive {
@@ -408,14 +416,15 @@ impl Open {
                         )
                     }
                 };
-                post_webview(shared, &self.task, event);
+                post_webview(shared, &self.task, event)
+                    .map_err(|()| (Code::Refused, "webview callback queue is full".to_owned()))?;
                 if self.upstream.reported() {
                     break;
                 }
             }
         }
         self.upstream.flush(poll).map_err(|error| failure(&error))?;
-        self.progress(shared);
+        self.progress(shared)?;
         self.upstream.interest(poll, self.reads());
         Ok(self.upstream.reported() && self.upstream.drained())
     }

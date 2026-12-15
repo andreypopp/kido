@@ -41,6 +41,7 @@ use ko_wire::protocol::{
     Selection, Switch, Text, Version,
 };
 
+use crate::bounded::Budget;
 use crate::model::{Model, Notice};
 use view::{Restored, View};
 
@@ -215,6 +216,9 @@ const EVENT_MISMATCH: c_int = 9;
 const EVENT_CLIPBOARD_WRITE: c_int = 10;
 const EVENT_CLIPBOARD_READ: c_int = 11;
 
+const POST_COUNT: usize = 1024;
+const POST_BYTES: usize = 128 << 20;
+
 const LOCATION_STANDARD: c_int = 1;
 const LOCATION_SELECTION: c_int = 2;
 const LOCATION_PRIMARY: c_int = 3;
@@ -312,6 +316,66 @@ enum Posted {
     Webview(webview::WebviewDelivery),
 }
 
+impl Posted {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Welcome {
+                client, instance, ..
+            } => client
+                .as_bytes()
+                .len()
+                .saturating_add(instance.as_bytes().len()),
+            Self::Layout(_) | Self::Model => 0,
+            Self::Selected(_, _, error) => error.as_ref().map_or(0, encoded_bytes),
+            Self::Alert(notice) => match notice {
+                Notice::Failed(failure) => encoded_bytes(failure),
+                Notice::Bell(_) => 0,
+                Notice::Notify { title, body, .. } => title
+                    .as_ref()
+                    .map_or(0, String::len)
+                    .saturating_add(body.len()),
+                Notice::ClipboardWrite { contents, .. } => {
+                    contents.iter().fold(0usize, |total, item| {
+                        total
+                            .saturating_add(std::mem::size_of_val(item))
+                            .saturating_add(item.mime.len())
+                            .saturating_add(item.data.0.len())
+                    })
+                }
+                Notice::ClipboardRead { mimes, .. } => mimes.iter().fold(0usize, |total, mime| {
+                    total
+                        .saturating_add(std::mem::size_of_val(mime))
+                        .saturating_add(mime.len())
+                }),
+            },
+            Self::Failed(_, message)
+            | Self::View(_, ViewEvent::Closed(_, message) | ViewEvent::Link(_, message)) => {
+                message.as_bytes().len()
+            }
+            Self::Mismatch(_, version) => encoded_bytes(version),
+            Self::View(_, ViewEvent::Restored { .. }) => 0,
+            Self::Webview(delivery) => delivery.bytes(),
+        }
+    }
+}
+
+fn encoded_bytes(value: &impl serde::Serialize) -> usize {
+    #[derive(Debug)]
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
+}
+
 #[derive(Debug)]
 struct Queue(*mut c_void);
 
@@ -341,14 +405,81 @@ enum Command {
     Request(ClientRequest),
     Size(protocol::Sizing),
     Open(Arc<View>),
-    Close(u64),
-    Resync(u64, protocol::ViewOptions),
-    Input(u64, Input),
+    View(u64, protocol::ViewRequest),
     WebviewStart(Arc<webview::Task>, webview::Request),
-    WebviewStop(u64),
-    WebviewResume(u64),
-    WebviewWrite(u64, webview::Write),
+    WebviewWrite(Arc<webview::Task>, webview::Write),
+    Lifecycle(Lifecycle),
+}
+
+#[derive(Debug)]
+enum Lifecycle {
+    Close(Arc<View>),
+    Resync(Arc<View>, protocol::ViewOptions),
+    WebviewStop(Arc<webview::Task>),
+    WebviewResume(Arc<webview::Task>),
+    WebviewWrite(Arc<webview::Task>, webview::Write),
     PathChanged,
+}
+
+#[derive(Debug)]
+struct Commands {
+    pending: VecDeque<(Command, Option<usize>)>,
+    budget: Budget,
+}
+
+impl Commands {
+    fn reserve(&mut self, bytes: usize) -> bool {
+        self.budget.reserve(bytes)
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.budget.release(bytes);
+    }
+
+    fn enqueue(&mut self, command: Command, charge: Option<usize>) {
+        self.pending.push_back((command, charge));
+    }
+
+    fn take(&mut self) -> VecDeque<(Command, Option<usize>)> {
+        std::mem::take(&mut self.pending)
+    }
+
+    fn shutdown(&mut self) -> VecDeque<(Command, Option<usize>)> {
+        self.budget.clear();
+        self.take()
+    }
+
+    fn lifecycle(&mut self, next: Lifecycle) {
+        if let Some(at) = self
+            .pending
+            .iter()
+            .position(|(command, _)| match (command, &next) {
+                (Command::Lifecycle(Lifecycle::Resync(view, _)), Lifecycle::Resync(next, _)) => {
+                    view.id == next.id
+                }
+                (
+                    Command::Lifecycle(Lifecycle::WebviewResume(task)),
+                    Lifecycle::WebviewResume(next),
+                ) => task.id == next.id,
+                (Command::Lifecycle(Lifecycle::PathChanged), Lifecycle::PathChanged) => true,
+                _ => false,
+            })
+        {
+            self.pending.remove(at);
+        }
+        self.enqueue(Command::Lifecycle(next), None);
+    }
+
+    fn discard_sizes(&mut self) {
+        self.pending.retain(|(command, charge)| {
+            if let (Command::Size(_), Some(n)) = (command, charge) {
+                self.budget.release(*n);
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,15 +530,37 @@ struct Greeting {
 }
 
 #[derive(Debug)]
+struct Slot(Arc<Mutex<Budget>>);
+
+impl Slot {
+    fn acquire(pool: &Arc<Mutex<Budget>>) -> Option<Self> {
+        if locked(pool).reserve(0) {
+            Some(Self(Arc::clone(pool)))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        locked(&self.0).release(0);
+    }
+}
+
+#[derive(Debug)]
 struct Shared {
     queue: Arc<Queue>,
+    posts: Mutex<Posts>,
     callback: Callback,
     user: User,
     endpoint: Endpoint,
     resolved: Mutex<Option<Arc<crate::endpoint::Resolved>>>,
     cancel: Arc<Wake>,
     wake: Wake,
-    commands: Mutex<VecDeque<Command>>,
+    commands: Mutex<Commands>,
+    view_slots: Arc<Mutex<Budget>>,
+    task_slots: Arc<Mutex<Budget>>,
     hello: Mutex<Greeting>,
     watchdog: Duration,
     client: Mutex<Option<ClientId>>,
@@ -459,10 +612,32 @@ static NEXT_HANDLE: Mutex<usize> = Mutex::new(1);
 static CLIENTS: Mutex<BTreeMap<usize, Arc<Client>>> = Mutex::new(BTreeMap::new());
 static VIEWS: Mutex<BTreeMap<usize, Arc<ViewHandle>>> = Mutex::new(BTreeMap::new());
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Posting {
+    Open,
+    Overflow,
+    Closed,
+}
+
+#[derive(Debug)]
+struct Posts {
+    budget: Budget,
+    state: Posting,
+}
+
 #[derive(Debug)]
 struct Delivery {
     shared: Arc<Shared>,
     posted: Posted,
+    charge: Option<usize>,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(charge) = self.charge {
+            locked(&self.shared.posts).budget.release(charge);
+        }
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -470,14 +645,48 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    fn cancel(&self) -> Code {
+        let mut posts = locked(&self.posts);
+        let code = if self.cancel.is_set() {
+            Code::Closed
+        } else {
+            Code::Ok
+        };
+        posts.state = Posting::Closed;
+        self.cancel.wake();
+        code
+    }
+
     fn barrier(&self) {
         if !std::ptr::eq(RUNNING.get(), self) {
             drop(locked(&self.running));
         }
     }
 
-    fn command(&self, command: Command) {
-        locked(&self.commands).push_back(command);
+    fn command(&self, command: Command) -> Code {
+        let bytes = match &command {
+            Command::Request(request) => encoded_bytes(request),
+            Command::View(_, request) => encoded_bytes(request),
+            _ => return Code::Argument,
+        };
+        let mut commands = locked(&self.commands);
+        if self.cancel.is_set() {
+            return Code::Closed;
+        }
+        if !commands.reserve(bytes) {
+            return Code::Refused;
+        }
+        commands.enqueue(command, Some(bytes));
+        self.wake.wake();
+        Code::Ok
+    }
+
+    fn lifecycle(&self, next: Lifecycle) {
+        let mut commands = locked(&self.commands);
+        if self.cancel.is_set() {
+            return;
+        }
+        commands.lifecycle(next);
         self.wake.wake();
     }
 }
@@ -487,12 +696,25 @@ fn string(text: &str) -> CString {
 }
 
 fn post(shared: &Arc<Shared>, posted: Posted) {
-    if shared.cancel.is_set() {
+    let mut posts = locked(&shared.posts);
+    if posts.state != Posting::Open {
         return;
     }
+    let bytes = posted.bytes();
+    let (posted, charge) = if posts.budget.reserve(bytes) {
+        (posted, Some(bytes))
+    } else {
+        posts.state = Posting::Overflow;
+        shared.cancel.wake();
+        (
+            Posted::Failed(Code::Refused, string("client callback queue is full")),
+            None,
+        )
+    };
     let item = Box::into_raw(Box::new(Delivery {
         shared: Arc::clone(shared),
         posted,
+        charge,
     }));
     // SAFETY: the queue is retained by shared, which the item keeps alive, and
     // deliver frees the item exactly once.
@@ -517,7 +739,7 @@ extern "C" fn deliver(context: *mut c_void) {
     let item = unsafe { Box::from_raw(context.cast::<Delivery>()) };
     let shared = &item.shared;
     let _running = locked(&shared.running);
-    if shared.cancel.is_set() {
+    if locked(&shared.posts).state == Posting::Closed {
         return;
     }
     let call = |event: Event| {
@@ -841,13 +1063,34 @@ fn request(client: &Client, command: Command) -> Code {
     if !client.shared.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
-    if let Command::Size(protocol::Sizing::Windows { viewport, .. }) = &command {
-        locked(&client.shared.hello).sizing = protocol::Sizing::Windows {
-            viewport: *viewport,
-            windows: protocol::WindowSizes::default(),
-        };
+    let bytes = match &command {
+        Command::Size(sizing) => encoded_bytes(&ClientRequest::Size {
+            sizing: sizing.clone(),
+        }),
+        Command::Request(request @ ClientRequest::Focused { .. }) => encoded_bytes(request),
+        _ => return client.shared.command(command),
+    };
+    let mut commands = locked(&client.shared.commands);
+    if client.shared.cancel.is_set() {
+        return Code::Closed;
     }
-    client.shared.command(command);
+    if !commands.reserve(bytes) {
+        return Code::Refused;
+    }
+    match &command {
+        Command::Size(protocol::Sizing::Windows { viewport, .. }) => {
+            locked(&client.shared.hello).sizing = protocol::Sizing::Windows {
+                viewport: *viewport,
+                windows: protocol::WindowSizes::default(),
+            };
+        }
+        Command::Request(ClientRequest::Focused { focused }) => {
+            locked(&client.shared.hello).focused = *focused;
+        }
+        _ => {}
+    }
+    commands.enqueue(command, Some(bytes));
+    client.shared.wake.wake();
     Code::Ok
 }
 
@@ -1008,13 +1251,22 @@ fn start(
     };
     let shared = Arc::new(Shared {
         queue,
+        posts: Mutex::new(Posts {
+            budget: Budget::new(POST_COUNT, POST_BYTES),
+            state: Posting::Open,
+        }),
         callback,
         user,
         endpoint,
         resolved: Mutex::new(resolved),
         cancel: Arc::new(cancel),
         wake,
-        commands: Mutex::new(VecDeque::new()),
+        commands: Mutex::new(Commands {
+            pending: VecDeque::new(),
+            budget: Budget::new(1024, 8 << 20),
+        }),
+        view_slots: Arc::new(Mutex::new(Budget::new(128, 0))),
+        task_slots: Arc::new(Mutex::new(Budget::new(128, 0))),
         hello: Mutex::new(hello),
         watchdog,
         client: Mutex::new(None),
@@ -1089,25 +1341,13 @@ pub extern "C" fn ko_client_cancel(client_: *const Client) -> Code {
     let Some(client) = locked(&CLIENTS).get(&client_.addr()).cloned() else {
         return Code::Argument;
     };
-    if client.shared.cancel.is_set() {
-        return Code::Closed;
-    }
-    client.shared.cancel.wake();
-    Code::Ok
+    client.shared.cancel()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ko_client_path_changed(client_: *const Client) -> Code {
     let client = client_call!(client_);
-    let mut commands = locked(&client.shared.commands);
-    if !commands
-        .iter()
-        .any(|command| matches!(command, Command::PathChanged))
-    {
-        commands.push_back(Command::PathChanged);
-    }
-    drop(commands);
-    client.shared.wake.wake();
+    client.shared.lifecycle(Lifecycle::PathChanged);
     Code::Ok
 }
 
@@ -1125,7 +1365,7 @@ pub unsafe extern "C" fn ko_client_close(client: *mut Client) -> Code {
     };
     let shared = &client.shared;
     let mut calls = locked(&shared.calls);
-    shared.cancel.wake();
+    shared.cancel();
     while *calls > 0 {
         calls = shared
             .idle
@@ -1174,11 +1414,28 @@ fn navigate(
     out: &mut u64,
     make: impl FnOnce(protocol::NavigationId) -> ClientRequest,
 ) -> Code {
-    let Ok(id) = locked(&client.shared.navigation).next_request() else {
+    if !client.shared.up.load(Ordering::SeqCst) || client.shared.cancel.is_set() {
+        return Code::Closed;
+    }
+    let mut navigation = locked(&client.shared.navigation);
+    let mut next = *navigation;
+    let Ok(id) = next.next_request() else {
         return Code::Invalid;
     };
+    let request = make(id);
+    let bytes = encoded_bytes(&request);
+    let mut commands = locked(&client.shared.commands);
+    if client.shared.cancel.is_set() {
+        return Code::Closed;
+    }
+    if !commands.reserve(bytes) {
+        return Code::Refused;
+    }
+    *navigation = next;
     *out = u64::from(id);
-    request(client, Command::Request(make(id)))
+    commands.enqueue(Command::Request(request), Some(bytes));
+    client.shared.wake.wake();
+    Code::Ok
 }
 
 /// # Safety
@@ -1450,7 +1707,6 @@ pub unsafe extern "C" fn ko_client_limits(client_: *const Client, out: *mut Limi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_client_focus(client_: *const Client, focused: bool) -> Code {
     let client = client_call!(client_);
-    locked(&client.shared.hello).focused = focused;
     request(
         &client,
         Command::Request(ClientRequest::Focused { focused }),
@@ -1574,16 +1830,29 @@ pub unsafe extern "C" fn ko_view_open(
     {
         return Code::Refused;
     }
+    let mut commands = locked(&shared.commands);
+    if shared.cancel.is_set() {
+        return Code::Closed;
+    }
+    let Some(slot) = Slot::acquire(&shared.view_slots) else {
+        return Code::Refused;
+    };
+    if !commands.reserve(0) {
+        return Code::Refused;
+    }
     let Some(handle_id) = next_handle() else {
+        commands.release(0);
         return Code::Io;
     };
     let id = shared.handles.fetch_add(1, Ordering::SeqCst);
     let history = if history { History::All } else { History::None };
-    let Ok(view) = View::start(shared, id, pane, history, (restore, feed), User(user)) else {
+    let Ok(view) = View::start(shared, id, pane, history, (restore, feed), User(user), slot) else {
+        commands.release(0);
         return Code::Io;
     };
     locked(&shared.decoders).push(Arc::clone(&view));
-    shared.command(Command::Open(Arc::clone(&view)));
+    commands.enqueue(Command::Open(Arc::clone(&view)), Some(0));
+    shared.wake.wake();
     let handle = Arc::new(ViewHandle {
         view,
         shared: Arc::clone(shared),
@@ -1608,7 +1877,7 @@ pub unsafe extern "C" fn ko_view_close(view: *mut ViewHandle) -> Code {
         return Code::Argument;
     };
     let ViewHandle { view, shared } = &*handle;
-    shared.command(Command::Close(view.id));
+    shared.lifecycle(Lifecycle::Close(Arc::clone(view)));
     locked(&shared.decoders).retain(|known| known.id != view.id);
     view.shut();
     shared.barrier();
@@ -1651,13 +1920,14 @@ pub unsafe extern "C" fn ko_view_input(
     if !handle.view.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
-    handle.shared.command(Command::Input(
+    handle.shared.command(Command::View(
         handle.view.id,
-        Input::Text {
-            data: Text(data.to_vec()),
+        protocol::ViewRequest::Input {
+            input: Input::Text {
+                data: Text(data.to_vec()),
+            },
         },
-    ));
-    Code::Ok
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -3897,6 +4167,10 @@ mod tests {
         assert!(matches!(fixture.next(), Seen::Welcome(..)));
         assert!(matches!(fixture.next(), Seen::Layout(0, ..)));
         let mut navigation_request = 0;
+        let focus = |focused| {
+            // SAFETY: the handle is live and not being closed.
+            unsafe { ko_client_focus(client, focused) }
+        };
         // SAFETY: the client is live, the strings are NUL-terminated and the request is writable.
         unsafe {
             assert_eq!(
@@ -3949,7 +4223,7 @@ mod tests {
                 ),
                 Code::Ok
             );
-            assert_eq!(ko_client_focus(client, true), Code::Ok);
+            assert_eq!(focus(true), Code::Ok);
             assert_eq!(
                 ko_client_select(client, SELECT_PANE, c"nonsense".as_ptr(), &mut 0),
                 Code::Argument
@@ -4059,6 +4333,11 @@ mod tests {
                 None
             )
         );
+        let shared = Arc::clone(&super::client(client).unwrap().shared);
+        assert!(locked(&shared.commands).reserve(8 << 20));
+        let refused = focus(false);
+        locked(&shared.commands).release(8 << 20);
+        assert_eq!(refused, Code::Refused);
         drop_first.send(()).unwrap();
         let hello: Value = serde_json::from_str(&hellos.recv_timeout(WAIT).unwrap()).unwrap();
         assert_eq!(
@@ -5455,7 +5734,7 @@ mod tests {
         let view = open_view(client, decoder, true);
         engaged.recv_timeout(WAIT).unwrap();
         until("the core stops reading a snapshot nobody reads", || {
-            handle_of(view).view.pause.load(Ordering::SeqCst)
+            handle_of(view).view.paused()
         });
         proceed_tx.send(()).unwrap();
         assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
@@ -5498,6 +5777,164 @@ mod tests {
     }
 
     #[test]
+    fn commands_refuse_an_oversized_input() {
+        let server = serve(
+            "command-limit",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            }),
+        );
+        let fixture = Fixture::new();
+        let handle = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        let code = request(
+            &client(handle).unwrap(),
+            Command::View(
+                0,
+                protocol::ViewRequest::Input {
+                    input: Input::Text {
+                        data: Text(vec![b'x'; 8 << 20]),
+                    },
+                },
+            ),
+        );
+        close(handle);
+        assert_eq!(code, Code::Refused);
+    }
+
+    #[test]
+    fn explicit_cancel_suppresses_the_reserved_overflow_failure() {
+        let (entered, blocked) = channel();
+        let (release, gate) = channel();
+        let gate = Mutex::new(gate);
+        let fixture = Fixture::on_welcome(move |_| {
+            entered.send(()).unwrap();
+            locked(&gate).recv_timeout(WAIT).unwrap();
+        });
+        let server = serve(
+            "cancel-overflow",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            }),
+        );
+        let handle = fixture.connect(&server);
+        blocked.recv_timeout(WAIT).unwrap();
+        let shared = Arc::clone(&client(handle).unwrap().shared);
+        for _ in 0..1030 {
+            post(
+                &shared,
+                Posted::Layout(Layout {
+                    revision: 1,
+                    sessions: 0,
+                    windows: 0,
+                    panes: 0,
+                }),
+            );
+        }
+        assert!(shared.cancel.is_set());
+        let _ = ko_client_cancel(handle);
+        release.send(()).unwrap();
+        let pending: Vec<_> = fixture
+            .quiet()
+            .into_iter()
+            .filter(|event| !matches!(event, Seen::Welcome(..)))
+            .take(1)
+            .collect();
+        close(handle);
+        assert_eq!(pending, []);
+    }
+
+    #[test]
+    fn post_overflow_reports_one_failure_and_stops() {
+        let (entered, blocked) = channel();
+        let (release, gate) = channel();
+        let gate = Mutex::new(gate);
+        let fixture = Fixture::on_welcome(move |_| {
+            entered.send(()).unwrap();
+            locked(&gate).recv_timeout(WAIT).unwrap();
+        });
+        let server = serve(
+            "post-limit",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            }),
+        );
+        let handle = fixture.connect(&server);
+        blocked.recv_timeout(WAIT).unwrap();
+        let shared = Arc::clone(&client(handle).unwrap().shared);
+        for _ in 0..1030 {
+            post(
+                &shared,
+                Posted::Layout(Layout {
+                    revision: 1,
+                    sessions: 0,
+                    windows: 0,
+                    panes: 0,
+                }),
+            );
+        }
+        release.send(()).unwrap();
+        let failures: Vec<_> = fixture
+            .quiet()
+            .into_iter()
+            .filter_map(|seen| match seen {
+                Seen::Failed(code, _) => Some(code),
+                _ => None,
+            })
+            .collect();
+        let stopped = shared.cancel.is_set();
+        close(handle);
+        assert_eq!(failures, [Code::Refused]);
+        assert!(stopped);
+    }
+
+    #[test]
+    fn stalled_view_pauses_for_markers() {
+        let server = serve(
+            "marker-limit",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .view(|socket, _| wait_for_hangup(socket)),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(0, ..)));
+        let decoder = Decoder::new(|_| Restored::Ok);
+        let (release, gate) = channel();
+        decoder.hold_first_feed(gate);
+        let handle = open_view(client, decoder, true);
+        let view = &handle_of(handle).view;
+        let feed = || {
+            view.feed(view::Feed::Marker {
+                offset: 0,
+                marker: ko_wire::protocol::Marker::Resize(ko_wire::protocol::Size(
+                    ko_pane_wire::frame::Size::DEFAULT,
+                )),
+            })
+        };
+        feed().unwrap();
+        until("the first marker is held", || {
+            locked(&decoder.hold_first_feed).is_none()
+        });
+        for _ in 0..4096 {
+            feed().unwrap();
+        }
+        let paused = view.paused();
+        feed().unwrap();
+        assert_eq!(feed(), Err("view work queue is full"));
+        release.send(()).unwrap();
+        close_view(handle);
+        close(client);
+        assert!(paused);
+    }
+
+    #[test]
     fn available_output_is_batched_without_crossing_a_marker_or_the_byte_bound() {
         let routes = client_script(|socket, _| {
             welcomed(socket);
@@ -5517,32 +5954,38 @@ mod tests {
         view.feed(view::Feed::Bytes {
             offset: 0,
             data: b"a".as_slice().into(),
-        });
+        })
+        .unwrap();
         until("the first feed is held", || {
             locked(&decoder.hold_first_feed).is_none()
         });
         view.feed(view::Feed::Bytes {
             offset: 1,
             data: b"bc".as_slice().into(),
-        });
+        })
+        .unwrap();
         view.feed(view::Feed::Bytes {
             offset: 3,
             data: b"de".as_slice().into(),
-        });
+        })
+        .unwrap();
         view.feed(view::Feed::Marker {
             offset: 5,
             marker: ko_wire::protocol::Marker::Resize(ko_wire::protocol::Size(
                 ko_pane_wire::frame::Size::DEFAULT,
             )),
-        });
+        })
+        .unwrap();
         view.feed(view::Feed::Bytes {
             offset: 5,
             data: vec![b'x'; 40000].into(),
-        });
+        })
+        .unwrap();
         view.feed(view::Feed::Bytes {
             offset: 40005,
             data: vec![b'y'; 40000].into(),
-        });
+        })
+        .unwrap();
         release.send(()).unwrap();
         assert_eq!(decoder.next_feed(), Fed::Bytes(0, b"a".to_vec()));
         assert_eq!(decoder.next_feed(), Fed::Bytes(1, b"bcde".to_vec()));
@@ -6133,7 +6576,7 @@ mod tests {
         if paused {
             is_reading.recv_timeout(WAIT).unwrap();
             until("the core stops reading a snapshot nobody takes", || {
-                handle_of(view).view.pause.load(Ordering::SeqCst)
+                handle_of(view).view.paused()
             });
             let _ = release.send(());
         }
@@ -6193,7 +6636,7 @@ mod tests {
         decoder.hold_first_feed(gate);
         let view = open_view(client, decoder, true);
         until("the core stops reading output nobody takes", || {
-            handle_of(view).view.pause.load(Ordering::SeqCst)
+            handle_of(view).view.paused()
         });
         while ticks.try_recv().is_ok() {}
         for _ in 0..10 {

@@ -49,8 +49,8 @@ fn request(
         (method, &target),
         headers,
         b"",
-        Limit::Idle(READ_TIMEOUT),
-        cancel,
+        (Limit::Idle(READ_TIMEOUT), cancel),
+        crate::wire::MAX_REPLY,
     )
     .map_err(Rejected::unanswered)?;
     succeeded(response)

@@ -100,8 +100,8 @@ pub(crate) fn send(
         (method, &target),
         &[],
         protocol::json(&request).as_bytes(),
-        wire::Limit::Idle(wire::READ_TIMEOUT),
-        cancel,
+        (wire::Limit::Idle(wire::READ_TIMEOUT), cancel),
+        wire::MAX_REPLY,
     )?;
     match response.status {
         200 => Ok(Ok(decoded(&response.body)?)),

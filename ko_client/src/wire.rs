@@ -26,10 +26,12 @@ use ko_wire::ws::{accepted, refused, upgrade_request};
 use tungstenite::protocol::{Role, WebSocketConfig, WebSocketContext};
 use tungstenite::{Bytes, Error, Message, Utf8Bytes};
 
-use crate::connect;
+use crate::{bounded, connect};
 
-const MAX_MESSAGE: usize = 128 << 20;
+pub(crate) const MAX_MESSAGE: usize = 128 << 20;
+pub(crate) const MAX_REPLY: usize = 128 << 20;
 const MAX_PENDING: usize = 1 << 20;
+const MAX_SEND_QUEUE: usize = 8 << 20;
 const RECEIVE_BUFFER: usize = 1 << 20;
 const MAX_RESERVE: usize = 64 << 20;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(40);
@@ -192,34 +194,41 @@ fn borrowed<'a>(headers: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a
         .collect()
 }
 
+pub(crate) fn append_reply(answer: &mut Vec<u8>, piece: &[u8], limit: usize) -> io::Result<()> {
+    if bounded::append(answer, piece, limit) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP response body is too large",
+        ))
+    }
+}
+
 pub(crate) fn exchange(
     socket: &Resolved,
     who: Who,
     target: (&str, &protocol::RequestTarget),
     headers: &[(&str, &str)],
     body: &[u8],
-    within: Limit,
-    cancel: Option<&Wake>,
+    within: (Limit, Option<&Wake>),
+    max_reply: usize,
 ) -> io::Result<Response> {
     let mut answer = Vec::new();
-    let mut response = exchange_with(
-        socket,
-        who,
-        target,
-        headers,
-        body,
-        (within, cancel),
-        |head, piece| {
-            if answer.is_empty() {
-                let length = head
-                    .header(http::CONTENT_LENGTH_HEADER)
-                    .and_then(|length| length.parse().ok());
-                answer.reserve(length.unwrap_or(0).min(MAX_RESERVE));
-            }
-            answer.extend_from_slice(piece);
-            Ok(())
-        },
-    )
+    let mut response = exchange_with(socket, who, target, headers, body, within, |head, piece| {
+        let limit = if (200..300).contains(&head.status) {
+            max_reply
+        } else {
+            http::MAX_BODY
+        };
+        if answer.is_empty() {
+            let length = head
+                .header(http::CONTENT_LENGTH_HEADER)
+                .and_then(|length| length.parse().ok());
+            answer.reserve(length.unwrap_or(0).min(MAX_RESERVE).min(limit));
+        }
+        append_reply(&mut answer, piece, limit)
+    })
     .map_err(|error| match error {
         ExchangeError::NotSent(error) | ExchangeError::Unanswered(error) => error,
     })?;
@@ -424,8 +433,7 @@ fn fetch(
             if head.status == 200 {
                 sink(piece)
             } else {
-                failure.extend_from_slice(piece);
-                Ok(())
+                append_reply(&mut failure, piece, http::MAX_BODY)
             }
         },
     )
@@ -529,12 +537,11 @@ pub(crate) fn upload(
                         response = Some(head);
                     }
                     http::response::Event::Body(bytes) => {
-                        if answer.len().saturating_add(bytes.len()) > 16384 {
+                        if !bounded::append(&mut answer, &bytes, 16 << 10) {
                             return Err(Rejected::Protocol(
                                 "upload response is too large".to_owned(),
                             ));
                         }
-                        answer.extend_from_slice(&bytes);
                     }
                     http::response::Event::End => {
                         let mut head = response.ok_or_else(|| {
@@ -604,8 +611,7 @@ pub fn request_within(
 ) -> Result<Vec<u8>, Rejected> {
     let mut answer = Vec::new();
     fetch(socket, who, route, body, limits, |piece| {
-        answer.extend_from_slice(piece);
-        Ok(())
+        append_reply(&mut answer, piece, MAX_REPLY)
     })?;
     Ok(answer)
 }
@@ -747,6 +753,16 @@ impl Read for Io<'_> {
 
 impl Write for Io<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let pending = self.out.position()?.checked_sub(self.out.written());
+        if !pending
+            .and_then(|pending| usize::try_from(pending).ok())
+            .is_some_and(|pending| bounded::fits(pending, bytes.len(), MAX_SEND_QUEUE))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WebSocket send queue is full",
+            ));
+        }
         self.out.extend(bytes);
         Ok(bytes.len())
     }
@@ -1236,6 +1252,124 @@ pub(crate) mod tests {
     #[path = "tls.rs"]
     pub(crate) mod tls;
     use super::*;
+
+    #[test]
+    fn buffered_replies_refuse_oversized_bodies() {
+        use std::os::unix::net::UnixListener;
+        let dir =
+            std::env::temp_dir().join(format!("ko-body-{}", ko_sys::entropy::hex(8).unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for (status, limit, probe) in [
+                ("200 OK", 128 << 20, false),
+                ("403 Forbidden", http::MAX_BODY, false),
+                ("200 OK", http::MAX_BODY, true),
+                ("403 Forbidden", http::MAX_BODY, false),
+            ] {
+                assert_eq!(
+                    fd::wait(
+                        listener.as_fd(),
+                        Want::Read,
+                        None,
+                        Some(Duration::from_secs(5))
+                    )
+                    .unwrap(),
+                    Waited::Ready
+                );
+                let (mut peer, _) = listener.accept().unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                peer.set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    peer.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                    assert!(request.len() < 4096);
+                }
+                let len = limit + 1;
+                write!(peer, "HTTP/1.1 {status}\r\nContent-Length: {len}\r\n\r\n").unwrap();
+                let prefix = if probe {
+                    protocol::json(&protocol::version())
+                } else {
+                    String::new()
+                };
+                peer.write_all(prefix.as_bytes()).unwrap();
+                io::copy(
+                    &mut io::repeat(b' ').take((len - prefix.len()) as u64),
+                    &mut peer,
+                )
+                .unwrap();
+            }
+        });
+        let (method, target) = (Route::Client {}).to_request();
+        let mut outcomes = Vec::new();
+        for _ in 0..2 {
+            outcomes.push(
+                exchange(
+                    &Resolved::Unix(socket.clone()),
+                    (None, None),
+                    (method, &target),
+                    &[],
+                    b"",
+                    (Limit::Idle(Duration::from_secs(5)), None),
+                    MAX_REPLY,
+                )
+                .err()
+                .map(|error| error.kind()),
+            );
+        }
+        let resolved = Resolved::Unix(socket);
+        let within = Duration::from_secs(5);
+        outcomes.push(
+            crate::api::version(&resolved, within, None)
+                .err()
+                .map(|error| error.kind()),
+        );
+        let mut poll = Poll::new();
+        let mut connecting =
+            Connecting::start(&resolved, None, &Route::Client {}, None, within, &mut poll).unwrap();
+        let timer = poll.timer();
+        poll.start(timer, within, None).unwrap();
+        let mut ready = buffered(connecting.token());
+        let mut events = ko_sys::event::Events::default();
+        outcomes.push(loop {
+            match connecting.advance(&mut poll, &mut ready) {
+                Ok(UpgradeStep::Pending(next)) => connecting = next,
+                Ok(_) => break None,
+                Err(error) => break Some(error.kind()),
+            }
+            poll.turn(ko_sys::event::Mode::Wait, &mut events).unwrap();
+            let Some(event) = events.ready().first() else {
+                break Some(io::ErrorKind::TimedOut);
+            };
+            ready = *event;
+        });
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(outcomes, [Some(io::ErrorKind::InvalidData); 4]);
+    }
+
+    #[test]
+    fn websocket_pending_output_refuses_at_the_limit() {
+        let (ours, _peer) = UnixStream::pair().unwrap();
+        let mut link = Link::of(ours, Vec::new(), protocol::Upgrade::Control);
+        let mut io = writer(
+            &mut link.stream,
+            &mut link.out,
+            &mut link.received,
+            link.within,
+        );
+        let limit = 8 * 1024 * 1024;
+        assert_eq!(io.write(&vec![0; limit]).unwrap(), limit);
+        assert_eq!(
+            io.write(b"x").err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+        assert_eq!(io.out.position().unwrap(), limit as u64);
+    }
 
     #[cfg(all(target_vendor = "apple", feature = "tls"))]
     #[test]

@@ -333,8 +333,8 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
 `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
-the server's forward machine (`state/forward/machine.rs`) and
-`ko_client::forward` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
+the server's forward machine (`state/forward/machine.rs`),
+`ko_client::forward` and `ko_client::bounded` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
 because `verus!` erases the ghost code. Specs and proofs are in
@@ -414,9 +414,28 @@ queue keeps its byte and entry bounds as an invariant. A forward
 holds one of its entries for the shutdown EOF, so a full queue does
 not refuse the shutdown; only the end of the serials does. Each refused send gives one
 `drained` callback when the queue drops below half of both bounds.
-The queue is a `Vec`, not a `VecDeque`, because Verus reasons about
-its removals; its order has no meaning, because the order on the wire
-is the order of the engine's commands.
+The queue is a `Vec`, not a `VecDeque`, because its removal is by
+index, which vstd's `VecDeque` does not specify; its order has no
+meaning, because the order on the wire is the order of the engine's
+commands.
+
+**The client's bounds.** `ko_client::bounded` holds the admission of
+the bounded queues and buffers of ko_client (docs/design-app.md,
+"Bounds"): `fits` and `append` for a
+buffer of bytes, `Budget` for a count and a byte total with two limits,
+and `Fifo`, a `VecDeque` of entries with their charges. vstd specifies
+`VecDeque`'s `new`, `push_back`, `push_front`, `pop_front`, `clear`
+and index, which is all that `Fifo` uses. Verus proves that an
+admission succeeds exactly when the result stays within both limits,
+that a refusal changes nothing, that `append` concatenates exactly,
+that a `Fifo` keeps its order and its byte total equal to the sum of
+the charges of its entries, and the pause and resume decisions of the
+watermarks. The adapters (`ffi.rs`, `ffi/view.rs`, `ffi/webview.rs`,
+`ffi/engine.rs`, `wire.rs`, `wire/upgrade.rs`, `api.rs`) are trusted
+to charge each entry with its true size, to hold their locks across
+the admission and the commit, and to release each reservation once,
+also on a cancel, an error or a stale completion. No function of the
+module is trusted.
 
 **The server's forward.** `ko_server/src/state/forward/machine.rs`
 holds the state machine of one forward on the server (`Machine`):

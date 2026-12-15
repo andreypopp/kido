@@ -47,8 +47,10 @@ extern "C" {
  * callback on it. Every ko_callback runs on the dispatch queue that the
  * caller passed to ko_client_connect (pass dispatch_get_main_queue() for
  * the main queue). Events of one client arrive in order. The queue must be
- * serial. A ko_sign_fn runs on the I/O thread or on the thread of a
- * blocking call, also on two threads at once. A ko_restore_fn and a
+ * serial. If more than 1024 callbacks or 128 MiB of callback data wait,
+ * the core stops and sends one final KO_EVENT_FAILED with KO_ERR_REFUSED.
+ * A ko_sign_fn runs on the I/O thread or on the thread of a blocking call,
+ * also on two threads at once. A ko_restore_fn and a
  * ko_feed_fn run on the decoder thread of their view: one thread for each
  * view, which is neither the queue nor the core's I/O thread. The thread
  * runs one of them at a time, in the order of the server's stream, so a

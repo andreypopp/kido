@@ -526,7 +526,7 @@ fn a_paused_tls_view_still_drains_a_blocked_send() {
             protocol::decode::<protocol::ViewRequest>(message.as_bytes()).unwrap(),
             protocol::ViewRequest::Input {
                 input: Input::Text {
-                    data: Text(vec![b'x'; 8 << 20])
+                    data: Text(vec![b'x'; 1 << 20])
                 }
             }
         );
@@ -544,23 +544,31 @@ fn a_paused_tls_view_still_drains_a_blocked_send() {
         true,
     );
     let handle = handle_of(view);
-    handle.view.pause.store(true, Ordering::SeqCst);
+    handle.view.hold_reads();
     resume.send(()).unwrap();
     assert!(matches!(
         fixture.links.recv_timeout(WAIT).unwrap(),
         Seen::Link(Code::Ok, _)
     ));
-    handle.shared.command(Command::Input(
-        handle.view.id,
-        Input::Text {
-            data: Text(vec![b'x'; 8 << 20]),
-        },
-    ));
-    handle
-        .shared
-        .command(Command::Request(protocol::ClientRequest::Focused {
-            focused: true,
-        }));
+    assert_eq!(
+        handle.shared.command(Command::View(
+            handle.view.id,
+            protocol::ViewRequest::Input {
+                input: Input::Text {
+                    data: Text(vec![b'x'; 1 << 20]),
+                }
+            },
+        )),
+        Code::Ok
+    );
+    assert_eq!(
+        handle
+            .shared
+            .command(Command::Request(protocol::ClientRequest::Focused {
+                focused: true,
+            })),
+        Code::Ok
+    );
     barrier_seen.recv_timeout(WAIT).unwrap();
     read.send(()).unwrap();
     was_sent.recv_timeout(WAIT).unwrap();

@@ -58,8 +58,8 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
             (method, &target.to_owned().try_into().unwrap()),
             &[],
             body,
-            crate::wire::Limit::Idle(WAIT),
-            None,
+            (crate::wire::Limit::Idle(WAIT), None),
+            crate::wire::MAX_REPLY,
         )
         .unwrap()
     };

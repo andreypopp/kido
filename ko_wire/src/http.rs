@@ -585,6 +585,9 @@ pub enum Upgrade {
 pub fn read_upgrade(stream: &mut impl Read) -> io::Result<Upgrade> {
     let mut body = Vec::new();
     match read_reply(stream, |_, piece| {
+        if piece.len() > MAX_BODY.saturating_sub(body.len()) {
+            return Err(invalid("HTTP upgrade refusal body is too large"));
+        }
         body.extend_from_slice(piece);
         Ok(())
     })? {
@@ -601,6 +604,16 @@ pub fn read_upgrade(stream: &mut impl Read) -> io::Result<Upgrade> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    #[test]
+    fn blocking_upgrade_refusal_rejects_an_oversized_body() {
+        let len = MAX_BODY + 1;
+        let head = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {len}\r\n\r\n");
+        let mut reply = head.as_bytes().chain(io::repeat(b'x').take(len as u64));
+        assert_eq!(
+            read_upgrade(&mut reply).err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+    }
 
     #[test]
     fn forwarding_strips_identity_connection_tokens_and_replaced_lengths() {

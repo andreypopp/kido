@@ -395,6 +395,8 @@ fn webview_fetch_cancel_joins_io_and_running_callbacks_and_can_run_in_a_callback
 
 #[test]
 fn forward_marker_pause_drain_eof_and_cancel() {
+    use std::sync::atomic::AtomicUsize;
+    static CLOSE_ON_DRAIN: AtomicUsize = AtomicUsize::new(0);
     extern "C" fn opened(user: *mut c_void) {
         webview_record(user, WebviewSeen::ForwardOpen);
     }
@@ -403,6 +405,10 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     }
     extern "C" fn drained(user: *mut c_void) {
         webview_record(user, WebviewSeen::ForwardDrained);
+        let handle = CLOSE_ON_DRAIN.swap(0, Ordering::SeqCst);
+        if handle != 0 {
+            close(std::ptr::without_provenance_mut(handle));
+        }
     }
     extern "C" fn forward_close(user: *mut c_void, result: Code, end: ForwardEnd) {
         webview_record(user, WebviewSeen::ForwardClose(result, end));
@@ -424,6 +430,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     let (ws_seen, marker_pending) = channel();
     let (http_gone, http_closed) = channel();
     let (ws_gone, ws_closed) = channel();
+    let (final_drain, final_writes) = channel();
     let server = serve(
         "forward",
         client_script(idle)
@@ -484,7 +491,12 @@ fn forward_marker_pause_drain_eof_and_cancel() {
                 send_binary(socket, Vec::new());
                 finish(socket, 1000, "done");
             })
-            .view(|_, _| {}),
+            .view(|_, _| {})
+            .view(move |socket, _| {
+                send_binary(socket, protocol::FORWARD_OPEN.to_vec());
+                final_writes.recv_timeout(WAIT).unwrap();
+                wait_for_hangup(socket);
+            }),
     );
     let fixture = Fixture::new();
     let client = fixture.connect(&server);
@@ -515,12 +527,12 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     assert_eq!(invalid, Code::Argument);
     assert!(invalid_out.is_null());
     let handle = forward(8080);
-    let write = |bytes: &[u8]| {
+    let write = |handle, bytes: &[u8]| {
         // SAFETY: handle is live and bytes are readable during the call.
         unsafe { ko_forward_write(handle, bytes.as_ptr(), bytes.len()) }
     };
     upgraded.recv_timeout(WAIT).unwrap();
-    assert_eq!(write(b"too soon"), Code::Closed);
+    assert_eq!(write(handle, b"too soon"), Code::Closed);
     release.send(()).unwrap();
     assert_eq!(next(&events), WebviewSeen::ForwardOpen);
     assert_eq!(
@@ -528,16 +540,22 @@ fn forward_marker_pause_drain_eof_and_cancel() {
         unsafe { ko_webview_ws_send(handle, b"text".as_ptr(), 4, false) },
         Code::Argument
     );
-    assert_eq!(write(b""), Code::Invalid);
+    assert_eq!(write(handle, b""), Code::Invalid);
     // SAFETY: handle is live and is not being cancelled.
     assert_eq!(unsafe { ko_forward_pause(handle, true) }, Code::Ok);
-    assert_eq!(write(b"paused"), Code::Ok);
+    let shared = Arc::clone(&crate::ffi::client(client).unwrap().shared);
+    assert!(locked(&shared.commands).reserve(8 << 20));
+    let sent = write(handle, b"paused");
+    locked(&shared.commands).release(8 << 20);
+    if sent == Code::Refused {
+        assert_eq!(write(handle, b"paused"), Code::Ok);
+    }
     received_while_paused.recv_timeout(WAIT).unwrap();
     let bytes = vec![7; protocol::EXEC_CHUNK];
     let mut accepted = 0;
     let mut refused = 0;
     for _ in 0..64 {
-        match write(&bytes) {
+        match write(handle, &bytes) {
             Code::Ok => accepted += 1,
             Code::Refused => refused += 1,
             code => panic!("write: {code:?}"),
@@ -551,7 +569,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     // SAFETY: handle is live and is not being cancelled.
     unsafe {
         assert_eq!(ko_forward_shutdown(handle), Code::Ok);
-        assert_eq!(write(b"after shutdown"), Code::Closed);
+        assert_eq!(write(handle, b"after shutdown"), Code::Closed);
         assert_eq!(ko_forward_pause(handle, false), Code::Ok);
     }
     assert_eq!(next(&events), WebviewSeen::Body(vec![0, 255]));
@@ -565,6 +583,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
         assert_eq!(ko_forward_cancel(handle), Code::Ok);
         assert_eq!(ko_forward_pause(handle, false), Code::Argument);
     }
+    assert_eq!(sent, Code::Ok);
     for end in [ForwardEnd::Refused, ForwardEnd::Protocol] {
         let handle = forward(8080);
         assert_eq!(next(&events), WebviewSeen::ForwardClose(Code::Ok, end));
@@ -602,6 +621,10 @@ fn forward_marker_pause_drain_eof_and_cancel() {
         fixture.flush();
         assert!(events.try_recv().is_err());
     }
+    let cancel_forward = |handle| {
+        // SAFETY: no other call uses the live handle.
+        assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+    };
     for (result, end, opened) in [
         (Code::Ok, ForwardEnd::Io, false),
         (Code::Ok, ForwardEnd::Io, false),
@@ -615,8 +638,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
             assert_eq!(next(&events), WebviewSeen::ForwardEof);
         }
         assert_eq!(next(&events), WebviewSeen::ForwardClose(result, end));
-        // SAFETY: no other call uses the live handle.
-        assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+        cancel_forward(handle);
     }
     let heads = server.heads("GET", "/forward/8080");
     assert_eq!(heads.len(), 10);
@@ -624,7 +646,23 @@ fn forward_marker_pause_drain_eof_and_cancel() {
         assert_eq!(header(&head, "Ko-Pane"), None);
         assert_eq!(header(&head, "Ko-Client"), None);
     }
-    close(client);
+    let handle = forward(8080);
+    assert_eq!(next(&events), WebviewSeen::ForwardOpen);
+    let mut accepted = 0;
+    for _ in 0..64 {
+        match write(handle, &bytes) {
+            Code::Ok => accepted += 1,
+            Code::Refused => {}
+            code => panic!("write: {code:?}"),
+        }
+    }
+    assert!(accepted < 63);
+    CLOSE_ON_DRAIN.store(client.addr(), Ordering::SeqCst);
+    final_drain.send(()).unwrap();
+    assert_eq!(next(&events), WebviewSeen::ForwardDrained);
+    fixture.flush();
+    cancel_forward(handle);
+    assert!(events.try_recv().is_err());
 }
 
 #[test]

@@ -150,7 +150,7 @@ pub(crate) struct ModelJson<'a> {
     outline: Vec<Item>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct NavigationIds {
     last: Option<protocol::NavigationId>,
 }

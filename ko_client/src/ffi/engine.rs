@@ -19,13 +19,13 @@ use ko_wire::ws::{Parsed, parse_record};
 use tungstenite::Bytes;
 
 use super::view::{Feed, Slice, View};
-use super::{Code, Command, Posted, Shared, ViewEvent, layout_of, locked, post, string};
+use super::{Code, Command, Lifecycle, Posted, Shared, ViewEvent, layout_of, locked, post, string};
 use crate::connect::{self, BACKOFF_FIRST, backoff_after};
 use crate::endpoint::{Dial, Endpoint, Resolving};
 use crate::model::{Applied, Greeting, JoinError, Model, Rejoin};
 use crate::wire::quic::Migration;
 use crate::wire::quic::h3::{Connection as Quic, StreamFailure};
-use crate::wire::{Connecting, Link, Next, READ_TIMEOUT, UpgradeStep, buffered, text};
+use crate::wire::{self, Connecting, Link, Next, READ_TIMEOUT, UpgradeStep, buffered, text};
 
 const WATCH: Duration = Duration::from_secs(2);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -231,6 +231,9 @@ pub(super) fn run(shared: &Arc<Shared>) {
     engine.serve();
     shared.up.store(false, Ordering::SeqCst);
     engine.webview_shutdown();
+    for open in &mut engine.views {
+        open.drop_conn(&mut engine.poll);
+    }
     std::mem::replace(&mut engine.connection, Connection::Idle).dispose(&mut engine.poll);
     std::mem::replace(&mut engine.transport, Transport::Direct)
         .dispose(&mut engine.poll, io::ErrorKind::Interrupted.into());
@@ -388,7 +391,11 @@ impl Engine<'_> {
                     ko_wire::http::response::Event::Head(head) => response = Some(head),
                     ko_wire::http::response::Event::Body(bytes) => {
                         if let Some(response) = &mut response {
-                            response.body.extend(bytes);
+                            wire::append_reply(
+                                &mut response.body,
+                                &bytes,
+                                ko_wire::http::MAX_BODY,
+                            )?;
                         }
                     }
                     ko_wire::http::response::Event::End
@@ -869,7 +876,7 @@ impl Engine<'_> {
         self.poll.stop(self.dial);
         self.poll.stop(self.joining);
         self.shared.up.store(false, Ordering::SeqCst);
-        locked(&self.shared.commands).retain(|command| !matches!(command, Command::Size(_)));
+        locked(&self.shared.commands).discard_sizes();
         self.poll.stop(self.watch);
     }
 
@@ -1032,22 +1039,28 @@ impl Engine<'_> {
     }
 
     fn commands(&mut self) {
-        let batch = std::mem::take(&mut *locked(&self.shared.commands));
-        for command in batch {
+        let batch = locked(&self.shared.commands).take();
+        for (command, charge) in batch {
+            if let Some(charge) = charge {
+                locked(&self.shared.commands).release(charge);
+            }
             match command {
                 Command::WebviewStart(task, request) => self.webview_start(task, request),
-                Command::WebviewStop(id) => {
-                    if let Some(at) = self.webview_index(id) {
+                Command::Lifecycle(Lifecycle::WebviewStop(task)) => {
+                    if let Some(at) = self.webview_index(task.id) {
                         self.webview.remove(at).dispose(&mut self.poll);
                     }
                 }
-                Command::WebviewResume(id) => {
-                    if let Some(at) = self.webview_index(id) {
+                Command::Lifecycle(Lifecycle::WebviewResume(task)) => {
+                    if let Some(at) = self.webview_index(task.id) {
                         let token = self.webview[at].token();
                         self.webview_ready(at, buffered(token));
                     }
                 }
-                Command::WebviewWrite(id, write) => self.webview_write(id, write),
+                Command::WebviewWrite(task, write)
+                | Command::Lifecycle(Lifecycle::WebviewWrite(task, write)) => {
+                    self.webview_write(task.id, write)
+                }
                 Command::Request(request) => self.request(&request),
                 Command::Size(sizing) => self.request(&ClientRequest::Size { sizing }),
                 Command::Open(view) => {
@@ -1061,18 +1074,18 @@ impl Engine<'_> {
                         self.open_link(id);
                     }
                 }
-                Command::Close(id) => {
-                    if let Some(at) = self.views.iter().position(|open| open.view.id == id) {
+                Command::Lifecycle(Lifecycle::Close(view)) => {
+                    if let Some(at) = self.views.iter().position(|open| open.view.id == view.id) {
                         let mut open = self.views.remove(at);
                         open.drop_conn(&mut self.poll);
                         self.poll.free(open.deadline);
                     }
                 }
-                Command::Resync(id, options) => {
-                    self.send_view(id, &ViewRequest::Resync(options));
+                Command::Lifecycle(Lifecycle::Resync(view, options)) => {
+                    self.send_view(view.id, &ViewRequest::Resync(options));
                 }
-                Command::Input(id, input) => self.send_view(id, &ViewRequest::Input { input }),
-                Command::PathChanged => self.path_changed(),
+                Command::View(id, request) => self.send_view(id, &request),
+                Command::Lifecycle(Lifecycle::PathChanged) => self.path_changed(),
             }
         }
     }
@@ -1110,7 +1123,7 @@ impl Engine<'_> {
                         let ViewLink::Open { link, paused } = &mut conn.state else {
                             return None;
                         };
-                        if *paused || open.view.pause.load(Ordering::SeqCst) {
+                        if *paused || open.view.paused() {
                             link.stop_probe();
                             return None;
                         }
@@ -1362,7 +1375,6 @@ impl Engine<'_> {
             Outage(Failed),
         }
 
-        let pause = &open.view.pause;
         let mut outcome = Ok(());
         link.begin_turn();
         if ready.write || (ready.read && !link.drained()) {
@@ -1372,8 +1384,14 @@ impl Engine<'_> {
         }
         if outcome.is_ok() && (ready.read || ready.write) {
             let now = Instant::now();
-            while !pause.load(Ordering::SeqCst) {
-                match link.next(&mut self.poll, now) {
+            loop {
+                if open.view.paused() {
+                    *paused = true;
+                    link.stop_probe();
+                    link.interest(&mut self.poll, false);
+                    break;
+                }
+                let fed = match link.next(&mut self.poll, now) {
                     Ok(Next::Wait) => break,
                     Ok(Next::Gone) => {
                         outcome = Err(End::Gone);
@@ -1388,16 +1406,15 @@ impl Engine<'_> {
                         break;
                     }
                     Ok(Next::Text(event)) => feed_text(&open.view, &event),
-                    Ok(Next::Binary(record)) => {
-                        if let Err(message) = feed_record(&open.view, continuation, &record) {
-                            outcome = Err(End::Outage(protocol_error(message.to_owned())));
-                            break;
-                        }
-                    }
+                    Ok(Next::Binary(record)) => feed_record(&open.view, continuation, &record),
                     Err(error) => {
                         outcome = Err(End::Outage(failure(&error)));
                         break;
                     }
+                };
+                if let Err(message) = fed {
+                    outcome = Err(End::Outage(protocol_error(message.to_owned())));
+                    break;
                 }
             }
         }
@@ -1405,11 +1422,6 @@ impl Engine<'_> {
             Err(End::Gone) => self.end_view(id, Code::Closed, "pane view closed"),
             Err(End::Outage((code, message))) if code.terminal() => self.lose(code, &message),
             Err(End::Outage((code, message))) => self.reopen_view(id, code, &message),
-            Ok(()) if pause.load(Ordering::SeqCst) => {
-                *paused = true;
-                link.stop_probe();
-                link.interest(&mut self.poll, false);
-            }
             Ok(()) => {}
         }
     }
@@ -1424,7 +1436,7 @@ fn post_link(shared: &Arc<Shared>, view: &Arc<View>, code: Code, message: &str) 
 
 impl Open {
     fn unpaused(&self) -> Option<(&Link, bool)> {
-        if self.view.pause.load(Ordering::SeqCst) {
+        if self.view.paused() {
             return None;
         }
         match &self.conn.as_ref()?.state {
@@ -1443,14 +1455,17 @@ impl Open {
     }
 }
 
-fn feed_text(view: &Arc<View>, event: &str) {
+fn feed_text(view: &Arc<View>, event: &str) -> Result<(), &'static str> {
     match protocol::decode(event.as_bytes()) {
         Ok(Wire::Marked(marked)) => view.feed(Feed::Marker {
             offset: marked.offset,
             marker: marked.marker,
         }),
-        Ok(Wire::Skipped(_)) => view.skipped(),
-        Ok(Wire::Pasted(_)) | Err(_) => {}
+        Ok(Wire::Skipped(_)) => {
+            view.skipped();
+            Ok(())
+        }
+        Ok(Wire::Pasted(_)) | Err(_) => Ok(()),
     }
 }
 
@@ -1459,7 +1474,7 @@ fn feed_record(view: &Arc<View>, continuation: usize, record: &Bytes) -> Result<
         Parsed::Output { offset, data } => view.feed(Feed::Bytes {
             offset,
             data: record.slice_ref(data),
-        }),
+        })?,
         Parsed::Snapshot { offset, slice } => {
             let data = Bytes::from(slice);
             let (header, body) = Header::decode(&data).ok_or("short snapshot slice")?;

@@ -87,8 +87,8 @@ pub fn version(
         (method, &target),
         &[],
         b"",
-        wire::Limit::Idle(within),
-        cancel,
+        (wire::Limit::Idle(within), cancel),
+        ko_wire::http::MAX_BODY,
     )?;
     version_response(&response)
 }
@@ -156,8 +156,8 @@ pub(crate) fn exchange(
         (method, path),
         &[],
         body,
-        wire::Limit::Idle(within),
-        None,
+        (wire::Limit::Idle(within), None),
+        wire::MAX_REPLY,
     )
     .map_err(failure)
 }
@@ -211,8 +211,8 @@ pub fn probe<T: Serialize + DeserializeOwned>(
         (method, &path),
         &[],
         b"",
-        wire::Limit::Deadline(deadline),
-        None,
+        (wire::Limit::Deadline(deadline), None),
+        ko_wire::http::MAX_BODY,
     )
     .ok()?;
     (response.status == 200)
@@ -382,7 +382,10 @@ pub fn forward(
                 send_lines(&mut link, &mut pending, true)?;
             }
             Ok(count) => {
-                pending.extend(chunk.iter().take(count));
+                let bytes = chunk.get(..count).ok_or(StreamError::LineTooLong)?;
+                if !crate::bounded::append(&mut pending, bytes, LINE_MAX + chunk.len()) {
+                    return Err(StreamError::LineTooLong);
+                }
                 send_lines(&mut link, &mut pending, false)?;
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}

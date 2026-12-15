@@ -1,23 +1,27 @@
-use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use ko_pane_wire::frame::History;
+use ko_pane_wire::{frame::History, ring::SLICE_MAX};
 use ko_sys::event::Wake;
 use ko_wire::ids::PaneId;
 use ko_wire::protocol::{Images, Marker, ViewOptions};
 use tungstenite::Bytes;
 
-use crate::wire::Resume;
+use crate::bounded::{Fifo, fits};
+use crate::wire::{MAX_MESSAGE, Resume};
 
-use super::{Command, FeedFn, FeedItem, Posted, RestoreFn, Shared, User, ViewEvent, locked, post};
+use super::{
+    FeedFn, FeedItem, Lifecycle, Posted, RestoreFn, Shared, Slot, User, ViewEvent, locked, post,
+};
 
 const HIGH_WATER: usize = 4 << 20;
 const LOW_WATER: usize = 1 << 20;
+const HIGH_COUNT: usize = 4096;
+const LOW_COUNT: usize = 1024;
+const HARD_COUNT: usize = HIGH_COUNT + 1;
 const FEED_BATCH: usize = 64 << 10;
-const QUEUED_LIMIT: usize = 4 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -47,68 +51,92 @@ pub struct Snapshot {
     pub offset: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Slices {
-    queue: VecDeque<Bytes>,
-    pending: usize,
+    queue: Fifo<Bytes>,
+    paused: bool,
     last: bool,
     cancelled: bool,
     #[cfg(test)]
     peak: usize,
 }
 
-#[derive(Debug, Default)]
-pub(super) struct Stream {
+#[derive(Debug)]
+struct Stream {
     slices: Mutex<Slices>,
     arrived: Condvar,
 }
 
 impl Stream {
-    fn push(&self, body: Bytes, last: bool, pause: &AtomicBool) {
+    fn new() -> Self {
+        Self {
+            slices: Mutex::new(Slices {
+                queue: Fifo::new(HARD_COUNT, HIGH_WATER + SLICE_MAX),
+                paused: false,
+                last: false,
+                cancelled: false,
+                #[cfg(test)]
+                peak: 0,
+            }),
+            arrived: Condvar::new(),
+        }
+    }
+
+    fn push(&self, body: Bytes, last: bool) -> Result<(), &'static str> {
         let mut slices = locked(&self.slices);
         if slices.cancelled {
-            return;
+            return Ok(());
         }
-        slices.pending += body.len();
-        slices.queue.push_back(body);
+        let charge = body.len();
+        slices
+            .queue
+            .push(body, charge)
+            .map_err(|_| "snapshot queue is full")?;
         slices.last |= last;
         #[cfg(test)]
         {
-            slices.peak = slices.peak.max(slices.pending);
+            slices.peak = slices.peak.max(slices.queue.bytes());
         }
-        if slices.pending >= HIGH_WATER {
-            pause.store(true, Ordering::SeqCst);
-        }
+        slices.paused |= slices.queue.high(HIGH_COUNT, HIGH_WATER);
         drop(slices);
         self.arrived.notify_all();
+        Ok(())
     }
 
-    fn cancel(&self) {
-        locked(&self.slices).cancelled = true;
+    fn cancel(&self, inbox: &Wake) {
+        let mut slices = locked(&self.slices);
+        slices.cancelled = true;
+        slices.queue.clear();
+        if std::mem::take(&mut slices.paused) {
+            inbox.wake();
+        }
         self.arrived.notify_all();
     }
 
     // None: cancelled. Some(0): the last slice was read.
-    fn read(&self, out: &mut [u8], pause: &AtomicBool, inbox: &Wake) -> Option<usize> {
+    fn read(&self, out: &mut [u8], inbox: &Wake) -> Option<usize> {
         let mut slices = locked(&self.slices);
         loop {
             if slices.cancelled {
                 return None;
             }
-            if let Some(front) = slices.queue.front_mut() {
+            if let Some(mut front) = slices.queue.pop_front() {
                 let count = front.len().min(out.len());
                 let taken = front.split_to(count);
                 if let Some(target) = out.get_mut(..count) {
                     target.copy_from_slice(&taken);
                 }
-                if front.is_empty() {
-                    slices.queue.pop_front();
+                if !front.is_empty() {
+                    let charge = front.len();
+                    slices.queue.push_front(front, charge).ok()?;
                 }
-                slices.pending = slices.pending.saturating_sub(count);
-                if slices.pending < LOW_WATER && pause.swap(false, Ordering::SeqCst) {
+                if slices.queue.low(LOW_COUNT, LOW_WATER) && std::mem::take(&mut slices.paused) {
                     inbox.wake();
                 }
-                return Some(count);
+                if count > 0 || out.is_empty() {
+                    return Some(count);
+                }
+                continue;
             }
             if slices.last {
                 return Some(0);
@@ -146,22 +174,23 @@ enum Work {
 #[derive(Debug)]
 struct State {
     generation: u64,
-    work: VecDeque<Work>,
+    work: Fifo<Work>,
+    work_paused: bool,
+    applying: usize,
     current: Option<Arc<Stream>>,
     skipping: bool,
     resume: Resume,
-    queued: usize,
 }
 
 #[derive(Debug)]
 pub(super) struct View {
     pub(super) id: u64,
+    _slot: Slot,
     pub(super) pane: PaneId,
     pub(super) options: Mutex<ViewOptions>,
     pub(super) user: User,
     pub(super) up: AtomicBool,
     pub(super) closed: AtomicBool,
-    pub(super) pause: AtomicBool,
     shared: Arc<Shared>,
     restore: RestoreFn,
     feed: FeedFn,
@@ -201,10 +230,7 @@ unsafe extern "C" fn read_stream(
         // SAFETY: the caller promises that buffer is writable for capacity bytes.
         unsafe { std::slice::from_raw_parts_mut(buffer, capacity) }
     };
-    match reader
-        .stream
-        .read(window, &reader.view.pause, &reader.view.shared.wake)
-    {
+    match reader.stream.read(window, &reader.view.shared.wake) {
         Some(count) => {
             // SAFETY: out is non-null and writable by contract.
             unsafe { *out = count };
@@ -222,9 +248,11 @@ impl View {
         history: History,
         callbacks: (RestoreFn, FeedFn),
         user: User,
+        slot: Slot,
     ) -> std::io::Result<Arc<View>> {
         let view = Arc::new(View {
             id,
+            _slot: slot,
             pane,
             options: Mutex::new(ViewOptions {
                 history,
@@ -233,17 +261,17 @@ impl View {
             user,
             up: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            pause: AtomicBool::new(false),
             shared: Arc::clone(shared),
             restore: callbacks.0,
             feed: callbacks.1,
             state: Mutex::new(State {
                 generation: 0,
-                work: VecDeque::new(),
+                work: Fifo::new(HARD_COUNT, HIGH_WATER + MAX_MESSAGE),
+                work_paused: false,
+                applying: 0,
                 current: None,
                 skipping: false,
                 resume: Resume::default(),
-                queued: 0,
             }),
             changed: Condvar::new(),
             decoder: Mutex::new(None),
@@ -267,8 +295,10 @@ impl View {
                         return;
                     }
                     if let Some(work) = state.work.pop_front() {
-                        if matches!(work, Work::Snapshot(_)) {
-                            state.skipping = false;
+                        match &work {
+                            Work::Snapshot(_) => state.skipping = false,
+                            Work::Feed(Feed::Bytes { data, .. }) => state.applying = data.len(),
+                            Work::Feed(Feed::Marker { .. }) => {}
                         }
                         break (state.generation, work);
                     }
@@ -301,7 +331,7 @@ impl View {
         // SAFETY: the app promised at ko_view_open that restore accepts this user
         // pointer and a snapshot that is valid until it returns.
         let result = Restored::of(unsafe { (self.restore)(self.user.0, &snapshot) });
-        job.stream.cancel();
+        job.stream.cancel(&self.shared.wake);
         let mut state = locked(&self.state);
         if state.generation != job.generation || self.closed.load(Ordering::SeqCst) {
             return;
@@ -345,7 +375,7 @@ impl View {
                     data: more,
                 })) = state.work.front()
                 {
-                    if *next != end || len.saturating_add(more.len()) > FEED_BATCH {
+                    if *next != end || !fits(len, more.len(), FEED_BATCH) {
                         break;
                     }
                     let Some(Work::Feed(Feed::Bytes { data: more, .. })) = state.work.pop_front()
@@ -370,6 +400,7 @@ impl View {
             Feed::Marker { offset, .. } => (*offset, &[][..]),
         };
         let bytes = data.len();
+        state.applying = bytes;
         if !state.skipping {
             let mut resume = std::mem::take(&mut state.resume);
             drop(state);
@@ -417,19 +448,20 @@ impl View {
             }
             state.resume = resume;
         }
-        state.queued = state.queued.saturating_sub(bytes);
-        if state.queued < LOW_WATER && self.pause.swap(false, Ordering::SeqCst) {
+        state.applying = 0;
+        if state.work.low(LOW_COUNT, LOW_WATER) && std::mem::take(&mut state.work_paused) {
             self.shared.wake.wake();
         }
     }
 
-    pub(super) fn resync(&self, history: History) {
+    pub(super) fn resync(self: &Arc<Self>, history: History) {
         let options = ViewOptions {
             history,
             images: Images::None,
         };
         *locked(&self.options) = options;
-        self.shared.command(Command::Resync(self.id, options));
+        self.shared
+            .lifecycle(Lifecycle::Resync(Arc::clone(self), options));
     }
 
     pub(super) fn slice(self: &Arc<View>, slice: &Slice, body: Bytes) -> Result<(), &'static str> {
@@ -437,7 +469,7 @@ impl View {
         if slice.first {
             self.discard_work(&mut state);
             state.resume.clear();
-            let stream = Arc::new(Stream::default());
+            let stream = Arc::new(Stream::new());
             state.current = Some(Arc::clone(&stream));
             let job = Job {
                 generation: state.generation,
@@ -446,7 +478,10 @@ impl View {
                 offset: slice.offset,
                 stream,
             };
-            state.work.push_back(Work::Snapshot(job));
+            state
+                .work
+                .push(Work::Snapshot(job), 0)
+                .map_err(|_| "view work queue is full")?;
             self.changed.notify_all();
         }
         let stream = state
@@ -454,20 +489,38 @@ impl View {
             .clone()
             .ok_or("snapshot missing first slice")?;
         drop(state);
-        stream.push(body, slice.last, &self.pause);
+        stream.push(body, slice.last)
+    }
+
+    pub(super) fn feed(&self, feed: Feed) -> Result<(), &'static str> {
+        let mut state = locked(&self.state);
+        let charge = match &feed {
+            Feed::Bytes { data, .. } => data.len(),
+            Feed::Marker { .. } => 0,
+        };
+        state
+            .work
+            .push(Work::Feed(feed), charge)
+            .map_err(|_| "view work queue is full")?;
+        state.work_paused |= state
+            .work
+            .high(HIGH_COUNT, HIGH_WATER.saturating_sub(state.applying));
+        self.changed.notify_all();
         Ok(())
     }
 
-    pub(super) fn feed(&self, feed: Feed) {
-        let mut state = locked(&self.state);
-        if let Feed::Bytes { data, .. } = &feed {
-            state.queued += data.len();
-            if state.queued >= QUEUED_LIMIT {
-                self.pause.store(true, Ordering::SeqCst);
-            }
-        }
-        state.work.push_back(Work::Feed(feed));
-        self.changed.notify_all();
+    pub(super) fn paused(&self) -> bool {
+        let state = locked(&self.state);
+        state.work_paused
+            || state
+                .current
+                .as_ref()
+                .is_some_and(|stream| locked(&stream.slices).paused)
+    }
+
+    #[cfg(all(test, not(target_os = "ios")))]
+    pub(super) fn hold_reads(&self) {
+        locked(&self.state).work_paused = true;
     }
 
     #[cfg(test)]
@@ -480,7 +533,8 @@ impl View {
 
     #[cfg(test)]
     pub(super) fn queued(&self) -> usize {
-        locked(&self.state).queued
+        let state = locked(&self.state);
+        state.work.bytes() + state.applying
     }
 
     #[cfg(test)]
@@ -507,12 +561,12 @@ impl View {
 
     fn discard_work(&self, state: &mut State) {
         if let Some(stream) = state.current.take() {
-            stream.cancel();
+            stream.cancel(&self.shared.wake);
         }
         state.work.clear();
-        state.queued = 0;
+        state.applying = 0;
+        state.work_paused = false;
         state.generation += 1;
-        self.pause.store(false, Ordering::SeqCst);
     }
 
     pub(super) fn shut(&self) {
@@ -526,5 +580,26 @@ impl View {
         {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_snapshot_pauses_for_empty_slices() {
+        let stream = Stream::new();
+        for _ in 0..4095 {
+            stream.push(Bytes::new(), false).unwrap();
+        }
+        assert!(!locked(&stream.slices).paused);
+        stream.push(Bytes::new(), false).unwrap();
+        assert!(locked(&stream.slices).paused);
+        stream.push(Bytes::new(), false).unwrap();
+        assert_eq!(
+            stream.push(Bytes::new(), true),
+            Err("snapshot queue is full")
+        );
     }
 }
