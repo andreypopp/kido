@@ -96,20 +96,27 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
   band.className = 'row msg user ko-band ko-band-width-measure ' + (sent ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   band.dataset.topicColour = colour(ctx, item.topic);
   const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
-  if (sent) messageTime(message, sent.at); else if (stamp) messageTime(message, stamp);
-  const text = node('div', undefined, 't'); text.append(message);
+  const text = node('div', undefined, 't');
+  let first = message.firstElementChild ? message : undefined;
+  if (first) text.append(message);
   const refs = sent && !sent.sendId ? sent.images : item.attachments.filter(file => file.kind === 'image');
-  if (refs.length) { const images = thumbnails(ctx, refs, slots); images.load(); text.append(images.view); }
+  if (refs.length) {
+    const images = thumbnails(ctx, refs, slots); images.load(); text.append(images.view);
+    first ??= text;
+  }
   if (item.attachments.some(file => file.kind === 'file')) {
     const attached = node('div', undefined, 'paths'), fragment = document.createDocumentFragment();
     for (const [index, file] of item.attachments.entries()) {
       if (file.kind !== 'file') continue;
       const line = document.createDocumentFragment(), row = node('div'); row.append(node('code', file.path, 'ko-path')); line.append(row);
+      first ??= row;
       if (sent && ctx.host.state().pathEditor) decoratePaths(ctx, line, { seq: sent.seq, index });
       fragment.append(line);
     }
     attached.append(fragment); text.append(attached);
   }
+  if (!first) { first = message; text.append(message); }
+  if (sent) messageTime(first, sent.at); else if (stamp) messageTime(first, stamp);
   band.replaceChildren(text);
 }
 

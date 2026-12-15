@@ -500,12 +500,12 @@ test('attachment queue restores chips and separates sent paths', async () => {
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("rowOf(0).querySelector('.attach-chip')===undefined"), true);
-  assert.equal(evaluate("rowOf(0).querySelector('.paths').children[0].children[0].textContent"), '/tmp/uploads/my notes.md');
-  assert.equal(evaluate("rowOf(0).querySelector('.paths').children[0].children[0].tagName"), 'CODE');
-  assert.equal(evaluate("rowOf(0).querySelector('.paths').children[0].children[0].onclick"), undefined);
+  const path = "rowOf(0).querySelector('.paths').querySelectorAll('div>code')[0]";
+  assert.equal(evaluate(path + '.textContent'), '/tmp/uploads/my notes.md');
+  assert.equal(evaluate(path + '.onclick'), undefined);
   evaluate('state={...state,pathEditor:true};put({...store.items.get(0),revision:1})');
-  assert.equal(evaluate("rowOf(0).querySelector('.paths').children[0].children[0].classList.contains('ko-path-open')"), true);
-  await evaluate("(async()=>{const code=rowOf(0).querySelector('.paths').children[0].children[0];code.closest=()=>rowOf(0);const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()");
+  assert.equal(evaluate(path + ".classList.contains('ko-path-open')"), true);
+  await evaluate(`(async()=>{const code=${path};code.closest=()=>rowOf(0);const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
   assert.deepEqual(requests.at(-1), { path: '/editor/path', body: { sessionId: 's', view: 'root', attachment: { seq: 0, index: 0 } } });
 });
 
@@ -1896,19 +1896,21 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
 
 
 
-test('message time floats inside the first paragraph and uses a separate row for other blocks', async () => {
+test('message time precedes the first line or stands next to the first scroll box', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const result=[];
-    for(const kind of ['user','assistant']) for(const tag of ['p','pre','ul']) {
-      const message=node('div',undefined,'msg ko-prose'),block=node(tag,'First line');message.append(block);
+    for(const tags of [['p'],['blockquote','p'],['ul','li'],['pre'],['table']]) {
+      const message=node('div',undefined,'msg ko-prose');let block=message;
+      for(const tag of tags){const child=node(tag);block.append(child);block=child}
+      block.append(document.createTextNode('First line'));
       messageTime(message,Date.now());messageTime(message,Date.now());
-      const times=message.querySelectorAll('*').filter(node=>node.classList.contains('message-time')),time=times[0];
-      result.push([times.length,time.parentNode.tagName,time.classList.contains('separate')]);
+      const times=message.querySelectorAll('.message-time'),time=times[0];
+      result.push([times.length,time.parentNode.tagName,time.nextSibling?.tagName]);
     }
     return result;
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[1,'P',false],[1,'DIV',true],[1,'DIV',true],[1,'P',false],[1,'DIV',true],[1,'DIV',true]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[1,'P','#text'],[1,'P','#text'],[1,'LI','#text'],[1,'DIV','PRE'],[1,'DIV','TABLE']]);
 });
 
 test('find and whole-transcript copy follow the projected rows rather than the item map', async () => {

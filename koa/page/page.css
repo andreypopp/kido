@@ -38,7 +38,7 @@ html,body{overflow:hidden;overscroll-behavior:none}
 body{margin:0;height:100dvh;position:relative;background:var(--ko-bg);color:var(--ko-fg);font:var(--fs-ui)/var(--lh-ui) var(--prose)}
 button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;cursor:pointer}button:disabled{cursor:default}[hidden]{display:none!important}
 
-.ko-draft .cm-bang{color:var(--ko-color-4);font-weight:600}.ko-draft .cm-bang.quiet{color:var(--secondary);font-weight:400}.ko-draft .cm-content ::selection,.ko-draft .cm-content::selection{color:var(--ko-selection-fg)}.ko-draft .cm-empty{line-height:4px;height:4px}.ko-draft .cm-quote-line{padding-left:calc(var(--q)*14px);color:var(--secondary);background:repeating-linear-gradient(to right,var(--line-color) 0 2px,transparent 2px 14px);background-size:calc(var(--q)*14px) 100%;background-repeat:no-repeat}.sp{flex:1}
+.ko-draft .cm-bang{color:var(--ko-color-4);font-weight:600}.ko-draft .cm-bang.quiet{color:var(--secondary);font-weight:400}.ko-draft .cm-content ::selection,.ko-draft .cm-content::selection{color:var(--ko-selection-fg)}.ko-draft .cm-empty{line-height:4px;height:4px}.ko-draft .cm-selectionLayer .cm-selectionBackground{display:none}.ko-draft .cm-quote-line{position:relative;margin-left:calc(var(--q)*14px);color:var(--secondary)}.ko-draft .cm-quote-line::before{content:'';position:absolute;inset:0 100% 0 auto;width:calc(var(--q)*14px);background:repeating-linear-gradient(to right,var(--line-color) 0 2px,transparent 2px 14px);pointer-events:none}.sp{flex:1}
 
 @keyframes breathe{50%{opacity:.35}}
 

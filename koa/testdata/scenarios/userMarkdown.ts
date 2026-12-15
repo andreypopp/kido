@@ -13,7 +13,7 @@ const stepsFromNextResetOf1Items = (dir: string): Step[] => ([
     stateIdleThird(dir),
   ]),
   next([
-    { type: "reset", epoch: "epoch4", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Use this as the fixture:\n\n```json\n{ \"reply\": { \"at\": 1762764720000, \"block\": 0, \"length\": 212 },\n  \"annotations\": [ { \"type\": \"question\", \"range\": [96, 142],\n    \"kind\": \"choice\", \"options\": [[106, 114], [119, 130]] } ] }\n```\n\nand make the test read it from a `file`.", images: [], attachments: [] }], more: false },
+    { type: "reset", epoch: "epoch4", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "```json\n{ \"reply\": { \"at\": 1762764720000, \"block\": 0, \"length\": 212 },\n  \"annotations\": [ { \"type\": \"question\", \"range\": [96, 142],\n    \"kind\": \"choice\", \"options\": [[106, 114], [119, 130]] } ] }\n```\n\nUse this as the fixture, and make the test read it from a `file`.", images: [], attachments: [] }], more: false },
     stateIdleThird(dir),
   ]),
 ]);

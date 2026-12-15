@@ -34,7 +34,8 @@ function boxes(rects: Line[], complete: (index: number) => boolean): Unit[] {
 
 export function unitsOf(wrapper: HTMLElement, token: Token, frontier: Frontier): Unit[] {
   if (frontier.kind === 'closed') return [];
-  const root = wrapper.firstElementChild;
+  const first = wrapper.firstElementChild;
+  const root = first?.classList.contains('message-time') ? first.nextElementSibling : first;
   if (!root) return [];
   const origin = root.getBoundingClientRect().top;
   const relative = (rect: DOMRect): Line => ({ top: rect.top - origin, bottom: rect.bottom - origin });

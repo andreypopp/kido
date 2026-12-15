@@ -949,8 +949,26 @@ async function assertBarDock(web: Page) {
         equal(unchanged, true, "The bar does not move the dock within the same view")
     }
 async function assertMessageTime(web: Page) {
-        const result = await webviewJS(web, "(()=>{const times=[...document.querySelectorAll('#items .message-time')];if(!times.length)throw Error('Missing message time');return times.every(time=>{const box=time.getBoundingClientRect(),message=time.closest('.ko-prose'),edge=message.getBoundingClientRect().right;if(Math.abs(box.right-edge)>.5)return false;if(time.classList.contains('separate')){const next=time.nextElementSibling;return !!next&&box.bottom<=next.getBoundingClientRect().top+.5}return time.parentElement.tagName==='P'&&Math.abs(box.top-time.parentElement.getBoundingClientRect().top)<.5})})()")
-        equal(result, true, "Message times share the first prose line or sit above a non-paragraph block without overlap")
+        const result = await webviewJS(web, `(()=>{
+          const times=[...document.querySelectorAll('#items .message-time')];if(!times.length)throw Error('Missing message time');
+          return times.every(time=>{
+            const stamp=time.getBoundingClientRect(),message=(time.closest('.ko-prose')??time.closest('.t')).getBoundingClientRect(),next=time.nextElementSibling;
+            const box=next?.matches('pre,table,hr,.thumbs')?next:null,first=(box??time.parentElement).getBoundingClientRect();
+            const baseline=document.createElement('i');baseline.style.cssText='display:inline-block;width:0;height:0';
+            time.append(baseline);
+            const timeBaseline=baseline.getBoundingClientRect().top;
+            const content=box?.querySelector('code,th')??(box?null:time.parentElement);
+            const walker=content&&document.createTreeWalker(content,NodeFilter.SHOW_TEXT);
+            let text;
+            while(text=walker?.nextNode())if(text.textContent.trim()&&!time.contains(text))break;
+            if(text)text.before(baseline);
+            const baselineMatches=!content||(text&&Math.abs(timeBaseline-baseline.getBoundingClientRect().top)<.5);
+            baseline.remove();
+            return baselineMatches&&Math.abs(stamp.right-message.right)<.5&&stamp.top<first.bottom&&stamp.bottom>first.top&&(!box||first.right<=stamp.left)&&
+              (!box?.matches('.thumbs')||Math.abs(stamp.top-first.top)<.5);
+          });
+        })()`);
+        equal(result, true, "Message times share the first line's baseline at the measure edge and do not overlap a scroll box");
     }
 async function pinComposerCaret(web: Page, visible: boolean) {
   await webviewJS(web, `document.querySelector('.cm-cursorLayer').style.setProperty('opacity','${visible ? 1 : 0}','important')`);
@@ -1180,7 +1198,7 @@ async function testKoaWebviewPending() {
     user(0, 'Start with the changelog.', undefined, a), user(1, 'Check the protocol.', undefined, b),
   ])}})`);
   await box('f0').locator('.ko-reply').click();
-  const otherText = 'Update the changelog wording.';
+  const otherText = '> Update the changelog wording.';
   const other = await submit(otherText, '#items .ko-reply .cm-content', true), otherKey = 's' + other;
   await web.locator('#prompt .cm-content').focus();
   await push(`const send=${raw};${allState([prompt(other, otherText, a)])};send({type:'item',item:${JSON.stringify(note(2, 'The protocol is ready.', b))}})`);
@@ -1189,10 +1207,12 @@ async function testKoaWebviewPending() {
   const otherTitle = 'pending:s' + other;
   await webviewUntil(web, atLead(otherTitle));
   await adjacent(otherTitle, otherKey);
+  await assertMessageTime(web);
   if ((await rect(otherKey)).y >= (await rect('t2.0')).y) throw Error('The other topic output is not below the waiting row');
   await capture('all');
   await delivery(other, ['u0', 'u1', otherTitle, otherKey, 't2.0', 'end'], () => push(`const send=${raw};send({type:'item',item:${JSON.stringify(
     user(3, otherText, other, a))}});${allState()}`));
+  await assertMessageTime(web);
   await web.unroute('**/prompt');
 }
 
@@ -1349,10 +1369,16 @@ async function testKoaWebviewWorkLine() {
 }
 async function testKoaWebviewQuoteSelection() {
   const web = await scrollPage("scroll-follow", "QuoteSelection");
-  await web.locator('#items .assistant').first().waitFor();
+  await web.locator('#items .assistant pre').waitFor();
   await assertMessageTime(web);
-  const geometry = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),reply=document.querySelector('.assistant .ko-prose'),code=document.querySelectorAll('.assistant .ko-prose')[1];if(!user||!reply||!code?.querySelector('.message-time.separate'))throw Error('Missing message-time cases');return [user,reply].every(message=>{const before=message.getBoundingClientRect().height,clone=message.cloneNode(true);clone.style.width=message.getBoundingClientRect().width+'px';clone.style.position='absolute';clone.style.visibility='hidden';message.after(clone);try{clone.querySelector('.message-time').remove();return Math.abs(before-clone.getBoundingClientRect().height)<.5}finally{clone.remove()}})})()");
-  equal(geometry, true, 'A first-line time adds no row height to a user block or reply');
+  await context.pageSnapshot('reply-fence-first-light', 'testKoaWebviewQuoteSelection()', '.assistant:has(pre)', {top: 6, right: 6, bottom: 6, left: 6});
+  const heights = await webviewJS(web, `(()=>[...document.querySelectorAll('.user,.assistant .ko-prose')].slice(0,2).map(message=>{
+    const before=message.getBoundingClientRect(),clone=message.cloneNode(true);
+    clone.style.cssText='position:absolute;visibility:hidden;width:'+before.width+'px';
+    message.after(clone);
+    try{clone.querySelector('.message-time').remove();return Math.abs(before.height-clone.getBoundingClientRect().height)<.5}finally{clone.remove()}
+  }))()`);
+  equal(heights, [true,true], 'A time does not add a line to the user or assistant prose');
   const quoted = await webviewJS<string>(web, `(() => {
     window.composer.setText('');
     window.composer.focus();
@@ -1378,6 +1404,67 @@ async function testKoaWebviewQuoteSelection() {
   equal(caret, { ranges: 1, collapsed: true, inside: true, atEnd: true }, 'The quote leaves one collapsed caret at the composer end');
   await web.keyboard.type('SENTINEL');
   equal(await webviewJS(web, 'window.composer.text()'), `> ${quoted}\n\nSENTINEL`);
+  await web.setViewportSize({width: 448, height: 557});
+  const draft = 'Start here\n> Quoted text\n> \n> - > This nested quote wraps through several lines so the selection has to stay to the right of both quote bars, even on continuation lines.\nEnd here';
+  await webviewJS(web, `window.composer.setText(${JSON.stringify(draft)}, {anchor: 0, head: ${draft.length}})`);
+  await webviewUntil(web, "document.querySelectorAll('#prompt .ko-draft-selection .cm-selectionBackground').length>=5");
+  const geometry = await webviewJS<{line: number[]; text: number[][]; marks: number[][]}[]>(web, `(()=>{
+    const marks=[...document.querySelectorAll('#prompt .ko-draft-selection .cm-selectionBackground')].map(mark=>mark.getBoundingClientRect());
+    return [...document.querySelectorAll('#prompt .cm-quote-line')].map(line=>{
+      const box=line.getBoundingClientRect(),range=document.createRange(),walk=document.createTreeWalker(line,NodeFilter.SHOW_TEXT),text=[];
+      let leaf;while(leaf=walk.nextNode()){range.selectNodeContents(leaf);text.push(...[...range.getClientRects()].filter(rect=>rect.width>0));}
+      const selected=marks.filter(mark=>mark.top<box.bottom-.5&&mark.bottom>box.top+.5);
+      const rect=({left,top,right,bottom})=>[left,top,right,bottom];
+      return {line:rect(box),text:text.map(rect),marks:selected.map(rect)};
+    });
+  })()`);
+  require(geometry.length === 3 && new Set(geometry[2].text.map(rect => rect[1])).size >= 3, 'The nested quote wraps to at least three lines');
+  require(geometry.every(({line, text, marks}) => {
+    if (!marks.length || marks.some(mark => mark[0] < line[0] - .5)) return false;
+    const last = text.at(-1);
+    if (!last) return marks.length === 1 && Math.abs(marks[0][0] - line[0]) < .5 && Math.abs(marks[0][2] - line[0] - 2) < .5;
+    return text.every(([left, top, right, bottom]) => marks.some(mark => mark[0] <= left + .5 && mark[2] >= right - .5 && mark[1] < bottom && mark[3] > top)) &&
+      Math.abs(Math.max(...marks.filter(mark => mark[3] >= last[3] - .5).map(mark => mark[2])) - last[2]) < .5;
+  }), 'Quote selection geometry: ' + JSON.stringify(geometry));
+  const copied = await webviewJS(web, `(()=>{
+    const transfer=new DataTransfer();
+    document.querySelector('#prompt .cm-content').dispatchEvent(new ClipboardEvent('copy',{clipboardData:transfer,bubbles:true,cancelable:true}));
+    return transfer.getData('text/plain');
+  })()`);
+  equal(copied, draft, 'Copy preserves quote markers and spaces');
+  for (const theme of ['light', 'dark'] as const) {
+    await context.setTheme(theme);
+    await context.pageSnapshot('draft-selection-' + theme, 'testKoaWebviewQuoteSelection()', '#prompt', {top: 6, right: 6, bottom: 6, left: 6});
+  }
+  const thumb = await image(browser, 120, 80, 0x2f6fd6, 0x8b3fc9, 'Attachment');
+  await web.route('**/attachments/quote-image*', route => route.fulfill({ contentType: 'image/png', body: thumb }));
+  const prompts = [
+    {id: 'files', text: '', attachments: [{kind: 'file', id: 'notes', name: 'notes.md', path: '/work/notes.md', size: 12}]},
+    {id: 'thumbnail', text: '', attachments: [{kind: 'image', id: 'quote-image', name: 'image.png', path: '/work/image.png', size: thumb.length,
+      mimeType: 'image/png', width: 120, height: 80}]},
+  ];
+  const waiting = {queue: {steering: prompts, followUp: []}};
+  const delivered = prompts.map(({id, ...prompt}, seq) => ({...prompt, kind: 'user', seq, at: 1700000012000, final: true, revision: 0, sendId: id, images: []}));
+  const push = (body: string) => webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+  await webviewJS(web, "window.composer.setText('')");
+  await push(`push({type:'reset',epoch:'attachment-only',more:false,items:[]});push(view(root,[root],${JSON.stringify(waiting)}))`);
+  await webviewUntil(web, "document.querySelectorAll('#items .waiting').length===2&&!!document.querySelector('.waiting .thumb img')");
+  await assertMessageTime(web);
+  const rows = `(()=>[...document.querySelectorAll('#items .user')].map(row=>{
+    const content=row.querySelector('.paths,.thumbs'),band=row.getBoundingClientRect(),top=content.getBoundingClientRect().top;
+    if(row.querySelector('.ko-prose')||Math.abs(top-band.top-parseFloat(getComputedStyle(row).paddingTop))>=.5)throw Error('An attachment-only row has space above its content');
+    return band.height;
+  }))()`;
+  const before = await webviewJS(web, rows);
+  await push(`${delivered.map(item => `push({type:'item',item:${JSON.stringify(item)}})`).join(';')};push(view(root,[root]))`);
+  await webviewUntil(web, "document.querySelectorAll('#items .user time').length===2&&!document.querySelector('#items .waiting')");
+  await assertMessageTime(web);
+  equal(await webviewJS(web, rows), before, 'Delivery keeps the file-only and thumbnail-only row heights');
+  await webviewJS(web, "document.querySelector('.user .thumb img').decode().then(()=>true)");
+  for (const theme of ['light', 'dark'] as const) {
+    await context.setTheme(theme);
+    await context.pageSnapshot('attachment-only-' + theme, 'testKoaWebviewQuoteSelection()', '#items', {top: 6, right: 6, bottom: 6, left: 6});
+  }
 }
 async function testKoaWebviewViewSwitchAtomic() {
         const web = await scrollPage('views', 'ViewSwitchAtomic')
@@ -1955,9 +2042,16 @@ echo release
             equal(await webviewJS(web, visibleLines), 3, 'A plain-text notice shows three separate lines before expansion');
             await web.locator('.nrow .ko-more').click();
             equal(await webviewJS(web, visibleLines), 5, 'A plain-text notice shows all five lines after expansion');
-            await webviewJS(web, '(()=>{' + followHelpers + `push(${JSON.stringify({type:'reset',epoch:'separate-time',more:false,items:[{seq:0,revision:0,at:1,final:true,kind:'user',text:'```\ncode\n```',images:[],attachments:[]}]})});return true})()`);
-            await webviewUntil(web, "!!document.querySelector('.message-time.separate')");
-            equal(await webviewJS(web, "getComputedStyle(document.querySelector('.message-time.separate')).height"), '18px', 'The own-line timestamp has an 18px box');
+            const table = '| Head |\n| --- |\n| Cell |';
+            const users = ['```\ncode\n```', table, '---'].map((text, seq) => ({
+                seq, revision: 0, at: 1, final: true, kind: 'user', text, images: [], attachments: [],
+            }));
+            const assistant = {seq: 3, revision: 0, at: 1, final: true, kind: 'assistant', stop: 'stop', error: '',
+                blocks: [{type: 'text', text: table + '\n\nBetween tables.\n\n' + table}]};
+            await webviewJS(web, '(()=>{' + followHelpers + `push(${JSON.stringify({type:'reset',epoch:'block-time',more:false,items:[...users,assistant]})});return true})()`);
+            await webviewUntil(web, "document.querySelectorAll('.user').length===3&&document.querySelectorAll('.assistant table').length===2");
+            await assertMessageTime(web);
+            equal(await webviewJS(web, "getComputedStyle(document.querySelectorAll('.assistant table')[1]).display"), 'table', 'A later assistant table keeps its normal layout');
             return
         }
         if (scenario == "latest") {
@@ -2309,9 +2403,23 @@ echo release
             await capture(prefix + "markdown")
             for (const [name, condition] of [["quote", "document.querySelectorAll('.user').length===1&&document.querySelectorAll('.user blockquote').length===3"], ["code", "document.querySelector('.user pre code.language-json')!==null"]]) {
                 await advance(); await webviewUntil(web, condition)
+                await assertMessageTime(web);
+                if (name == 'quote') {
+                    const padding = await webviewJS(web, `(()=>{
+                      const band=document.querySelector('.user'),style=getComputedStyle(band),box=band.getBoundingClientRect();
+                      const prose=band.querySelector('.ko-prose'),first=prose.firstElementChild.getBoundingClientRect(),last=prose.lastElementChild.getBoundingClientRect();
+                      return Math.abs(box.top+parseFloat(style.paddingTop)-first.top)<.5&&Math.abs(box.height-(last.bottom-first.top+parseFloat(style.paddingTop)+parseFloat(style.paddingBottom)))<.5;
+                    })()`);
+                    equal(padding, true, 'A quote-first band has only the Markdown blocks and band padding');
+                }
                 if (name == "code") {
-                    const label = await webviewJS(web, "document.querySelector('.user pre .lang')===null&&getComputedStyle(document.querySelector('.user pre code')).backgroundColor==='rgba(0, 0, 0, 0)'")
-                    equal(label, true, "User code has no language label or doubled background")
+                    const box = await webviewJS(web, `(()=>{
+                      const pre=document.querySelector('.user pre'),stamp=pre.previousElementSibling,rest=pre.nextElementSibling;
+                      return stamp?.matches('.message-time')&&pre.getBoundingClientRect().right<=stamp.getBoundingClientRect().left&&
+                        rest.getBoundingClientRect().width===pre.parentElement.getBoundingClientRect().width&&
+                        !pre.querySelector('.lang')&&getComputedStyle(pre.querySelector('code')).backgroundColor==='rgba(0, 0, 0, 0)';
+                    })()`);
+                    equal(box, true, 'A first code box stops before the time; the next block keeps the full width');
                 }
                 await capture(prefix + name)
             }

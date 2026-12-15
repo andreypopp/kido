@@ -131,7 +131,7 @@ function revealTail(memo: TextMemo) {
 export function messageTime(message: HTMLElement, at: number | HTMLElement) {
   let time = message.querySelector<HTMLElement>('.message-time');
   if (!time) {
-    if (at instanceof HTMLElement) { time = at; time.classList.add('message-time'); }
+    if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
     else {
       const stamp = node('time', undefined, 'message-time');
       stamp.append(node('span', timestamp(at), 'ko-time'));
@@ -139,15 +139,30 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement) {
       time = stamp;
     }
   }
-  const first = message.firstElementChild === time ? time.nextElementSibling : message.firstElementChild;
-  const block = first?.classList.contains('reveal') ? first.firstElementChild : first;
-  if (block?.tagName === 'P') {
-    time.classList.remove('separate');
-    if (time.parentElement !== block) block.prepend(time);
-  } else {
-    time.classList.add('separate');
-    if (time.parentElement !== message) message.prepend(time);
+  let container: Element = message;
+  for (;;) {
+    const first = [...container.childNodes].find(child => child !== time && (child instanceof HTMLElement
+      ? !child.classList.contains('ko-trailing-mark') : !!child.textContent?.trim()));
+    if (!(first instanceof HTMLElement)) break;
+    switch (first.tagName) {
+      case 'BLOCKQUOTE': case 'UL': case 'OL': case 'LI':
+        container = first;
+        continue;
+      case 'DIV':
+        if (!first.classList.contains('reveal')) break;
+        container = first;
+        continue;
+      case 'P': case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
+        container = first;
+        break;
+      case 'PRE': case 'TABLE': case 'HR':
+        first.classList.add('message-box');
+        if (time.nextElementSibling !== first) first.before(time);
+        return;
+    }
+    break;
   }
+  if (time.parentElement !== container) container.prepend(time);
 }
 
 export function timestamp(at: number, today = new Date(), kind: 'message' | 'session' = 'message') {

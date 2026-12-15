@@ -8,16 +8,19 @@
 #items .ko-unread{position:absolute;left:0;right:0;top:0;transform:translateY(-50%);margin:0;padding-inline:0}
 .ko-prose{position:relative}
 .user.ko-band{margin-inline:calc(var(--side) * -1);color:var(--ko-fg);display:flow-root}
-.user .message-time{min-width:9ch;text-align:right}
+.user .message-time>:is(.ko-time,.waiting-mode){min-width:9ch;text-align:right}
 .user.waiting{background:color-mix(in srgb,var(--ko-fg) 5%,transparent);color:var(--secondary)}
 .user.waiting::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--faint-text)}
-.waiting .thumbs,.waiting .paths{opacity:.5}
+.waiting .thumbs,.waiting .paths code{opacity:.5}
 .waiting-mode{position:relative;color:var(--faint-text)}
-.waiting-remove{position:absolute;top:0;left:100%;margin-inline-start:.7ch;padding:0;border:0;background:none;opacity:0;color:var(--ko-fg);font:inherit;cursor:pointer}
+.waiting-remove{position:absolute;top:50%;left:100%;transform:translateY(-50%);margin-inline-start:.7ch;padding:0;border:0;background:none;opacity:0;color:var(--ko-fg);font:inherit;line-height:var(--lh-ui);cursor:pointer}
 .waiting:hover .waiting-remove,.waiting-remove:focus-visible{opacity:1}
 .user .t{min-width:0;overflow-wrap:anywhere}
 .user .thumbs,.user .paths{clear:both}
 .paths{margin-top:var(--s-2)}
+.user .t>.message-time+.thumbs{clear:none;margin-top:0}
+.user .paths:first-child{margin-top:0}
+.user .paths>div:has(>.message-time){display:flow-root}
 .reveal{overflow:clip;max-height:0}.reveal.dormant{position:absolute;left:0;right:0}
 pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;margin-bottom:0}
 .caret{display:inline-block;width:2px;height:var(--fs-ui);background:var(--ko-cursor);vertical-align:baseline;margin-left:1px;animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}
@@ -56,9 +59,16 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 #items>.assistant>.msg :is(pre,table){overflow-wrap:normal}
 .ko-run.ko-run-open>.ko-run-steps>.step:last-child>.ko-run-body,.ko-run.ko-run-open>.ko-run-steps>.step:last-child>.ko-run-body>:last-child,.cmdrun .ft{margin-bottom:0}
 .notice-plain{white-space:pre-wrap}
-.message-time{font:var(--fs-mini)/var(--lh-ui) var(--code);float:right;margin-inline-start:round(calc(var(--px) * 14),1px);white-space:nowrap;user-select:none}
-.message-time.separate{float:none;display:block;text-align:right;margin:0 0 var(--s-1);height:var(--lh-ui)}
-.ko-prose>.message-time+*,.ko-prose>.message-time+.reveal>:first-child{margin-top:0}
+.message-time{float:right;margin-inline-start:round(calc(var(--px) * 14),1px);white-space:nowrap;user-select:none}
+.message-time>:is(.ko-time,.waiting-mode){display:inline-block;font:var(--fs-mini)/0 var(--code)}
+.message-time:has(+pre.message-box){font:var(--fs-small)/var(--lh-code) var(--code)}
+.message-time:has(+table.message-box){padding-top:var(--s-1)}
+.ko-prose :is(p,h1,h2,h3,h4,h5,h6):has(>.message-time),.ko-prose:has(>.message-time){display:flow-root}
+.ko-prose li:has(>.message-time){display:flow-root list-item}
+.message-time+.message-box{margin-top:0}
+.message-box+*{clear:right}
+table.message-box{display:block;overflow:auto;overflow-wrap:normal}
+hr.message-box{display:flow-root;height:var(--lh-ui);border:0;background:linear-gradient(var(--line-color),var(--line-color)) left center/100% 1px no-repeat}
 
 .thumbs{--max:round(calc(var(--px) * 160),1px);display:flex;flex-wrap:wrap;gap:var(--s-3);margin:var(--s-3) 0 var(--s-1)}.thumbs.large{--max:round(calc(var(--px) * 240),1px)}.thumb{position:relative;display:block;align-self:flex-start;cursor:zoom-in}.thumb img:not([width][height]){width:120px;height:80px;object-fit:contain}.thumb img[width][height]{width:min(var(--w),calc(var(--max) * var(--r)));height:auto;aspect-ratio:var(--r);object-fit:contain}.thumb.gone>img[hidden]{display:block!important;visibility:hidden}.thumb.gone>span:last-child{position:absolute;inset:0;text-align:left;line-height:var(--lh-ui)}.thumb.ko-image-gone{cursor:default;color:var(--secondary)}.user .thumbs{margin:var(--s-4) 0 var(--s-1)}
 .koa-job-head{margin:0 0 var(--s-5)}

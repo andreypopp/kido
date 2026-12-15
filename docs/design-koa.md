@@ -876,6 +876,16 @@ of the send, not pi's normalized content, so its height does not
 change. A "×" under the pointer, in the side margin, removes that
 message; only that row's control waits while its request runs.
 
+A message never has a row that holds only its time. The time of a
+user message or a reply, and a waiting row's word, stands at the
+right of the first line that the message shows, on that line's
+baseline, and ends on the measure's edge: the first text line of a
+paragraph, heading, quote or list, the first code line or table
+head, a file path, or a thumbnail row's top. Only that first line is
+shorter; a first code fence, table or thumbnail row ends before the
+time's column as a whole, so the time never covers code. Find, copy,
+quoting and the streaming reveal exclude the time.
+
 The page makes one id for each send (a UUID, as a messenger's client
 id), also for an idle prompt, a `!` command and a built-in command
 that writes a row, so a waiting row shows before any answer and the
@@ -1254,6 +1264,10 @@ placeholder and caret stand at full size. A
 quoted line shows the transcript's bars instead of its `>` markers.
 The markers stay in the document and are atomic: the caret steps
 over them, and Backspace at the quoted text's start deletes them.
+A hidden marker takes no width, and a selection never covers a bar
+or its indent: on a quote line the highlight starts at the text, a
+selected empty quote line shows the narrow mark at the text's edge,
+and a copy keeps the `>` markers.
 The syntax tree of the composer's own Markdown language decides
 both, so `!` mode, which drops the language, has neither.
 

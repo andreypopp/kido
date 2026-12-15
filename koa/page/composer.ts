@@ -1,5 +1,5 @@
 import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField, StateEffect } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, placeholder, type Command } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, Direction, RectangleMarker, drawSelection, keymap, layer, placeholder, type Command } from '@codemirror/view';
 import { history, historyKeymap, standardKeymap, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
 import { markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward } from '@codemirror/lang-markdown';
 import { Language, languageDataProp, syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
@@ -62,50 +62,53 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     }).catch(error => { console.error(error); });
     return true;
   };
+  const quotesView = ViewPlugin.fromClass(class {
+    decorations = Decoration.none;
+    quotes = new Map<number, { depth: number; markers: { from: number; to: number }[] }>();
+    constructor(view: EditorView) { this.update({ view }); }
+    update({ view }: { view: EditorView }) {
+      const state = view.state;
+      const { quotes } = this;
+      quotes.clear();
+      if (state.field(mode)) { this.decorations = Decoration.none; return; }
+      const code = new Set<number>();
+      syntaxTree(state).iterate({ enter(node) {
+        if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
+          for (let number = state.doc.lineAt(node.from).number; number <= state.doc.lineAt(node.to).number; number++) code.add(number);
+        } else if (node.name === 'Blockquote') {
+          let depth = 1;
+          for (let parent = node.node.parent; parent; parent = parent.parent) if (parent.name === 'Blockquote') depth++;
+          for (let number = state.doc.lineAt(node.from).number; number <= state.doc.lineAt(node.to).number; number++) {
+            const previous = quotes.get(number);
+            quotes.set(number, { markers: previous?.markers ?? [], depth: Math.max(depth, previous?.depth ?? 0) });
+          }
+        } else if (node.name === 'QuoteMark') {
+          const { number } = state.doc.lineAt(node.from), previous = quotes.get(number);
+          let to = node.to;
+          if (state.doc.sliceString(to, to + 1) === ' ') to++;
+          quotes.set(number, { depth: previous?.depth ?? 1, markers: [...previous?.markers ?? [], { from: node.from, to }] });
+        }
+      } });
+      const ranges = [];
+      for (let number = 1; number <= state.doc.lines; number++) {
+        const line = state.doc.line(number), quote = quotes.get(number);
+        const empty = number < state.doc.lines && !code.has(number) && (quote ? /^[\s>]*$/.test(line.text) : !line.text.trim());
+        if (empty || quote) ranges.push(Decoration.line({ attributes: {
+          class: [empty ? 'cm-empty' : '', quote ? 'cm-quote-line' : ''].filter(Boolean).join(' '),
+          ...(quote ? { style: `--q:${quote.depth}` } : {}),
+        } }).range(line.from));
+        for (const marker of quote?.markers ?? []) ranges.push(Decoration.replace({}).range(marker.from, marker.to));
+      }
+      this.decorations = Decoration.set(ranges, true);
+    }
+  }, { decorations: plugin => plugin.decorations, provide: plugin => EditorView.atomicRanges.of(view => view.plugin(plugin)?.decorations ?? Decoration.none) });
   const view = new EditorView({
     parent: host,
     extensions: [
       history(),
       EditorView.domEventHandlers({ drop: event => handlers.drop(event), dragover: event => handlers.dragover(event), paste: event => handlers.paste(event), focus: () => { handlers.focus?.(); }, blur: () => { handlers.blur?.(); } }),
       language.of(composerLanguage),
-      ViewPlugin.fromClass(class {
-        decorations = Decoration.none;
-        constructor(view: EditorView) { this.update({ view }); }
-        update({ view }: { view: EditorView }) {
-          const state = view.state;
-          if (state.field(mode)) { this.decorations = Decoration.none; return; }
-          const quotes = new Map<number, { depth: number; markers: { from: number; to: number }[] }>();
-          const code = new Set<number>();
-          syntaxTree(state).iterate({ enter(node) {
-            if (node.name === 'FencedCode' || node.name === 'CodeBlock') {
-              for (let number = state.doc.lineAt(node.from).number; number <= state.doc.lineAt(node.to).number; number++) code.add(number);
-            } else if (node.name === 'Blockquote') {
-              let depth = 1;
-              for (let parent = node.node.parent; parent; parent = parent.parent) if (parent.name === 'Blockquote') depth++;
-              for (let number = state.doc.lineAt(node.from).number; number <= state.doc.lineAt(node.to).number; number++) {
-                const line = state.doc.line(number), previous = quotes.get(line.from);
-                quotes.set(line.from, { markers: previous?.markers ?? [], depth: Math.max(depth, previous?.depth ?? 0) });
-              }
-            } else if (node.name === 'QuoteMark') {
-              const line = state.doc.lineAt(node.from), previous = quotes.get(line.from);
-              let to = node.to;
-              if (state.doc.sliceString(to, to + 1) === ' ') to++;
-              quotes.set(line.from, { depth: previous?.depth ?? 1, markers: [...previous?.markers ?? [], { from: node.from, to }] });
-            }
-          } });
-          const ranges = [];
-          for (let number = 1; number <= state.doc.lines; number++) {
-            const line = state.doc.line(number), quote = quotes.get(line.from);
-            const empty = number < state.doc.lines && !code.has(number) && (quote ? /^[\s>]*$/.test(line.text) : !line.text.trim());
-            if (empty || quote) ranges.push(Decoration.line({ attributes: {
-              class: [empty ? 'cm-empty' : '', quote ? 'cm-quote-line' : ''].filter(Boolean).join(' '),
-              ...(quote ? { style: `--q:${quote.depth}` } : {}),
-            } }).range(line.from));
-            for (const marker of quote?.markers ?? []) ranges.push(Decoration.replace({}).range(marker.from, marker.to));
-          }
-          this.decorations = Decoration.set(ranges, true);
-        }
-      }, { decorations: plugin => plugin.decorations, provide: plugin => EditorView.atomicRanges.of(view => view.plugin(plugin)?.decorations ?? Decoration.none) }),
+      quotesView,
       EditorState.transactionExtender.of(transaction => {
         if (!transaction.docChanged) return null;
         const before = !!transaction.startState.field(mode), after = !!transaction.state.field(mode);
@@ -177,6 +180,54 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
       ])),
       EditorView.lineWrapping,
       drawSelection(),
+      layer({
+        above: false,
+        class: 'ko-draft-selection',
+        update: update => update.docChanged || update.selectionSet || update.viewportChanged,
+        markers(view) {
+          const { doc, selection } = view.state, quotes = view.plugin(quotesView)?.quotes;
+          const markers: RectangleMarker[] = [], name = 'cm-selectionBackground';
+          const scroll = view.scrollDOM, bounds = scroll.getBoundingClientRect();
+          const baseLeft = (view.textDirection === Direction.LTR ? bounds.left : bounds.right - scroll.clientWidth * view.scaleX) - scroll.scrollLeft * view.scaleX;
+          const baseTop = bounds.top - scroll.scrollTop * view.scaleY;
+          const add = (from: number, to: number, box?: DOMRect) => {
+            if (from >= to) return;
+            for (const mark of RectangleMarker.forRange(view, name, EditorSelection.range(from, to))) {
+              if (!box || mark.width === null) { markers.push(mark); continue; }
+              const left = Math.max(mark.left, box.left - baseLeft), right = Math.min(mark.left + mark.width, box.right - baseLeft);
+              if (right > left) markers.push(new RectangleMarker(name, left, mark.top, right - left, mark.height));
+            }
+          };
+          for (const range of selection.ranges) {
+            if (range.empty) continue;
+            let from = range.from;
+            const first = doc.lineAt(Math.max(from, view.viewport.from)).number;
+            const last = doc.lineAt(Math.min(range.to, view.viewport.to)).number;
+            for (let number = first; number <= last; number++) {
+              const quote = quotes?.get(number);
+              if (!quote) continue;
+              const line = doc.line(number);
+              add(from, line.from - 1);
+              const { node } = view.domAtPos(line.to), element = node instanceof HTMLElement ? node : node.parentElement;
+              const box = element?.closest('.cm-line')?.getBoundingClientRect();
+              const end = Math.min(range.to, line.to);
+              let start = line.from, empty = true;
+              for (const hidden of quote.markers) {
+                add(Math.max(from, start), Math.min(end, hidden.from), box);
+                if (hidden.from > start) empty = false;
+                start = hidden.to;
+              }
+              add(Math.max(from, start), end, box);
+              if (box && empty && start === line.to && range.to > line.from && from <= line.to) {
+                markers.push(new RectangleMarker(name, box.left - baseLeft, box.top - baseTop, 2, box.height));
+              }
+              from = line.to + 1;
+            }
+            add(from, range.to);
+          }
+          return markers;
+        },
+      }),
       EditorView.contentAttributes.of({ 'aria-label': presentation === 'full' ? 'Message koa' : 'Reply', ...(presentation === 'inline' ? { tabindex: '-1' } : {}) }),
       hint.of(placeholder(label)),
       locked.of(EditorState.readOnly.of(false)),
