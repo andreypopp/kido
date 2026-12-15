@@ -12,10 +12,11 @@ import { encode } from './pixels.ts';
 import { ready } from './capture.ts';
 
 export async function catalogue(context: Context, browser: Browser): Promise<void> {
-  const session = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
+  const session = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1, timezoneId: 'UTC' });
   context.browserContext = session;
   const page = await session.newPage();
   context.browser = page;
+  await page.clock.setFixedTime(new Date('2026-12-14T14:01:00Z'));
   const errors: Error[] = [];
   page.on('pageerror', error => errors.push(error));
   context.cleanup.push(async () => { if (errors.length) throw new AggregateError(errors, 'Catalogue page errors'); });

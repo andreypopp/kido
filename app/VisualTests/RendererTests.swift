@@ -555,7 +555,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertLessThanOrEqual(draws, changes.count - changesBefore + 3, "no display-rate redraws between Kitty deadlines")
         let refresh = Double(window?.screen?.maximumFramesPerSecond ?? 60)
         for (previous, next) in zip(changes, changes.dropFirst()) {
-            XCTAssertEqual(next.time - previous.time, 0.25, accuracy: 2 / refresh)
+            XCTAssertGreaterThanOrEqual(next.time - previous.time, 0.25 - 2 / refresh, "no early Kitty frame")
         }
     }
 

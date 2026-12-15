@@ -360,7 +360,7 @@ import PaneGeometry
         let pane = try await webviewStart()
         let web = try XCTUnwrap(pane.webviewView?.browser)
         let html = try String(contentsOf: checkoutRoot.appendingPathComponent("koa/page/page.html"), encoding: .utf8)
-        let css = try String(contentsOf: checkoutRoot.appendingPathComponent("koa/page/page.css"), encoding: .utf8)
+        let css = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/koa/page.css"), encoding: .utf8)
         let document = html.replacingOccurrences(of: "<!-- style -->", with: "<style>\(css)</style>")
         let encoded = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
         _ = try await webviewJS(web, """
@@ -370,6 +370,7 @@ import PaneGeometry
           return true;
         })()
         """)
+        try await webviewUntil(web, "getComputedStyle(document.querySelector('#scroll')).position === 'absolute'")
         let geometry = try await webviewJS(web, """
         (()=>{
           document.body.style.height=(innerHeight+120)+'px';

@@ -220,10 +220,10 @@ func sidebarChildrenFixture(records: Bool = false) -> Snapshot {
     if records {
         snapshot.sessions[0].openNodes.insert(fixtureNode(3000, "Claude Code", agentLifecycle(.running(.init())), records: [
             .working(.init(app: "claude-code", id: "")),
-            .working(.init(id: "agent-c", title: "Review accessibility")),
+            .working(.init(id: "agent-a", msg: "Comparing native row measurements", title: "Investigate sidebar layout")),
             .blocked(.init(id: "agent-a/permission", kind: .permission, msg: "May I run the integration tests?", title: "Approve test command")),
             .working(.init(id: "agent-b", title: "Check toolbar geometry")),
-            .working(.init(id: "agent-a", msg: "Comparing native row measurements", title: "Investigate sidebar layout")),
+            .working(.init(id: "agent-c", title: "Review accessibility")),
         ], serial: 7, mark: .running), at: 0)
         snapshot.client = .init(session: .init(number: 0), window: .init(number: 3000), pane: .init(number: 3000))
     }

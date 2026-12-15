@@ -198,7 +198,8 @@ import XCTest
                     let cornerY = Int((root.bounds.maxY - card.maxY + 3.25) * 2)
                     XCTAssertLessThanOrEqual(try difference(x: cornerX, y: cornerY), 1.0 / 255, "Rows are clipped at the rounded corner")
                     guard changed == 0, keyboardFocus else { continue }
-                    let crop = NSRect(x: 0, y: root.bounds.maxY - 180, width: 900, height: 180)
+                    let left: CGFloat = fullscreen ? 9 : 0
+                    let crop = NSRect(x: left, y: root.bounds.maxY - 180, width: 900 - left, height: 180)
                     let hosts = [sidebar.sessionTitle.window, sidebar.tabs.window].compactMap { $0 }.filter { $0 !== owner.window }
                     let windows = hosts.enumerated().filter { index, window in !hosts.prefix(index).contains { $0 === window } }.map(\.element)
                     sidebar.sessionTitle.mouseExited(with: NSEvent())
@@ -207,7 +208,7 @@ import XCTest
                     let context = try XCTUnwrap(CGContext(data: nil, width: source.width * 3, height: source.height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
                     context.interpolationQuality = .none
                     context.draw(source, in: CGRect(x: 0, y: 0, width: source.width * 3, height: source.height * 3))
-                    let image = NSImage(cgImage: try XCTUnwrap(context.makeImage()), size: NSSize(width: 2700, height: 540))
+                    let image = NSImage(cgImage: try XCTUnwrap(context.makeImage()), size: NSSize(width: crop.width * 3, height: crop.height * 3))
                     checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(fullscreen ? "fullscreen" : "windowed")-\(dark ? "dark" : "light")-floating", record: $0) }
                 }
             }
@@ -532,9 +533,9 @@ import XCTest
                 let list = SidebarView(metrics: metrics)
                 let snapshot = fixtureSnapshot(window: 1, pane: 10, [("kido", [
                     fixtureNode(10, "H", piLifecycle(.running(.init())), records: [
+                        .done(.init(id: "check", title: "HH")),
                         .idle(.init(id: "dot", title: "HH")),
                         .working(.init(id: "working", promptable: true, started: 0, title: "HH")),
-                        .done(.init(id: "check", title: "HH")),
                     ]),
                 ])])
                 list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)

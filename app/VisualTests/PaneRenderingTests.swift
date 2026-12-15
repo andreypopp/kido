@@ -652,7 +652,9 @@ import XCTest
                 }
                 let kido = firstMouse.filter { !$0.hasPrefix("NS") && !$0.hasPrefix("_") }
                 let toolbarButtons = PaneToolbar(runtime: runtime).subviews.compactMap { $0 as? IconButton }
-                XCTAssertTrue(toolbarButtons.allSatisfy { !$0.acceptsFirstMouse(for: nil) }, "a first click on a hover toolbar button only activates the window")
+                let grip = try XCTUnwrap(toolbarButtons.first { $0.accessibilityLabel() == "Drag pane" })
+                XCTAssertTrue(grip.acceptsFirstMouse(for: nil), "a first click on the grip can start a pane drag")
+                XCTAssertTrue(toolbarButtons.filter { $0 !== grip }.allSatisfy { !$0.acceptsFirstMouse(for: nil) }, "a first click on another hover toolbar button only activates the window")
                 XCTAssertEqual(kido, ["IconButton", "MouseButton", "CloseButton", "SessionTitleButton", "PaneView", "Table", "RuntimeSection"], "pane chrome, dividers, tabs and sidebar rows never take first mouse; PaneView, Table and RuntimeSection answer true only in the visual build")
             }
             var image = try capture()
@@ -740,7 +742,8 @@ import XCTest
             check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.midY)), pure, "shadow must not cover sidebar paper")
             check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.maxY - 20)), pure, "shadow must not cover sidebar toolbar band")
             let toolbarNear = try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX + 4, y: sidebar.visualCard.bounds.maxY - 20))
-            check(toolbarNear, pure, "docked sidebar does not shade terminal toolbar paper")
+            XCTAssertTrue(sidebar.tabs.visualHeader.isHiddenOrHasHiddenAncestor)
+            check(toolbarNear, shifted, "docked sidebar does not shade the exposed pane paper in the toolbar band")
             check(try color(image, left, CGPoint(x: 50, y: left.bounds.midY)), shifted, "sidebar shadow ends before distant paper")
             for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
                 let pane = try XCTUnwrap(terminal.displayedPanes.first { $0.pane == chrome.pane })

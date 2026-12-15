@@ -583,18 +583,18 @@ import WebKit
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.captionDelay = 0
         window.contentView = list
-        let records: [KoSchema.ProgramRecord] = (0...5).map { (index: Int) in .idle(.init(colour: index, id: "topic-\(index)", title: "Topic \(index)")) } + [
-            .idle(.init(colour: 1, id: "labelled", label: "3", title: "Labelled topic")),
-            .idle(.init(id: "uncoloured", label: "12", title: "Uncoloured topic")),
-            .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
-            .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
+        let topics: [KoSchema.ProgramRecord] = (0...5).map { (index: Int) in .idle(.init(colour: index, id: "topic-\(index)", title: "Topic \(index)")) }
+        let records: [KoSchema.ProgramRecord] = [
             .blocked(.init(id: "blocked", title: "Blocked topic")),
-            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .selected, title: "Selected topic")),
             .done(.init(colour: 3, id: "ended", title: "Completed topic")),
             .error(.init(colour: 4, id: "error", label: "1", title: "Failed topic")),
             .idle(.init(colour: 5, id: "folded", title: "Folded head")),
-            .idle(.init(colour: 1, id: "folded/child", title: "Hidden child"))
-        ]
+            .idle(.init(colour: 1, id: "folded/child", title: "Hidden child")),
+            .idle(.init(colour: 1, id: "labelled", label: "3", title: "Labelled topic")),
+            .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
+            .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
+            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .selected, title: "Selected topic")),
+        ] + topics + [.idle(.init(id: "uncoloured", label: "12", title: "Uncoloured topic"))]
         let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [fixtureNode(2000, "Koa", piLifecycle(), records: records)])])
         for (dark, saturated) in [(false, false), (true, false), (false, true)] {
             let board = NSPasteboard(name: .init("record-colours-" + UUID().uuidString))
@@ -619,7 +619,7 @@ import WebKit
                 XCTAssertEqual(cell.clock, label)
             }
             for title in ["Topic 0", "Working topic", "Completed topic", "Failed topic", "Folded head"] {
-                let row = try XCTUnwrap(list.visualRows.first { $0.title == title })
+                let row = try XCTUnwrap(list.visualRows.first { $0.title == title }, "Missing \(title) in \(list.visualRows.map(\.title))")
                 XCTAssertEqual(row.secondText, "")
                 XCTAssertEqual(list.metrics.height(row), 23)
             }
@@ -685,10 +685,10 @@ import WebKit
         let fixture = sidebarFixture { snapshot in
             snapshot.sessions[0].openNodes.insert(fixtureNode(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
                 .working(.init(app: "claude-code", id: "")),
-                .working(.init(id: "agent-c", title: "Review accessibility")),
+                .working(.init(id: "agent-a", msg: "Comparing native row measurements", title: "Investigate sidebar layout")),
                 .blocked(.init(id: "agent-a/permission", kind: .permission, msg: "May I run the integration tests?", title: "Approve test command")),
                 .working(.init(id: "agent-b", title: "Check toolbar geometry")),
-                .working(.init(id: "agent-a", msg: "Comparing native row measurements", title: "Investigate sidebar layout")),
+                .working(.init(id: "agent-c", title: "Review accessibility")),
             ], serial: 7, mark: .running), at: 0)
             snapshot.client = .init(session: SessionID(number: 0), window: WindowID(number: 2000), pane: PaneID(number: 2000))
         }

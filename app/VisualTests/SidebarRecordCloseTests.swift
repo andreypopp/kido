@@ -17,8 +17,8 @@ import XCTest
     }
 
     private let records: [KoSchema.ProgramRecord] = [
-        .working(.init(closeable: true, id: "agents/reviewer", selection: .offered, title: "reviewer")),
         .idle(.init(id: "agents/planner", selection: .offered, title: "planner")),
+        .working(.init(closeable: true, id: "agents/reviewer", selection: .offered, title: "reviewer")),
         .done(.init(id: "job/1", title: "build")),
     ]
 
@@ -111,7 +111,7 @@ import XCTest
         XCTAssertFalse(again.close.isHidden, "the close button works again after the timeout")
         list.beginClosing(try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }))
         let id = try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }).id
-        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [fixtureNode(1, "parent", piLifecycle(), records: Array(records.dropFirst()), serial: 2)])]))
+        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [fixtureNode(1, "parent", piLifecycle(), records: records.filter { $0.id != "agents/reviewer" }, serial: 2)])]))
         XCTAssertFalse(list.isClosing(id), "the record's removal ends its pending state")
         XCTAssertFalse(list.visualRows.contains { $0.title == "reviewer" })
     }

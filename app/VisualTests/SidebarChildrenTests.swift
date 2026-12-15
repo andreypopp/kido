@@ -128,10 +128,11 @@ import XCTest
                         path += path.isEmpty ? "branch" : "/branch"
                         records.append(.working(.init(id: "\(path)", title: "Branch \(level)")))
                     }
-                    records.append(.working(.init(id: "\(path)/selected", selection: .selected, title: "Selected record")))
+                    let selected = "\(path)/selected"
                     path += "/folded"
                     records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 360_000_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
                     records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
+                    records.append(.working(.init(id: selected, selection: .selected, title: "Selected record")))
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Parent", piLifecycle(), records: records)])])
                 case .directories:
                     let ssh = Lifecycle.live(.ssh(.init(destination: "dev@devbox", foreground: 1, pane: .terminal(.init(interactive: true, status: .init(phase: .idle(.init())))))))
@@ -362,13 +363,13 @@ import XCTest
         ])])])
         snapshot.mapItems { $0.pane.recordsSeen = true }
         list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
-        let labels = list.visualRows.filter { if case .program = $0.id { true } else { false } }.map { row in
+        for (id, word) in [("seen", "done"), ("failed", "boom")] {
+            let row = try XCTUnwrap(list.visualRows.first { $0.id == .program(.init(number: 0), .init(number: 0), Data(id.utf8)) })
             let cell = SidebarCell(list.metrics)
             cell.configure(row, now: 0)
-            return cell.accessibilityLabel() ?? ""
+            let label = try XCTUnwrap(cell.accessibilityLabel())
+            XCTAssertTrue(label.contains(word), label)
         }
-        XCTAssertTrue(labels[1].contains("done"), labels[1])
-        XCTAssertTrue(labels[0].contains("boom"), labels[0])
     }
 
     func testProgramRowsDoNotNavigate() throws {
