@@ -1,8 +1,9 @@
 import { test } from "node:test";
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 
-import { makeFixture, agentPane, selfPane, startSession, createChannel, stubAgent, text, type Fixture, at, jsonRows, get, getStr } from "./koa-agent-fixture.ts";
+import { makeFixture, agentPane, selfPane, startSession, savedSession, createChannel, stubAgent, text, type Fixture, at, jsonRows, get, getStr } from "./koa-agent-fixture.ts";
 import type { Agent } from "./koa-agents.ts";
 import type { InProcessMessage } from "./records.ts";
 
@@ -118,6 +119,45 @@ test("an ended subagent lists from the registry with its cause: stopped, or koa 
       [["kid", "ended", "koa restarted", false], ["old", "ended", "stopped", false]],
       "a child of another owner is not listed",
     );
+  } finally {
+    await fx.restore();
+  }
+});
+
+test("list_agents lists only the newest 20 ended agents without removing access to older reports", async () => {
+  const fx = makeFixture();
+  try {
+    fx.setPanes([selfPane(), agentPane({ pane: "pane_2", session: "live-session", name: "live" })]);
+    const s = await startSession(fx);
+    const peer = "0123456789abcdef";
+    savedSession(join(fx.dir, "sessions", "peer"), fx.dir, peer);
+    s.entries.push({ type: "custom", customType: "koa.agent", data: { owner: "self-session", role: "peer", name: "old-peer", session: peer, cwd: fx.dir } });
+    const children = Array.from({ length: 21 }, (_, i) => `child-${i}`);
+    const oldest = { owner: "self-session", ...kid, name: "child-0", session: peer };
+    s.entries.push({ type: "custom", customType: "koa.agent", data: oldest });
+    for (const name of children.slice(1)) {
+      s.entries.push({ type: "custom", customType: "koa.agent", data: { owner: "self-session", ...kid, name, session: name } });
+    }
+    s.entries.push({ type: "custom", customType: "koa.report", data: { owner: "self-session", child: peer, name: "child-0", text: "Old report", at: 1 } });
+    const list = s.tool("list_agents");
+    const peers = await list.execute("c", { which: "peers" });
+    assert.deepEqual(jsonRows(peers).filter(row => row.state === "ended").map(row => row.id), [peer]);
+    assert.equal(peers.content.length, 1);
+    const all = await list.execute("c", {});
+    const rows = jsonRows(all);
+    assert.deepEqual(rows.filter(row => row.state === "ended").map(row => row.id), children.slice(1));
+    assert.deepEqual(rows.filter(row => row.state !== "ended").map(row => row.name), ["live"]);
+    assert.deepEqual(all.details, rows);
+    assert.match(at(all.content, 1).text ?? "", /^Older ended agents not listed: 2\./);
+    assert.equal(text(await s.tool("read_report").execute("c", { agent: "child-0" })), "Old report");
+    s.entries.push({ type: "custom", customType: "koa.agent", data: oldest });
+    const newest = ["child-0", ...children.slice(2)];
+    const relisted = await list.execute("c", {});
+    assert.deepEqual(jsonRows(relisted).filter(row => row.state === "ended").map(row => row.name), newest);
+    assert.match(at(relisted.content, 1).text ?? "", /^Older ended agents not listed: 2\./);
+    const own = await list.execute("c", { which: "subagents" });
+    assert.deepEqual(jsonRows(own).map(row => row.name), newest);
+    assert.match(at(own.content, 1).text ?? "", /^Older ended agents not listed: 1\./);
   } finally {
     await fx.restore();
   }

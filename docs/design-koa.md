@@ -2637,6 +2637,15 @@ a received message can reach one. Report reads are restricted to own
 children. `koa/agents.ts` supplies the shared discovery forms used
 by tools and page completion.
 
+`list_agents` lists every agent that has not ended. Of the ended
+agents, it lists only the newest, by the last registry entry of each
+child or peer, and gives the number of the others in a second text
+block. A resume registers the agent again, so it counts as new. The registry records
+ended children and peers without limit, so without the cap a long
+session gives a result of megabytes. The cap applies only to the
+list: address resolution reads all of discovery, so `read_report`,
+`message_agent` and a resume still find an agent that the list omits.
+
 Address resolution prefers an exact case-insensitive name, then an
 exact identity, then a unique sufficiently long session prefix. Each
 step prefers live agents and reports ambiguity. A full mention uses

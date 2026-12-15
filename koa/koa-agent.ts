@@ -144,6 +144,7 @@ const MAX_NOTICE_BYTES = 4000;
 const MAX_JOB_TITLE_BYTES = 192;
 
 const MAX_REPORT_BYTES = 1000;
+const MAX_ENDED_AGENTS = 20;
 
 const MAX_NAME_BYTES = 64;
 
@@ -1229,7 +1230,8 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   type Mark = { work: number; report: number; text?: string; reports: { text: string; at: number }[]; end?: { index: number; cause: AgentEnd } };
   type Marks = Map<string, Mark>;
-  type Registry = { leaf: string | null; index: number; agents: Map<string, AgentData>; child: Map<string, ChildData>; marks: Marks; spawned: Map<string, number> };
+  type Registry = { leaf: string | null; index: number; agents: Map<string, { agent: AgentData; index: number }>; child: Map<string, ChildData>; marks: Marks; spawned: Map<string, number> };
+  const agentKey = (role: AgentData['role'], name: string, id: string) => `${role}:${role === 'peer' ? id : name}`;
   const newRegistry = (): Registry => ({ leaf: null, index: 0, agents: new Map(), child: new Map(), marks: new Map(), spawned: new Map() });
   let registry = newRegistry();
   const syncRegistry = () => {
@@ -1254,9 +1256,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         if (data.role === 'subagent' && typeof data.name === 'string') registry.spawned.set(data.name, index);
         const agent = agentOf(data);
         if (!agent) continue;
-        const key = `${agent.role}:${agent.role === 'peer' ? agent.session : agent.name}`;
-        const prior = registry.agents.get(key);
-        registry.agents.set(key, agent);
+        const key = agentKey(agent.role, agent.name, agent.session);
+        const prior = registry.agents.get(key)?.agent;
+        registry.agents.set(key, { agent, index });
         if (agent.role === 'subagent') {
           if (prior && registry.child.get(prior.session) === prior) registry.child.delete(prior.session);
           registry.child.set(agent.session, agent);
@@ -1274,7 +1276,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     }
     return registry;
   };
-  const agents = () => [...syncRegistry().agents.values()];
+  const agents = () => [...syncRegistry().agents.values()].map(({ agent }) => agent);
   const children = () => agents().filter((agent): agent is ChildData => agent.role === 'subagent');
   const peers = () => agents().filter((agent): agent is PeerData => agent.role === 'peer');
   const childBySession = (id: string) => syncRegistry().child.get(id);
@@ -2081,7 +2083,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     name: "list_agents",
     label: "List Agents",
     description:
-      "List the agents you can message: your subagents, your peers, each ancestor and its peers in your own tree, and the root agents of the other agent panes of this session. Recorded peers with a session file also list after they end. which selects all (default), peers or subagents. An own subagent's row says whether it has reported on its last work and starts its last report; read_report gives the whole text. Bash jobs are in list_async_bash.",
+      `List the agents you can message: your subagents, your peers, each ancestor and its peers in your own tree, and the root agents of the other agent panes of this session. Recorded peers with a session file also list after they end. which selects all (default), peers or subagents. Only the newest ${MAX_ENDED_AGENTS} ended agents in that selection are listed. The result gives the number of older ended agents not listed. An own subagent's row says whether it has reported on its last work and starts its last report; read_report gives the whole text. Bash jobs are in list_async_bash.`,
     promptSnippet: "list_agents(which?) - discover the agents you can message, and your own subagents to stop with stop_agent",
     parameters: Type.Object(
       {
@@ -2090,8 +2092,17 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       { additionalProperties: false },
     ),
     async execute(_toolCallId, params) {
-      const listed = rowsOf(await discovery(), params.which ?? "all").map(toolRow);
-      return reply(JSON.stringify(listed), listed);
+      const rows = rowsOf(await discovery(), params.which ?? "all");
+      const ended = rows.filter(row => row.state === "ended");
+      const registrations = syncRegistry().agents;
+      const position = (row: AgentRow) => registrations.get(agentKey(row.kind === "subagent" ? "subagent" : "peer", row.name, row.id))?.index ?? 0;
+      const omitted = new Set(ended.length > MAX_ENDED_AGENTS
+        ? ended.sort((a, b) => position(a) - position(b)).slice(0, -MAX_ENDED_AGENTS)
+        : []);
+      const listed = rows.filter(row => !omitted.has(row)).map(toolRow);
+      const result = reply(JSON.stringify(listed), listed);
+      if (omitted.size) result.content.push({ type: "text", text: `Older ended agents not listed: ${omitted.size}. They still resolve by name or ID.` });
+      return result;
     },
   });
 
