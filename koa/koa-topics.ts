@@ -3,16 +3,25 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { Topic } from './koa-records.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { contentText, isRecord, utf8Prefix } from './text.ts';
+import { adjustWeight, seek, setKey, weights, type Order } from './seq-index.ts';
 
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash';
 type MessageTopic = { topic: TopicId; at: number } & ({ type: 'user'; index: number } | { type: 'post'; call: string });
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
-type TopicData = Omit<Topic, 'at' | 'name'> & { naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
+export type TopicChange = { type: 'message'; key: MessageKey } | { type: 'listing'; topic: TopicId } | { type: 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
+type TopicData = Omit<Topic, 'at' | 'name'> & { position: number; naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
+type Contributions = { messages: number; pairs: number; order: Order };
 type Data = {
   rows: Map<TopicId, TopicData>;
   messages: Map<string, MessageTopic>;
   users: Map<number, number>;
   merges: Map<TopicId, TopicId>;
+  members: Map<TopicId, Set<TopicId>>;
+  contributions: Map<TopicId, Contributions>;
+  knownMessages: number;
+  positions: TopicData[];
+  firstPositions: Order;
+  sink?: (changes: readonly TopicChange[]) => void;
   aliases: Map<string, TopicId>;
   receivers: Map<TopicId, TopicId>;
   bash: number[];
@@ -27,10 +36,10 @@ const topicName = (data: Data, row: TopicData): string | undefined => row.naming
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), aliases: new Map(), receivers: new Map(), bash: [], pairs: [] } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, aliases: new Map(), receivers: new Map(), bash: [], pairs: [] } };
 }
 type MessageKey = { type: 'user'; at: number; index: number } | { type: 'post'; call: string };
-const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${message.at}:${message.index}` : `post:${message.call}`;
+export const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${message.at}:${message.index}` : `post:${message.call}`;
 export function messageTopic(topics: Topics, at: number, index: number): TopicId | undefined {
   const message = topics[state].messages.get(messageKey({ type: 'user', at, index }));
   return message && resolveTopic(topics, message.topic);
@@ -63,9 +72,7 @@ function topicEdit(value: unknown): TopicEdit | undefined {
   }
 }
 export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
-  let next: TopicId | undefined;
-  while ((next = topics[state].merges.get(topic)) !== undefined) topic = next;
-  return topic;
+  return topics[state].merges.get(topic) ?? topic;
 }
 export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map(), kept: ReadonlySet<TopicId> = new Set()) {
   const keep = new Set([...queued.keys(), ...kept]);
@@ -85,6 +92,11 @@ export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, numbe
   return { topics: rows, merged: result, first: firstTopic(topics, keep) };
 }
 export function firstTopic(topics: Topics, keep?: ReadonlySet<TopicId>): TopicId | undefined {
+  const data = topics[state];
+  if (!keep?.size) {
+    const first = data.firstPositions.root?.first;
+    return first === undefined ? undefined : resolveTopic(topics, data.positions[first].id);
+  }
   const visible = new Set(topicList(topics, keep).map(row => row.id));
   for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
 }
@@ -98,27 +110,29 @@ export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()
   return rows.filter(row => occupied.has(row.id));
 }
 export function allTopics(topics: Topics): Topic[] { return topicRows(topics).rows; }
-export function topicIndices(topics: Topics): Map<TopicId, number> {
-  return new Map([...topics[state].rows.keys()].map((id, index) => [id, index]));
+export function topicPosition(topics: Topics, id: TopicId): number | undefined { return topics[state].rows.get(id)?.position; }
+export function topicAt(topics: Topics, position: number): TopicId | undefined {
+  const row = topics[state].positions[position];
+  if (row && !row.dropped && !row.archived && !topics[state].merges.has(row.id)) return row.id;
+}
+export function topicRow(topics: Topics, resolved: TopicId): Topic | undefined {
+  const data = topics[state], row = data.rows.get(resolved);
+  if (!row || row.dropped || data.merges.has(resolved)) return;
+  const name = topicName(data, row), times = data.contributions.get(resolved)?.order;
+  const explicit = times && seek(times, Infinity, 'previous');
+  const implicit = data.first && resolveTopic(topics, data.first) === resolved ? data.firstAt : undefined;
+  const at = explicit === undefined ? implicit : implicit === undefined ? explicit : Math.max(explicit, implicit);
+  return { id: resolved, ...(name === undefined ? {} : { name }), archived: row.archived, colour: row.colour, ...(at === undefined ? {} : { at }) };
 }
 function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
-  const data = topics[state], rows = new Map<TopicId, Topic>(), occupied = new Set<TopicId>();
-  for (const row of data.rows.values()) {
-    if (row.dropped || data.merges.has(row.id)) continue;
-    const name = topicName(data, row);
-    rows.set(row.id, { id: row.id, ...(name === undefined ? {} : { name }), archived: row.archived, colour: row.colour });
+  const rows: Topic[] = [], occupied = new Set<TopicId>();
+  for (const id of topics[state].rows.keys()) {
+    const row = topicRow(topics, id);
+    if (!row) continue;
+    rows.push(row);
+    if (topicListing(topics, id) !== 'unlisted') occupied.add(id);
   }
-  const touch = (id: TopicId | undefined, at?: number) => {
-    if (id === undefined) return;
-    occupied.add(id);
-    const row = rows.get(id);
-    if (row && at !== undefined) row.at = Math.max(row.at ?? at, at);
-  };
-  if (data.first) touch(resolveTopic(topics, data.first), data.firstAt);
-  for (const message of data.messages.values()) touch(resolveTopic(topics, message.topic), message.at);
-  for (const pair of data.pairs) touch(resolveTopic(topics, pair.topic));
-  data.bash.forEach((at, index) => touch(pairedBashTopic(topics, index)?.topic, at));
-  return { rows: [...rows.values()], occupied };
+  return { rows, occupied };
 }
 export function hasTopic(topics: Topics, topic: TopicId): boolean {
   const row = topics[state].rows.get(resolveTopic(topics, topic));
@@ -133,18 +147,48 @@ const COLOURS = [0, 1, 2, 3, 4, 5] as const;
 function make(data: Data, id: TopicId): TopicData {
   let row = data.rows.get(id);
   if (row) return row;
-  row = { id, archived: false, colour: COLOURS[data.rows.size % 6] };
-  data.rows.set(id, row);
+  row = { id, archived: false, position: data.positions.length, colour: COLOURS[data.rows.size % 6] };
+  data.positions.push(row); data.rows.set(id, row);
   return row;
 }
+export function topicListing(topics: Topics, resolved: TopicId): 'unlisted' | 'archived' | 'live' {
+  const data = topics[state], row = data.rows.get(resolved), occupation = data.contributions.get(resolved);
+  if (!row || row.dropped || data.merges.has(resolved) || !occupation?.messages && !occupation?.pairs && !(data.first && resolveTopic(topics, data.first) === resolved)) return 'unlisted';
+  return row.archived ? 'archived' : 'live';
+}
+export function watchTopics(topics: Topics, sink?: (changes: readonly TopicChange[]) => void): void { topics[state].sink = sink; }
+function contributors(data: Data, id: TopicId): Contributions {
+  let value = data.contributions.get(id);
+  if (!value) data.contributions.set(id, value = { messages: 0, pairs: 0, order: {} });
+  return value;
+}
 export function stepTopics(topics: Topics, entry: SessionEntry): void {
-  const data = topics[state];
+  const data = topics[state], changes: TopicChange[] = [];
+  const touched = new Map<TopicId, ReturnType<typeof topicListing>>();
+  const touch = (id: TopicId) => { if (!touched.has(id)) touched.set(id, topicListing(topics, id)); };
+  apply();
+  for (const [id, before] of touched) {
+    const after = topicListing(topics, id), row = data.rows.get(id);
+    const listingChanged = (before === 'unlisted') !== (after === 'unlisted');
+    if (row && (listingChanged || data.merges.has(id))) setKey(data.firstPositions, row.position, !row.dropped && topicListing(topics, resolveTopic(topics, id)) !== 'unlisted' ? 0 : undefined);
+    if (listingChanged) for (const member of data.members.get(id) ?? []) {
+      const row = data.rows.get(member);
+      if (row) setKey(data.firstPositions, row.position, !row.dropped && after !== 'unlisted' ? 0 : undefined);
+    }
+    if (before !== after) changes.push({ type: listingChanged ? 'listing' : 'archive', topic: id });
+  }
+  if (changes.length) data.sink?.(changes);
+  function apply() {
   data.firstEntry ??= parseTopicId(entry.id);
   if (entry.type === 'custom') {
     if (entry.customType === TOPIC) {
       const edit = topicEdit(entry.data);
       if (!edit) return;
-      if (edit.change.type === 'made') { delete make(data, edit.topic).dropped; return; }
+      if (edit.change.type === 'made') {
+        touch(edit.topic);
+        if (!hasTopic(topics, edit.topic) && !data.merges.has(edit.topic)) data.knownMessages += data.contributions.get(edit.topic)?.messages ?? 0;
+        delete make(data, edit.topic).dropped; return;
+      }
       const id = resolveTopic(topics, edit.topic), row = data.rows.get(id);
       if (!row || row.dropped) return;
       const change = edit.change;
@@ -154,41 +198,79 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
           if (old !== undefined && normalizeTopicName(old).toLowerCase() !== normalizeTopicName(change.name).toLowerCase()) data.aliases.set(normalizeTopicName(old).toLowerCase(), id);
           row.naming = { name: change.name, by: change.by }; break;
         }
-        case 'archive': row.archived = change.archived; break;
+        case 'archive': touch(id); row.archived = change.archived; break;
         case 'merge': {
           if (data.merges.has(edit.topic)) return;
           const into = resolveTopic(topics, change.into);
           if (id !== into && hasTopic(topics, into)) {
             const name = topicName(data, row);
             if (name !== undefined) data.aliases.set(normalizeTopicName(name).toLowerCase(), id);
-            data.merges.set(id, into);
+            touch(id); touch(into);
+            let members = data.members.get(into);
+            if (!members) data.members.set(into, members = new Set());
+            for (const member of [id, ...data.members.get(id) ?? []]) { data.merges.set(member, into); members.add(member); touch(member); }
+            data.members.delete(id);
+            const source = data.contributions.get(id);
+            if (source) {
+              const target = contributors(data, into);
+              target.messages += source.messages;
+              target.pairs += source.pairs;
+              for (const [at, count] of weights(source.order)) adjustWeight(target.order, at, count);
+              data.contributions.delete(id);
+            }
+            changes.push({ type: 'merge', source: id, target: into });
           }
           break;
         }
-        case 'dropped': if (!topicList(topics).some(topic => topic.id === id)) row.dropped = true;
+        case 'dropped': if (topicListing(topics, id) === 'unlisted') { touch(id); row.dropped = true; }
       }
     } else if (entry.customType === MESSAGE) {
       const message = messageDetails(entry.data);
       if (!message) return;
       const key = messageKey(message), previous = data.messages.get(key);
-      if (previous && resolveTopic(topics, previous.topic) !== resolveTopic(topics, message.topic)) data.receivers.set(resolveTopic(topics, previous.topic), resolveTopic(topics, message.topic));
+      if (previous?.topic === message.topic && previous.at === message.at) return;
+      const target = resolveTopic(topics, message.topic);
+      touch(target);
+      if (previous) {
+        const source = resolveTopic(topics, previous.topic), value = contributors(data, source);
+        touch(source);
+        if (source !== target) data.receivers.set(source, target);
+        value.messages--; adjustWeight(value.order, previous.at, -1);
+        if (hasTopic(topics, source)) data.knownMessages--;
+      }
+      const value = contributors(data, target);
+      value.messages++; adjustWeight(value.order, message.at, 1);
+      if (hasTopic(topics, target)) data.knownMessages++;
       data.messages.set(key, message);
+      if (!previous || target !== resolveTopic(topics, previous.topic)) changes.push({ type: 'message', key: message });
     } else if (entry.customType === BASH && isRecord(entry.data)) {
       const topic = parseTopicId(entry.data.topic);
-      if (topic) data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
+      if (topic) {
+        const id = resolveTopic(topics, topic), at = data.bash[data.pairs.length], value = contributors(data, id);
+        touch(id); value.pairs++;
+        if (at !== undefined) adjustWeight(value.order, at, 1);
+        data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
+      }
     }
   } else if (entry.type === 'session_info') {
     data.sessionName = entry.name && entry.name !== 'koa' ? entry.name : undefined;
   } else if (entry.type === 'message') {
     const message = entry.message;
     if (message.role === 'user') data.users.set(message.timestamp, userCount(topics, message.timestamp) + 1);
-    if ((message.role === 'user' || message.role === 'assistant' || message.role === 'bashExecution') && !data.pairs.length && ![...data.messages.values()].some(message => hasTopic(topics, message.topic)) && data.firstEntry) {
+    if ((message.role === 'user' || message.role === 'assistant' || message.role === 'bashExecution') && !data.pairs.length && !data.knownMessages && data.firstEntry) {
+      touch(resolveTopic(topics, data.first ?? data.firstEntry));
       data.first ??= data.firstEntry;
+      if (!data.rows.has(data.first)) data.knownMessages += data.contributions.get(data.first)?.messages ?? 0;
       make(data, data.first);
       if (message.role === 'user') data.firstLine ??= normalizeTopicName(contentText(message.content).split('\n')[0] ?? '').slice(0, 200);
       data.firstAt = Math.max(data.firstAt ?? message.timestamp, message.timestamp);
     }
-    if (message.role === 'bashExecution') data.bash.push(message.timestamp);
+    if (message.role === 'bashExecution') {
+      const pair = pairedBashTopic(topics, data.bash.length);
+      if (pair) adjustWeight(contributors(data, pair.topic).order, message.timestamp, 1);
+      data.bash.push(message.timestamp);
+    }
+  }
   }
 }
 export function foldTopics(branch: readonly SessionEntry[]): Topics {

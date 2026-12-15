@@ -1,4 +1,4 @@
-import { noTopics, foldTopics, stepTopics, topicSnapshot, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -75,10 +75,7 @@ export function createView(options: ViewOptions) {
     if (edit.change.type === 'merge' || edit.change.type === 'dropped' || edit.change.type === 'name' && edit.change.by === 'user') { naming.get(edit.topic)?.abort(); naming.delete(edit.topic); }
     appendTopic(TOPIC, edit);
   };
-  const lookupTopic = (id: TopicId) => {
-    const topic = resolveTopic(topics, id);
-    return allTopics(topics).find(row => row.id === topic);
-  };
+  const lookupTopic = (id: TopicId) => topicRow(topics, resolveTopic(topics, id));
   const ensureTopic = (topic: TopicId) => { if (!hasTopic(topics, topic)) editTopic({ topic, change: { type: 'made' } }); };
   const named = (topic: TopicId, text: string) => {
     const config = options.root;
@@ -403,7 +400,7 @@ export function createView(options: ViewOptions) {
     },
     prepareCommand(topic: TopicId, command: string) {
       ensureTopic(topic);
-      if (!allTopics(topics).find(row => row.id === topic)?.name) {
+      if (!topicRow(topics, topic)?.name) {
         const name = parseTopicName(normalizeTopicName(replaceControlCharacters(command.split('\n')[0] ?? '')).slice(0, 200));
         if (name) editTopic({ topic, change: { type: 'name', name, by: 'command' } });
       }
@@ -463,6 +460,7 @@ export function createView(options: ViewOptions) {
     },
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
+    keepsTopic: (id: TopicId) => feed.hasTopicActivity(id) || pendingPrompts.topics().has(id),
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },

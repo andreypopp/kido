@@ -14,8 +14,8 @@ test('posts make named topics, restore archives, move alone and set the root sid
   const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
   const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager, async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  let line = '';
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  let line = '', publications = 0;
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() { publications++; } });
   t.after(() => view.close());
   const result = view.post('first', 'Work', 'Posted first\nMore');
   assert.match(result, /Posted to new topic .*: Work\./);
@@ -83,6 +83,18 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock);
   clock += 1000; view.feed.notify('Session warning', 'warning');
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  const published = publications;
+  for (const before of [view.feed.items().length, view.feed.items().length - 1]) {
+    const request = new IncomingMessage(new Socket());
+    request.method = 'GET'; request.url = `/items?topic=${topic}&before=${before}`;
+    const response = new ServerResponse(request);
+    let body = '';
+    response.end = (value?: unknown) => { if (typeof value === 'string') body = value; return response; };
+    assert.equal(view.feed.handle(request, response, { type: 'selected' }), true);
+    assert.equal(response.statusCode, 200);
+    assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
+  }
+  assert.equal(publications, published);
   view.feed.rebuild(manager.getBranch(), 'session', manager.getBranch().at(-1)?.id);
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
   view.feed.rebuild(manager.getBranch(), 'other-session', manager.getBranch().at(-1)?.id);
@@ -95,6 +107,8 @@ test('posts make named topics, restore archives, move alone and set the root sid
   });
   assert.deepEqual(view.mergeTopic(topic, topic), { type: 'refused', reason: 'same' });
   assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), merged);
+  view.prepareCommand(other, 'echo merged source');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.name, 'echo merged source');
 });
 
 for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {

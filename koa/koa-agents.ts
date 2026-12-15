@@ -11,9 +11,9 @@ import type { SessionRow, SessionScope } from "./koa-records.ts";
 import type { AgentEnd, JobPlace, InProcessMessage, TopicId, RootSelection } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
-import { createPublisher, deriveRecords, jobRecord, liveRecords } from "./koa-status.ts";
+import { createPublisher, deriveRecords, jobRecord, liveRecords, lookupTopicAddress } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
-import { allTopics, resolveTopic, type Small } from './koa-topics.ts';
+import { hasTopic, resolveTopic, type Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -331,7 +331,7 @@ export function createTree(options: TreeOptions): Tree {
     selection ??= { type: "root", agent: root, root: { type: "all" } };
     if (selection.type === "root" && selection.root.type === "topic") {
       const topic = resolveTopic(root.view.topics, selection.root.topic);
-      if (!allTopics(root.view.topics).some(row => row.id === topic)) selection = { type: "root", agent: root, root: { type: "all" } };
+      if (!hasTopic(root.view.topics, topic)) selection = { type: "root", agent: root, root: { type: "all" } };
       else if (topic !== selection.root.topic) selection = { type: "root", agent: root, root: { type: "topic", topic } };
     }
     return selection;
@@ -343,12 +343,12 @@ export function createTree(options: TreeOptions): Tree {
   const resolveRoot = (selection: RootSelection): Selection | undefined => {
     if (selection.type === "all") return { type: "root", agent: root, root: selection };
     const topic = resolveTopic(root.view.topics, selection.topic);
-    if (allTopics(root.view.topics).some(row => row.id === topic)) return { type: "root", agent: root, root: { type: "topic", topic } };
+    if (hasTopic(root.view.topics, topic)) return { type: "root", agent: root, root: { type: "topic", topic } };
   };
   const resolveView = (id: string): Selection | undefined => {
     if (id === "" || id === root.id) return { type: "root", agent: root, root: { type: "all" } };
-    const topic = [...liveRecords(root, view()).topics.values()].find(entry => entry.record.id === id)?.topic;
-    if (topic) return resolveRoot({ type: "topic", topic });
+    const topic = lookupTopicAddress(root, view(), id);
+    if (topic.type === 'topic') return topic.id ? resolveRoot({ type: 'topic', topic: topic.id }) : undefined;
     const agent = tree.byRecord(id) ?? find(id);
     if (agent) return { type: "agent", agent };
     for (const owner of all()) {

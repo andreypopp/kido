@@ -636,6 +636,35 @@ invent thinking durations that pi did not save.
 The module caps large arguments, results and agent text and reports
 truncation. It keeps the session's projected history in memory; the
 wire windows and the mounted DOM, not the whole session, are bounded.
+
+A root transcript also keeps a history index for its epoch
+(`koa/koa-history.ts`, on the weighted ordered tree of
+`koa/seq-index.ts`), so that a history window does not project the
+whole session again. The index holds only facts and links by seq: the
+filing role of each item, its resolved topic, its segment, and
+ordered postings for all topics, the session-wide rows and the own
+rows and replies of each topic, weighted by counted messages. It holds
+no payload, text or page; the items stay the one store of the
+records. A window finds its cut by a rank search over those
+postings, so its cost depends on the rows and bytes that it returns,
+not on the length of the session. A subagent's transcript has no
+index and keeps the contiguous walk.
+
+The index changes before a reader can see the change. The flush
+reclassifies each new and dirty seq, and refiles work only when a
+structural fact (role, cut, topic edge or terminal flag) changed: from
+the input before the change to the input after it, never the whole
+session for a suffix of text. The fold reports its accepted changes
+(a message key's topic, a listing, an archive, a merge) through one
+synchronous listener; a rename or alias changes no postings. A
+rebuild builds the index in bulk from the active branch, and the old
+fold and index stay paired until the new epoch replaces them. The
+index also keeps each topic's activity maxima, so a clean flush does
+no scan. The page's projection (groups, breaks, runs and open work)
+is not indexed: it depends on the page's loaded coverage, so the page
+computes it with the batch functions of `koa/runs.ts`. A test keeps
+the previous batch window as a reference and compares the two over
+fixtures and random edit sequences.
 Image bytes are stored separately. Constants and the item vocabulary
 belong to the source, not a second table here.
 
@@ -1730,9 +1759,11 @@ merge.
 ### Where the work shows
 
 The root agent's work is partitioned between topics when a chat is
-projected, from the order of the rows, with no stored state
-(`fileSegments` and `selectTopicRows` in `koa/runs.ts`, which the
-host's history window and the page both use).
+projected, from the order of the rows (`fileSegments` and
+`selectTopicRows` in `koa/runs.ts`, which the page uses). The host
+files the same segments one row at a time, with the same step of
+`koa/runs.ts` (`fileStep`), into its history index ("Transcript
+model").
 
 - A message cuts the work: a user's message, a post that shows text,
   or an input with no topic (another agent's message, a `ko prompt`
@@ -1795,9 +1826,9 @@ across hidden rows. The projection decides only which rows show and
 where groups start; the items stay canonical, and the hiding of a
 post's call is a step of the rendering.
 
-The host derives the segments over all its items and then cuts the
-window, so the end of a history page does not hide the message that
-ends its last segment. Because a topic's pages are sparse, the history
+The host's segments cover all its items, not only the window, so
+the end of a history page does not hide the message that ends its
+last segment. Because a topic's pages are sparse, the history
 answer for a topic also holds, for each segment that it returns, the
 messages that start and end it, and the tail of a joined segment,
 when those are rows of another topic or have no topic: whole rows, so the page's projection of its loaded

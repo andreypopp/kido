@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IncomingMessage, ServerResponse, createServer } from "node:http";
 import { Socket } from "node:net";
 import { test, type TestContext } from "node:test";
-import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -12,8 +12,125 @@ import { ToolCallArgumentsStream } from '@earendil-works/pi-ai/utils/streaming-j
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
 import { projectRows, shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
-import { foldTopics, stepTopics, topicList, MESSAGE, TOPIC } from './koa-topics.ts';
-import { parseTopicId, type TopicId } from './records.ts';
+import { topicList, MESSAGE, TOPIC } from './koa-topics.ts';
+import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
+import { referenceWindow } from './testdata/reference-window.ts';
+import { seededPicker } from './testdata/seeded-picker.ts';
+const { foldTopics: fold, stepTopics: step } = await import('./koa-topics.ts');
+const { foldTopics: referenceFold, stepTopics: referenceStep } = await import('./testdata/reference-topics.ts');
+
+const references = new WeakMap<ReturnType<typeof fold>, ReturnType<typeof referenceFold>>();
+function foldTopics(branch: readonly SessionEntry[]) {
+  const topics = fold(branch);
+  references.set(topics, referenceFold(branch));
+  return topics;
+}
+function stepTopics(topics: ReturnType<typeof fold>, entry: SessionEntry) {
+  const reference = references.get(topics); assert.ok(reference);
+  referenceStep(reference, entry); step(topics, entry);
+}
+
+function compareWindows(view: ReturnType<typeof transcript>, topics: ReturnType<typeof foldTopics>, scopes: string[]) {
+  request(view, '/items?topic=all&before=0');
+  const reference = references.get(topics); assert.ok(reference);
+  for (const scope of ['all', ...scopes, 'ffffffff']) for (let before = 0; before <= view.items().length + 1; before++) {
+    const selection = parseRootSelection(scope); assert.ok(selection);
+    const { epoch, ...answer } = JSON.parse(request(view, `/items?topic=${scope}&before=${before}`).join(''));
+    assert.equal(epoch, view.epoch);
+    assert.deepEqual(answer, JSON.parse(JSON.stringify(referenceWindow(view.items(), reference, before, selection))), `${scope}, before ${before}`);
+  }
+}
+
+test('scoped windows agree with the batch projection after seeded topic edits', t => {
+  const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'];
+  for (const seed of [21, 94, 212]) {
+    const topics = foldTopics([]), entries: SessionEntry[] = [];
+    const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+    const append = (entry: Pick<Extract<SessionEntry, { type: 'custom' }>, 'type' | 'customType' | 'data'> | Pick<Extract<SessionEntry, { type: 'message' }>, 'type' | 'message'>) => {
+      const next = { ...entry, id: (entries.length + 1).toString(16).padStart(8, '0'), parentId: entries.at(-1)?.id ?? null, timestamp: new Date(entries.length + 1).toISOString() };
+      entries.push(next); stepTopics(topics, next);
+    };
+    const edit = (topic: string, change: object) => append({ type: 'custom', customType: TOPIC, data: { topic, change } });
+    const move = (at: number, topic: string, index = 0) => append({ type: 'custom', customType: MESSAGE, data: { type: 'user', topic, at, index } });
+    for (const id of ids) edit(id, { type: 'made' });
+    const child = { role: 'custom' as const, customType: 'koa.notice', content: 'Inbound', display: true, details: { agent: { name: 'child' }, body: 'Inbound', inbound: { form: 'steer', relation: 'child' }, topic: ids[2] }, timestamp: 1 };
+    append({ type: 'message', message: child }); view.message(child, 'end');
+    edit(ids[2], { type: 'dropped' }); compareWindows(view, topics, ids);
+    for (const [index, owner] of [ids[0], ids[2]].entries()) {
+      const message = { role: 'user' as const, content: 'Same time ' + index, timestamp: 2 };
+      move(2, owner, index); append({ type: 'message', message }); view.message(message, 'end');
+    }
+    compareWindows(view, topics, ids);
+    edit(ids[2], { type: 'made' }); compareWindows(view, topics, ids);
+    move(2, ids[1], 1); compareWindows(view, topics, ids);
+    const pick = seededPicker(seed);
+    const users: number[] = [];
+    for (let i = 0; i < 36; i++) {
+      const id = ids[pick(ids.length)], at = 100 + i;
+      switch (pick(9)) {
+        case 0: edit(id, { type: 'name', name: `Renamed ${i}`, by: 'user' }); break;
+        case 1: edit(id, { type: 'archive', archived: !!pick(2) }); break;
+        case 2: if (users.length) move(users[pick(users.length)], id); break;
+        case 3: {
+          view.command({ type: 'compaction', state: { type: 'running' } }, parseTopicId(id));
+          if (pick(2)) view.command({ type: 'compaction', state: { type: 'failed', message: 'Failed' } });
+          else view.message({ role: 'compactionSummary', summary: 'Saved', tokensBefore: 10, timestamp: at }, 'end');
+          break;
+        }
+        case 4: {
+          const call = `late-${i}`, destination = ids[pick(ids.length)];
+          const args = { topic: destination, message: '' };
+          const reply = { ...assistant(''), timestamp: at, stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: call, name: 'post_message', arguments: args }] };
+          view.message(reply, 'start'); compareWindows(view, topics, ids);
+          args.message = 'Reply'; view.message(reply, 'update'); compareWindows(view, topics, ids);
+          view.message(reply, 'end'); append({ type: 'message', message: reply });
+          const isError = !!pick(2);
+          if (!isError) {
+            const postedTo = ids[pick(ids.length)], stored = parseTopicId(postedTo); assert.ok(stored);
+            append({ type: 'custom', customType: MESSAGE, data: { type: 'post', call, topic: stored, at } });
+            compareWindows(view, topics, ids); view.post(call, stored, args.message, at);
+            append({ type: 'custom', customType: 'reply-annotations', data: { reply: { at, block: 0, length: 5 }, annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
+            const annotation = entries.at(-1); if (annotation) view.annotation(annotation);
+            edit(stored, { type: 'archive', archived: true }); compareWindows(view, topics, ids);
+            edit(stored, { type: 'archive', archived: false }); compareWindows(view, topics, ids);
+          }
+          const result = { role: 'toolResult' as const, toolCallId: call, toolName: 'post_message', content: [], isError, timestamp: at + 1 };
+          append({ type: 'message', message: result }); view.message(result, 'end');
+          break;
+        }
+        case 5: {
+          const message = { role: 'custom' as const, customType: 'koa.notice', content: 'Inbound', display: true, details: { agent: { name: 'child' }, body: 'Inbound', inbound: { form: 'steer', relation: 'child' }, topic: id }, timestamp: at };
+          append({ type: 'message', message }); view.message(message, 'end'); break;
+        }
+        default: {
+          const user = { role: 'user' as const, content: pick(2) ? 'Question' : '', timestamp: at };
+          move(at, id); users.push(at); append({ type: 'message', message: user }); view.message(user, 'end');
+          const reply = { ...assistant('Output'), timestamp: at + 1000 };
+          append({ type: 'message', message: reply }); view.message(reply, 'start'); view.message(reply, 'end');
+        }
+      }
+      compareWindows(view, topics, ids);
+    }
+    edit(ids[0], { type: 'merge', into: ids[1] }); compareWindows(view, topics, ids);
+    edit(ids[1], { type: 'merge', into: ids[2] }); compareWindows(view, topics, ids);
+    view.rebuild(entries, 'session', entries.at(-1)?.id); compareWindows(view, topics, ids);
+  }
+});
+
+test('clean scoped windows do not inspect an unrelated archived row', t => {
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  const topics = foldTopics([{ type: 'custom', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }]);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics, activityChanged: () => view.topicActivity() }); t.after(() => view.close());
+  stepTopics(topics, { type: 'custom', id: '00000002', parentId: '00000001', timestamp: new Date(2).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'archive', archived: true } } });
+  view.notify('Hidden', 'info', A);
+  view.notify('First visible', 'info'); view.notify('Newest', 'info');
+  request(view, '/items?topic=all&before=3');
+  const sentinel = view.items()[0], kind = sentinel.kind;
+  let reads = 0;
+  Object.defineProperty(sentinel, 'kind', { get: () => { reads++; return kind; } });
+  request(view, '/items?topic=all&before=3'); request(view, '/items?topic=all&before=2');
+  assert.equal(reads, 0, 'clean newest and older windows must not read the archived sentinel');
+});
 
 function directory(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "koa-transcript-test-"));
@@ -41,6 +158,156 @@ function record(line: string | undefined) {
 
 
 
+test('rank queries skip wide prefixes and archived gaps, including after a move', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  for (const hidden of [32, 2048]) {
+    const topics = foldTopics([]), metrics = { nodes: 0, members: 0, contexts: 0, steps: 0, entryReads: 0 };
+    const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics, historyMetrics: metrics, activityChanged: () => view.topicActivity() });
+    t.after(() => view.close());
+    const entry = (customType: string, data: unknown) => stepTopics(topics, { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType, data });
+    const edit = (topic: TopicId, change: object) => entry(TOPIC, { topic, change });
+    const own = (topic: TopicId, at: number) => entry(MESSAGE, { type: 'user', topic, at, index: 0 });
+    const user = (topic: TopicId, at: number) => { own(topic, at); view.message({ role: 'user', content: 'question', timestamp: at }, 'end'); };
+    edit(A, { type: 'made' }); edit(B, { type: 'made' }); edit(A, { type: 'archive', archived: true });
+    const aliases = Array.from({ length: 3 + Math.floor(hidden / 64) }, (_, index) => parseTopicId((index + 0x1000).toString(16).padStart(8, '0')));
+    const source = aliases[0]; assert.ok(source);
+    for (const id of aliases) { assert.ok(id); edit(id, { type: 'made' }); }
+    user(A, 1);
+    for (let i = 0; i < hidden; i++) view.notify('Wide prefix', 'info');
+    for (let i = 0; i < 102; i++) {
+      if (i === 50) for (let j = 0; j < hidden; j++) user(A, 1000 + j);
+      user(source, i + 2);
+    }
+    for (const [index, id] of aliases.entries()) { assert.ok(id); edit(id, { type: 'merge', into: aliases[index + 1] ?? B }); }
+    let sentinelReads = 0;
+    const sentinel = view.items()[1], kind = sentinel.kind;
+    Object.defineProperty(sentinel, 'kind', { get: () => { sentinelReads++; return kind; } });
+    const check = (scope: string, before: number) => {
+      Object.assign(metrics, { nodes: 0, members: 0, contexts: 0, steps: 0, entryReads: 0 });
+      const page = JSON.parse(request(view, `/items?topic=${scope}&before=${before}`).join(''));
+      assert.equal(page.items.length, 100);
+      assert.equal(sentinelReads, 0);
+      assert.equal(metrics.steps, 0);
+      assert.equal(metrics.members, 0);
+      assert.equal(metrics.contexts, 0);
+      const height = Math.ceil(Math.log2(before + 2));
+      assert.ok(metrics.nodes <= 16 * height * height + 200, `${scope}: ${metrics.nodes} ordered nodes for ${before} rows`);
+      assert.ok(metrics.entryReads <= 4 * height * height + 200, `${scope}: ${metrics.entryReads} cached entry reads for ${before} rows`);
+    };
+    check('all', view.items().length); check(B, view.items().length - 1);
+    own(A, 103);
+    check('all', view.items().length); check(B, view.items().length);
+    view.message(assistant('first'), 'start');
+    const steps = metrics.steps;
+    view.message(assistant('first plus suffix'), 'update'); request(view, '/items?topic=all&before=0');
+    assert.equal(metrics.steps, steps);
+  }
+});
+
+test('a failed replay does not disable history maintenance', t => {
+  const dir = directory(t), topics = foldTopics([]);
+  const view = transcript({ dir, flushMs: 1, topics: () => topics, sessionEntryToContextMessages: entry => {
+    if (entry.id === 'image') mkdirSync(join(dir, 'images', '1.0.tmp'));
+    return sessionEntryToContextMessages(entry);
+  } }); t.after(() => view.close());
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  const entry = (customType: string, data: unknown) => stepTopics(topics, { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType, data });
+  entry(TOPIC, { topic: A, change: { type: 'made' } });
+  const user = (id: string, parentId: string | null, timestamp: number, content: Extract<AgentMessage, { role: 'user' }>['content']): SessionEntry => ({ type: 'message', id, parentId, timestamp: new Date(timestamp).toISOString(), message: { role: 'user', content, timestamp } });
+  entry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+  const first = user('first', null, 1, 'Initial row'), image = user('image', 'first', 2, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]);
+  assert.throws(() => view.rebuild([first, image], 'session', 'image'), /EISDIR/);
+  entry(MESSAGE, { type: 'user', topic: A, at: 3, index: 0 });
+  view.message({ role: 'user', content: 'After failure', timestamp: 3 }, 'end');
+  const page = () => JSON.parse(request(view, '/items?topic=all&before=999').join('')).items;
+  assert.ok(page().some((row: WireItem) => row.kind === 'user' && row.text === 'After failure'));
+  entry(TOPIC, { topic: A, change: { type: 'archive', archived: true } });
+  assert.ok(!page().some((row: WireItem) => row.kind === 'user' && row.text === 'After failure'));
+});
+
+test('a rebuild switches the epoch, fold and history together', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const entries = (topic: TopicId, content: string): SessionEntry[] => [
+    { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } },
+    { type: 'custom', id: '00000002', parentId: '00000001', timestamp: '', customType: MESSAGE, data: { type: 'user', topic, at: 1, index: 0 } },
+    { type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(1).toISOString(), message: { role: 'user', content, timestamp: 1 } },
+  ];
+  const oldBranch = entries(A, 'Old session'), newBranch = entries(B, 'New session'), oldFold = foldTopics(oldBranch);
+  let topics = oldFold;
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.rebuild(oldBranch, 'old', oldBranch.at(-1)?.id); compareWindows(view, topics, [A, B]);
+  const before = view.epoch;
+  topics = foldTopics(newBranch);
+  compareWindows(view, oldFold, [A, B]);
+  view.rebuild(newBranch, 'new', newBranch.at(-1)?.id);
+  assert.notEqual(view.epoch, before);
+  const archive = (topic: TopicId): SessionEntry => ({ type: 'custom', id: '00000004', parentId: '00000003', timestamp: '', customType: TOPIC, data: { topic, change: { type: 'archive', archived: true } } });
+  stepTopics(oldFold, archive(A)); compareWindows(view, topics, [A, B]);
+  stepTopics(topics, archive(B)); compareWindows(view, topics, [A, B]);
+  const reset = request(view, '/events').map(record).find(row => row.type === 'reset');
+  const replay = request(view, `/events?epoch=${view.epoch}&after=-1`).map(record).filter(row => row.type === 'item');
+  assert.deepEqual(reset?.items.map((item: WireItem) => item.seq), [0], 'reset remains unfiltered');
+  assert.deepEqual(replay.map(row => row.item), reset?.items);
+});
+
+test('counted wide rows set the cut but do not trim an own reply', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([]), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const entry = (customType: string, data: unknown) => stepTopics(topics, { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType, data });
+  for (const topic of [A, B]) entry(TOPIC, { topic, change: { type: 'made' } });
+  const user = (at: number, topic?: TopicId, content: Extract<AgentMessage, { role: 'user' }>['content'] = 'Question') => {
+    if (topic) entry(MESSAGE, { type: 'user', topic, at, index: 0 });
+    view.message({ role: 'user', content, timestamp: at }, 'end');
+  };
+  user(1, A);
+  const call = { ...assistant(''), timestamp: 2, stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic: B, message: 'A question' } }] };
+  view.message(call, 'end');
+  entry(MESSAGE, { type: 'post', call: 'post', topic: B, at: 2 }); view.post('post', B, 'A question', 2);
+  view.toolDone('post', [], false, 3);
+  user(3, undefined, ' ');
+  user(4, undefined, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]);
+  for (let i = 0; i < 99; i++) user(i + 5);
+  for (let i = 0; i < 50; i++) view.notify('Discarded wide stretch', 'info');
+  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(500).toISOString(), customType: 'reply-annotations', data: { reply: { at: 2, block: 0, length: 10 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] } });
+  const atReply = view.items().length;
+  user(501, B);
+  const page = JSON.parse(request(view, `/items?topic=${B}&before=${atReply + 1}`).join(''));
+  assert.deepEqual(page.items.map((row: WireItem) => row.kind), ['annotations', 'user']);
+  assert.equal(page.from, atReply - 1); assert.equal(page.more, true);
+  compareWindows(view, topics, [A, B]);
+  entry(MESSAGE, { type: 'post', call: 'post', topic: A, at: 2 }); view.retopic(2, A);
+  compareWindows(view, topics, [A, B]);
+});
+
+test('a later folded post can move the start past the first selected tail', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([]), metrics = { nodes: 0, members: 0, contexts: 0, steps: 0, entryReads: 0 };
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics, historyMetrics: metrics }); t.after(() => view.close());
+  const entry = (customType: string, data: unknown) => stepTopics(topics, { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType, data });
+  for (const topic of [A, B]) entry(TOPIC, { topic, change: { type: 'made' } });
+  entry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+  view.message({ role: 'user', content: 'Start', timestamp: 1 }, 'end');
+  const post = (topic: TopicId, at: number) => {
+    const call = `post-${at}`;
+    entry(MESSAGE, { type: 'post', call, topic, at }); view.post(call, topic, `Message ${at}`, at);
+  };
+  post(A, 2);
+  view.message({ ...assistant('First tail'), timestamp: 3 }, 'end');
+  post(B, 4);
+  compareWindows(view, topics, [A, B]);
+  view.message({ ...assistant('Second tail'), timestamp: 5 }, 'end');
+  compareWindows(view, topics, [A, B]);
+  post(B, 6);
+  compareWindows(view, topics, [A, B]);
+  view.message({ ...assistant('Third tail'), timestamp: 7 }, 'end');
+  compareWindows(view, topics, [A, B]);
+  metrics.contexts = 0;
+  const page = JSON.parse(request(view, `/items?topic=${B}&before=8`).join(''));
+  assert.equal(page.from, 5);
+  assert.deepEqual(page.items.map((item: WireItem) => item.seq), [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(metrics.contexts, 1);
+});
+
 test('a topic-first post grows while pi parses its message string', t => {
   const A = parseTopicId('aaaaaaaa'); assert.ok(A);
   const topics = foldTopics([{ type: 'custom', id: 'made', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }]);
@@ -65,6 +332,7 @@ test('a topic-first post grows while pi parses its message string', t => {
   view.message(message, 'update');
   assert.equal(posted()[0].topic, A);
   assert.deepEqual(posted()[0].blocks, [{ type: 'text', text: 'Hello world' }]);
+  compareWindows(view, topics, [A]);
 });
 
 for (const partial of ['', 'Work', 'Old']) test(`unfinished post destination ${JSON.stringify(partial)} is not placed`, t => {
@@ -96,6 +364,7 @@ for (const partial of ['', 'Work', 'Old']) test(`unfinished post destination ${J
   const live = posted();
   view.rebuild(entries, 'session', 'result');
   assert.deepEqual(posted(), live);
+  compareWindows(view, topics, [A]);
 });
 
 test('posts to a new name and a known topic have equal placement live and after rebuild', t => {
@@ -121,6 +390,7 @@ test('posts to a new name and a known topic have equal placement live and after 
   view.rebuild(entries, 'session', entries.at(-1)?.id);
   assert.deepEqual(order().sort(), live);
   assert.deepEqual(projection(), before);
+  compareWindows(view, topics, [A, B]);
 });
 
 test('an unchanged placed post is not retransmitted while another block streams', t => {
@@ -1069,6 +1339,7 @@ test('a job notice and a subagent report show only in the topic of their work', 
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 4 }, 'end');
   const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.kind + ('topic' in item && item.topic ? ':' + item.topic : ''));
   assert.deepEqual([window(A), window(B)], [['user:' + A, 'job:' + A, 'agent:' + A], ['user:' + B]]);
+  compareWindows(view, topics, [A, B]);
 });
 for (const promptStart of [false, true]) test(`topic windows hold the messages that start and end their segments, so loaded pages project as the host does (${promptStart ? 'session-wide segment' : 'topic segment'})`, t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
@@ -1086,6 +1357,7 @@ for (const promptStart of [false, true]) test(`topic windows hold the messages t
   const pages: WireItem[] = [A, C].flatMap(topic => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items);
   const store = [...new Map(pages.map(item => [item.seq, item])).values()].sort((a, b) => a.seq - b.seq);
   for (const topic of [A, C]) assert.deepEqual(selectTopicRows(store, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), selectTopicRows(all, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
+  compareWindows(view, topics, [A, B, C]);
 });
 test('a report whose topic is not listed shows with its segment, and in its topic once that topic is listed', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
@@ -1100,8 +1372,10 @@ test('a report whose topic is not listed shows with its segment, and in its topi
   post('one', B, 4);
   const shows = (topic: TopicId) => { const listed = new Set(topicList(topics).map(row => row.id)); return selectTopicRows(JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items, (item: WireItem) => listedPlace(item, listed), () => undefined, topic, 0).some(item => item.kind === 'agent'); };
   assert.deepEqual([shows(B), shows(C)], [true, false], 'with its segment in B, not in C');
+  compareWindows(view, topics, [A, B, C]);
   post('two', A, 5);
   assert.deepEqual([shows(A), shows(B)], [true, false], 'a post lists A, and the report shows in A');
+  compareWindows(view, topics, [A, B, C]);
 });
 test('history windows keep the completed trailing work and its run owner across the post', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
@@ -1116,6 +1390,7 @@ test('history windows keep the completed trailing work and its run owner across 
   view.message({ ...assistant(''), stopReason: 'toolUse', timestamp: 4, content: [{ type: 'toolCall', id: 'trailing-check', name: 'read', arguments: { path: '/tmp/check' } }] }, 'end');
   view.toolDone('trailing-check', [{ type: 'text', text: 'PASS' }], false, 5);
   view.message({ ...assistant('Done.'), timestamp: 6 }, 'end');
+  compareWindows(view, topics, [A, B]);
   for (const topic of ['all', B]) {
     const page = JSON.parse(request(view, `/items?topic=${topic}&before=3`).join(''));
     assert.deepEqual(page.items.map((row: WireItem) => row.seq), topic === 'all' ? [0, 1, 2, 3, 4, 5] : [1, 2, 3, 4, 5]);

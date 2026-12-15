@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPublisher, deriveRecords, agentPath } from "./koa-status.ts";
+import { createPublisher, deriveRecords, agentPath, lookupTopicAddress } from "./koa-status.ts";
 import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import type { Reply } from "./runtime-exec.ts";
@@ -13,14 +13,24 @@ test('only visible topics get sidebar records', () => {
   const empty = parseTopicId('00000000'), held = parseTopicId('00000001'), parent = parseTopicId('00000002');
   assert.ok(empty && held && parent);
   for (const topic of [empty, held, parent]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
-  Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
+  Object.assign(root.view, { topics, keepsTopic: (id: TopicId) => id === held, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
   Object.assign(root, { extension: { childTopic: () => parent } });
   const topicIds = (selection: Parameters<typeof deriveRecords>[1]) => deriveRecords(root, selection, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
   const all = { type: 'root' as const, agent: root, root: { type: 'all' as const } };
   assert.deepEqual(topicIds(all), ['topic/00000001-00000001', 'topic/00000002-00000002']);
   assert.deepEqual(topicIds({ ...all, root: { type: 'topic', topic: empty } }), ['topic/00000001-00000001', 'topic/00000000-00000000', 'topic/00000002-00000002']);
+  const lookup = (address: string, selection: Parameters<typeof deriveRecords>[1] = all) => lookupTopicAddress(root, selection, address);
+  assert.deepEqual(lookup('topic/00000000-00000000'), { type: 'topic' });
+  assert.deepEqual(lookup('topic/00000000-00000000', { ...all, root: { type: 'topic', topic: empty } }), { type: 'topic', id: empty });
+  assert.deepEqual(lookup('topic/00000001-00000001'), { type: 'topic', id: held });
+  assert.deepEqual(lookup('topic/00000002-00000002'), { type: 'topic', id: parent });
+  assert.deepEqual(lookup('topic/00000001-00000002'), { type: 'topic' });
+  assert.deepEqual(lookup('topic/00000001-00000001/a/child'), { type: 'other' });
   child.stopping = true;
   assert.deepEqual(topicIds(all), ['topic/00000001-00000001']);
+  assert.deepEqual(lookup('topic/00000002-00000002'), { type: 'topic' });
+  stepTopics(topics, { type: 'custom', id: 'archive', parentId: null, timestamp: '', customType: TOPIC, data: { topic: held, change: { type: 'archive', archived: true } } });
+  assert.deepEqual(lookup('topic/00000001-00000001'), { type: 'topic' });
 });
 
 test('topic records retain creation order, colour and stable child addresses', () => {

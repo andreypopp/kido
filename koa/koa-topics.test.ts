@@ -78,6 +78,23 @@ test('first topic follows making order through merges and drops with a keep set'
   assert.equal(firstTopic(foldTopics([made(B), made(A), edit(B, { type: 'merge', into: A })]), keep), A);
   assert.equal(firstTopic(foldTopics([made(B), made(A), edit(B, { type: 'dropped' })]), keep), A);
 });
+test('primary uses merged positions and known contributors even when ownership precedes creation', () => {
+  const topics = foldTopics([made(A), made(B), owned(C, 7), owned(B, 8)]);
+  assert.equal(firstTopic(topics), B);
+  stepTopics(topics, edit(A, { type: 'merge', into: C }));
+  assert.equal(resolveTopic(topics, A), A, 'a topic cannot merge into a row that was not made');
+  stepTopics(topics, made(C));
+  stepTopics(topics, edit(A, { type: 'merge', into: C }));
+  assert.equal(firstTopic(topics), C, 'the source gives its earlier position to the occupied target');
+  stepTopics(topics, owned(B, 7));
+  assert.equal(firstTopic(topics), B);
+  stepTopics(topics, edit(C, { type: 'dropped' }));
+  stepTopics(topics, owned(A, 7));
+  assert.equal(firstTopic(topics), B);
+  stepTopics(topics, made(C));
+  assert.equal(firstTopic(topics), C);
+  assert.deepEqual(topicList(topics).map(row => [row.id, row.at]), [[B, 8], [C, 7]]);
+});
 test('empty move aliases chain and moving back preserves name archive and colour', () => {
   const topics = foldTopics([made(A), made(B), made(C), named(A, 'Alpha'), edit(A, { type: 'archive', archived: true }), owned(A), owned(B), owned(C)]);
   assert.deepEqual(topicSnapshot(topics).merged, [[A, C], [B, C]]);

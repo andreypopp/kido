@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { allTopics, resolveTopic, topicIndices } from "./koa-topics.ts";
+import { allTopics, resolveTopic, topicAt, topicListing, topicPosition } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
 import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
@@ -16,15 +16,31 @@ function statusKey(id: string): string {
   if (!/^[0-9a-f]{32}$/i.test(hex)) throw Error("invalid status identity");
   return Buffer.from(hex, "hex").toString("base64url");
 }
+function topicAddress(id: TopicId, index: number): string | undefined {
+  const hex = id.replaceAll("-", "");
+  const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(id)}` : id.length <= 23 ? id : undefined;
+  if (key !== undefined) return `topic/${index.toString(16).padStart(8, "0")}-${key}`;
+}
 function topicAddresses(root: Agent) {
-  const indices = topicIndices(root.view.topics);
   const addresses = new Map<TopicId, string>();
   for (const topic of allTopics(root.view.topics)) {
-    const hex = topic.id.replaceAll("-", ""), index = indices.get(topic.id);
-    const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(topic.id)}` : topic.id.length <= 23 ? topic.id : undefined;
-    if (!topic.archived && key !== undefined && index !== undefined) addresses.set(topic.id, `topic/${index.toString(16).padStart(8, "0")}-${key}`);
+    const index = topicPosition(root.view.topics, topic.id);
+    const address = topic.archived || index === undefined ? undefined : topicAddress(topic.id, index);
+    if (address) addresses.set(topic.id, address);
   }
   return addresses;
+}
+export function lookupTopicAddress(root: Agent, selection: Selection, address: string): { type: 'other' } | { type: 'topic'; id?: TopicId } {
+  if (!/^topic\/[^/]*$/.test(address)) return { type: 'other' };
+  const parsed = /^topic\/([0-9a-f]{8})-/.exec(address);
+  const position = parsed && Number.parseInt(parsed[1], 16), topics = root.view.topics;
+  const id = position === null ? undefined : topicAt(topics, position);
+  if (!id || position === null || topicAddress(id, position) !== address) return { type: 'topic' };
+  if (topicListing(topics, id) === 'live' || selection.type === 'root' && selection.root.type === 'topic' && selection.root.topic === id || root.view.keepsTopic(id)) return { type: 'topic', id };
+  if (root.stopping) return { type: 'topic' };
+  if (root.children.some(child => !child.stopping && childTopic(child) === id)) return { type: 'topic', id };
+  for (const job of root.host.jobs.registry.jobs.values()) if (job.mode.type === 'job' && job.state.type === 'running' && childTopic(root, { ...job, mode: job.mode }) === id) return { type: 'topic', id };
+  return { type: 'topic' };
 }
 type Addresses = ReturnType<typeof topicAddresses>;
 function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
