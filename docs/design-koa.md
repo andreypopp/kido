@@ -2242,7 +2242,10 @@ asynchronous scroll late, and the name would jitter. The browser
 also pushes the name off when the group ends, so no name stands over
 session-wide rows. The stuck name changes no layout; it has the
 opaque page fill, and its 1 px line shows while it is not at its
-flow place, also while it leaves. The frame keeps the top group's
+flow place, also while it leaves. The host's top inset is paper in
+every view: one fixed strip with the page fill, over the pane's
+whole width and under `#topics` and the popups, so no row shows
+above a head ("The top inset is paper" in the notes). The frame keeps the top group's
 name mounted, also when its row is far above the view (`groups` of
 the projection, `groupAt` in `koa/page/transcript/rows.ts`). In a
 narrow pane no name sticks: the pinned line shows the name and the

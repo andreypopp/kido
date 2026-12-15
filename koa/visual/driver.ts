@@ -4,6 +4,7 @@ import type { Browser, Page } from "playwright";
 import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } from "./context.ts";
 import { js, ready, snapshot, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
+import { decode } from "./pixels.ts";
 import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
@@ -142,6 +143,23 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
     const atInset = async () => { const rect = await box(title); return !!rect && Math.abs(rect.top - 9) <= 1; };
     check(await atInset(), 'Wide title does not stick at the 9 px inset');
+    const checkInset = async (label: string, row: string, columns: number[]) => {
+      const y = 4, width = requireValue(web.viewportSize()).width;
+      const bounds = requireValue(await box(row));
+      require(bounds.top <= y && y < bounds.bottom, `${label}: no transcript row under the inset`);
+      const strip = async (content: string) => {
+        const style = await web.addStyleTag({ content });
+        const image = await web.screenshot({ clip: { x: 0, y, width, height: 1 }, scale: 'css' });
+        await style.evaluate(el => { el.parentNode?.removeChild(el); });
+        return decode(image).rgba;
+      };
+      const painted = await strip('#scroll{background:#ff00ff}');
+      const background = await strip('#scroll{visibility:hidden}');
+      for (const x of columns) check(painted.subarray(x * 4, x * 4 + 4).equals(background.subarray(x * 4, x * 4 + 4)),
+        `${label}: the inset is not opaque at (${x}, ${y})`);
+    };
+    await go('s.scrollTop+document.querySelector(\'#items>[data-key="u2"]\').getBoundingClientRect().top');
+    await checkInset('Wide stuck title', '#items>[data-key="u2"]', [120, 900]);
     await js(web, `(()=>{
       const s=document.querySelector('#scroll'),head=document.querySelector('${title}');
       const frames=window.stickyWheel=[];
@@ -172,6 +190,8 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     await capture('push-off', { selector: title, opacity: '1' });
     await go(`s.scrollTop + document.querySelector('${shared}').getBoundingClientRect().top - 9`);
     check(((await box(title))?.bottom ?? 9) <= 10, 'Wide title covers a session-wide row');
+    await go('s.scrollTop+9');
+    await checkInset('Session-wide row without a stuck title', shared, [120, 900]);
     const result = await js(web, "window.__koFind('Windowed message 55', false)");
     const found = await box('#items>[data-key="u55"]'), foundTitle = await box(title);
     const landedGap = found && foundTitle ? found.top - foundTitle.bottom : null;
@@ -227,6 +247,10 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     await web.locator('.ko-popup .ko-topic[data-topic-colour="1"]').click();
     await context.until(web, `document.querySelector('${line}:not(.ko-topics-line-all)')?.dataset.topicColour==='1'&&!document.querySelector('#presentation')`);
     check(await web.locator(line + ' .ko-topics-line-name').textContent() === 'All topics', 'Selecting a topic called All topics left the old reading name');
+    await go('0');
+    const chatRow = '#items>[data-key="u84"]';
+    await go(`s.scrollTop+document.querySelector('${chatRow}').getBoundingClientRect().top`);
+    await checkInset('Pinned topic chat title', chatRow, [120, 450]);
     await web.setViewportSize({ width: 1080, height: 700 });
     await push(`window.koaFocused=false;window.dispatchEvent(new Event('blur'));
       push({type:'item',item:{kind:'assistant',seq:57,revision:1,at:1700000012057,final:true,topic:'cccccccc',post:{call:'unread-label'},blocks:[{type:'text',text:'Unread label example.'}],stop:'stop',error:''}});
