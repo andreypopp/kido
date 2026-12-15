@@ -661,7 +661,8 @@ It is the second edge of the set beside the terminal's OSC 7501, under
 the same rules (design-program-status.md, "The record set"), and a
 change follows as one `status` event. A pane writes only its own
 records (409 `refused` for another pane), and the user writes any
-pane's. On a runtime connection only the visit's own pane writes.
+pane's. On a runtime connection, the caller is a pane of that runtime,
+born there or visiting, and it also writes only its own records.
 
 A replacement names non-root, disjoint roots and gives the whole new
 content of their subtrees: every record id lies inside one root and
@@ -962,7 +963,7 @@ invariants.
   other removal. A caller that acts as a pane may stop only a pane in its scope:
   in the caller's session, its children and its siblings, and each
   ancestor with that ancestor's siblings; the roots of a session are
-  siblings (`scope` in `ko_server/src/panes.rs`).
+  siblings (`scope` in `ko_server/src/authority.rs`).
 - A stop whose reply connection closes before the wait ends removes
   the pane at once: the caller asked for the end and went away. The
   server reads a connection while its request waits, so it sees the
@@ -1051,7 +1052,7 @@ stamps the sender, enforces the scope and carries the bytes.
 - The server stamps `from` from the caller's identity: a pane, with
   its `koa.session` and `koa.name` under the trust rule of section 7,
   or the user. `relation` is what the sender is to the receiver, from
-  the `parent` edges (`relation` in `ko_server/src/panes.rs`):
+  the `parent` edges (`relation` in `ko_server/src/authority.rs`):
   because a pane reaches only its scope, a receiver sees a pane
   sender only as its parent, child, sibling, descendant or a
   sibling's descendant. The user, and a prompt's pane that is not
@@ -1228,7 +1229,7 @@ runs when one of its inputs changes: a pane's death or removal, the
 focused panes, and the end of a linger grace. It removes a pane in
 three cases: a pane with `close: exit` whose program ended (an exit
 with any code, or a signal), at once; a pane with `close: on_exit`
-that has been dead for longer than the linger grace (`server:
+that has been dead for at least the linger grace (`server:
 linger_seconds` of the configuration file, in seconds with an
 optional fraction); and a pane whose `parent` is gone or dead, live
 or dead itself, at once (the orphan rule). A removal by the sweep is

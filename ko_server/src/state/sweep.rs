@@ -44,15 +44,19 @@ impl State {
         self.panes
             .iter()
             .map(|pane| Seen {
-                id: pane.id(),
+                id: pane.id().number(),
                 condition: match pane.dead() {
                     Some(death) => match death.cause {
-                        pane_proc::Cause::StartFailed(_) => Condition::Failed { at: death.at },
-                        _ => Condition::Dead { at: death.at },
+                        pane_proc::Cause::StartFailed(_) => Condition::Failed {
+                            at: death.at.nanos(),
+                        },
+                        _ => Condition::Dead {
+                            at: death.at.nanos(),
+                        },
                     },
                     None => Condition::Live,
                 },
-                parent: pane.parent(),
+                parent: pane.parent().map(PaneId::number),
                 close: pane.close(),
                 shown: shown.contains(&pane.id()),
             })

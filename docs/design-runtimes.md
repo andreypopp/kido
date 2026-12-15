@@ -426,8 +426,9 @@ The pane's own webview serve stream is in the list; the webview proxy
 routes are not (protocol.md, section 16).
 For a caller `c` of runtime `R`,
 `visible(c) = panes of R ∪ scope(c)`, with the one `scope` of the
-stop and the messages (protocol.md, section 7; `ko_server/src/panes.rs`):
+stop and the messages (protocol.md, section 7; `ko_server/src/authority.rs`):
 
+- `GET /version`.
 - `GET /layout` and `GET /panes`: the document whole, the rows only
   of visible panes.
 - `GET /panes/{t}`: `t` visible.
@@ -437,13 +438,18 @@ stop and the messages (protocol.md, section 7; `ko_server/src/panes.rs`):
   itself), the variable writes and the messages: the rules that every pane identity has (protocol.md,
   sections 7 and 10), unchanged, so a parent and a child in different
   runtimes exchange messages.
+- `POST /panes/{t}/status`: the rule of every pane identity
+  (protocol.md, section 6).
 - The prompt routes: `from` is the caller, and the target follows
   the rule of protocol.md, section 11. A send that would end as a paste is `refused` unless
   its target is in `R` or a descendant of `c`, the rule of `/input`;
-  a message or inbox delivery follows the scope.
+  a delivery to an inbox admits a sender outside the scope, as
+  protocol.md, section 7 gives (a prompt's sender without a relation).
 
 A hidden pane is `refused`, not `missing`, because the document
-already names its id. The parent edge is the one thing that crosses
+already names its id. A route that names a pane that does not exist
+is `missing` before the route is checked, also when the list refuses
+the route. The parent edge is the one thing that crosses
 a runtime boundary: a host agent and its child in a runtime see each
 other's rows.
 

@@ -241,47 +241,28 @@ impl Document {
                 layout.sessions.retain(|session| session.id() != id);
             }));
         }
-        let mut pending: Vec<_> = match target {
+        let roots = match target {
             Remove::Pane(pane) => {
                 self.layout.locate(pane)?;
-                vec![(pane, false)]
+                vec![pane]
             }
-            Remove::Window(window) => self
-                .layout
-                .window(window)?
-                .1
-                .panes()
-                .into_iter()
-                .map(|pane| (pane, false))
-                .collect(),
-            Remove::Session(session) => self
-                .layout
-                .session(session)?
-                .open()?
-                .panes()
-                .into_iter()
-                .map(|pane| (pane, false))
-                .collect(),
+            Remove::Window(window) => self.layout.window(window)?.1.panes(),
+            Remove::Session(session) => self.layout.session(session)?.open()?.panes(),
         };
-        pending.reverse();
-        let mut children: BTreeMap<PaneId, Vec<PaneId>> = BTreeMap::new();
+        let roots: Vec<_> = roots.into_iter().map(PaneId::number).collect();
+        let mut children: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for pane in self.layout.panes() {
             if let Some(parent) = parent_of(pane) {
-                children.entry(parent).or_default().push(pane);
+                children
+                    .entry(parent.number())
+                    .or_default()
+                    .push(pane.number());
             }
         }
-        let mut seen = BTreeSet::new();
-        let mut panes = Vec::new();
-        while let Some((pane, complete)) = pending.pop() {
-            if complete {
-                panes.push(pane);
-            } else if seen.insert(pane) {
-                pending.push((pane, true));
-                if let Some(descendants) = children.get(&pane) {
-                    pending.extend(descendants.iter().rev().map(|child| (*child, false)));
-                }
-            }
-        }
+        let panes: Vec<_> = crate::removal::postorder(&children, &roots)
+            .into_iter()
+            .map(PaneId::new)
+            .collect();
         Some(self.removal(panes.clone(), parent_of, |layout| {
             for pane in panes {
                 remove_pane(layout, pane);
@@ -2024,6 +2005,32 @@ mod tests {
         );
         assert_eq!(document.layout().sessions.len(), 1);
         assert_eq!(document.layout().sessions[0].id(), SessionId::new(2));
+    }
+
+    #[test]
+    fn deleting_a_window_removes_its_children_in_other_sessions_first() {
+        let mut document = two_sessions();
+        let parent = |id: PaneId| match id.number() {
+            2 => Some(PaneId::new(1)),
+            4 => Some(PaneId::new(2)),
+            _ => None,
+        };
+        let result = document
+            .remove(Remove::Window(WindowId::new(1)), &parent)
+            .unwrap();
+        assert_eq!(
+            result
+                .panes
+                .into_iter()
+                .map(PaneId::number)
+                .collect::<Vec<_>>(),
+            [4, 2, 1]
+        );
+        assert_eq!(
+            document.layout().panes(),
+            [PaneId::new(3)].into_iter().collect()
+        );
+        assert_eq!(document.layout().sessions.len(), 1);
     }
 
     #[test]

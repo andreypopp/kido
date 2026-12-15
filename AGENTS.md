@@ -235,7 +235,10 @@ Conventions:
 - **Verus.** `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
   `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
   the server's forward machine (`state/forward/machine.rs`), its
-  exec admission (`runtime/exec/admission.rs`), `ko_client::forward`, `ko_client::bounded`, `ko_client::resume` and
+  exec admission (`runtime/exec/admission.rs`), pane authority
+  (`ko_server::authority`), removal (`ko_server::removal`) and sweep
+  (`panes.rs`'s `sweep`), `ko_client::forward`, `ko_client::bounded`,
+  `ko_client::resume` and
   `ko_client::handles` are verified with Verus (`make verus`; docs/verification.md, "Verus").
   Specs and proofs are in `verus!{}` beside the code.
   `#[verifier::external_body]` and `external_fn_specification` occur

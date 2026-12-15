@@ -1,11 +1,10 @@
 use super::*;
 use crate::inbox::{Admit, Outcome, Status};
 use crate::pane_kind::{self, Kind, LocalKind};
-use crate::panes::{Edge, relation};
 use ko_wire::api::routes;
 use ko_wire::ids::MessageId;
 use ko_wire::protocol::{
-    Content, Error, ErrorKind, MessageState, Payload, Posted, SendMessage, Sender, Sent,
+    Content, Error, ErrorKind, MessageState, Payload, Posted, Relation, SendMessage, Sender, Sent,
     StreamRequest,
 };
 
@@ -154,10 +153,10 @@ impl State {
         target: PaneId,
         body: SendMessage,
     ) -> Option<Result<Posted, Error>> {
-        let edges = self.edges();
-        if let Err(error) = self.may_reach(&edges, caller, target) {
-            return Some(Err(error));
-        }
+        let relation = match self.may_reach(caller, target) {
+            Ok(relation) => relation,
+            Err(error) => return Some(Err(error)),
+        };
         let SendMessage {
             id,
             kind,
@@ -171,7 +170,7 @@ impl State {
             content: Content::sent(kind, Payload { text, data }),
             reply: Reply::Post,
         };
-        self.submit(poll, index, posting, &edges)
+        self.submit(poll, index, posting, relation)
     }
 
     pub(super) fn submit(
@@ -179,7 +178,7 @@ impl State {
         poll: &mut Poll,
         index: usize,
         posting: Posting,
-        edges: &[Edge],
+        relation: Option<Relation>,
     ) -> Option<Result<Posted, Error>> {
         let Posting {
             caller,
@@ -195,7 +194,6 @@ impl State {
             Some(caller) => stamp(caller, self.panes.find(caller)),
             None => Sender::User,
         };
-        let relation = caller.and_then(|caller| relation(edges, caller, target));
         let Some(pane) = self.panes.find_mut(target) else {
             return Some(Err(missing()));
         };

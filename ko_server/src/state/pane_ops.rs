@@ -2,14 +2,15 @@ use ko_sys::pid::Pid;
 
 use super::runtime_ops::resolve_runtime;
 use super::*;
+use crate::authority::{self, Edge, acts_as};
 use crate::pane_proc::Place;
-use crate::panes::{self, Edge, Standing, acts_as, scope};
+use crate::panes::{self, Standing};
 use crate::runtime::pane::{Dir, host_cwd};
 use crate::server::Origin;
 use ko_wire::api::{WaitMs, routes};
 use ko_wire::protocol::{
     CreatePane, Cwd, DraftLayout, DraftSession, DraftWindow, Empty, Error, ErrorKind, NewWindow,
-    PanePatch, Placement, SessionRef,
+    PanePatch, Placement, Relation, SessionRef,
 };
 
 #[derive(Debug)]
@@ -50,38 +51,48 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn edges(&self) -> Vec<Edge> {
+    pub(super) fn edges(&self) -> BTreeMap<u64, Edge> {
         let layout = self.document.layout();
         self.panes
             .iter()
             .filter_map(|pane| {
                 let (session, _) = layout.locate(pane.id())?;
-                Some(Edge {
-                    pane: pane.id(),
-                    parent: pane.parent(),
-                    session: session.id,
-                })
+                Some((
+                    pane.id().number(),
+                    Edge {
+                        parent: pane.parent().map(PaneId::number),
+                        session: session.id.number(),
+                    },
+                ))
             })
             .collect()
     }
 
     pub(super) fn may_reach(
         &self,
-        edges: &[Edge],
         caller: Option<PaneId>,
         target: PaneId,
-    ) -> Result<(), Error> {
-        match caller {
-            Some(caller) if !scope(edges, caller).contains(&target) => Err(Error::new(
-                ErrorKind::Refused,
-                format!("{target} is not a child, sibling or ancestor of {caller}"),
-            )),
-            _ => Ok(()),
-        }
+    ) -> Result<Option<Relation>, Error> {
+        let edges = if caller.is_some() {
+            self.edges()
+        } else {
+            BTreeMap::new()
+        };
+        authority::may_reach(&edges, caller.map(PaneId::number), target.number()).map_err(
+            |caller| {
+                Error::new(
+                    ErrorKind::Refused,
+                    format!(
+                        "{target} is not a child, sibling or ancestor of {}",
+                        PaneId::new(caller)
+                    ),
+                )
+            },
+        )
     }
 
     pub(super) fn admit_parent(&self, caller: Option<PaneId>, parent: PaneId) -> Result<(), Error> {
-        match panes::standing(&self.seen(), parent) {
+        match panes::standing(&self.seen(), parent.number()) {
             Standing::Live => acts_as(caller, parent, "name only itself as a parent"),
             Standing::Gone => Err(Error::new(
                 ErrorKind::Missing,
@@ -304,7 +315,7 @@ impl State {
         pane: PaneId,
         wait: WaitMs,
     ) -> Option<Result<Empty, Error>> {
-        if let Err(error) = self.may_reach(&self.edges(), caller, pane) {
+        if let Err(error) = self.may_reach(caller, pane) {
             return Some(Err(error));
         }
         let found = match self.pane(pane) {

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -16,10 +15,9 @@ use crate::pane::{Birth, Body, LaunchKind, Pane, Program, Spawn};
 use crate::pane_proc::{Io, Launch, Life};
 use crate::runtime::RuntimeKey;
 use ko_config::values::RuntimeName;
-use ko_wire::ids::{PaneId, PaneToken, SessionId};
-use ko_wire::protocol::{
-    Close, Command, CreatePane, Error, ErrorKind, KoaStart, Relation, Variable,
-};
+use ko_wire::ids::{PaneId, PaneToken};
+use ko_wire::protocol::{Close, Command, CreatePane, KoaStart, Variable};
+use vstd::prelude::*;
 
 #[derive(Debug)]
 pub(crate) enum AddError {
@@ -489,18 +487,24 @@ impl Panes {
     }
 }
 
+verus! {
+
+#[verifier::external_type_specification]
+#[allow(dead_code, unreachable_pub)]
+pub struct ExClose(Close);
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Condition {
     Live,
-    Dead { at: Mono },
-    Failed { at: Mono },
+    Dead { at: u64 },
+    Failed { at: u64 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Seen {
-    pub(crate) id: PaneId,
+    pub(crate) id: u64,
     pub(crate) condition: Condition,
-    pub(crate) parent: Option<PaneId>,
+    pub(crate) parent: Option<u64>,
     pub(crate) close: Close,
     pub(crate) shown: bool,
 }
@@ -512,156 +516,217 @@ pub(crate) enum Standing {
     Gone,
 }
 
-pub(crate) fn standing(panes: &[Seen], id: PaneId) -> Standing {
-    match panes.iter().find(|pane| pane.id == id) {
-        None => Standing::Gone,
-        Some(pane)
-            if matches!(
-                pane.condition,
-                Condition::Dead { .. } | Condition::Failed { .. }
-            ) =>
-        {
-            Standing::Dead
-        }
-        Some(_) => Standing::Live,
+#[verifier::opaque]
+pub(crate) closed spec fn standing_at(rows: Seq<Seen>, id: u64) -> Standing {
+    if exists|i: int| 0 <= i < rows.len() && #[trigger] rows[i].id == id {
+        let i = choose|i: int| 0 <= i < rows.len() && #[trigger] rows[i].id == id
+            && forall|j: int| 0 <= j < i ==> #[trigger] rows[j].id != id;
+        if rows[i].condition is Live { Standing::Live } else { Standing::Dead }
+    } else {
+        Standing::Gone
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) fn standing(rows: &[Seen], id: u64) -> (out: Standing)
+    ensures out == standing_at(rows@, id),
+{
+    reveal(standing_at);
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows@.len(), forall|j: int| 0 <= j < i ==> #[trigger] rows@[j].id != id,
+        decreases rows@.len() - i,
+    {
+        if rows[i].id == id {
+            reveal(standing_at);
+            assert(rows@[i as int].id == id);
+            return if matches!(rows[i].condition, Condition::Live) { Standing::Live } else { Standing::Dead };
+        }
+        i += 1;
+    }
+    Standing::Gone
+}
+
+spec fn orphan(rows: Seq<Seen>, row: Seen) -> bool {
+    match row.parent {
+        None => false,
+        Some(parent) => standing_at(rows, parent) != Standing::Live,
+    }
+}
+
+spec fn lingers(row: Seen) -> bool {
+    row.close == Close::OnExit && !(row.condition is Live)
+}
+
+fn is_orphan(rows: &[Seen], row: &Seen) -> (out: bool)
+    ensures out == orphan(rows@, *row),
+{
+    match row.parent {
+        None => false,
+        Some(parent) => !matches!(standing(rows, parent), Standing::Live),
+    }
+}
+
+fn needs_grace(rows: &[Seen]) -> (out: bool)
+    ensures out <==> exists|i: int| 0 <= i < rows@.len() && lingers(#[trigger] rows@[i]) && !orphan(rows@, rows@[i]),
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows@.len(),
+            forall|j: int| 0 <= j < i ==> !lingers(#[trigger] rows@[j]) || orphan(rows@, rows@[j]),
+        decreases rows@.len() - i,
+    {
+        let row = &rows[i];
+        if matches!(row.close, Close::OnExit) && !matches!(row.condition, Condition::Live) && !is_orphan(rows, row) {
+            assert(lingers(rows@[i as int]) && !orphan(rows@, rows@[i as int]));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+spec fn age(now: u64, row: Seen) -> int {
+    match row.condition {
+        Condition::Live => 0,
+        Condition::Dead { at } | Condition::Failed { at } => if at <= now { now - at } else { 0 },
+    }
+}
+
+spec fn removed(rows: Seq<Seen>, row: Seen, now: u64, grace: u128) -> bool {
+    orphan(rows, row) || row.close == Close::Exit && row.condition is Dead
+        || lingers(row) && !row.shown && age(now, row) >= grace
+}
+
+spec fn due(rows: Seq<Seen>, row: Seen, now: u64, grace: u128) -> Option<u128> {
+    if lingers(row) && !orphan(rows, row) && age(now, row) < grace {
+        Some((grace - age(now, row)) as u128)
+    } else {
+        None
+    }
+}
+
+spec fn removed_prefix(rows: Seq<Seen>, i: nat, now: u64, grace: u128) -> Seq<u64>
+    decreases i,
+{
+    if i == 0 { Seq::empty() } else {
+        let prior = removed_prefix(rows, (i - 1) as nat, now, grace);
+        if removed(rows, rows[i - 1], now, grace) { prior.push(rows[i - 1].id) } else { prior }
+    }
+}
+
+spec fn earliest(rows: Seq<Seen>, i: nat, now: u64, grace: u128, next: Option<u128>) -> bool {
+    match next {
+        None => forall|j: int| 0 <= j < i ==> #[trigger] due(rows, rows[j], now, grace) is None,
+        Some(n) => {
+            &&& n > 0
+            &&& exists|j: int| 0 <= j < i && #[trigger] due(rows, rows[j], now, grace) == Some(n)
+            &&& forall|j: int| 0 <= j < i && #[trigger] due(rows, rows[j], now, grace) is Some
+                ==> n <= due(rows, rows[j], now, grace)->Some_0
+        },
+    }
+}
+
+proof fn extend_earliest(rows: Seq<Seen>, i: nat, now: u64, grace: u128, prior: Option<u128>, next: Option<u128>)
+    requires i < rows.len(), earliest(rows, i, now, grace, prior),
+        ({
+            let current = due(rows, rows[i as int], now, grace);
+            &&& next is None <==> prior is None && current is None
+            &&& next is Some ==> {
+                &&& next == prior || next == current
+                &&& prior is Some ==> next->Some_0 <= prior->Some_0
+                &&& current is Some ==> next->Some_0 <= current->Some_0
+            }
+        }),
+    ensures earliest(rows, i + 1, now, grace, next),
+{
+    let current = due(rows, rows[i as int], now, grace);
+    match next {
+        None => {
+            assert forall|j: int| 0 <= j < i + 1 implies #[trigger] due(rows, rows[j], now, grace) is None by {
+                if j == i { assert(current is None); }
+            }
+        }
+        Some(n) => {
+            if current == Some(n) {
+                assert(n > 0);
+                assert(due(rows, rows[i as int], now, grace) == Some(n));
+            } else {
+                assert(prior == Some(n));
+            }
+            assert forall|j: int| 0 <= j < i + 1 && #[trigger] due(rows, rows[j], now, grace) is Some
+                implies n <= due(rows, rows[j], now, grace)->Some_0 by {
+                if j < i {
+                    assert(prior is Some);
+                    assert(prior->Some_0 <= due(rows, rows[j], now, grace)->Some_0);
+                }
+            }
+        }
+    }
+}
+
+fn sweep_plan(rows: &[Seen], now: u64, grace: u128) -> (out: (Vec<u64>, Option<u128>))
+    ensures out.0@ == removed_prefix(rows@, rows@.len(), now, grace),
+        earliest(rows@, rows@.len(), now, grace, out.1),
+        out.1 is None <==> forall|j: int| 0 <= j < rows@.len() ==> #[trigger] due(rows@, rows@[j], now, grace) is None,
+{
+    let mut panes = Vec::new();
+    let mut next = None;
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows@.len(), panes@ == removed_prefix(rows@, i as nat, now, grace),
+            earliest(rows@, i as nat, now, grace, next),
+        decreases rows@.len() - i,
+    {
+        let row = &rows[i];
+        let mut remove = is_orphan(rows, row) || (matches!(row.close, Close::Exit) && matches!(row.condition, Condition::Dead { .. }));
+        let mut remaining = None;
+        if !remove && matches!(row.close, Close::OnExit) {
+            match row.condition {
+                Condition::Dead { at } | Condition::Failed { at } => {
+                    let age = now.saturating_sub(at) as u128;
+                    if age < grace {
+                        remaining = Some(grace - age);
+                    } else {
+                        remove = !row.shown;
+                    }
+                }
+                Condition::Live => {}
+            }
+        }
+        assert(remove == removed(rows@, *row, now, grace));
+        assert(remaining == due(rows@, *row, now, grace));
+        let ghost prior = next;
+        if let Some(left) = remaining {
+            next = Some(match next { Some(n) if n < left => n, _ => left });
+        }
+        proof { extend_earliest(rows@, i as nat, now, grace, prior, next); }
+        if remove {
+            panes.push(row.id);
+        }
+        i += 1;
+    }
+    (panes, next)
+}
+
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Swept {
     pub(crate) removed: Vec<PaneId>,
     pub(crate) next: Option<Duration>,
 }
 
-pub(crate) fn sweep(panes: &[Seen], now: Mono, linger: impl Fn() -> Duration) -> Swept {
-    let mut swept = Swept::default();
-    let grace = std::cell::OnceCell::new();
-    for pane in panes {
-        let orphan = pane
-            .parent
-            .is_some_and(|parent| standing(panes, parent) != Standing::Live);
-        let exited = pane.close == Close::Exit && matches!(pane.condition, Condition::Dead { .. });
-        if exited || orphan {
-            swept.removed.push(pane.id);
-            continue;
-        }
-        let lingered = match pane.condition {
-            Condition::Dead { at } | Condition::Failed { at } if pane.close == Close::OnExit => {
-                let age = Duration::from_nanos(now.nanos().saturating_sub(at.nanos()));
-                let grace = *grace.get_or_init(&linger);
-                if age < grace {
-                    let left = grace.saturating_sub(age);
-                    swept.next = Some(swept.next.map_or(left, |next| next.min(left)));
-                }
-                age >= grace
-            }
-            _ => false,
-        };
-        if !pane.shown && lingered {
-            swept.removed.push(pane.id);
-        }
-    }
-    swept
-}
-
-pub(crate) fn acts_as(caller: Option<PaneId>, target: PaneId, what: &str) -> Result<(), Error> {
-    match caller {
-        Some(caller) if caller != target => Err(Error::new(
-            ErrorKind::Refused,
-            format!("{caller} may {what}, not {target}"),
-        )),
-        _ => Ok(()),
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Edge {
-    pub(crate) pane: PaneId,
-    pub(crate) parent: Option<PaneId>,
-    pub(crate) session: SessionId,
-}
-
-fn children<'a>(edges: &'a [Edge], me: &'a Edge) -> impl Iterator<Item = &'a Edge> {
-    edges
-        .iter()
-        .filter(move |edge| edge.session == me.session && edge.parent == Some(me.pane))
-}
-
-fn ancestors(edges: &[Edge], of: &Edge) -> Vec<Edge> {
-    let mut found: Vec<Edge> = Vec::new();
-    let mut at = *of;
-    for _ in edges {
-        let Some(above) = at
-            .parent
-            .and_then(|parent| edges.iter().find(|edge| edge.pane == parent))
-        else {
-            break;
-        };
-        found.push(*above);
-        at = *above;
-    }
-    found
-}
-
-pub(crate) fn scope(edges: &[Edge], caller: PaneId) -> BTreeSet<PaneId> {
-    let Some(me) = edges.iter().find(|edge| edge.pane == caller) else {
-        return BTreeSet::new();
-    };
-    let siblings = |of: &Edge| {
-        edges
-            .iter()
-            .filter(|edge| edge.session == me.session && edge.pane != of.pane)
-            .filter(|edge| edge.parent == of.parent)
-            .map(|edge| edge.pane)
-            .collect::<Vec<_>>()
-    };
-    let mut reach: BTreeSet<PaneId> = children(edges, me)
-        .map(|edge| edge.pane)
-        .chain(siblings(me))
-        .collect();
-    for above in ancestors(edges, me)
-        .iter()
-        .filter(|above| above.session == me.session)
-    {
-        reach.insert(above.pane);
-        reach.extend(siblings(above));
-    }
-    reach
-}
-
-pub(crate) fn is_descendant(edges: &[Edge], caller: PaneId, target: PaneId) -> bool {
-    edges
-        .iter()
-        .find(|edge| edge.pane == target)
-        .is_some_and(|edge| {
-            ancestors(edges, edge)
-                .iter()
-                .any(|above| above.pane == caller)
-        })
-}
-
-pub(crate) fn relation(edges: &[Edge], sender: PaneId, receiver: PaneId) -> Option<Relation> {
-    let find = |pane| edges.iter().find(|edge| edge.pane == pane);
-    let (from, to) = (find(sender)?, find(receiver)?);
-    if from.session != to.session || sender == receiver {
-        return None;
-    }
-    let above = ancestors(edges, from);
-    if to.parent == Some(sender) {
-        Some(Relation::Parent)
-    } else if from.parent == Some(receiver) {
-        Some(Relation::Child)
-    } else if from.parent == to.parent {
-        Some(Relation::Sibling)
-    } else if above.iter().any(|edge| edge.pane == receiver) {
-        Some(Relation::Descendant)
-    } else if above
-        .iter()
-        .any(|edge| edge.session == from.session && edge.parent == to.parent)
-    {
-        Some(Relation::SiblingDescendant)
+pub(crate) fn sweep(panes: &[Seen], now: Mono, linger: impl FnOnce() -> Duration) -> Swept {
+    let grace = if needs_grace(panes) {
+        linger().as_nanos()
     } else {
-        None
+        0
+    };
+    let (removed, next) = sweep_plan(panes, now.nanos(), grace);
+    Swept {
+        removed: removed.into_iter().map(PaneId::new).collect(),
+        next: next
+            .map(|ns| Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32)),
     }
 }
 
@@ -670,91 +735,6 @@ mod tests {
     use super::*;
     use ko_wire::protocol::BUILD;
     use std::path::PathBuf;
-
-    #[test]
-    fn a_descendant_is_a_child_or_a_child_of_a_descendant() {
-        let edge = |pane, parent: Option<u64>| Edge {
-            pane: PaneId::new(pane),
-            parent: parent.map(PaneId::new),
-            session: SessionId::new(1),
-        };
-        let edges = [
-            edge(1, None),
-            edge(2, Some(1)),
-            edge(3, Some(2)),
-            edge(4, None),
-        ];
-        let is = |caller, target| is_descendant(&edges, PaneId::new(caller), PaneId::new(target));
-        assert!(is(1, 2) && is(1, 3) && is(2, 3));
-        assert!(!is(3, 1) && !is(1, 4) && !is(1, 1) && !is(1, 9));
-    }
-
-    // 1 and 2 are roots; 3 and 4 are children of 1; 5 is a child of 3;
-    // 6 is a root of another session; 7 is a child of 1 in another session.
-    fn fixture() -> [Edge; 7] {
-        let edge = |pane, parent: Option<u64>, session| Edge {
-            pane: PaneId::new(pane),
-            parent: parent.map(PaneId::new),
-            session: SessionId::new(session),
-        };
-        [
-            edge(1, None, 1),
-            edge(2, None, 1),
-            edge(3, Some(1), 1),
-            edge(4, Some(1), 1),
-            edge(5, Some(3), 1),
-            edge(6, None, 2),
-            edge(7, Some(1), 2),
-        ]
-    }
-
-    #[test]
-    fn the_relation_is_what_the_sender_is_to_the_receiver() {
-        let edges = fixture();
-        let of = |sender, receiver| relation(&edges, PaneId::new(sender), PaneId::new(receiver));
-        assert_eq!(of(1, 3), Some(Relation::Parent));
-        assert_eq!(of(3, 5), Some(Relation::Parent));
-        assert_eq!(of(3, 1), Some(Relation::Child));
-        assert_eq!(of(5, 3), Some(Relation::Child));
-        assert_eq!(of(3, 4), Some(Relation::Sibling));
-        assert_eq!(of(1, 2), Some(Relation::Sibling));
-        assert_eq!(of(5, 1), Some(Relation::Descendant));
-        assert_eq!(of(5, 4), Some(Relation::SiblingDescendant));
-        assert_eq!(of(5, 2), Some(Relation::SiblingDescendant));
-        assert_eq!(of(3, 2), Some(Relation::SiblingDescendant));
-        assert_eq!(of(1, 5), None, "a pane cannot reach its descendants");
-        assert_eq!(of(4, 5), None);
-        assert_eq!(of(6, 1), None, "another session");
-        assert_eq!(of(7, 1), None, "another session");
-        assert_eq!(of(3, 3), None);
-        assert_eq!(of(9, 1), None);
-        for sender in 1..=7 {
-            for receiver in 1..=7 {
-                let reaches = scope(&edges, PaneId::new(sender)).contains(&PaneId::new(receiver));
-                assert_eq!(
-                    of(sender, receiver).is_some(),
-                    reaches,
-                    "{sender} to {receiver}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_scope_is_children_siblings_ancestors_and_their_siblings_in_one_session() {
-        let edges = fixture();
-        let scope_of = |pane| {
-            scope(&edges, PaneId::new(pane))
-                .into_iter()
-                .map(|pane| pane.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(scope_of(5), ["pane_1", "pane_2", "pane_3", "pane_4"]);
-        assert_eq!(scope_of(3), ["pane_1", "pane_2", "pane_4", "pane_5"]);
-        assert_eq!(scope_of(1), ["pane_2", "pane_3", "pane_4"]);
-        assert_eq!(scope_of(6), Vec::<String>::new());
-        assert_eq!(scope_of(9), Vec::<String>::new());
-    }
 
     fn settings() -> Settings {
         config().settings(&ko_config::server::Server::default())
@@ -798,9 +778,9 @@ mod tests {
 
     fn seen(id: u64, parent: Option<u64>, close: Close, condition: Condition) -> Seen {
         Seen {
-            id: PaneId::new(id),
+            id,
             condition,
-            parent: parent.map(PaneId::new),
+            parent,
             close,
             shown: false,
         }
@@ -808,7 +788,7 @@ mod tests {
 
     fn dead(secs_ago: u64) -> Condition {
         Condition::Dead {
-            at: Mono::from_nanos(NOW - secs_ago * 1_000_000_000),
+            at: NOW - secs_ago * 1_000_000_000,
         }
     }
 
@@ -868,9 +848,9 @@ mod tests {
             sweep(&focused[..2], Mono::from_nanos(NOW), || GRACE).next,
             None
         );
-        assert_eq!(standing(&panes, PaneId::new(2)), Standing::Dead);
-        assert_eq!(standing(&panes, PaneId::new(4)), Standing::Live);
-        assert_eq!(standing(&panes, PaneId::new(8)), Standing::Gone);
+        assert_eq!(standing(&panes, 2), Standing::Dead);
+        assert_eq!(standing(&panes, 4), Standing::Live);
+        assert_eq!(standing(&panes, 8), Standing::Gone);
     }
 
     #[test]
@@ -880,20 +860,48 @@ mod tests {
                 shown: true,
                 ..seen(1, None, Close::Exit, dead(0))
             },
-            seen(
-                2,
-                None,
-                Close::Exit,
-                Condition::Failed {
-                    at: Mono::from_nanos(NOW),
-                },
-            ),
+            seen(2, None, Close::Exit, Condition::Failed { at: NOW }),
             seen(3, None, Close::Exit, Condition::Live),
             seen(4, None, Close::Keep, dead(0)),
             seen(5, None, Close::OnExit, dead(0)),
         ];
         assert_eq!(removed(&panes), [1]);
-        assert_eq!(standing(&panes, PaneId::new(2)), Standing::Dead);
+        assert_eq!(standing(&panes, 2), Standing::Dead);
+    }
+
+    #[test]
+    fn the_sweep_uses_the_earliest_deadline_even_when_shown() {
+        let focused = Seen {
+            shown: true,
+            ..seen(
+                1,
+                None,
+                Close::OnExit,
+                Condition::Dead {
+                    at: NOW - 750_000_000,
+                },
+            )
+        };
+        let future = seen(2, None, Close::OnExit, Condition::Failed { at: NOW + 1 });
+        let panes = [
+            future,
+            focused,
+            seen(
+                3,
+                None,
+                Close::OnExit,
+                Condition::Failed {
+                    at: NOW - 500_000_000,
+                },
+            ),
+            seen(4, None, Close::OnExit, dead(1)),
+        ];
+        let result = sweep(&panes, Mono::from_nanos(NOW), || GRACE);
+        assert_eq!(result.removed, [PaneId::new(4)]);
+        assert_eq!(result.next, Some(Duration::from_millis(250)));
+        let result = sweep(&[future], Mono::from_nanos(NOW), || GRACE);
+        assert_eq!(result.next, Some(GRACE));
+        assert_eq!(result.removed, []);
     }
 
     #[test]
@@ -906,6 +914,7 @@ mod tests {
         let idle = [
             seen(1, None, Close::OnExit, Condition::Live),
             seen(2, None, Close::Keep, dead(5)),
+            seen(3, Some(99), Close::OnExit, dead(5)),
         ];
         sweep(&idle, Mono::from_nanos(NOW), read);
         assert_eq!(reads.get(), 0);

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::*;
+use crate::authority;
 use crate::pane::{Birth, Destination};
-use crate::panes::{AddError, Start, is_descendant, program, scope};
+use crate::panes::{AddError, Start, program};
 use crate::runtime::pane::{self, Dir, Wrap as Entering, socket_path};
 use crate::runtime::{CLEANUP_LIMIT, Due, PASS_HOLD, RuntimeKey, Wait, Who};
 use crate::server::Origin;
@@ -252,7 +253,13 @@ impl State {
         caller: PaneId,
         id: PaneId,
     ) -> Result<(), Error> {
-        if self.panes.is_in(id, runtime) || self.visible_to(runtime, caller).contains(&id) {
+        let member = self.panes.is_in(id, runtime);
+        let edges = if member {
+            BTreeMap::new()
+        } else {
+            self.edges()
+        };
+        if authority::read(&edges, caller.number(), id.number(), member) {
             Ok(())
         } else {
             Err(State::hidden(caller, id, runtime))
@@ -595,9 +602,30 @@ impl State {
     }
 
     pub(crate) fn visible_to(&self, runtime: &RuntimeKey, caller: PaneId) -> BTreeSet<PaneId> {
-        let mut seen = scope(&self.edges(), caller);
-        seen.extend(self.panes.in_runtime(runtime).map(Pane::id));
-        seen
+        let rows: Vec<_> = self
+            .panes
+            .iter()
+            .map(|pane| (pane.id().number(), pane.runtime() == Some(runtime)))
+            .collect();
+        authority::visible(&self.edges(), caller.number(), &rows)
+            .into_iter()
+            .map(PaneId::new)
+            .collect()
+    }
+
+    pub(super) fn terminal_access(
+        &self,
+        runtime: &RuntimeKey,
+        caller: Option<PaneId>,
+        id: PaneId,
+    ) -> bool {
+        let member = self.panes.is_in(id, runtime);
+        let edges = if member || caller.is_none() {
+            BTreeMap::new()
+        } else {
+            self.edges()
+        };
+        authority::terminal(&edges, caller.map(PaneId::number), id.number(), member)
     }
 
     pub(crate) fn runtime_gate(
@@ -606,20 +634,6 @@ impl State {
         caller: PaneId,
         route: &Route,
     ) -> Result<(), Error> {
-        let allow = |ok: bool, id: PaneId| {
-            if ok {
-                Ok(())
-            } else {
-                Err(State::hidden(caller, id, runtime))
-            }
-        };
-        let shown = |id: PaneId| self.shown_to(runtime, caller, id);
-        let reached = |id: PaneId| {
-            allow(
-                self.panes.is_in(id, runtime) || is_descendant(&self.edges(), caller, id),
-                id,
-            )
-        };
         match route {
             Route::Version {}
             | Route::GetLayout {}
@@ -636,10 +650,11 @@ impl State {
             | Route::PostMessage { .. }
             | Route::PromptResolve { .. }
             | Route::SendPrompt { .. } => Ok(()),
-            Route::GetPane { id } => shown(*id),
-            Route::ClearHistory { id } | Route::Input { id } | Route::Screen { id, .. } => {
-                reached(*id)
-            }
+            Route::GetPane { id } => self.shown_to(runtime, caller, *id),
+            Route::ClearHistory { id } | Route::Input { id } | Route::Screen { id, .. } => self
+                .terminal_access(runtime, Some(caller), *id)
+                .then_some(())
+                .ok_or_else(|| State::hidden(caller, *id, runtime)),
             _ => {
                 let (method, target) = route.to_request();
                 Err(Error::new(

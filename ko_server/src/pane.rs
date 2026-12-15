@@ -425,6 +425,30 @@ impl Pane {
         Some(ended)
     }
 
+    pub(crate) fn credential(
+        &self,
+        runtime: Option<&RuntimeKey>,
+        given: &PaneToken,
+    ) -> crate::authority::Credential {
+        use crate::authority::{Credential, Membership as Check};
+
+        let membership = match &self.membership {
+            None => Check::None,
+            Some(Membership::Born { key }) => Check::Born {
+                same_runtime: runtime == Some(key),
+            },
+            Some(Membership::Visit { key, token, .. }) => Check::Visit {
+                same_runtime: runtime == Some(key),
+                visit_matches: token.matches(given),
+            },
+        };
+        Credential {
+            live: self.dead().is_none(),
+            own_matches: self.token.matches(given),
+            membership,
+        }
+    }
+
     pub(crate) fn runtime_token(&self) -> Option<&PaneToken> {
         match self.membership.as_ref()? {
             Membership::Born { .. } => Some(&self.token),
@@ -432,6 +456,7 @@ impl Pane {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn token(&self) -> &PaneToken {
         &self.token
     }

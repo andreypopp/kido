@@ -334,8 +334,10 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
 `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
 the server's forward machine (`state/forward/machine.rs`), its
-exec admission (`runtime/exec/admission.rs`), `ko_client::forward`,
-`ko_client::bounded`, `ko_client::resume` and
+exec admission (`runtime/exec/admission.rs`), pane authority
+(`ko_server::authority`), removal (`ko_server::removal`) and sweep
+(`panes.rs`'s `sweep`), `ko_client::forward`, `ko_client::bounded`,
+`ko_client::resume` and
 `ko_client::handles` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
@@ -532,6 +534,42 @@ target, and for the facts that it passes to `refused`: the kind's
 classification of the helper's exit, the output and the input. It
 starts admissions from one queue, so an end inside a start does not
 recurse. Liveness and the wait's timer are not proved.
+
+**The server's pane authority.** `ko_server/src/authority.rs` decides
+who a request acts as and what that caller reaches. Verus proves
+that only a host request with neither header is the user; that a
+pane caller is live and shows its own token on the host, and on a
+runtime connection is a member of that runtime and shows its
+membership's token (its own when born there, the visit's token on a
+visit), with the denial order of the code. It proves that the
+relation of a sender to a receiver has the priority parent, child,
+sibling, descendant, sibling of an ancestor, and exists exactly when
+the receiver is in the sender's scope (protocol.md, section 7); that
+the walk up the `parent` edges crosses sessions and stops at a
+missing parent; and that a runtime caller reads a pane exactly when
+the pane is in its runtime or in its scope, and reaches a terminal
+exactly when the pane is in its runtime or a strict descendant. The
+walk follows only a parent with a lower id, because ids increase and
+a parent exists before its child; so no precondition on the snapshot
+is assumed. The adapters (`router.rs`, `state/pane_ops.rs`,
+`state/runtime_ops.rs`) are trusted for the header parsing, the token
+comparisons in `Pane::credential`, the snapshot of the `parent` edges
+and sessions, and the match of a route to its class (free, refused,
+read or terminal), because `Route` does not enter Verus.
+
+**The server's removal and sweep.** `ko_server/src/removal.rs` orders
+a removal: Verus proves that it returns exactly its roots and their
+descendants, each once, every descendant before its ancestors; the
+`layout.rs` tests, not Verus, pin the order of the roots and the
+children. `panes.rs`'s `sweep` decides
+which panes go: Verus proves that it removes exactly the panes whose
+parent is gone or dead, the dead `close: exit` panes and the
+`close: on_exit` panes dead for at least the linger grace that no
+client shows, that it reads the grace only when such a pane exists,
+and that its timer is the earliest positive remaining grace, also of
+a shown pane. `layout.rs` is trusted for the roots of a removal, the
+children snapshot and the application of the list; `state/sweep.rs`
+for the clock, the focus and the deletion of each removed pane.
 
 **The script.** `scripts/verus.sh` cleans each verified crate first,
 so every run verifies, and it fails without a "verification results"

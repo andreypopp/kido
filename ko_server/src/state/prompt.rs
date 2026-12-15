@@ -1,9 +1,9 @@
 use ko_pane_wire::frame::{Key, KeyAction, KeyCode};
 
 use super::*;
+use crate::authority::{self, acts_as};
 use crate::pane::Pane;
 use crate::pane_kind::{self, Kind};
-use crate::panes::{acts_as, is_descendant};
 use crate::server::Origin;
 use ko_wire::api::routes;
 use ko_wire::ids::StatusId;
@@ -184,8 +184,11 @@ impl State {
                 }),
                 reply: Reply::Prompt,
             };
+            let relation = caller.and_then(|caller| {
+                authority::relation(&self.edges(), caller.number(), target.pane.number())
+            });
             return self
-                .submit(poll, index, posting, &self.edges())
+                .submit(poll, index, posting, relation)
                 .map(|result| result.map(Sent::from));
         }
         if let Err(refused) = self.may_paste(caller, origin, target.pane) {
@@ -206,9 +209,7 @@ impl State {
         let Origin::Runtime(runtime) = origin else {
             return Ok(());
         };
-        let allowed = self.panes.is_in(target, runtime)
-            || caller.is_some_and(|caller| is_descendant(&self.edges(), caller, target));
-        if allowed {
+        if self.terminal_access(runtime, caller, target) {
             Ok(())
         } else {
             Err(Error::new(

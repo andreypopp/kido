@@ -1,4 +1,5 @@
 pub mod agent;
+mod authority;
 mod client;
 mod clipboard;
 pub mod config;
@@ -21,6 +22,7 @@ mod pane_proc;
 mod pane_status;
 mod panes;
 mod program_status;
+mod removal;
 mod resume;
 mod router;
 mod runtime;

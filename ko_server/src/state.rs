@@ -1963,7 +1963,7 @@ impl State {
         id: PaneId,
         kind: Stream,
     ) -> Result<(), protocol::Error> {
-        crate::panes::acts_as(caller, id, "open only its own stream")?;
+        crate::authority::acts_as(caller, id, "open only its own stream")?;
         let pane = self.live(id)?;
         let (stream, message) = match kind {
             Stream::Messages => (

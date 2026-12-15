@@ -3,11 +3,11 @@ use std::sync::Arc;
 use ko_sys::event::{Poll, Token};
 use serde::Serialize;
 
+use crate::authority::{self, Denial, Headers, acts_as};
 use crate::client::Client;
 use crate::conn::{Conn, Payload, Phase, Request as Incoming};
 use crate::link::{Link, Role};
 use crate::pane_proc::{Life, Refusal};
-use crate::panes::acts_as;
 use crate::runtime::exec::Session;
 use crate::server::Origin;
 use crate::state::{Owner, PutFailure, State};
@@ -144,57 +144,41 @@ fn acting(
     (pane, token): (Option<&str>, Option<&str>),
     origin: &Origin,
 ) -> Result<Option<PaneId>, Error> {
-    let acted = acting_pane(state, (pane, token), origin);
-    let Origin::Runtime(runtime) = origin else {
-        return acted;
+    let (origin, runtime) = match origin {
+        Origin::Host => (authority::Origin::Host, None),
+        Origin::Runtime(runtime) => (authority::Origin::Runtime, Some(runtime)),
     };
-    match acted? {
-        Some(caller) if state.panes.is_in(caller, runtime) => Ok(Some(caller)),
-        _ => Err(Error::new(
-            ErrorKind::Refused,
-            "a runtime connection must act as one of its panes",
-        )),
-    }
-}
-
-fn acting_pane(
-    state: &State,
-    (pane, token): (Option<&str>, Option<&str>),
-    origin: &Origin,
-) -> Result<Option<PaneId>, Error> {
-    let refuse = |message: &str| Err(Error::new(ErrorKind::Refused, message));
-    let Some(pane) = pane else {
-        return if token.is_some() {
-            refuse("Ko-Pane-Token needs Ko-Pane")
-        } else {
-            Ok(None)
-        };
+    let headers = match (pane.map(str::parse::<PaneId>), token) {
+        (None, None) => Headers::Absent,
+        (None, Some(_)) => Headers::TokenOnly,
+        (Some(Err(_)), _) => Headers::InvalidPane,
+        (Some(Ok(_)), None) => Headers::PaneOnly,
+        (Some(Ok(pane)), Some(token)) => Headers::Both(
+            pane.number(),
+            token
+                .parse::<PaneToken>()
+                .ok()
+                .zip(state.panes.find(pane))
+                .map(|(given, pane)| pane.credential(runtime, &given)),
+        ),
     };
-    let pane: PaneId = pane
-        .parse()
-        .map_err(|_| Error::new(ErrorKind::Invalid, "invalid Ko-Pane"))?;
-    let Some(token) = token else {
-        return refuse("Ko-Pane needs Ko-Pane-Token");
-    };
-    let matches = token
-        .parse::<PaneToken>()
-        .ok()
-        .zip(state.panes.find(pane))
-        .is_some_and(|(given, found)| {
-            found.dead().is_none()
-                && match origin {
-                    Origin::Host => found.token().matches(&given),
-                    Origin::Runtime(_) => found
-                        .runtime_token()
-                        .unwrap_or(found.token())
-                        .matches(&given),
+    authority::authenticate(origin, headers)
+        .map(|id| id.map(PaneId::new))
+        .map_err(|denial| {
+            let (kind, message) = match denial {
+                Denial::TokenOnly => (ErrorKind::Refused, "Ko-Pane-Token needs Ko-Pane"),
+                Denial::InvalidPane => (ErrorKind::Invalid, "invalid Ko-Pane"),
+                Denial::PaneOnly => (ErrorKind::Refused, "Ko-Pane needs Ko-Pane-Token"),
+                Denial::TokenMismatch => {
+                    (ErrorKind::Refused, "Ko-Pane-Token does not match Ko-Pane")
                 }
-        });
-    if matches {
-        Ok(Some(pane))
-    } else {
-        refuse("Ko-Pane-Token does not match Ko-Pane")
-    }
+                Denial::RuntimeIdentity => (
+                    ErrorKind::Refused,
+                    "a runtime connection must act as one of its panes",
+                ),
+            };
+            Error::new(kind, message)
+        })
 }
 
 pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming: Incoming) {
