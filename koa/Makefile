@@ -39,6 +39,7 @@ $(OUT)/share/koa/koa/page.js: $(wildcard page/* page/transcript/* skills/*/*) $(
 	rm -rf $(OUT)/share/koa/koa
 	mkdir -p $(OUT)/share/koa/koa
 	$(KOA_ESBUILD)
+	node_modules/.bin/esbuild page/find.ts --bundle --platform=node --format=esm --outfile=$(OUT)/share/koa/koa/page/find.ts
 	cp $(KOA_SRC) $(OUT)/share/koa/koa/
 	cp -R skills $(OUT)/share/koa/koa/skills
 

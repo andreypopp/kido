@@ -182,7 +182,11 @@ test('root posts go to their topics and copy excludes plain model output', async
     assert.equal(posts.length, 1); assert.ok(posts[0].kind === 'assistant');
     assert.deepEqual(posts[0].blocks, [{ type: 'text', text }]);
     assert.equal(posts[0].topic, topic);
-    assert.ok(page.items.some(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'output')));
+    assert.doesNotMatch(JSON.stringify(page), /Private work|More work, not an answer/);
+    const refs = page.items.flatMap(item => item.kind === 'work' ? [{ seq: item.seq, revision: item.revision }] : []);
+    const detail = await app.post('runs', { type: 'details', topic, epoch: page.epoch, refs });
+    assert.equal(detail.status, 200);
+    assert.match(JSON.stringify(await detail.json()), /"type":"output"/);
   }
   const entries = branch(app);
   assert.equal(entries.filter(entry => entry.type === 'custom' && entry.customType === MESSAGE && JSON.stringify(entry.data).includes('post')).length, 2);
@@ -324,10 +328,15 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   const page: Routes['/items']['response'] = await response.json();
   const shown = selectTopicRows(page.items, item => item, () => undefined, topicOf(A), 0), messages = shown.filter(item => item.kind === 'user');
   assert.deepEqual(messages.length, 55); assert.equal(shown.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
-  assert.ok(page.items.some(item => item.kind === 'summary' && item.text === 'session-wide summary'));
-  assert.equal(page.items.some(item => item.kind === 'assistant' && item.error === 'B failed'), false, 'the error of B\'s segment files into B');
+  assert.ok(page.items.some(item => item.kind === 'digest' && item.lead === 'session-wide summary'));
+  assert.doesNotMatch(JSON.stringify(page), /B failed/, 'the error of B\'s segment files into B');
   const other: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${B}&before=${Number.MAX_SAFE_INTEGER}`))).json();
-  assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === undefined && item.error === 'B failed'));
+  const failed = other.items.find(item => item.kind === 'work' && 'summary' in item && item.summary?.failed);
+  assert.ok(failed);
+  assert.doesNotMatch(JSON.stringify(other), /B failed/);
+  const detail = await app.post('runs', { type: 'details', topic: B, epoch: other.epoch, refs: [{ seq: failed.seq, revision: failed.revision }] });
+  assert.equal(detail.status, 200);
+  assert.match(JSON.stringify(await detail.json()), /"error":"B failed"/);
 });
 
 test('topic routes name, archive, move and merge record changes and publish state', async t => {
@@ -516,7 +525,8 @@ test('topic prompts require an id and persist message ownership over resume', as
   assert.ok(sessionFile);
   const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
   const reset = resumed.records().findLast(ofType('reset'));
-  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => item.topic), [A, undefined, undefined]);
+  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'work').map(item => [item.kind, 'topic' in item ? item.topic : undefined]),
+    [['user', A], ['work', undefined], ['work', undefined]]);
   const rebuilt = state(resumed);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics, live.topics);
@@ -635,7 +645,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
   const cursor = app.count(); app.provider.release('child');
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'R done')), cursor);
   await app.until(ofType('state', record => !record.turn), app.count() - 1);
-  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(user && report);
+  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'work' && item.role === 'report'); assert.ok(user && report);
   const start = app.count();
   assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
   const correction = await app.until(ofType('item', record => record.item.kind === 'retopic'), start); assert.ok(correction.item.kind === 'retopic');
@@ -643,14 +653,16 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
   const changed = await pageItems(app);
   assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
-  const reportAfter = changed.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(reportAfter?.kind === 'agent');
+  const reportAfter = changed.items.find(item => item.kind === 'work' && item.role === 'report'); assert.ok(reportAfter?.kind === 'work' && reportAfter.role === 'report');
   assert.equal(reportAfter.topic, A, 'the wire keeps the work\'s topic; the projection applies the listing');
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
   assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), switching);
   const rebuilt = await pageItems(app);
   assert.deepEqual(rebuilt.items.filter(item => item.kind === 'retopic'), []);
-  assert.deepEqual(rebuilt.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]), changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]));
+  const placement = (page: typeof changed) => page.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'work')
+    .map(item => [item.seq, item.kind, 'topic' in item ? item.topic : undefined]);
+  assert.deepEqual(placement(rebuilt), placement(changed));
 });
 
 test('reusing a dropped topic restores its original colour for queued prompts and commands', async t => {

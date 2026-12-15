@@ -1,13 +1,14 @@
 import { exportParts, findSegments, lowered, matchesIn, type Segment } from '../find.ts';
-import { sourceKey, type Source } from '../../runs.ts';
-import type { WireItem } from '../../koa-records.ts';
+import { runParts, sourceKey, type Source } from '../../runs.ts';
+import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
-import { FOLD } from './row-text.ts';
-import { decoration, runKey } from './rows.ts';
+import { FOLD } from '../markdown.ts';
+import { decoration, refKey, runKey, sourceRef, type Row } from './rows.ts';
 import type { Transcript } from './engine.ts';
 
 type Match = { seq: number; segment: number; start: number };
-type Search = { query: string; backwards: boolean; started: boolean; loadedFrom: number | undefined; cursor: Match | undefined };
+type Search = { query: string; backwards: boolean; started: boolean; loadedFrom: number | undefined; cursor: { key: string; offset: number } | undefined };
+type Referenced = { row: Row; ref: Ref; at: number };
 export type FindAnswer = { index: number; count: number; loading: boolean } | { cancelled: true } | null;
 type Cached = { item: WireItem; view: unknown; segments: Segment[]; needle?: string; starts?: number[][] };
 
@@ -68,12 +69,12 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       if (entry.needle !== needle) { entry.starts = entry.segments.map(segment => matchesIn(segment, needle)); entry.needle = needle; }
       entry.starts?.forEach((starts, segment) => { for (const start of starts) list.push({ seq: item.seq, segment, start }); });
     }
-    return list.map(match => ({ match, at: rowOrder(match.seq, segmentsOf(match.seq)[match.segment]) }))
-      .sort((a, b) => a.at - b.at).map(entry => entry.match);
+    return list;
   }
-  function target(seq: number, segment: Pick<Segment, 'step' | 'block'> | undefined) {
+  function target(seq: number, segment: Pick<Segment, 'step' | 'block' | 'notice'> | undefined) {
     const view = transcript.view, owner = segment?.step ? view.owners.get(segment.step) : undefined;
     if (owner) return runKey(owner);
+    if (segment?.notice && view.index.has('n' + seq)) return 'n' + seq;
     if (segment?.block !== undefined && view.index.has('t' + seq + '.' + segment.block)) return 't' + seq + '.' + segment.block;
     let keys = rowKeys.get(view);
     if (!keys) {
@@ -83,13 +84,14 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     }
     return view.messages.get(seq)?.[0] ?? keys.get(seq);
   }
-  function rowOrder(seq: number, segment: Pick<Segment, 'step' | 'block'>) {
+  function rowOrder(seq: number, segment: Pick<Segment, 'step' | 'block' | 'notice'>) {
     const key = target(seq, segment);
     return key === undefined ? Infinity : transcript.view.index.get(key) ?? Infinity;
   }
-  function collapseAt(match: Match, needle: string, backwards: boolean) {
-    const segments = segmentsOf(match.seq), segment = segments[match.segment], step = segment.step && transcript.ctx.openers.get(segment.step)?.view;
+  function collapseAt(match: Match, needle: string, backwards: boolean, segments = segmentsOf(match.seq), key?: string) {
+    const segment = segments[match.segment], step = segment.step && transcript.ctx.openers.get(segment.step)?.view;
     const roots = step ? [segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.ko-run-body') ?? step : step]
+      : key !== undefined ? [transcript.rowEl(key)].filter((el): el is HTMLElement => !!el)
       : transcript.view.rows.filter(row => row.seq === match.seq && !decoration(row) && (segment.block === undefined || row.kind === 'text'
         && row.index === segment.block)).flatMap(row => { const el = transcript.rowEl(row.key); return el ? [el] : []; });
     for (const root of roots) {
@@ -97,59 +99,148 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       if (found) { getSelection()?.collapse(backwards ? found.end.node : found.start.node, backwards ? found.end.offset : found.start.offset); return; }
     }
   }
-  async function reveal(mine: Search, match: Match, needle: string, backwards: boolean) {
-    const generation = transcript.store.epoch, seq = match.seq, segment = segmentsOf(seq)[match.segment];
-    const alive = () => search === mine && transcript.store.epoch === generation && segmentsOf(seq)[match.segment]?.text === segment.text
-      && segmentsOf(seq)[match.segment]?.folds.join() === segment.folds.join();
-    for (const key of segment.folds) transcript.ctx.folds.set(key, true);
-    for (const key of segment.fences) transcript.ctx.fences.add(key);
-    const key = target(seq, segment);
+  async function reveal(mine: Search, match: Match, needle: string, backwards: boolean, remote?: { row: Row; segments: Segment[] }) {
+    const binding = transcript.ctx.detailScope(), seq = match.seq, segments = remote?.segments ?? segmentsOf(seq), segment = segments[match.segment];
+    const alive = () => search === mine && transcript.ctx.detailScope() === binding && (remote ? transcript.view.index.has(remote.row.key)
+      : segmentsOf(seq)[match.segment]?.text === segment.text && segmentsOf(seq)[match.segment]?.folds.join() === segment.folds.join());
+    const key = remote?.row.key ?? target(seq, segment);
     if (key === undefined) return false;
+    const view = transcript.view, row = view.rows[view.index.get(key) ?? -1];
+    if (row?.kind === 'run' && row.refs.some(ref => !transcript.ctx.details(ref))) {
+      await transcript.ctx.load(row.refs);
+      if (!alive() || transcript.view !== view) return false;
+    }
+    for (const fold of segment.folds) transcript.ctx.folds.set(fold, true);
+    for (const fence of segment.fences) transcript.ctx.fences.add(fence);
     transcript.refresh();
-    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
+    transcript.navigate({ key, seq: remote?.row.seq ?? seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
     for (let turn = 0; turn < 8; turn++) { await transcript.rendered(); if (!alive()) return false; if (transcript.rowEl(key)
       && transcript.scroll.mode.kind !== 'landing') break; }
     for (const fold of segment.folds) transcript.ctx.openers.get(fold)?.open();
     for (const fence of segment.fences) transcript.ctx.fenceOpeners.get(fence)?.open();
     if (!alive()) return false;
-    collapseAt(match, needle, backwards);
+    collapseAt(match, needle, backwards, segments, remote?.row.key);
     return true;
   }
+  const references = (view: Transcript['view']): Referenced[] => view.rows.flatMap<Referenced>((row, at) => {
+    if (row.kind === 'run') return row.refs.map(ref => ({ row, ref, at }));
+    const item = row.kind === 'notice' && !row.warning ? transcript.ctx.item(row.seq) : undefined;
+    if (item?.kind !== 'digest') return [];
+    const ref = sourceRef(item, { kind: 'item', seq: item.seq });
+    return ref ? [{ row, ref, at }] : [];
+  });
+  const detailSegments = ({ row, ref }: Referenced) => (transcript.ctx.details(ref) ?? []).flatMap(raw => {
+    const item = transcript.ctx.show(raw), ctx = context();
+    const offset = ref.part ?? 0;
+    const owners = row.kind === 'run' ? new Map(runParts(item).flatMap(part => {
+      if (part.kind === 'boundary') return [];
+      const source = part.source;
+      return [[sourceKey(source.kind === 'block' ? { ...source, index: source.index + offset } : source), row.owner]];
+    })) : ctx.owners;
+    return findSegments(item, { ...ctx, owners, open: undefined, hiddenRun: undefined }, offset);
+  });
+  const joined = (parts: readonly { seq?: number; text: string }[]) => parts.map((part, at) =>
+    (at === 0 ? '' : part.seq !== undefined && part.seq === parts[at - 1].seq ? '\n' : '\n\n') + part.text).join('');
+  const counts = new Map<string, number>();
+  let countContext = '';
   async function find(query: string, backwards: boolean): Promise<FindAnswer> {
     if (deps.job()) return null;
     const needle = lowered(query);
     if (!needle) { search = undefined; return { index: 0, count: 0, loading: false }; }
     if (search?.query !== needle) search = { query: needle, backwards, started: false, loadedFrom: undefined, cursor: undefined };
-    const mine = search, list = allMatches(needle);
+    const mine = search, list = allMatches(needle), view = transcript.view, binding = transcript.ctx.detailScope(), referenced = references(view);
+    const alive = () => mine === search && view === transcript.view && binding === transcript.ctx.detailScope();
+    const state = transcript.ctx.host.state();
+    const lookup = JSON.stringify([binding, needle, deps.cwd(), 'topics' in state ? state.topics.map(topic => [topic.id, topic.name, topic.archived]) : []]);
+    if (lookup !== countContext) { counts.clear(); countContext = lookup; }
+    for (const part of referenced) {
+      const key = refKey(part.ref);
+      if (!counts.has(key) && transcript.ctx.details(part.ref)) {
+        counts.set(key, detailSegments(part).reduce((sum, segment) => sum + matchesIn(segment, needle).length, 0));
+      }
+    }
+    const missing = referenced.filter(part => !counts.has(refKey(part.ref)));
+    for (let at = 0; at < missing.length; at += 1000) {
+      const refs = missing.slice(at, at + 1000).map(part => part.ref);
+      const result = await transcript.ctx.readRuns({ type: 'find', query: needle, refs });
+      if (!alive() || countContext !== lookup) return { cancelled: true };
+      if (result.type !== 'find' || result.counts.length !== refs.length) throw Error('Invalid find response');
+      refs.forEach((ref, index) => counts.set(refKey(ref), result.counts[index]));
+    }
+    const count = list.length + referenced.reduce((total, part) => total + (counts.get(refKey(part.ref)) ?? 0), 0);
     if (deps.history.more) {
       if (!deps.history.pending) {
         if (mine.started && mine.loadedFrom === deps.history.covered) { search = undefined; throw Error('Could not load earlier messages'); }
         mine.started = true; mine.loadedFrom = deps.history.covered;
         void deps.history.earlier();
       }
-      return { index: 0, count: list.length, loading: true };
+      return { index: 0, count, loading: true };
     }
-    const direction = mine.started ? mine.backwards : backwards, cursor = mine.cursor;
+    const direction = mine.started ? mine.backwards : backwards;
     mine.started = false;
-    if (!list.length) { mine.cursor = undefined; return { index: 0, count: 0, loading: false }; }
-    const current = cursor ? list.findIndex(match => match.seq === cursor.seq && match.segment === cursor.segment && match.start === cursor.start) : -1;
-    const index = current < 0 ? direction ? list.length - 1 : 0 : (current + (direction ? list.length - 1 : 1)) % list.length;
-    mine.cursor = list[index];
-    if (!await reveal(mine, list[index], needle, direction)) return { cancelled: true };
-    return { index: index + 1, count: list.length, loading: false };
+    const order = [
+      ...list.map(match => ({ at: rowOrder(match.seq, segmentsOf(match.seq)[match.segment]), seq: match.seq, type: 'local' as const,
+        key: JSON.stringify(match), match, count: 1 })),
+      ...referenced.map(part => ({ ...part, seq: part.ref.seq, type: 'remote' as const, key: refKey(part.ref), count: counts.get(refKey(part.ref)) ?? 0 })),
+    ].sort((a, b) => a.at - b.at || a.seq - b.seq);
+    if (!count) { mine.cursor = undefined; return { index: 0, count: 0, loading: false }; }
+    let prior = 0, current = -1;
+    for (const part of order) {
+      if (mine.cursor?.key === part.key && mine.cursor.offset < part.count) { current = prior + mine.cursor.offset; break; }
+      prior += part.count;
+    }
+    const index = current < 0 ? direction ? count - 1 : 0 : (current + (direction ? count - 1 : 1)) % count;
+    let left = index;
+    for (const part of order) {
+      if (left >= part.count) { left -= part.count; continue; }
+      let hit: Match | undefined, remote: { row: Row; segments: Segment[] } | undefined;
+      if (part.type === 'local') hit = part.match;
+      else {
+        await transcript.ctx.load(part.row.kind === 'run' ? part.row.refs : [part.ref]);
+        if (!alive()) return { cancelled: true };
+        const segments = detailSegments(part);
+        remote = { row: part.row, segments };
+        let within = left;
+        for (const [segment, text] of segments.entries()) {
+          const starts = matchesIn(text, needle);
+          if (within < starts.length) { hit = { seq: part.ref.seq, segment, start: starts[within] }; break; }
+          within -= starts.length;
+        }
+      }
+      if (!hit || !await reveal(mine, hit, needle, direction, remote)) return { cancelled: true };
+      mine.cursor = { key: part.key, offset: left };
+      return { index: index + 1, count, loading: false };
+    }
+    return { cancelled: true };
   }
   return {
     find, segmentsOf, context,
     cancel() { search = undefined; },
-    reset() { search = undefined; cache.clear(); },
+    reset() { search = undefined; cache.clear(); counts.clear(); },
     text: () => {
       const parts = items().flatMap(item => exportParts(item, context()).filter(part => part.text).map(part =>
         ({ at: rowOrder(item.seq, part), seq: item.seq, text: part.text })));
       const waiting = transcript.view.rows.flatMap((row, at) => row.kind === 'waiting' && row.prompt.text
         ? [{ at, seq: undefined, text: row.prompt.text }] : []);
-      const ordered = [...parts, ...waiting].sort((a, b) => a.at - b.at);
-      return ordered.map((part, at) => (at === 0 ? '' : part.seq !== undefined && part.seq === ordered[at - 1].seq ? '\n' : '\n\n')
-        + part.text).join('');
+      const view = transcript.view, referenced = references(view).filter(({ ref, at }) => {
+        const details = transcript.ctx.details(ref);
+        if (!details) return true;
+        for (const raw of details) for (const part of exportParts(transcript.ctx.show(raw), { ...context(), open: undefined, hiddenRun: undefined })) {
+          if (part.text) parts.push({ seq: raw.seq, text: part.text, at });
+        }
+        return false;
+      }), binding = transcript.ctx.detailScope();
+      const ordered = () => joined([...parts, ...waiting].sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0)));
+      if (!referenced.length) return ordered();
+      return (async () => {
+        for (let at = 0; at < referenced.length; at += 1000) {
+          const batch = referenced.slice(at, at + 1000), result = await transcript.ctx.readRuns({ type: 'copy', refs: batch.map(part => part.ref) });
+          if (binding !== transcript.ctx.detailScope() || view !== transcript.view) throw Error('The transcript changed');
+          if (result.type !== 'copy' || result.groups.length !== batch.length) throw Error('Invalid copy response');
+          result.groups.forEach((group, index) => parts.push(...group.filter(part => part.text).map(part => ({ ...part, at: batch[index].at }))));
+        }
+        return ordered();
+      })();
     },
   };
 }

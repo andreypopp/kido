@@ -7,6 +7,32 @@ import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { ofType } from "./koa-agent-fixture.ts";
 import { realFixture, stopChild } from "./koa-program-fixture.ts";
+test('run reads bind to the named view, session, epoch and revision', async t => {
+  const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
+  const state = await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await app.post('prompt', { text: 'Read it', mode: 'prompt', attachments: [] })).status, 200);
+  const record = await app.until(ofType('item', record => record.item.kind === 'work'));
+  assert.equal(record.item.kind, 'work');
+  const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
+  const ref = { seq: record.item.seq, revision: record.item.revision };
+  const request = { epoch: reset.epoch, view: state.view.id, topic: 'all', refs: [ref] };
+  assert.doesNotMatch(JSON.stringify(record), /private thought|the words/);
+  const details = await app.post('runs', { ...request, type: 'details' });
+  const body = await details.json();
+  assert.equal(details.status, 200, JSON.stringify(body));
+  assert.match(JSON.stringify(body), /private thought/);
+  const found = await app.post('runs', { ...request, type: 'find', query: 'the words' });
+  assert.equal(found.status, 200);
+  assert.deepEqual(await found.json(), { type: 'find', epoch: reset.epoch, counts: [1] });
+  const copied = await app.post('runs', { ...request, type: 'copy' });
+  assert.equal(copied.status, 200);
+  assert.match(JSON.stringify(await copied.json()), /the words/);
+  for (const [body, status] of [
+    [{ refs: [ref, ref] }, 400], [{ refs: [{ ...ref, part: 0 }] }, 400], [{ refs: [{ ...ref, through: ref.seq + 1 }] }, 400],
+    [{ refs: [{ ...ref, revision: ref.revision + 1 }] }, 409], [{ epoch: 'expired' }, 409], [{ sessionId: 'expired' }, 409], [{ view: 'missing' }, 404],
+  ] as const) assert.equal((await app.post('runs', { ...request, type: 'details', ...body })).status, status);
+});
+
 test("metrics are opt-in and record frame samples with stream counters", async t => {
   const off = await realFixture(t, { replies: [] });
   assert.equal((await off.post("metrics", { samples: [], observations: [] })).status, 404);

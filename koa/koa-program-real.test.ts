@@ -78,7 +78,7 @@ test("model, thinking, statistics, copy and export use real pi", async t => {
   const sendId = crypto.randomUUID();
   assert.equal((await (await send(app, "/session", sendId)).json()).row, true);
   const stats = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "session"));
-  assert.equal(stats.item.sendId, sendId);
+  assert.equal(stats.item.kind === 'command' && stats.item.sendId, sendId);
   assert.match(JSON.stringify(stats.item), /"userMessages":1/);
   assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'warning', text: 'No assistant response to copy.' } });
   const cursor = app.count();
@@ -105,12 +105,14 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
   for (const state of ["failed", "done"]) {
     cursor = app.count();
     assert.equal((await send(app, "/compact")).status, 200);
-    await app.until(state === 'done' ? ofType('item', record => record.item.kind === 'summary' && record.item.source === 'compaction') : compaction(state), cursor);
+    await app.until(state === 'done' ? ofType('item', record => record.item.kind === 'digest' && record.item.source === 'compaction') : compaction(state), cursor);
     await app.until(idle(), cursor);
   }
   const count = (state: string) => app.records().filter(record => record.type === "item" && JSON.stringify(record.item).includes(`"type":"compaction","state":{"type":"${state}"`)).length;
   assert.deepEqual([count("cancelled"), count("failed"), count("done")], [1, 1, 0]);
-  assert.equal(app.records().filter(record => record.type === 'item' && record.item.kind === 'summary' && record.item.source === 'compaction').length, 1);
+  const digests = app.records().flatMap(record => record.type === 'item' && record.item.kind === 'digest' && record.item.source === 'compaction' ? [record.item] : []);
+  assert.equal(digests.length, 1);
+  assert.equal(digests[0].lead, '## Goal');
 });
 
 test("streamed reasoning, text and fragmented tool arguments reach the transcript", async t => {
@@ -227,10 +229,15 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   const controller = new AbortController();
   t.after(() => controller.abort());
   const replay = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset"));
-  const last = replay.items.filter(item => item.kind === "assistant").at(-1);
-  assert.ok(last && last.kind === "assistant");
-  assert.equal(last.stop, "aborted");
-  assert.equal(last.error, "");
+  const last = replay.items.findLast(item => item.kind === 'work');
+  assert.ok(last && last.role === 'terminal');
+  assert.equal(last.summary?.aborted, true);
+  assert.equal(last.summary?.failed, false);
+  const response = await app.post('runs', { type: 'details', topic: 'all', epoch: replay.epoch, refs: [{ seq: last.seq, revision: last.revision }] });
+  assert.equal(response.status, 200);
+  const { groups } = await response.json();
+  const item = groups[0].items.at(-1);
+  assert.equal(item.stop, 'aborted'); assert.equal(item.error, '');
   const live = app.records().flatMap(record => record.type === "patch" && record.stop === "aborted" ? [record.error] : record.type === "item" && record.item.kind === "assistant" && record.item.stop === "aborted" ? [record.item.error] : []);
   assert.ok(live.length > 0 && live.every(error => error === ""));
   assert.deepEqual(replay.items.flatMap(item => item.kind === "notify" && item.level === "error" ? [item.text.text] : []), []);

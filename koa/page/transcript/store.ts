@@ -1,18 +1,20 @@
-import { countedMessage, visibleText } from '../../runs.ts';
-import type { Patch, WireItem } from '../../koa-records.ts';
+import { countedMessage, failedBlock, hasRunStep, visibleText } from '../../runs.ts';
+import { through, type Patch, type WireItem } from '../../koa-records.ts';
+import { keys, setKey, type Order } from '../../seq-index.ts';
 
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 export type Store = {
   epoch: string; items: Map<number, WireItem>; annotations: Map<number, Map<number, Annotations>>; floor: number | undefined;
-  shape: number; changed: Set<number>; shapes: Map<number, string>; sorted: WireItem[] | undefined; after: number;
+  shape: number; changed: Set<number>; shapes: Map<number, string>; sorted: WireItem[] | undefined; after: number; ranges: number[]; loaded: Order;
 };
 export const createStore = (epoch = ''): Store => ({ epoch, items: new Map(), annotations: new Map(), floor: undefined, shape: 0, changed: new Set(),
-  shapes: new Map(), sorted: undefined, after: -1 });
+  shapes: new Map(), sorted: undefined, after: -1, ranges: [], loaded: {} });
 
 function shapeOf(item: WireItem): string {
   switch (item.kind) {
-    case 'assistant': return [item.kind, item.topic, item.final, item.stop, !!item.error, ...item.blocks.map(block => block.type === 'tool'
-      ? 'tool:' + block.state.type + (block.state.type === 'done' && block.state.error ? '!' : '') + (block.post ? ':' + JSON.stringify(block.post) : '')
+    case 'work': return JSON.stringify(item);
+    case 'assistant': return [item.kind, item.topic, item.final, item.stop, item.ended, !!item.error, ...item.blocks.map(block => block.type === 'tool'
+      ? ['tool', block.state.type, block.started, block.ended, block.durationMs, failedBlock(block), block.post && JSON.stringify(block.post)].join(':')
       : block.type + ':' + (block.type === 'text'
         ? visibleText(block) : !!block.text.trim() + ':' + !!block.redacted + ':' + (block.ended !== undefined)))].join('|');
     case 'user': return [item.kind, item.topic, item.sendId, countedMessage(item)].join('|');
@@ -24,17 +26,50 @@ function shapeOf(item: WireItem): string {
   }
 }
 
-export function putItem(store: Store, item: WireItem): WireItem | undefined {
-  const previous = store.items.get(item.seq), shape = shapeOf(item);
+function afterRange(store: Store, seq: number): number {
+  let low = 0, high = store.ranges.length;
+  while (low < high) { const mid = (low + high) >> 1; if (store.ranges[mid] <= seq) low = mid + 1; else high = mid; }
+  return low;
+}
+function containing(store: Store, seq: number): WireItem | undefined {
+  const item = store.items.get(store.ranges[afterRange(store, seq) - 1]);
+  if (item && through(item) >= seq) return item;
+}
+
+function sealed(item: WireItem): boolean {
+  return item.final && (item.kind === 'work' || !hasRunStep(item));
+}
+
+export function putItem(store: Store, item: WireItem, canonical = false): WireItem | undefined {
+  const previous = store.items.get(item.seq);
+  if (item.kind === 'work' && (!Number.isSafeInteger(item.through) || item.through < item.seq)) return previous;
+  const shape = shapeOf(item);
+  if (!canonical && previous && (previous.revision >= item.revision || through(previous) > through(item))) return previous;
+  if (!previous && containing(store, item.seq)) return;
+  if (item.kind === 'work') {
+    const index = afterRange(store, item.seq), end = afterRange(store, item.through);
+    const last = index < end ? store.items.get(store.ranges[end - 1]) : undefined;
+    if (last && through(last) > item.through) return previous;
+    const from = store.ranges[index - 1] === item.seq ? index - 1 : index;
+    if (from !== end - 1 || store.ranges[from] !== item.seq) store.ranges.splice(from, end - from, item.seq);
+    const first = (previous ? through(previous) : item.seq) + 1;
+    for (const seq of [...keys(store.loaded, first, item.through + 1)]) {
+      store.items.delete(seq); setKey(store.loaded, seq, undefined);
+      store.shapes.delete(seq); store.changed.add(seq); store.shape++;
+    }
+    if (item.seq <= store.after && store.after < item.through) store.after = item.through;
+    store.sorted = undefined;
+  }
   if (!previous) store.sorted = undefined;
   else if (store.sorted) {
     let low = 0, high = store.sorted.length;
     while (low < high) { const middle = (low + high) >> 1; if (store.sorted[middle].seq < item.seq) low = middle + 1; else high = middle; }
     store.sorted[low] = item;
   }
+  if (!previous) setKey(store.loaded, item.seq, 0);
   store.items.set(item.seq, item);
-  if (!item.final && item.seq >= (store.floor ?? 0)) store.after = Math.min(store.after, item.seq - 1);
-  while (store.items.get(store.after + 1)?.final) store.after++;
+  if (!sealed(item) && item.seq >= (store.floor ?? 0)) store.after = Math.min(store.after, item.seq - 1);
+  for (let next = store.items.get(store.after + 1); next && sealed(next); next = store.items.get(store.after + 1)) store.after = through(next);
   store.changed.add(item.seq);
   if (store.shapes.get(item.seq) !== shape) { store.shapes.set(item.seq, shape); store.shape++; }
   if (item.kind === 'annotations') {
@@ -56,14 +91,15 @@ export function retopic(store: Store, item: Extract<WireItem, { kind: 'retopic' 
   for (const [seq, row] of store.items) {
     if (!item.ranges.some(([first, last]) => seq >= first && seq <= last)) continue;
     switch (row.kind) {
-      case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': putItem(store, { ...row, topic: item.topic });
+      case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': putItem(store, { ...row, topic: item.topic }, true);
     }
   }
 }
 
 export function patchStore(store: Store, record: Patch): { type: 'applied'; item: WireItem; previous: WireItem } | { type: 'stale' | 'missing' | 'gap' } {
   const current = store.items.get(record.seq);
-  if (!current) return { type: 'missing' };
+  if (!current) return { type: containing(store, record.seq)?.kind === 'work' ? 'stale' : 'missing' };
+  if (current.kind === 'work') return { type: 'stale' };
   if (current.kind !== 'assistant') return { type: 'gap' };
   if (record.revision <= current.revision) return { type: 'stale' };
   if (record.baseRevision !== current.revision) return { type: 'gap' };

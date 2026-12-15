@@ -10,12 +10,14 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolCall } from '@earendil-works/pi-ai';
 import { ToolCallArgumentsStream } from '@earendil-works/pi-ai/utils/streaming-json';
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
-import type { WireItem } from "./koa-records.ts";
+import { through, type FullItem, type PageRecord, type Ref, type WireItem } from "./koa-records.ts";
 import { projectRows, shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
 import { topicList, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { referenceWindow } from './testdata/reference-window.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
+import { stateIdle } from './testdata/scenario-parts.ts';
+import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
 const { foldTopics: fold, stepTopics: step } = await import('./koa-topics.ts');
 const { foldTopics: referenceFold, stepTopics: referenceStep } = await import('./testdata/reference-topics.ts');
 
@@ -31,13 +33,22 @@ function stepTopics(topics: ReturnType<typeof fold>, entry: SessionEntry) {
 }
 
 function compareWindows(view: ReturnType<typeof transcript>, topics: ReturnType<typeof foldTopics>, scopes: string[]) {
-  request(view, '/items?topic=all&before=0');
   const reference = references.get(topics); assert.ok(reference);
+  const ranges = new Map<number, number>();
+  for (const row of request(view, `/events?epoch=${view.epoch}&after=-1`).map(record)) if (row.type === 'item' && row.item.kind === 'work') {
+    for (let seq = row.item.seq; seq <= row.item.through; seq++) ranges.set(seq, row.item.seq);
+  }
+  const head = (seq: number) => ranges.get(seq) ?? seq;
   for (const scope of ['all', ...scopes, 'ffffffff']) for (let before = 0; before <= view.items().length + 1; before++) {
     const selection = parseRootSelection(scope); assert.ok(selection);
-    const { epoch, ...answer } = JSON.parse(request(view, `/items?topic=${scope}&before=${before}`).join(''));
+    const { epoch, items, from, more }: { epoch: string; items: WireItem[]; from: number; more: boolean } = JSON.parse(request(view, `/items?topic=${scope}&before=${before}`).join(''));
     assert.equal(epoch, view.epoch);
-    assert.deepEqual(answer, JSON.parse(JSON.stringify(referenceWindow(view.items(), reference, before, selection))), `${scope}, before ${before}`);
+    const expected = referenceWindow(view.items(), reference, head(before), selection);
+    const message = `${scope}, before ${before}`;
+    assert.equal(from, head(expected.from), message); assert.equal(more, expected.more, message);
+    assert.deepEqual(items.map(item => item.seq), [...new Set(expected.items.map(item => head(item.seq)))], message);
+    const chosen = new Set(expected.items.map(item => item.seq));
+    assert.deepEqual(JSON.parse(JSON.stringify(expand(view, items).filter(item => chosen.has(item.seq)))), JSON.parse(JSON.stringify(expected.items)), message);
   }
 }
 
@@ -148,6 +159,16 @@ function request(view: ReturnType<typeof transcript>, path: string, address: Par
   response.end = (chunk?: unknown) => { if (typeof chunk === "string") lines.push(chunk); return response; };
   assert.equal(view.handle(request, response, address), true);
   return lines;
+}
+
+function expand(view: ReturnType<typeof transcript>, rows: readonly WireItem[]): FullItem[] {
+  const refs = rows.flatMap<Ref>(item => item.kind === 'digest' || item.kind === 'work' && item.role !== 'mixed' ? [{ seq: item.seq, revision: item.revision }] : []);
+  const data = view.readRuns(view.epoch, refs); assert.equal(data.type, 'details');
+  const groups = new Map(data.groups.map(group => [group.ref.seq, group.items]));
+  return rows.flatMap(item => item.kind === 'work' || item.kind === 'digest' ? groups.get(item.seq) ?? [] : [item]);
+}
+function readPage(view: ReturnType<typeof transcript>, path = '/items?before=100') {
+  return JSON.parse(JSON.stringify(expand(view, JSON.parse(request(view, path).join('')).items)));
 }
 
 function record(line: string | undefined) {
@@ -453,7 +474,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   view.post('post', A, 'Hello world', 2);
   const result = { role: 'toolResult' as const, toolCallId: 'post', toolName: 'post_message', content: [{ type: 'text' as const, text: 'Posted' }], isError: false, timestamp: 5 };
   view.message(result, 'end');
-  const live = request(view, '/events').map(record).find(row => row.type === 'reset').items;
+  const live = readPage(view, '/items?topic=all&before=99');
   assert.equal(live[0].blocks[0].type, 'output');
   assert.equal(live[0].blocks[0].started, 2); assert.equal(live[0].blocks[0].ended, 3);
   assert.deepEqual([...view.topicActivity()], []);
@@ -465,7 +486,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   assert.equal(all.from, 0);
   assert.equal(all.more, false);
   assert.deepEqual(all.items.map((item: WireItem) => item.seq), live.map((item: WireItem) => item.seq));
-  const stored: WireItem = all.items[0]; assert.ok(stored.kind === 'assistant');
+  const stored = expand(view, all.items)[0]; assert.ok(stored.kind === 'assistant');
   assert.equal(stored.blocks[1]?.type, 'tool', 'History retains the canonical post_message block');
   assert.equal(shownInTopic(stored, new Set([A])).blocks[1]?.type, 'text');
   assert.equal(shownInTopic(stored, new Set<TopicId>()).blocks[1]?.type, 'tool', 'A hidden destination exposes its retained tool block');
@@ -474,8 +495,8 @@ test('root output and streamed posts update with their topic and rebuild from su
   entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000004', parentId: '00000003', timestamp: new Date(5).toISOString(), message: result });
   view.rebuild(entries, 'session', '00000004');
   const rebuilt = request(view, '/events').map(record).find(row => row.type === 'reset').items;
-  const semantic = (item: WireItem) => item.kind === 'assistant' ? { post: item.post, blocks: item.blocks.map(block => block.type === 'tool' ? { type: block.type, post: block.post } : { type: block.type, text: block.text }), topic: item.topic, final: item.final } : item;
-  assert.deepEqual(rebuilt.map(semantic), live.map(semantic));
+  const semantic = (item: FullItem) => item.kind === 'assistant' ? { post: item.post, blocks: item.blocks.map(block => block.type === 'tool' ? { type: block.type, post: block.post } : { type: block.type, text: block.text }), topic: item.topic, final: item.final } : item;
+  assert.deepEqual(expand(view, rebuilt).map(semantic), live.map(semantic));
   const B = parseTopicId('bbbbbbbb'); assert.ok(B);
   const move: SessionEntry = { type: 'custom', id: '00000005', parentId: '00000004', timestamp: new Date(6).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } };
   const movedLines = request(view, '/events');
@@ -483,12 +504,17 @@ test('root output and streamed posts update with their topic and rebuild from su
   const movedModel = view.items()[0]; assert.ok(movedModel.kind === 'assistant');
   const movedBlock = movedModel.blocks[1]; assert.ok(movedBlock.type === 'tool');
   assert.deepEqual(movedBlock.post, { type: 'topic', topic: B });
-  assert.ok(movedLines.map(record).some(row => row.type === 'patch' && row.seq === 0 && row.blocks.some((change: { block?: { post?: { topic: string } } }) => change.block?.post?.topic === B)));
+  assert.ok(movedLines.map(record).some(row => row.type === 'item' && row.item.kind === 'work' && row.item.seq === 0
+    && row.item.posts?.some((post: { topic: string }) => post.topic === B)));
+  assert.equal(view.readRuns(view.epoch, [{ seq: 0, revision: rebuilt[0].revision }]).type, 'stale');
+  const caught = request(view, `/events?epoch=${view.epoch}&after=1`).map(record).filter(row => row.type === 'item');
+  assert.deepEqual(caught.map(row => [row.item.seq, row.item.kind]), [[0, 'work'], [2, 'retopic']]);
   assert.deepEqual(view.messageAt(1), { type: 'post', call: 'post', at: 2 });
   view.rebuild(entries, 'session', '00000005');
   const movedReset = request(view, '/events').map(record).find(row => row.type === 'reset');
   assert.equal(movedReset.items[1].topic, B);
-  assert.equal(movedReset.items[0].blocks[1].post.topic, B);
+  const moved = expand(view, movedReset.items)[0]; assert.equal(moved.kind, 'assistant');
+  assert.equal(moved.blocks[1]?.type === 'tool' && moved.blocks[1].post?.type === 'topic' && moved.blocks[1].post.topic, B);
   const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => child.close());
   child.rebuild(entries, 'child', '00000004');
   const childItems = child.items(); assert.equal(childItems.length, 1);
@@ -524,7 +550,9 @@ test('each streamed post starts its own activity after earlier thinking and user
 });
 
 test('text timing edges keep assistant updates in their scheduled batch', t => {
-  const view = transcript({ dir: directory(t), flushMs: 50, sessionEntryToContextMessages, topics: () => foldTopics([]) }); t.after(() => view.close());
+  const dir = directory(t), topics = foldTopics([]);
+  const view = transcript({ dir, flushMs: 50, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0 } });
   const lines = request(view, '/events'), message = assistant(''); message.content = [];
   view.message(message, 'start');
   message.content = [{ type: 'text', text: 'Finished output' }]; view.message(message, 'update');
@@ -555,7 +583,8 @@ test('an unresolved failed post keeps its plain name live and rebuilt', t => {
   const message = { ...assistant(''), stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'bad-name', name: 'post_message', arguments: { topic: 'ffffffff', message: 'Not posted' } }] };
   const result = { role: 'toolResult' as const, toolCallId: 'bad-name', toolName: 'post_message', content: [{ type: 'text' as const, text: 'Unknown topic' }], isError: true, timestamp: 3 };
   view.message(message, 'start'); view.message(message, 'end'); view.message(result, 'end');
-  const check = () => { const block = request(view, '/events').map(record).find(row => row.type === 'reset').items[0].blocks[0]; assert.deepEqual(block.post, { type: 'name', name: 'ffffffff' }); assert.equal(block.state.error, true); };
+  const check = () => { const row = readPage(view, '/items?topic=all&before=99')[0]; const block = row.blocks[0];
+    assert.deepEqual(block.post, { type: 'name', name: 'ffffffff' }); assert.equal(block.state.error, true); };
   check();
   view.rebuild([{ type: 'message', id: '00000001', parentId: null, timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000002', parentId: '00000001', timestamp: new Date(3).toISOString(), message: result }], 'session', '00000002');
   check();
@@ -610,6 +639,118 @@ test('a message move changes one user row and rebuild keeps the same projection'
   view.rebuild(entries, 'session', '00000008');
   assert.deepEqual(JSON.parse(request(view, '/items?topic=' + B + '&before=99').join('')).items, live.map((row: WireItem) => ({ ...row, revision: 0 })));
 });
+test('a range of 500 tools and a compaction body stay out of reset, history and replay', t => {
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
+  t.after(() => view.close());
+  for (let index = 0; index < 500; index++) {
+    const id = 'private-call-' + index;
+    view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'private-tool', arguments: { path: 'private-arg' } }] }, 'end');
+    view.toolDone(id, index === 499 ? [{ type: 'text', text: 'private-result' }, { type: 'image', data: png.toString('base64'), mimeType: 'image/png' }]
+      : 'private-result', false, index);
+  }
+  view.message({ role: 'compactionSummary', summary: 'Lead\nprivate-summary', timestamp: 500, tokensBefore: 100 }, 'end');
+  const reset = request(view, '/events').map(record).find((row: PageRecord) => row.type === 'reset');
+  assert.ok(reset);
+  const replay = request(view, `/events?epoch=${view.epoch}&after=250`).map(record).filter(row => row.type === 'item');
+  const page = JSON.parse(request(view, '/items?before=501').join(''));
+  for (const items of [reset.items, page.items, replay.map(row => row.item)]) {
+    assert.doesNotMatch(JSON.stringify(items), /private-(call|tool|arg|result|summary)|"blocks"/);
+    assert.deepEqual(items.map((item: WireItem) => [item.kind, item.seq, through(item)]), [['work', 0, 499], ['digest', 500, 500]]);
+  }
+  const [work, summary] = reset.items;
+  assert.equal(work.kind === 'work' && work.id, 0); assert.equal(summary.kind === 'digest' && summary.lead, 'Lead');
+  const rows = expand(view, reset.items);
+  assert.equal(rows.length, 501);
+  assert.match(JSON.stringify(rows[499]), /private-call-499.*private-tool.*private-arg.*private-result/);
+  const last = rows[499]; assert.equal(last.kind, 'assistant');
+  const tool = last.blocks[0]; assert.equal(tool.type, 'tool'); assert.equal(tool.state.type, 'done');
+  assert.deepEqual(tool.state.result.images.map(({ width, height }) => [width, height]), [[1, 1]]);
+  assert.equal(rows[500].kind === 'summary' && rows[500].text, 'Lead\nprivate-summary');
+  assert.deepEqual(JSON.parse(request(view, '/items?before=250').join('')).items, []);
+});
+
+test('settling seals a final suffix and a late parallel result seals its original owner', t => {
+  const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
+  t.after(() => view.close());
+  const idle = stateIdle(dir);
+  view.state({ ...idle, turn: { since: 1, from: 0 } });
+  const events = request(view, '/events');
+  const parallel = { ...assistant(''), stopReason: 'toolUse' as const, content: ['left', 'right'].map(id => ({
+    type: 'toolCall' as const, id, name: 'read', arguments: { path: id },
+  })) };
+  view.message(parallel, 'end');
+  view.toolDone('left', 'left result', false, 3);
+  view.message(assistant('This is a boundary.'), 'end');
+  assert.equal(events.map(record).some(row => row.type === 'item' && row.item.kind === 'work'), false);
+  view.toolDone('right', 'right result', false, 4);
+  const sealed = events.map(record).findLast(row => row.type === 'item' && row.item.kind === 'work');
+  assert.equal(sealed?.item.seq, 0);
+  const original = expand(view, [sealed.item])[0];
+  assert.equal(original.kind, 'assistant');
+  assert.deepEqual(original.blocks.map(block => block.type === 'tool' && block.state.type === 'done' && block.state.result.text), ['left result', 'right result']);
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'final suffix' }] }, 'end', 6);
+  const raw = events.map(record).findLast(row => row.type === 'item' && row.item.seq === 2);
+  assert.equal(raw.item.kind, 'assistant'); assert.equal(raw.item.final, true);
+  const away = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => away.close());
+  away.show(view);
+  const named = request(view, '/events', { type: 'named', id: idle.view.id });
+  view.state(idle);
+  const final = named.map(record).findLast(row => row.type === 'item' && row.item.seq === 2);
+  assert.equal(final.item.kind, 'work'); assert.ok(final.item.revision > raw.item.revision);
+  events.length = 0;
+  view.show(away);
+  assert.deepEqual(events.map(record).filter(row => row.type === 'item' || row.type === 'resume'), [final, { type: 'resume', epoch: view.epoch, after: 1 }]);
+});
+
+test('a late result replaces a compact head inside the merged host range', t => {
+  const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
+  t.after(() => view.close());
+  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0 } });
+  const events = request(view, '/events'), store = createStore();
+  const feed = () => {
+    for (const data of events.splice(0)) {
+      const row: PageRecord = record(data);
+      if (row.type === 'reset') installStore(store, row.epoch, row.items);
+      else if (row.type === 'item') putItem(store, row.item);
+      else if (row.type === 'patch') assert.equal(patchStore(store, row).type, 'applied');
+    }
+  };
+  view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'late', name: 'read', arguments: {} }] }, 'end');
+  for (const text of ['First final', 'Second final']) {
+    view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'thinking', thinking: text }] }, 'end');
+  }
+  view.message(assistant('Boundary'), 'end');
+  feed();
+  assert.deepEqual(sorted(store).map(item => [item.kind, item.seq, through(item)]), [['assistant', 0, 0], ['assistant', 1, 1], ['work', 2, 2], ['assistant', 3, 3]]);
+  assert.equal(store.after, -1);
+  view.toolDone('late', 'Done', false, 4);
+  feed();
+  assert.deepEqual(sorted(store).map(item => [item.kind, item.seq, through(item)]), [['work', 0, 2], ['assistant', 3, 3]]);
+  assert.equal(store.after, 3);
+});
+
+test('a failed tentative post does not seal the open suffix at its provisional boundary', t => {
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  const topics = foldTopics([{ type: 'custom', id: 'made', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC,
+    data: { topic: A, change: { type: 'made' } } }]);
+  const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const idle = stateIdle(dir);
+  view.state({ ...idle, turn: { since: 1, from: 0 } });
+  const events = request(view, '/events');
+  view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'thinking', thinking: 'Earlier ended work' }] }, 'end');
+  view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'bad', name: 'post_message', arguments: { topic: A, message: 'Provisional' } }] }, 'end');
+  const snapshot = request(view, '/events').map(record).find(row => row.type === 'reset');
+  assert.ok(snapshot.items.some((row: WireItem) => row.kind === 'assistant' && !!row.post && !row.final));
+  view.toolDone('bad', 'Failed to post', true, 4);
+  assert.equal(events.map(record).some(row => row.type === 'item' && row.item.kind === 'work'), false);
+  view.state(idle);
+  const seals = events.map(record).filter(row => row.type === 'item' && row.item.kind === 'work');
+  assert.ok(seals.some(row => row.item.seq === 0));
+  assert.ok(seals.some(row => row.item.summary?.failed === true && !row.item.posts));
+  const replay = request(view, '/events').map(record).find(row => row.type === 'reset');
+  assert.doesNotMatch(JSON.stringify(replay), /Earlier ended work|Provisional|Failed to post/);
+});
+
 test('a topic window files work steps by the posts after them, as the live projection does', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
   const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
@@ -724,7 +865,7 @@ test('rebuild replays the whole active branch across compactions', t => {
     { type: 'message', id: 'sibling', parentId: 'user', timestamp: new Date(131).toISOString(), message: { role: 'user', content: 'excluded', timestamp: 131 } },
   ];
   view.rebuild(entries, 'session', 'last');
-  const items = JSON.parse(request(view, '/items?before=100').join('')).items;
+  const items = readPage(view);
   assert.deepEqual(items.map((item: WireItem) => item.kind), ['user', 'assistant', 'annotations', 'summary', 'notice', 'summary', 'user', 'summary', 'assistant']);
   assert.deepEqual(items.filter((item: WireItem) => item.kind === 'summary').map((item: { source: string; text: string }) => [item.source, item.text]), [['compaction', 'first summary'], ['branch', 'branch summary'], ['compaction', 'second summary']]);
   assert.deepEqual(items[2].reply, { seq: 1, block: 0 });
@@ -743,7 +884,7 @@ test('live compaction replaces its command without changing earlier items or epo
   const after = JSON.parse(request(view, '/items?before=100').join(''));
   assert.equal(after.epoch, before.epoch);
   assert.deepEqual(after.items[0], before.items[0]);
-  assert.deepEqual(after.items.map((item: WireItem) => item.kind), ['user', 'summary']);
+  assert.deepEqual(after.items.map((item: WireItem) => item.kind), ['user', 'digest']);
   assert.equal(after.items[1].seq, 1);
   assert.equal(after.items[1].at, 3);
 });
@@ -917,11 +1058,11 @@ test('structured agent and job details render identically live and on rebuild', 
     { role: 'custom', customType: 'other-extension', display: true, timestamp: 3, content: 'plain notice', details: {} },
   ];
   for (const message of messages) view.message(message, 'end');
-  const live = JSON.parse(request(view, '/items?before=100').join('')).items;
+  const live = readPage(view);
   assert.deepEqual(live[0], { seq: 0, revision: 1, at: 1, final: true, kind: 'agent', direction: 'in', from: { name: 'boss', session: 'boss-id', pane: 'pane_2' }, text: { text: 'Review the module', cut: 0 }, inbound: { form: 'message', relation: 'parent', runtime: 'dev' } });
   assert.deepEqual(live[1], { seq: 1, revision: 1, at: 2, final: true, kind: 'job', job: { id: 'j1', name: 'build', service: false, log, command: 'make', startedAt: 1, place: { type: 'mac' as const } }, event: { type: 'stream', batch: { text: 'compiled', cut: 0 }, omitted: 2, cut: true } });
   assert.equal(live[2].kind, 'notice'); view.rebuild(...linked(messages));
-  assert.deepEqual(JSON.parse(request(view, '/items?before=100').join('')).items, fresh(live)); view.close();
+  assert.deepEqual(readPage(view), fresh(live)); view.close();
 });
 
 test('agent forms and every job ending use typed details, capped bodies and strict shape checks', t => {
@@ -936,7 +1077,7 @@ test('agent forms and every job ending use typed details, capped bodies and stri
   const ends = [{ type: 'exit', code: 0 }, { type: 'exit', code: 1 }, { type: 'signal', signal: 'SIGKILL' }, { type: 'failed', message: 'could not start' }, { type: 'timeout', seconds: 600 }, { type: 'stopped' }];
   for (const end of ends) view.message({ role: 'custom', display: true, timestamp: 5, customType: 'ko-notice', content: 'wrong', details: { kind: 'job', job: { ...job, end }, tail: 'tail' } }, 'end');
   view.message({ role: 'custom', display: true, timestamp: 6, customType: 'ko-notice', content: 'unknown', details: { agent, inbound: { form: 'ended' }, body: 'not a typed ending' } }, 'end');
-  const items = JSON.parse(request(view, '/items?before=100').join('')).items;
+  const items = readPage(view);
   assert.deepEqual(items.slice(0, forms.length - 1).map((item: { inbound: unknown }) => item.inbound), forms.slice(0, -1).map(value => value.inbound));
   assert.equal(items[forms.length - 1].kind, 'notice');
   assert.deepEqual(items[1].text, { text: 'x'.repeat(16384), cut: 3616 });
@@ -961,11 +1102,11 @@ test('agent tool cards keep full capped arguments and typed outcomes on live and
     { role: 'toolResult', toolCallId: 'job', toolName: 'async_bash', content: [], isError: false, timestamp: 202, details: { job: { id: 'j1', name: 'build', log, service: true, command: 'make', startedAt: 1, place: { type: 'mac' as const } }, stream: false } },
   ];
   for (const result of results) view.toolDone(result.toolCallId, result.content, result.isError, result.timestamp, undefined, undefined, result.details);
-  const live = JSON.parse(request(view, '/items?before=100').join('')).items[0].blocks;
+  const live = readPage(view)[0].blocks;
   assert.deepEqual(live[0].agent.to, { name: 'worker', session: 'worker-id', pane: 'pane_2' });
   assert.deepEqual(live[1].agent.outcome, { ok: false, failure: 'refused', message: 'Not now' }); assert.equal(live[1].agent.text.text, 'Review');
   assert.deepEqual(live[2].job, { id: 'j1', name: 'build', log, service: true, command: 'make', startedAt: 1, place: { type: 'mac' as const } });
-  view.rebuild(...linked([message, ...results])); const replay = JSON.parse(request(view, '/items?before=100').join('')).items[0].blocks;
+  view.rebuild(...linked([message, ...results])); const replay = readPage(view)[0].blocks;
   assert.deepEqual(replay.map((block: { agent?: unknown; job?: unknown }) => [block.agent, block.job]), live.map((block: { agent?: unknown; job?: unknown }) => [block.agent, block.job])); view.close();
 });
 
@@ -1014,7 +1155,9 @@ test('tool-heavy reset and older pages count messages', t => {
   const check = (page: { items: WireItem[]; more: boolean }, first: string) => {
     assert.equal(page.items.filter(counted).length, 100);
     assert.equal(page.items[0].kind === 'user' && page.items[0].text, first);
-    assert.equal(page.items.filter(item => item.kind === 'assistant' && !counted(item)).length, 250);
+    assert.doesNotMatch(JSON.stringify(page), /"args"|"result"/);
+    assert.equal(page.items.filter(item => item.kind === 'work').length, 250);
+    assert.equal(expand(view, page.items).filter(item => item.kind === 'assistant' && !counted(item)).length, 250);
     assert.equal(page.more, true);
   };
   const reset = record(request(view, '/events')[0]);
@@ -1079,14 +1222,14 @@ test("tool timing survives assistant updates and reaches patches", t => {
   view.toolPartial("call", [{ type: "text", text: "partial" }]);
   view.toolDone("call", [{ type: "text", text: "done" }], false, 250, 49);
   view.message(message, "end");
-  const item = JSON.parse(request(view, "/items?before=100").join("")).items[0];
+  const item = readPage(view)[0];
   assert.equal(item.kind, "assistant");
   if (item.kind !== "assistant") return;
   assert.deepEqual(item.blocks[0], { type: "tool", id: "call", name: "read", args: { text: '{"path":"file"}', cut: 0 }, state: { type: "done", result: { text: "done", cut: 0, images: [] }, error: false }, started: 200, ended: 250, durationMs: 49 });
   assert.equal(lines.some(line => line.includes('"started":200') && line.includes('"ended":250') && line.includes('"durationMs":49')), true);
   assert.equal(lines.some(line => line.includes('"text":"partial"')), false);
   view.rebuild(...linked([message, { role: "toolResult", toolCallId: "call", toolName: "read", content: [{ type: "text", text: "saved" }], isError: false, timestamp: 300 }]));
-  const restored = JSON.parse(request(view, "/items?before=100").join("")).items[0];
+  const restored = readPage(view)[0];
   assert.equal(restored.kind, "assistant");
   if (restored.kind === "assistant" && restored.blocks[0].type === "tool") assert.deepEqual({ started: restored.blocks[0].started, ended: restored.blocks[0].ended }, { started: 123, ended: 300 });
   else assert.fail("The restored tool is missing");
@@ -1097,7 +1240,7 @@ test("bash exit codes come from structured results or the status footer", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const message = assistant("");
   message.content = [{ type: "toolCall", id: "call", name: "bash", arguments: { command: "make verify" } }];
-  const block = () => JSON.parse(request(view, "/items?before=100").join("")).items[0].blocks[0];
+  const block = () => readPage(view)[0].blocks[0];
   view.message(message, "start");
   view.toolDone("call", [{ type: "text", text: "failed\n\nCommand exited with code 101" }], true, 250, 49, { exit_code: 101 });
   assert.equal(block().exit, 101);
@@ -1297,7 +1440,11 @@ test('returning pages resume the same epoch and reset after a rebuild', t => {
   root.show(child);
   assert.deepEqual(lines.map(record).map(r => r.type), ['state', 'unread', 'item', 'item', 'resume']);
   assert.deepEqual(lines.slice(2, 4).map(line => record(line).item.seq), [0, 1]);
-  assert.equal(record(lines[2]).item.blocks[1].state.result.text, 'late result');
+  const row = record(lines[2]).item; assert.equal(row.kind, 'work'); assert.equal(row.role, 'mixed');
+  const detail = root.readRuns(epoch, [{ seq: row.seq, revision: row.revision, part: 1 }]); assert.equal(detail.type, 'details');
+  const block = detail.groups[0].items[0]; assert.equal(block.kind, 'assistant');
+  const result = block.blocks[0]; assert.equal(result.type, 'tool'); assert.equal(result.state.type, 'done');
+  assert.equal(result.state.result.text, 'late result');
   assert.deepEqual(record(lines[4]), { type: 'resume', epoch, after: 0 });
   child.show(root);
   root.rebuild(...linked([]));
@@ -1364,7 +1511,7 @@ test('a job notice and a subagent report show only in the topic of their work', 
   const job = { id: 'j1', name: 'sleep', service: false, log: '/tmp/log', command: 'sleep 1', startedAt: 1, place: { type: 'mac' } };
   view.message({ role: 'custom', customType: 'koa.notice', content: 'job ended', display: true, details: { kind: 'job', job: { ...job, end: { type: 'exit', code: 0 } }, tail: '', topic: A }, timestamp: 3 }, 'end');
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 4 }, 'end');
-  const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.kind + ('topic' in item && item.topic ? ':' + item.topic : ''));
+  const window = (topic: TopicId) => readPage(view, `/items?topic=${topic}&before=99`).map((item: FullItem) => item.kind + ('topic' in item && item.topic ? ':' + item.topic : ''));
   assert.deepEqual([window(A), window(B)], [['user:' + A, 'job:' + A, 'agent:' + A], ['user:' + B]]);
   compareWindows(view, topics, [A, B]);
 });
@@ -1397,7 +1544,7 @@ test('a report whose topic is not listed shows with its segment, and in its topi
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'kid', session: 's1' }, body: 'kid done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 3 }, 'end');
   const post = (call: string, topic: TopicId, at: number) => { stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } }); view.post(call, topic, 'Answer', at); };
   post('one', B, 4);
-  const shows = (topic: TopicId) => { const listed = new Set(topicList(topics).map(row => row.id)); return selectTopicRows(JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items, (item: WireItem) => listedPlace(item, listed), () => undefined, topic, 0).some(item => item.kind === 'agent'); };
+  const shows = (topic: TopicId) => { const listed = new Set(topicList(topics).map(row => row.id)); return selectTopicRows(JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items, (item: WireItem) => listedPlace(item, listed), () => undefined, topic, 0).some(item => item.kind === 'work' && item.role === 'report'); };
   assert.deepEqual([shows(B), shows(C)], [true, false], 'with its segment in B, not in C');
   compareWindows(view, topics, [A, B, C]);
   post('two', A, 5);
@@ -1420,9 +1567,10 @@ test('history windows keep the completed trailing work and its run owner across 
   compareWindows(view, topics, [A, B]);
   for (const topic of ['all', B]) {
     const page = JSON.parse(request(view, `/items?topic=${topic}&before=3`).join(''));
-    assert.deepEqual(page.items.map((row: WireItem) => row.seq), topic === 'all' ? [0, 1, 2, 3, 4, 5] : [1, 2, 3, 4, 5]);
+    assert.deepEqual(page.items.map((row: WireItem) => [row.seq, through(row)]), topic === 'all' ? [[0, 0], [1, 1], [2, 2], [3, 3], [4, 5]]
+      : [[1, 1], [2, 2], [3, 3], [4, 5]]);
     assert.equal(page.from, topic === 'all' ? 0 : 1); assert.equal(page.more, false);
-    assert.deepEqual(selectTopicRows(page.items, (item: WireItem) => item, () => undefined, B).map(item => item.seq), [1, 2, 3, 4, 5]);
+    assert.deepEqual(selectTopicRows(page.items, (item: WireItem) => item, () => undefined, B).map(item => item.seq), [1, 2, 3, 4]);
   }
 });
 test('a page that ends between work and its closing post still holds that post', t => {

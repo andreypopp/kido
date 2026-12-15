@@ -1,12 +1,16 @@
-import type { Block, WireItem } from './koa-records.ts';
+import type { Block, FullItem, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
 import type { RootSelection, TopicId } from './records.ts';
 
-export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] };
-export const listedPlace = <T extends Placed>(place: T, listed: Pick<ReadonlySet<TopicId>, 'has'>): T => (place.kind === 'job' || place.kind === 'agent') && place.topic && !listed.has(place.topic) ? { ...place, topic: undefined } : place;
-export const isInput = (place: Placed) => place.kind === 'user' || place.kind === 'agent' && !place.topic && (place.inbound?.form === 'message' || place.inbound?.form === 'steer');
+export type Placed = { topic?: TopicId; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
+  & ({ kind: 'work'; role: Work['role'] } | { kind: Exclude<WireItem['kind'], 'work'> });
+export const listedPlace = <T extends Placed>(place: T, listed: Pick<ReadonlySet<TopicId>, 'has'>): T => (place.kind === 'job' || place.kind === 'agent' || place.kind === 'work') && place.topic && !listed.has(place.topic) ? { ...place, topic: undefined } : place;
+export const isInputForm = (form: string | undefined) => form === 'message' || form === 'steer';
+export const terminalStop = (stop: string | undefined) => !!stop && stop !== 'toolUse';
+export const isInput = (place: Placed) => place.kind === 'user' || !place.topic && (place.kind === 'work' ? place.role === 'input'
+  : place.kind === 'agent' && isInputForm(place.inbound?.form));
 export const isFilingMessage = (role: Role) => role.type === 'input' || role.type === 'post';
 export const isMessage = (place: Placed) => isFilingMessage(filingRole(place));
-export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || place.kind === 'agent' && !isInput(place));
+export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || (place.kind === 'agent' || place.kind === 'work') && !isInput(place));
 type Edge = { seq: number; topic?: TopicId };
 export type Segment = { start?: Edge; span?: { first: Edge; last: Edge }; tailFrom?: number; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
 export function segmentContext(segment: Segment | undefined): readonly number[] {
@@ -21,7 +25,7 @@ export type Role = { type: 'input' | 'post' | 'inert' } | { type: 'work'; termin
 export function filingRole(place: Placed): Role {
   if (isInput(place)) return { type: 'input' };
   if (place.kind === 'assistant' && place.topic && place.blocks?.some(visibleText)) return { type: 'post' };
-  if (isWork(place)) return { type: 'work', terminal: place.kind === 'assistant' && !!place.final && !!place.stop && place.stop !== 'toolUse' };
+  if (isWork(place)) return { type: 'work', terminal: place.kind === 'work' ? place.role === 'terminal' : place.kind === 'assistant' && !!place.final && terminalStop(place.stop) };
   return { type: 'inert' };
 }
 type FilingState = { segment: Segment; closed?: Segment; trailing: number[] };
@@ -85,11 +89,11 @@ export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own'
   const membership = topicMembership(item);
   return typeof membership === 'string' ? membership : membership.includes(topic) ? 'own' : 'none';
 }
-export function topicMembership(item: Placed): 'none' | 'wide' | readonly TopicId[] {
+export function topicMembership(item: Pick<Placed, 'kind' | 'topic' | 'filed'>): 'none' | 'wide' | readonly TopicId[] {
   switch (item.kind) {
-    case 'assistant': case 'user': case 'agent': case 'job': return item.topic ? [item.topic] : item.filed ?? 'wide';
+    case 'assistant': case 'user': case 'agent': case 'job': case 'work': return item.topic ? [item.topic] : item.filed ?? 'wide';
     case 'bash': case 'notify': case 'command': return item.topic ? [item.topic] : 'wide';
-    case 'notice': case 'summary': return 'wide';
+    case 'notice': case 'summary': case 'digest': return 'wide';
     case 'retopic': case 'annotations': return 'none';
   }
 }
@@ -134,7 +138,7 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
     if (topic && !live.has(topic)) continue;
     rows.push(item); selected.add(item.seq);
     if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
-    if (!topic && (place.kind === 'notify' || place.kind === 'notice' || place.kind === 'summary' || place.kind === 'command') && (group || stretch)) continue;
+    if (!topic && (place.kind === 'notify' || place.kind === 'notice' || place.kind === 'summary' || place.kind === 'digest' || place.kind === 'command') && (group || stretch)) continue;
     if (stretch && stretch.topic !== topic) flush();
     if (!topic) { group = undefined; breaks.add(item.seq); }
     else {
@@ -145,12 +149,77 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
   flush();
   return { rows, groups, breaks };
 }
-const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'command';
+const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'digest' || item.kind === 'command';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };
+export function combine(a: Summary, b: Summary): Summary {
+  const span = a.span && b.span ? { start: Math.min(a.span.start, b.span.start), end: Math.max(a.span.end, b.span.end) } : a.span ?? b.span;
+  return { ...(span && { span }), failed: a.failed || b.failed, aborted: a.aborted || b.aborted };
+}
+
+export function mergePostBuckets(posts: Iterable<{ topic: TopicId; span?: Summary['span'] }>, resolve: (topic: TopicId) => TopicId = topic => topic) {
+  const buckets = new Map<TopicId, Summary>();
+  for (const post of posts) {
+    const topic = resolve(post.topic), prior = buckets.get(topic), fact = { span: post.span, failed: false, aborted: false };
+    buckets.set(topic, prior ? combine(prior, fact) : fact);
+  }
+  return [...buckets].map(([topic, { span }]) => ({ topic, span }));
+}
+
+export function summarize(item: (seq: number) => WireItem | undefined, sources: readonly Source[]): Summary {
+  let summary: Summary = { failed: false, aborted: false };
+  let abortedItem = -1, lastText = -1;
+  const timed = new Set<number>();
+  for (const source of sources) if (source.kind === 'block') {
+    const row = item(source.seq);
+    if (row?.kind === 'assistant' && row.blocks[source.index]?.started !== undefined) timed.add(source.seq);
+  }
+  for (const source of sources) {
+    const row = item(source.seq);
+    if (!row) continue;
+    if (row.kind === 'work') {
+      if (source.kind === 'item' && 'error' in row && row.error) {
+        summary = combine(summary, { span: { start: row.at, end: row.at }, failed: true, aborted: false });
+      } else {
+        const part = row.role === 'mixed' ? row.parts.find(part => source.kind === 'block' && part.index === source.index) : undefined;
+        const fact = row.role !== 'mixed' ? row.summary : part?.type === 'work' ? part.summary : undefined;
+        if (fact) summary = combine(summary, fact);
+        if ('posts' in row) for (const post of row.posts ?? []) summary = combine(summary, { span: post.span, failed: false, aborted: false });
+      }
+      continue;
+    }
+    const block = source.kind === 'block' && row.kind === 'assistant' ? row.blocks[source.index] : undefined;
+    const moment = block?.ended ?? row.at;
+    const span = block?.started === undefined ? (block && (timed.has(row.seq) || block.type === 'tool' && block.state.type === 'not_run')
+      ? undefined : { start: moment, end: moment })
+      : { start: block.started, end: Math.max(block.started, block.ended ?? (block.type === 'tool' ? block.started + (block.durationMs ?? 0) : block.started),
+        row.kind === 'assistant' ? row.ended ?? block.started : block.started) };
+    let aborted = false;
+    if (source.kind === 'block' && row.kind === 'assistant' && row.stop === 'aborted') {
+      if (abortedItem !== row.seq) { abortedItem = row.seq; lastText = row.blocks.findLastIndex(block => block.type === 'text' && !!block.text); }
+      aborted = source.index >= lastText;
+    }
+    summary = combine(summary, { span, failed: failedPart(row, source), aborted });
+  }
+  return summary;
+}
+
 type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
-export function shownInTopic<T extends { kind: WireItem['kind']; blocks?: readonly Block[] }>(item: T, topic: TopicId | ReadonlySet<TopicId>): T {
-  if (item.kind !== 'assistant' || !item.blocks) return item;
-  const hidden = (block: Block) => block.type === 'tool' && block.post?.type === 'topic' && (typeof topic === 'string' ? block.post.topic === topic : topic.has(block.post.topic)) && (block.state.type === 'pending' || block.state.type === 'running' || block.state.type === 'done' && !block.state.error);
+export function shownInTopic(item: WireAssistant, topic: TopicId | ReadonlySet<TopicId>): WireAssistant;
+export function shownInTopic(item: FullItem, topic: TopicId | ReadonlySet<TopicId>): FullItem;
+export function shownInTopic(item: WireItem, topic: TopicId | ReadonlySet<TopicId>): WireItem;
+export function shownInTopic(item: WireItem, topic: TopicId | ReadonlySet<TopicId>): WireItem {
+  const hides = (id: TopicId) => typeof topic === 'string' ? id === topic : topic.has(id);
+  if (item.kind === 'work' && 'posts' in item && item.posts) {
+    const { posts, ...rest } = item;
+    let summary = item.summary;
+    for (const post of posts) if (!hides(post.topic)) {
+      const contribution = { span: post.span, failed: false, aborted: false };
+      summary = summary ? combine(summary, contribution) : contribution;
+    }
+    return { ...rest, summary };
+  }
+  if (item.kind !== 'assistant') return item;
+  const hidden = (block: Block) => block.type === 'tool' && block.post?.type === 'topic' && hides(block.post.topic) && (block.state.type === 'pending' || block.state.type === 'running' || block.state.type === 'done' && !block.state.error);
   return item.blocks.some(hidden) ? { ...item, blocks: item.blocks.map(block => hidden(block) ? { type: 'text', text: '' } : block) } : item;
 }
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
@@ -167,11 +236,26 @@ function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart>
       if (item.error) yield { kind: 'notice', source: { kind: 'item', seq } };
       return;
     }
+    case 'work': {
+      const source = { kind: 'item' as const, seq: item.seq };
+      if (item.role === 'mixed') for (const part of item.parts) {
+        if (part.type === 'text') yield { kind: 'boundary' };
+        else yield { kind: 'step', source: { kind: 'block', seq: item.seq, index: part.index } };
+      }
+      else if (item.summary || 'posts' in item && item.posts?.length) yield { kind: 'step', source: 'error' in item && item.error
+        ? { kind: 'block', seq: item.seq, index: 0 } : source };
+      if ('error' in item && item.error) yield { kind: 'notice', source };
+      return;
+    }
     case 'agent': case 'job': yield { kind: 'step', source: { kind: 'item', seq: item.seq } }; return;
     default: yield item && isRunNotice(item) ? { kind: 'notice', source: { kind: 'item', seq: item.seq } } : { kind: 'boundary' };
   }
 }
 export const runParts = (item: WireItem | undefined): RunPart[] => [...parts(item)];
+export function hasRunStep(item: WireItem): boolean {
+  for (const part of parts(item)) if (part.kind === 'step') return true;
+  return false;
+}
 export function firstRunPart(item: WireItem | undefined, final?: boolean): RunPart | undefined {
   const first = parts(item, final).next();
   if (!first.done) return first.value;
@@ -193,6 +277,7 @@ export function openWork(items: readonly WireItem[], from: number, closedAt?: nu
   let suffix: { item: WireItem; source: Source }[] = [];
   for (const item of items) {
     if (item.seq < from) continue;
+    if (item.kind === 'work' || item.kind === 'digest') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; continue; }
     for (const part of runParts(item)) {
       if (part.kind === 'boundary') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; }
       else if (part.kind === 'step' || suffix.length || liveSource(item, part.source)) suffix.push({ item, source: part.source });
@@ -234,8 +319,21 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
   }
   return { owners, trailing, steps };
 }
-const failedPart = (item: WireItem, source: Source) => item.kind === 'assistant' && (source.kind === 'item' ? !!item.error : (block => block.type === 'tool'
-  && block.state.type === 'done' && !!block.state.error)(item.blocks[source.index]));
+export const failedBlock = (block: Block | undefined) => block?.type === 'tool' && (block.state.type === 'done' && block.state.error
+  || block.agent?.outcome?.ok === false || !!block.post && block.state.type === 'not_run');
+export const failedJob = (item: Extract<WireItem, { kind: 'job' }>) => {
+  const end = item.event.type === 'ended' ? item.event.end : undefined;
+  return !!end && (end.type === 'exit' ? end.code !== 0 : end.type !== 'stopped');
+};
+const failedPart = (item: WireItem, source: Source): boolean => {
+  if (item.kind === 'job') return failedJob(item);
+  if (item.kind === 'assistant') return source.kind === 'item' ? item.stop === 'error' && !!item.error : failedBlock(item.blocks[source.index]);
+  if (item.kind === 'work') {
+    if (item.role !== 'mixed') return item.summary?.failed === true || ('error' in item && !!item.error);
+    return source.kind === 'item' ? !!item.error : item.parts.some(part => part.index === source.index && part.type === 'work' && part.summary.failed);
+  }
+  return false;
+};
 function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, Source>, trailing: Map<number, Trailing>, open: ReadonlySet<string>) {
   const from = (seq: number) => { let low = 0, high = list.length; while (low < high) { const middle = (low + high) >> 1; if (list[middle].seq < seq) low = middle + 1; else high = middle; } return low; };
   const closed = (item: WireItem) => runParts(item).flatMap(part => part.kind === 'boundary' || open.has(sourceKey(part.source)) ? [] : [part.source]);
@@ -258,4 +356,4 @@ function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, So
   }
 }
 
-export const countedMessage = (item: WireItem | undefined) => item?.kind === 'user' ? !!(item.text.trim() || item.images.length || item.attachments.length) : item?.kind === 'assistant' && item.blocks.some(visibleText);
+export const countedMessage = (item: WireItem | undefined) => item?.kind === 'user' ? !!(item.text.trim() || item.images.length || item.attachments.length) : item?.kind === 'assistant' ? item.blocks.some(visibleText) : item?.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text');

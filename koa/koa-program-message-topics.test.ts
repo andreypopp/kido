@@ -4,6 +4,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { Routes } from './page/http.ts';
+import type { RunsReply } from './koa-records.ts';
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 test('another chat steers the same run and each user message owns its topic', async t => {
@@ -51,7 +52,6 @@ test('a users move changes only that row and leaves the models rows session wide
   const app = await realFixture(t, { replies: [{ text: 'A reply' }, { text: 'B reply' }] });
   for (const [text, topic] of [['one', A], ['two', B]]) {
     const cursor = app.count(); await app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
-    await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
     await app.until(ofType('state', record => !record.turn), cursor);
   }
   const get = async (topic: string): Promise<Routes['/items']['response']> => (await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();
@@ -59,7 +59,14 @@ test('a users move changes only that row and leaves the models rows session wide
   assert.equal((await app.post('topics/turn', { epoch: page.epoch, seq: user.seq, topic: B })).status, 200);
   const moved = await get(B);
   assert.deepEqual(moved.items.filter(item => item.kind === 'user').map(item => item.topic), [B, B]);
-  assert.ok(moved.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
+  const all = await get('all');
+  const refs = all.items.flatMap(item => item.kind === 'work' ? [{ seq: item.seq, revision: item.revision }] : []);
+  const response = await app.post('runs', { type: 'details', topic: 'all', epoch: all.epoch, refs });
+  assert.equal(response.status, 200);
+  const detail: RunsReply = await response.json(); assert.equal(detail.type, 'details');
+  const replies = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'assistant' && !item.topic
+    ? item.blocks.flatMap(block => block.type === 'output' ? [block.text] : []) : []));
+  assert.deepEqual(replies, ['A reply', 'B reply']);
 });
 
 for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy a topic through ${action}`, async t => {

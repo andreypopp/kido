@@ -328,7 +328,10 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     for (const id of owners) archive(id);
   };
   const activityMaxima: ReadonlyMap<TopicId, number> = maxima;
-  return { get length() { return entries.length; }, messageBoundary: (seq: number) => isFilingMessage(entries[seq].role), maxima: activityMaxima, build, update, foldChanged, window };
+  return { get length() { return entries.length; }, messageBoundary: (seq: number) => isFilingMessage(entries[seq].role),
+    owner(seq: number) { const entry = entries[seq]; return entry && allOwner(entry.topic, entry.segment?.segment); },
+    topicRows: (topic: TopicId): Iterable<number> => byTopic.get(topic) ?? [],
+    maxima: activityMaxima, build, update, foldChanged, window };
 }
 
 export function historyFacts(item: Item, owner: TopicId | undefined, topics: Topics, transient: boolean): Facts {

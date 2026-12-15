@@ -57,7 +57,7 @@ export function createTranscriptHistory(deps: {
       const result: Routes['/items']['response'] = await response.json();
       if (request === mine && result.epoch === mine.epoch && result.epoch === deps.epoch()) {
         deps.history(); extendHistory(coverage, mine.scope, result, mine.before);
-        deps.accept(result.items.filter(item => !deps.has(item.seq)));
+        deps.accept(result.items);
         for (const patch of mine.patches) {
           if (patch.type === 'patch' || deps.has(patch.item.seq)) deps.apply(patch);
           if (request !== mine) return;

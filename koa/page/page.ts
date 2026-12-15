@@ -14,9 +14,10 @@ import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentF
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { fetchJSON, scoped, type Routes } from './http.ts';
 import { bashCommand, slashCommand } from '../prompt.ts';
+import { displayPath } from '../path-token.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
-import { ATTACHMENT_LIMITS } from '../koa-records.ts';
+import { ATTACHMENT_LIMITS, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import { createTopics, topicKids } from './topics.ts';
@@ -26,7 +27,7 @@ import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
 import { entries, stepsOf } from './transcript/row-run.ts';
 import { mountWork, workStep } from './work.ts';
-import { liveSource } from '../runs.ts';
+import { liveSource, mergePostBuckets } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { isUnread, postTopic, seenReport, settleSeen } from './transcript/unread.ts';
@@ -195,7 +196,6 @@ function afterFrame(reading?: TopicId) {
   renderWork();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
 }
-function displayPath(value: string) { return state.home && (value === state.home || value.startsWith(state.home + '/')) ? '~' + value.slice(state.home.length) : value; }
 function previewFile(label: HTMLElement, url: string) {
   label.classList.add('preview-file');
   let press: { x: number; y: number } | undefined;
@@ -203,7 +203,7 @@ function previewFile(label: HTMLElement, url: string) {
   label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(scoped(url, state.sessionId), label, 'file', composerFocus); } };
 }
 let selected: [string, string] | undefined;
-const finder = createFind(transcript, { cwd: () => displayPath(state.cwd), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
+const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
 if (window.ko) { window.__koFind = (query, backwards) => finder.find(query, backwards); window.__koFindCancel = () => finder.cancel(); }
 function rescope() {
@@ -510,6 +510,11 @@ async function picker(kind: 'model' | 'thinking', search = '') {
 function canonicalItem(item: WireItem, aliases = state.view.type === 'root' ? topics.aliases(state.sessionId) : undefined): WireItem {
   if (!aliases?.size) return item;
   switch (item.kind) {
+    case 'work': {
+      if ('topic' in item && item.topic && aliases.has(item.topic)) return { ...item, topic: aliases.get(item.topic) };
+      if (!('posts' in item) || !item.posts?.some(post => aliases.has(post.topic))) return item;
+      return { ...item, posts: mergePostBuckets(item.posts, topic => aliases.get(topic) ?? topic) };
+    }
     case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
       const topic = item.topic && aliases.get(item.topic);
       const blocks = item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool' && block.post?.type === 'topic' && aliases.has(block.post.topic)) ? item.blocks.map(block => { const topic = block.type === 'tool' && block.post?.type === 'topic' ? aliases.get(block.post.topic) : undefined; return topic ? { ...block, post: { type: 'topic' as const, topic } } : block; }) : undefined;
@@ -587,8 +592,6 @@ async function prepareSwitch(pending: Switching, snapshot: NonNullable<Switching
       : transcript.memory().positions.find(saved => scopeKey(saved.scope) === key)?.anchor;
     const topic = selection ? '&topic=' + encodeURIComponent(selection.type === 'all' ? 'all' : selection.topic) : '';
     const current = () => switching === pending && pending.snapshot === snapshot;
-    const resident = snapshot.type === 'resume' ? transcript.rootStore?.items : undefined;
-    const known = new Set(snapshot.type === 'reset' ? snapshot.items.map(item => item.seq) : []);
     let range = coveredHistory(coverage, scope);
     while (anchor && range.more && anchor.seq < range.covered) {
       const before = range.covered;
@@ -599,7 +602,7 @@ async function prepareSwitch(pending: Switching, snapshot: NonNullable<Switching
         if (!current()) return;
         if (!page || page.epoch !== snapshot.epoch) { stopHistory(coverage, scope); break; }
         extendHistory(coverage, scope, page, before);
-        for (const item of page.items) if (!known.has(item.seq) && !resident?.has(item.seq)) { known.add(item.seq); older.push(item); }
+        for (const item of page.items) older.push(item);
         range = coveredHistory(coverage, scope);
         if (range.covered >= before) break;
       } catch { stopHistory(coverage, scope); break; }
@@ -657,7 +660,7 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
       break;
     case 'item': {
       const current = store.items.get(record.item.seq);
-      if (!current && transcriptHistory.outside(record.item.seq)) { transcriptHistory.buffer(record); return; }
+      if (!current && transcriptHistory.outside(through(record.item))) { transcriptHistory.buffer(record); return; }
       if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
         if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
         accept(record.item);
@@ -1188,7 +1191,7 @@ function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
 const dockBar = (): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : draft.hover && !state.edit || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
   const context = state.context, percent = context?.percent;
-  const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
+  const path = displayPath(state.cwd, state.home).replace(/\/$/, ''), slash = path.lastIndexOf('/');
   const drop = draft.hover && !state.edit;
   return {
     view: JSON.stringify([state.view.id, topics.shown()]),
@@ -1236,7 +1239,7 @@ function sessionsModel(): Sessions {
   const query = activeBinding().editor.text().trim().toLocaleLowerCase(), source = sessionRows[sessionScope] ?? [];
   if (sessionList?.source === source && sessionList.model.query === query && sessionList.model.scope === sessionScope) return sessionList.model;
   const rows = source.flatMap(row => {
-    const texts = [row.name || row.firstMessage || row.id, row.name ? row.firstMessage : '', displayPath(row.cwd)];
+    const texts = [row.name || row.firstMessage || row.id, row.name ? row.firstMessage : '', displayPath(row.cwd, state.home)];
     const parts = texts.map(text => marked(text, query));
     if (parts.every(part => part === undefined)) return [];
     const [name, first, directory] = parts.map((part, index) => part ?? [{ text: texts[index], match: false }]);
@@ -1371,7 +1374,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const slash = slashCommand(text), builtin = slash && (state.builtinCommands?.includes(slash[1]) ?? true);
   const bash = bashCommand(text);
   const working = state.turn || state.compaction === 'running';
-  const room = { sendId: crypto.randomUUID(), after: sorted(store).at(-1)?.seq ?? -1 };
+  const last = sorted(store).at(-1), room = { sendId: crypto.randomUUID(), after: last ? through(last) : -1 };
   const track = (topic: TopicId | undefined, placed: boolean) => {
     if (sendOrigin === 'reply') sourceEditor.keepScroll();
     transcript.submit({ newTopic: minted !== undefined, id, topic }, room, placed
@@ -1508,13 +1511,21 @@ function quoteSelection() {
   if (state.view.type === 'job') return window.ko ? { record: state.view.record, ...(selection && jobSelected(selection) ? { quote: selection.toString() } : {}) } : undefined;
   if (selection && !selection.isCollapsed && (activeBinding().host.contains(selection.anchorNode) || activeBinding().host.contains(selection.focusNode))) return;
   if (selection && transcriptSelected(selection)) {
-    const text = copier.content(selection).text;
-    if (text) {
-      const draft = activeBinding().editor.text();
+    const text = copier.content(selection).text, binding = activeBinding(), scope = transcript.ctx.detailScope(), revision = binding.draft.revision;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    const insert = (text: string) => {
+      const current = activeBinding();
+      if (!text || scope !== transcript.ctx.detailScope() || current.draft !== binding.draft || current.editor !== binding.editor
+        || revision !== binding.draft.revision || selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset
+        || selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) return;
+      const draft = binding.editor.text();
       escaped = false;
       selection.removeAllRanges();
-      activeBinding().editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
-    }
+      binding.editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
+      binding.editor.focus();
+    };
+    if (typeof text === 'string') insert(text);
+    else { void text.then(insert).catch(reportError); return; }
   }
   activeBinding().editor.focus();
 }
@@ -1524,8 +1535,15 @@ document.addEventListener('copy', event => {
   if (state.view.type === 'job' || !selection || !transcriptSelected(selection)) return;
   const content = copier.content(selection);
   event.preventDefault();
-  event.clipboardData?.setData('text/plain', content.text);
-  event.clipboardData?.setData('text/html', content.html);
+  if (typeof content.text === 'string') {
+    event.clipboardData?.setData('text/plain', content.text);
+    event.clipboardData?.setData('text/html', content.html);
+  } else {
+    const text = content.text.then(value => new Blob([value], { type: 'text/plain' }));
+    const html = text.then(() => new Blob([content.html], { type: 'text/html' }));
+    try { void navigator.clipboard.write([new ClipboardItem({ 'text/plain': text, 'text/html': html })]).catch(reportError); }
+    catch (error) { void text.catch(() => {}); void html.catch(() => {}); reportError(error); }
+  }
 });
 function stopRunning(): boolean {
   if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }

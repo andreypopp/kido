@@ -20,7 +20,7 @@ export function postTopic(item: WireItem): TopicId | undefined {
 }
 
 export function isUnread(ledger: Ledger, epoch: string, item: WireItem): boolean {
-  if (ledger.type === 'child') return item.kind === 'assistant' && ledger.unread.has(item.seq) && countedMessage(item);
+  if (ledger.type === 'child') return (item.kind === 'assistant' || item.kind === 'work') && ledger.unread.has(item.seq) && countedMessage(item);
   const topic = postTopic(item), row = topic && ledger.record?.epoch === epoch ? ledger.record.topics.get(topic) : undefined;
   return !!row && item.at > Math.max(row.at, ledger.pending.get(row.topic) ?? row.at);
 }

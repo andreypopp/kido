@@ -1,4 +1,4 @@
-import type { Block, WireItem } from '../koa-records.ts';
+import type { Block, FullItem as WireItem } from '../koa-records.ts';
 import type { RootSelection, TopicId } from '../records.ts';
 
 export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] };

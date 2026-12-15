@@ -13,10 +13,13 @@ import { markdown, type Mark } from "./page/markdown.ts";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
-import { project, type Projection } from "./page/transcript/rows.ts";
+import { project, type Projection, type Row } from "./page/transcript/rows.ts";
 import { arrange, span, type Layout } from "./page/transcript/layout.ts";
-import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runs, sourceKey, type Source } from "./runs.ts";
-import type { Block, WireItem } from "./koa-records.ts";
+import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, sourceKey, type Source } from "./runs.ts";
+import { exportParts, findSegments } from './page/find.ts';
+import { work } from './koa-run-feed.ts';
+import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
+import type { Block, Digest, FullItem, WireItem, Work } from "./koa-records.ts";
 import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory, historyCoverage } from './page/transcript-history.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
@@ -31,7 +34,133 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
 const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
+test('a seal replaces only its range and a sparse page cannot restore interior records', () => {
+  const store = createStore();
+  const item = (seq: number): WireItem => ({ kind: 'assistant', seq, at: seq, final: true, revision: 1, stop: 'toolUse', error: '',
+    blocks: [{ type: 'thinking', text: 'hidden' }] });
+  const first = item(4), interior = item(5), outside = { ...item(6), blocks: [{ type: 'text' as const, text: 'answer' }] };
+  installStore(store, 'epoch', [first, interior, outside]);
+  assert.equal(store.after, 3);
+  const seal: Work = { kind: 'work', seq: 4, through: 5, at: 4, id: 2, final: true, revision: 2, role: 'work', summary: { failed: false, aborted: false } };
+  putItem(store, seal);
+  putItem(store, interior);
+  putItem(store, first);
+  assert.deepEqual(sorted(store), [seal, outside]);
+  assert.equal(store.after, 6);
+  assert.equal(patchStore(store, { type: 'patch', seq: 5, baseRevision: 1, revision: 2, blocks: [], final: true, stop: 'toolUse', error: '' }).type, 'stale');
+  const later = { ...seal, seq: 6, through: 7 };
+  installStore(store, 'epoch', [seal, later]);
+  putItem(store, { ...seal, through: 6, revision: 3 });
+  assert.deepEqual(sorted(store), [seal, later], 'a partial overlap is refused');
+  const merged = { ...seal, through: 8, revision: 4 };
+  putItem(store, merged);
+  assert.deepEqual(sorted(store), [merged]);
+  assert.equal(store.after, 8, 'a cursor inside the extended range advances through the seal');
+  assert.equal(store.shapes.has(6), false);
+});
+
+test('full and compact mixed work keep the same prose keys, timing, abort and failure', () => {
+  const raw: FullItem = { kind: 'assistant', seq: 4, revision: 1, at: 100, final: true, stop: 'aborted', error: '', blocks: [
+    { type: 'thinking', text: 'Attempt', started: 100, ended: 2100 }, { type: 'text', text: 'Response' },
+    { type: 'tool', name: 'read', id: 'read', args: { text: '{}', cut: 0 }, state: { type: 'done', error: true, result: { text: 'error', cut: 0, images: [] } } },
+  ] };
+  const compact: Work = { kind: 'work', seq: 4, revision: 2, at: 100, final: true, through: 4, id: 2, role: 'mixed', parts: [
+    { type: 'work', index: 0, summary: { span: { start: 100, end: 2100 }, failed: false, aborted: false } }, { type: 'text', index: 1, text: 'Response' },
+    { type: 'work', index: 2, summary: { span: { start: 100, end: 100 }, failed: true, aborted: true } },
+  ] };
+  const facts = (item: WireItem) => agentView([item]).rows.map(row => row.kind === 'run' ? { key: row.key, ...row.summary } : row.key);
+  assert.deepEqual(facts(compact), facts(raw));
+  assert.deepEqual(facts(compact), [
+    { key: 'r4', span: { start: 100, end: 2100 }, failed: false, aborted: false }, 't4.1', { key: 'r4.2', span: { start: 100, end: 100 }, failed: true, aborted: true }, 'end',
+  ]);
+});
+
+test('standalone digests never open work but embedded digests follow its owner', () => {
+  const standalone: Digest = { kind: 'digest', seq: 0, revision: 1, at: 20, final: true, source: 'branch', lead: 'Branch lead' };
+  const moment: Work = { kind: 'work', seq: 1, through: 1, id: 0, revision: 1, at: 30, final: true, role: 'work',
+    summary: { span: { start: 30, end: 30 }, failed: false, aborted: false } };
+  const embedded: Digest = { ...standalone, seq: 2, at: 40, source: 'compaction' };
+  const { rows } = agentView([standalone, moment, embedded]);
+  assert.deepEqual(rows.map(row => row.key), ['n0', 'r1', 'end']);
+  const row = rows[1]; assert.equal(row.kind, 'run');
+  assert.deepEqual(row.refs, [{ seq: 1, revision: 1 }, { seq: 2, revision: 1 }]);
+  assert.deepEqual(row.summary.span, { start: 30, end: 40 });
+});
+
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+test('post buckets open work only in projections that hide their destination', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const work: Work = { kind: 'work', seq: 1, through: 1, id: 0, revision: 1, at: 1, final: true, role: 'work',
+    posts: [{ topic: A, span: { start: 10, end: 20 } }, { topic: B, span: { start: 30, end: 50 } }] };
+  const run = (topics: ReadonlySet<TopicId>) => agentView([shownInTopic(work, topics)]).rows.find(row => row.kind === 'run');
+  assert.equal(run(new Set([A, B])), undefined);
+  assert.deepEqual(run(new Set([A]))?.summary.span, { start: 30, end: 50 });
+  assert.deepEqual(run(new Set([B]))?.summary.span, { start: 10, end: 20 });
+  assert.deepEqual(run(new Set())?.summary.span, { start: 10, end: 50 });
+});
+
+test('untimed output uses its item time before and after sealing', () => {
+  const item: FullItem = { kind: 'assistant', seq: 1, revision: 1, at: 1234, final: true, stop: 'stop', error: '',
+    blocks: [{ type: 'output', text: 'Work before the post' }] };
+  const compact = work(item, 0, topic => topic);
+  assert.ok(compact);
+  const post: FullItem = { ...item, seq: 2, at: 3234, topic: topicId('aaaaaaaa'), post: { call: 'post' },
+    blocks: [{ type: 'text', text: 'Reply' }] };
+  for (const row of [item, compact]) {
+    const run: Extract<Row, { kind: 'run' }> | undefined = agentView([row, post]).rows.find(entry => entry.kind === 'run');
+    assert.deepEqual(run?.summary.span, { start: 1234, end: 1234 });
+  }
+});
+
+test('a conditional post step and its error keep separate sources but one address', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const work: Work = { kind: 'work', seq: 1, through: 1, id: 0, revision: 1, at: 1, final: true, role: 'terminal',
+    posts: [{ topic: A }], error: 'Provider failed' };
+  const visible = agentView([shownInTopic(work, B)]).rows[0];
+  assert.equal(visible.kind, 'run');
+  assert.deepEqual(visible.steps.map(sourceKey), ['1:0', '1:item']);
+  assert.deepEqual(visible.refs, [{ seq: 1, revision: 1 }]);
+  assert.equal(visible.summary.failed, true);
+  const hidden = shownInTopic(work, A), visibleItem = shownInTopic(work, B);
+  assert.deepEqual(agentView([hidden]).rows.map(row => row.key), ['n1', 'end']);
+  const context = (item: WireItem) => ({ owners: agentView([item]).owners, fold: 15, cwd: '/tmp', topicName: () => 'Topic' });
+  for (const [item, expected] of [[hidden, ['Provider failed']], [visibleItem, []]] as const) {
+    assert.deepEqual(findSegments(item, context(item)).map(part => part.text), expected);
+    assert.deepEqual(exportParts(item, context(item)).map(part => part.text), expected);
+  }
+  const mixed: Work = { ...work, role: 'mixed', parts: [{ type: 'text', index: 0, text: 'Reply' }], error: 'Mixed failure' };
+  assert.deepEqual(findSegments(mixed, context(mixed)).map(part => part.text), ['Reply', 'Mixed failure']);
+  assert.deepEqual(exportParts(mixed, context(mixed)).map(part => part.text), ['Reply', 'Mixed failure']);
+});
+
+test('closed compact tails stay hidden until disclosed, except when the tail failed', () => {
+  const [user, post] = trailingRows('only');
+  const tail: Work = { kind: 'work', seq: 2, through: 2, id: 0, revision: 1, at: 3, final: true, role: 'terminal',
+    summary: { failed: false, aborted: false } };
+  const hidden = agentView([user, post, tail]);
+  assert.equal(hidden.rows.some(row => row.kind === 'run'), false);
+  assert.deepEqual(hidden.rows.find(row => row.kind === 'text')?.trail, { open: false, refs: [{ seq: 2, revision: 1 }] });
+  const open = agentView([user, post, tail], { open: () => true });
+  assert.equal(open.rows.find(row => row.kind === 'run')?.trailing, true);
+  const revised = agentView([user, post, { ...tail, revision: 2 }], { open: (_key, refs) => refs === undefined });
+  assert.equal(revised.rows.some(row => row.kind === 'run'), false);
+  assert.deepEqual(revised.rows.find(row => row.kind === 'text')?.trail, { open: false, kept: true, refs: [{ seq: 2, revision: 2 }] });
+  const failed = agentView([user, post, { ...tail, summary: { failed: true, aborted: false } }]);
+  assert.equal(failed.rows.find(row => row.kind === 'run')?.summary.failed, true);
+  assert.equal(failed.rows.find(row => row.kind === 'text')?.trail, undefined);
+});
+
+test('sealing stops the live suffix without dropping a tool that still runs', () => {
+  const active: FullItem = { kind: 'assistant', seq: 0, at: 1, revision: 1, final: false, stop: 'toolUse', error: '', blocks: [
+    { type: 'tool', name: 'read', id: 'late', args: { text: '{}', cut: 0 }, state: { type: 'running' } }, { type: 'thinking', text: 'Ended', ended: 4 },
+  ] };
+  const seal: Work = { kind: 'work', seq: 1, through: 2, id: 1, at: 4, revision: 1, final: true, role: 'terminal', summary: { failed: false, aborted: false } };
+  const current: FullItem = { ...active, seq: 3, blocks: [{ type: 'thinking', text: 'Current' }] };
+  const opened = openWork([active, seal, current], 0);
+  assert.deepEqual(opened.steps.map(sourceKey), ['0:0', '3:0']);
+  assert.deepEqual([...opened.open], ['3:0']);
+});
+
 for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
   const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
   const trailing = rows.at(-1); assert.ok(trailing);
@@ -714,8 +843,8 @@ test('a run that closes after a send appears below it', () => {
   const items = [work, { ...assistant([text('The check is running.')]), seq: 1 }, { ...assistant([text('Done.')]), seq: 2 }];
   const placements = new Map([['placed', { after: 1, work: [{ kind: 'block' as const, seq: 0, index: 0 }] }]]);
   const view = agentView(items, { placements, queue: { steering: [{ id: 'placed', text: 'Also check the logs', attachments: [] }], followUp: [] } });
-  assert.deepEqual(view.rows.map(row => row.key), ['t1.0', 'splaced', 'r0.0', 't2.0', 'end']);
-  assert.deepEqual(agentView(items, { placements }).rows.map(row => row.key), ['t1.0', 'r0.0', 't2.0', 'end']);
+  assert.deepEqual(view.rows.map(row => row.key), ['t1.0', 'splaced', 'r0', 't2.0', 'end']);
+  assert.deepEqual(agentView(items, { placements }).rows.map(row => row.key), ['t1.0', 'r0', 't2.0', 'end']);
 });
 test('closed work goes with its filed topic after a send to another topic', () => {
   const [user, work, post] = trailingRows('work');
@@ -725,7 +854,7 @@ test('closed work goes with its filed topic after a send to another topic', () =
     queue: { steering: [{ id: 'placed', topic: trailingOther, text: 'Also check the logs', attachments: [] }], followUp: [] },
   });
   const keys = view.rows.map(row => row.key);
-  assert.deepEqual(keys.slice(keys.indexOf('splaced')), ['splaced', 'pending:fplaced', 'g1', 'r1.0', 't2.0', 'f1', 'end']);
+  assert.deepEqual(keys.slice(keys.indexOf('splaced')), ['splaced', 'pending:fplaced', 'g1', 'r1', 't2.0', 'f1', 'end']);
 });
 test('the projection gives every item kind its rows', () => {
   const cases: [string, WireItem, string[]][] = [
@@ -961,16 +1090,16 @@ test('the open segment of a turn leaves the chat and enters it as one run row wh
   assert.deepEqual(open.rows.map(row => row.key), ['u0', 'end'], 'no run row while the segment is open');
   assert.deepEqual(open.work?.steps, [{ kind: 'block', seq: 1, index: 0 }, { kind: 'block', seq: 1, index: 1 }]);
   const closed = agentView([...steps, workItem(2, [{ type: 'text', text: 'Found it' }])], { turn: 0 });
-  assert.deepEqual(closed.rows.map(row => row.key), ['u0', 'r1.0', 't2.0', 'end'], 'prose closes the segment');
+  assert.deepEqual(closed.rows.map(row => row.key), ['u0', 'r1', 't2.0', 'end'], 'prose closes the segment');
   assert.deepEqual(closed.work?.steps, [{ kind: 'block', seq: 1, index: 1 }], 'a parallel step that still runs stays in the work line');
   assert.deepEqual(closed.rows.find(row => row.kind === 'run')?.steps, [{ kind: 'block', seq: 1, index: 0 }, { kind: 'block', seq: 1, index: 1 }], 'the closed segment has its row at once; the live step joins it');
   const ended = agentView(steps);
-  assert.deepEqual([ended.rows.map(row => row.key), ended.work], [['u0', 'r1.0', 'end'], undefined], 'the end of the turn closes the segment');
+  assert.deepEqual([ended.rows.map(row => row.key), ended.work], [['u0', 'r1', 'end'], undefined], 'the end of the turn closes the segment');
 });
 test('a new turn does not reopen the last turn\'s tail before its input arrives', () => {
   const rows = [workUser(0), workItem(1, [thinking('old', 2)], true)];
   const view = agentView(rows, { turn: 2 });
-  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps], [['u0', 'r1.0', 'end'], []]);
+  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps], [['u0', 'r1', 'end'], []]);
 });
 test('a notice inside the open segment goes to the work line with its steps', () => {
   const rows = [workUser(0), workItem(1, [thinking('plan')]), { ...base, seq: 2, kind: 'notify', level: 'info', text: { text: 'note', cut: 0 } } satisfies WireItem];
@@ -1004,7 +1133,7 @@ test('a running compaction is a live step of the work line, and a finished comma
   const card = { id: 'c', command: 'ls', excludeFromContext: false, started: 3, phase: 'completed' as const, ended: 4, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } };
   const steps = [workUser(0), workItem(1, [thinking('before', 2)], true), workItem(2, [{ ...thinking('after'), started: 6 }])];
   const split = agentView(steps, { turn: 0, cards: [card] });
-  assert.deepEqual([split.rows.map(row => row.key), split.work?.steps.map(sourceKey)], [['u0', 'r1.0', 'cc', 'end'], ['2:0']]);
+  assert.deepEqual([split.rows.map(row => row.key), split.work?.steps.map(sourceKey)], [['u0', 'r1', 'cc', 'end'], ['2:0']]);
 });
 test('C1 a report after a folded trailing output joins the existing run row', () => {
   const rows = [...trailingRows('work'), { ...base, seq: 4, kind: 'agent', direction: 'in', from: { name: 'worker' }, inbound: { form: 'report', relation: 'child' }, text: { text: 'Late report', cut: 0 } } satisfies WireItem];
@@ -1015,15 +1144,15 @@ test('C2 a segment whose only step still runs when a post closes it has its row 
   const tool = (state: 'running' | 'done') => ({ ...step('bash'), started: 5, state: state === 'running' ? { type: 'running' as const } : { type: 'done' as const, error: false, result: { text: '', cut: 0, images: [] } } });
   const rows = (state: 'running' | 'done') => [workUser(0), workItem(1, [tool(state), { type: 'text', text: 'While it runs' }], state === 'done')];
   const before = agentView(rows('running'), { turn: 0 }), after = agentView(rows('done'), { turn: 0 });
-  assert.deepEqual(before.rows.map(row => row.key), ['u0', 'r1.0', 't1.1', 'end']);
+  assert.deepEqual(before.rows.map(row => row.key), ['u0', 'r1', 't1.1', 'end']);
   assert.deepEqual(after.rows.map(row => row.key), before.rows.map(row => row.key));
 });
 test('C3 a finished command is an ordered boundary: work, then !, then prose, then work', () => {
   const card = { id: 'c', command: 'ls', excludeFromContext: false, started: 3, phase: 'completed' as const, ended: 4, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } };
   const done = (id: string, from: number, to: number) => ({ ...step(id), started: from, ended: to, state: { type: 'done' as const, error: false, result: { text: '', cut: 0, images: [] } } });
   const items = [workUser(0), { ...workItem(1, [done('a', 1, 2)], true), at: 1 }, { ...workItem(2, [{ type: 'text', text: 'After the command' }], true), at: 5 }, { ...workItem(3, [done('b', 6, 7)], true), at: 6 }];
-  assert.deepEqual(agentView(items, { cards: [card] }).rows.map(row => row.key), ['u0', 'r1.0', 'cc', 't2.0', 'r3.0', 'end']);
+  assert.deepEqual(agentView(items, { cards: [card] }).rows.map(row => row.key), ['u0', 'r1', 'cc', 't2.0', 'r3', 'end']);
   const handed: WireItem = { ...base, seq: 2, at: 4, kind: 'bash', command: 'ls', excludeFromContext: false, result: card.result };
   const renumbered = [items[0], items[1], handed, { ...items[2], seq: 3 }, { ...items[3], seq: 4 }];
-  assert.deepEqual(agentView(renumbered).rows.map(row => row.key), ['u0', 'r1.0', 'b2', 't3.0', 'r4.0', 'end'], 'the same order after the handoff');
+  assert.deepEqual(agentView(renumbered).rows.map(row => row.key), ['u0', 'r1', 'b2', 't3.0', 'r4', 'end'], 'the same order after the handoff');
 });

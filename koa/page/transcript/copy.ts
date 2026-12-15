@@ -49,7 +49,7 @@ export function selectionMarkdown(root: Node): string {
   return render(root).trim();
 }
 
-export function createCopy(transcript: Transcript, deps: { items(): HTMLElement; prompt(): HTMLElement; text(): string }) {
+export function createCopy(transcript: Transcript, deps: { items(): HTMLElement; prompt(): HTMLElement; text(): string | Promise<string> }) {
   function whole() {
     const selection = getSelection();
     if (!selection || !transcript.view.rows.length || !selection.rangeCount || selection.isCollapsed) return false;

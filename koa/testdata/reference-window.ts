@@ -1,4 +1,4 @@
-import type { Item, WireItem } from '../koa-records.ts';
+import type { Item, FullItem as WireItem } from '../koa-records.ts';
 import { firstTopic, topicList, messageTopic, postMessage, resolveTopic, type Topics } from './reference-topics.ts';
 import type { RootSelection, TopicId } from '../records.ts';
 import { projectRows, segmentTopics, countedMessage, runParts, runs, sourceKey, placeInTopic, fileSegments, segmentContext, isWork, listedPlace, type Placed } from './reference-runs.ts';

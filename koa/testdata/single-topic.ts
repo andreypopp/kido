@@ -37,7 +37,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   }
   function request(path: string, value: unknown, accept?: (value: unknown) => boolean): boolean {
     if (scope.type !== 'single') return accept?.(value) ?? true;
-    if (['/prompt', '/queue/clear', '/queue/remove', '/items'].includes(path)) {
+    if (['/prompt', '/queue/clear', '/queue/remove', '/items', '/runs'].includes(path)) {
       if (!isRecord(value) || value.topic !== fixtureTopic) return false;
       const body = { ...value }; delete body.topic;
       return accept?.(body) ?? true;

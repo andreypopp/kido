@@ -24,6 +24,13 @@ test('React and the shared UI stay within the page budget', async () => {
   assert.ok(bytes <= 843000, '702,194 measured unminified bytes plus 20% for React and shared UI changes');
 });
 
+test('installed find loads without the checkout dependencies', () => {
+  const entry = new URL('../build/koa/share/koa/koa/page/find.ts', import.meta.url);
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `import { lowered, matchesIn } from ${JSON.stringify(entry.href)};
+    process.stdout.write(JSON.stringify(matchesIn({ lowered: lowered('one TWO two') }, 'two')));`], { encoding: 'utf8' });
+  assert.equal(output, '[4,8]');
+});
+
 test('the shipped sources include every reachable root module', () => {
   const root = fileURLToPath(new URL('.', import.meta.url));
   const shipped = new Set(execFileSync('make', ['-s', '-f', 'Makefile', '-f', '-', 'print-sources'], { cwd: root, encoding: 'utf8', input: 'print-sources:;@echo $(KOA_SRC)\n' }).trim().split(/\s+/));
