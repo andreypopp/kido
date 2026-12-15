@@ -1016,9 +1016,10 @@ their animation frames. A visibility change transfers pending work between
 these mechanisms; pagehide cancels it.
 
 Every transcript view but a job's ends in one ending slot, an empty
-row of the projection (`end`) with the work line's height (22 design
-px), always, also on all topics after the last group's reply field.
-At the chat's end the work line covers exactly the slot. So a turn's
+row of the projection (`end`) of `--work-slot` (30 design px: the
+22 px work line and 8 px of paper above it), always, also on all
+topics after the last group's reply field. At the chat's end the work
+line and its paper cover exactly the slot. So a turn's
 start, its steps and its end never change the transcript's height.
 No dots stand in the chat.
 

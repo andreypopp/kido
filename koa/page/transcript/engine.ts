@@ -73,7 +73,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const emptyLayout = arrange(emptyView, heights, () => 0, spacing(), () => false);
   let view = emptyView, viewKey = '', layout: Layout = emptyLayout, opened = 0, pending: { kind: 'frame' | 'timer';
     id: number } | undefined;
-  let stale = false, itemsHeight = 0, roomHeight = 0, metrics = { width: 0, lh: 0, title: 0 }, gaps: Spacing | undefined, relayout = false,
+  let stale = false, itemsHeight = 0, roomHeight = 0, metrics = { width: 0, lh: 0, title: 0, ending: 0 }, gaps: Spacing | undefined, relayout = false,
     selected: [RowKey,
     RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
@@ -209,6 +209,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       case 'text': { const text = indexedProse(item, row.index); return (text !== undefined ? lines(text) : 1) * lh; }
       case 'title': return metrics.title;
       case 'reply': return lh + 12;
+      case 'ending': return metrics.ending || lh;
       default: return lh;
     }
   };
@@ -378,11 +379,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     allowance = !allowance || acted || reduced.moved ? { base: docked, held: docked } : { base: allowance.base, held: Math.max(allowance.held, docked) };
     const width = element('items').clientWidth, lh = parseFloat(getComputedStyle(element('items')).lineHeight);
     const gauge = getComputedStyle(element('gauge')), inset = parseFloat(gauge.top) || 0, title = parseFloat(gauge.maxWidth) || 0;
-    const wide = env.topicsForm() === 'wide', stickyInset = wide ? inset : undefined;
-    if (width !== metrics.width || lh !== metrics.lh || title !== metrics.title) {
+    const ending = parseFloat(gauge.height) || 0, wide = env.topicsForm() === 'wide', stickyInset = wide ? inset : undefined;
+    if (width !== metrics.width || lh !== metrics.lh || title !== metrics.title || ending !== metrics.ending) {
       if (metrics.width) { for (const [key, height] of heights) heights.set(key, { px: height.px, exact: false }); relayout = true;
         for (const entry of mounted.values()) { marked.add(entry.view.el); if (entry.row.kind === 'text') entry.view.update(entry.row, true); } }
-      metrics = { width, lh, title }; gaps = spacing();
+      metrics = { width, lh, title, ending }; gaps = spacing();
       relaid();
     }
     const prior = view;
@@ -561,7 +562,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   function usePresentation(known?: ReturnType<typeof presentation>) {
     heights = known?.heights ?? new Map(); mounted = known?.mounted ?? new Map();
     view = known?.view ?? emptyView; layout = known?.layout ?? emptyLayout; viewKey = known?.viewKey ?? '';
-    opened = known?.opened ?? 0; metrics = known?.metrics ?? { width: 0, lh: 0, title: 0 }; gaps = known?.gaps;
+    opened = known?.opened ?? 0; metrics = known?.metrics ?? { width: 0, lh: 0, title: 0, ending: 0 }; gaps = known?.gaps;
     sends = known?.sends ?? new Map(); stale = known?.stale ?? false; relayout = known?.relayout ?? false;
     Object.assign(ctx, known?.context ?? rowContext());
     selected = focusedReply = undefined;
@@ -623,8 +624,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     rendered: () => new Promise<void>(resolve => { waiters.push(resolve); schedule(); }),
     fonts() {
       const first = !fontsReady;
-      fontsReady = true; metrics = { width: -1, lh: -1, title: -1 };
-      if (root?.presentation) root.presentation.metrics = { width: -1, lh: -1, title: -1 };
+      fontsReady = true; metrics = { width: -1, lh: -1, title: -1, ending: -1 };
+      if (root?.presentation) root.presentation.metrics = metrics;
       if (first) schedule(); else frame();
     },
     reset(epoch: string, rows: readonly WireItem[]) {

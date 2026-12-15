@@ -17,8 +17,9 @@
 .ko-run-open > .ko-run-line > .ko-run-mark:not(.ko-run-mark-bang) { transform: rotate(90deg); }
 .ko-run-mark-bang { color: var(--accent); font-weight: 600; }
 .ko-run-mark-quiet { color: var(--faint-text); font-weight: 400; }
-.ko-run-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ko-run-name, .ko-run-path, .ko-run-command { font: var(--fs-mini)/var(--lh-ui) var(--code); }
+.ko-run-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fs-small)/var(--lh-ui) var(--prose); }
+.ko-run-name { font: var(--fs-small)/var(--lh-ui) var(--prose); }
+.ko-run-path, .ko-run-command { font: var(--fs-mini)/var(--lh-ui) var(--code); }
 .ko-run-path, .ko-run-command { color: var(--ko-fg); }
 .ko-run-error { color: var(--error); }
 .ko-run-steps { display: none; padding-inline-start: var(--s-6); }

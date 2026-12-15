@@ -2900,7 +2900,7 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
   page.evaluate('dockResized(60)'); page.settle(8);
   assert.deepEqual([page.top(), page.offset(39)], [top, row], 'a shrunk dock leaves room under the end');
   page.deliver({ type: 'item', item: page.text(40) }); page.settle(8);
-  assert.equal(page.offset(40) + 100 + 33, 400 - 60, 'growth follows: the new row and the ending slot end at the dock');
+  assert.equal(page.offset(40) + 100 + 30, 400 - 60, 'growth follows: the new row and the ending slot end at the dock');
   assert.ok(page.bottom() - page.top() < 110 - 60, 'growth while following consumes the 110 px room that the dock shrink left: ' + (page.bottom() - page.top()));
   page.reader(123); page.settle(8);
   const reader = [page.top(), page.offset(10)];
@@ -4133,13 +4133,14 @@ async function flowPage(margin = 0) {
   };
   const list = doc.getElementById('items');
   const isRow = (node: unknown): node is Box => typeof node === 'object' && node !== null && Reflect.get(node, 'parent') === list && Reflect.get(Reflect.get(node, 'dataset') ?? {}, 'key') !== undefined;
-  const size = (node: Box) => node.id === 'tail-slot' ? 33 : count(node) + (extra.get(Number(node.dataset.seq)) ?? 0);
+  const ending = 30;
+  const size = (node: Box) => node.id === 'tail-slot' ? ending : count(node) + (extra.get(Number(node.dataset.seq)) ?? 0);
   Object.defineProperty(list, 'offsetTop', { get: () => origin.value });
   const px = (value: unknown) => parseFloat(String(value ?? '')) || 0;
   const flow = () => origin.value + px(list.style.height) + pad.value;
   layout.height = flow;
   const computed = app.context.getComputedStyle;
-  app.context.getComputedStyle = (node?: { tagName?: string; id?: string }, pseudo?: string) => node?.id === 'gauge' ? { ...computed(node, pseudo), paddingTop: margin + 'px', paddingBottom: margin + 'px', marginTop: '0px', marginBottom: '0px', borderTopWidth: '0px' } : { ...computed(node, pseudo), marginTop: '0px', marginBottom: '0px' };
+  app.context.getComputedStyle = (node?: { tagName?: string; id?: string }, pseudo?: string) => node?.id === 'gauge' ? { ...computed(node, pseudo), height: ending + 'px', paddingTop: margin + 'px', paddingBottom: margin + 'px', marginTop: '0px', marginBottom: '0px', borderTopWidth: '0px' } : { ...computed(node, pseudo), marginTop: '0px', marginBottom: '0px' };
   const create = doc.createElement;
   const rowTop = (node: Box) => origin.value + px(node.style.top);
   doc.createElement = (tag: string) => {

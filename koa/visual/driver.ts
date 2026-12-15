@@ -1783,9 +1783,10 @@ async function testKoaWebviewWorkLine() {
   await webviewUntil(web, "!!document.querySelector('#work:not([hidden]) .koa-work-line')&&!document.querySelector('#presentation')&&!document.querySelector('#items [data-key=\"r4.0\"]')");
   await webviewUntil(web, "document.querySelector('.koa-work-line').textContent==='›Working1m 2sbashmake verify+2'");
   await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')");
-  const line = await webviewJS<{ height: number; dock: number; slot: number; bottom: number; slotBottom: number; inset: number }>(web, "(()=>{const line=document.querySelector('.koa-work-line').getBoundingClientRect(),dock=document.querySelector('.koa-dock > .ko-band').getBoundingClientRect(),slot=document.querySelector('#tail-slot').getBoundingClientRect();return {height:line.height,dock:dock.top,slot:slot.height,bottom:line.bottom,slotBottom:slot.bottom,inset:line.top-slot.top}})()");
-  near(line.height, 22, .5, 'The work line is 22 px');
-  near(line.slot, 22, .5, 'The ending slot is 22 px');
+  const line = await webviewJS<{ height: number; dock: number; slot: number; bottom: number; slotBottom: number; inset: number; paper: number }>(web, "(()=>{const line=document.querySelector('.koa-work-line').getBoundingClientRect(),dock=document.querySelector('.koa-dock > .ko-band').getBoundingClientRect(),slot=document.querySelector('#tail-slot').getBoundingClientRect();return {height:line.height,dock:dock.top,slot:slot.height,bottom:line.bottom,slotBottom:slot.bottom,inset:line.top-slot.top,paper:parseFloat(getComputedStyle(document.querySelector('.koa-work-line')).paddingTop)}})()");
+  near(line.height - line.paper, 22, .5, 'The work row is 22 px');
+  near(line.paper, 8, .5, 'The work row has 8 px of paper above it');
+  near(line.slot, 30, .5, 'The ending slot is 30 px');
   equal(await webviewJS(web, "getComputedStyle(document.querySelector('#work')).webkitUserSelect||getComputedStyle(document.querySelector('#work')).userSelect"), 'none', 'A native selection cannot copy the work line');
   near(line.bottom, line.dock, .5, 'The work line ends at the top of the band');
   near(line.slotBottom, line.dock, .5, 'The ending slot ends at the top of the band');
@@ -1855,7 +1856,7 @@ async function testKoaWebviewWorkLine() {
       if (!row || !label || !mark || !dots) throw Error('Missing work line ink sample');
       const cap = document.createRange(); cap.setStart(label, 0); cap.setEnd(label, 1);
       const { top, bottom, right } = row.getBoundingClientRect();
-      return { top, bottom, right, samples: [mark.getBoundingClientRect(), dots.getBoundingClientRect(), cap.getBoundingClientRect()].map(({ left, right }) => ({ left, right })) };
+      return { top: top + parseFloat(getComputedStyle(row).paddingTop), bottom, right, samples: [mark.getBoundingClientRect(), dots.getBoundingClientRect(), cap.getBoundingClientRect()].map(({ left, right }) => ({ left, right })) };
     });
     const image = state === 'reader' ? await snapshot(web) : await context.pageSnapshot(name, 'testKoaWebviewWorkLine()');
     const scale = image.width / viewport().width, top = Math.round(boxes.top * scale), bottom = Math.round(boxes.bottom * scale);
@@ -1873,7 +1874,7 @@ async function testKoaWebviewWorkLine() {
       return ((first + last + 1) / 2 - top) / scale;
     });
     const above = state === 'end' ? await endGap() - line.height : state === 'latest' ? (await measures()).latest.gap : undefined;
-    if (above !== undefined) near(above, 0, .5, `${name}: the work line is flush with the row above`);
+    if (above !== undefined) near(above, 0, .5, `${name}: the paper strip meets the row above`);
     const below = await webviewJS<number>(web, "document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().top-document.querySelector('.koa-work-line').getBoundingClientRect().bottom");
     near(below, 0, .5, `${name}: the work line ends at the top of the band`);
     console.log(`WorkLine ${name}: mark/dots/W ink=${centres.join('/')}, row=${(bottom - top) / scale}, gaps above/below=${above}/${below}`);
@@ -1919,8 +1920,8 @@ async function testKoaWebviewWorkLine() {
     await chrome('.koa-work-line', []);
     const { latest } = await measures();
     near(latest.left, closed.left, .5, 'Latest starts at the text edge');
-    near(latest.height, 22, .5, 'Latest is 22 px');
-    near(latest.centre, 0, .5, 'Latest text is centred');
+    near(latest.height, 30, .5, 'Latest covers the ending slot height');
+    near(latest.centre, 4, .5, 'Latest text is centred in its row below the strip');
     await captureInk('latest-' + appearance, 'latest');
     await web.locator('#latest').evaluate(button => button.setAttribute('hidden', ''));
     await chrome('.koa-work-line', [1]);
@@ -2017,13 +2018,15 @@ async function testKoaWebviewWorkLine() {
       &&Math.abs(row.getBoundingClientRect().bottom-line.getBoundingClientRect().top)<1})()`;
   await capture('running', runningReady);
   assertHeadline(await measures());
-  near(await endGap(), 22, .5, 'Running: the last row ends 22 px above the band');
+  near(await endGap(), 30, .5, 'Running: the last row ends 30 px above the band');
+  const runningSlot = await height('end');
   const dockExtent = () => webviewJS(web, "[document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().height,document.querySelector('#scroll').clientHeight]");
   const workingExtent = await dockExtent();
   await push(`push(view(root,[root]))`);
   await webviewUntil(web, "document.querySelector('#work').hidden");
   await frames(3);
-  near(await endGap(), 22, .5, 'Idle: the last row still ends 22 px above the band');
+  near(await endGap(), 30, .5, 'Idle: the last row still ends 30 px above the band');
+  equal(await height('end'), runningSlot, 'The slot height is the same with and without work');
   equal(await dockExtent(), workingExtent, 'Hiding the work line does not resize the band or the scroller');
   await capture('idle', "document.querySelector('#work').hidden");
   await setTheme('light');
@@ -2758,8 +2761,8 @@ echo release
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 3 new'")
             latestText = "↓ 3 new"
             const latestSpacing = await webviewJS<{ height: number; centre: number; gap: number; x: number; joins: boolean }>(web, "(()=>{const latest=document.querySelector('#latest'),band=latest.closest('.koa-dock').querySelector(':scope > .ko-band'),row=latest.getBoundingClientRect(),label=latest.firstElementChild.getBoundingClientRect(),draft=document.querySelector('#prompt .cm-line').getBoundingClientRect(),box=band.getBoundingClientRect();return {height:row.height,centre:(label.top+label.bottom-row.top-row.bottom)/2,gap:draft.top-label.bottom,x:label.left-draft.left,joins:Math.abs(row.bottom-box.top)<1&&row.left===box.left}})()");
-            near(latestSpacing.height, 22, .5, 'Latest row height');
-            near(latestSpacing.centre, 0, .5, 'Latest text is centred');
+            near(latestSpacing.height, 30, .5, 'Latest covers the ending slot height');
+            near(latestSpacing.centre, 4, .5, 'Latest text is centred in its row below the strip');
             near(latestSpacing.gap, 14, 1, 'Latest to draft line gap');
             near(latestSpacing.x, 0, 1, 'Latest and draft first glyphs align');
             equal(latestSpacing.joins, true, 'Latest sits flush against the band');
