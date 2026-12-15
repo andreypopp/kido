@@ -10,7 +10,8 @@ use ko_wire::protocol::{Images, Marker, ViewOptions};
 use tungstenite::Bytes;
 
 use crate::bounded::{Fifo, fits};
-use crate::wire::{MAX_MESSAGE, Resume};
+use crate::resume::{Restored, Resume, joins};
+use crate::wire::MAX_MESSAGE;
 
 use super::{
     FeedFn, FeedItem, Lifecycle, Posted, RestoreFn, Shared, Slot, User, ViewEvent, locked, post,
@@ -22,14 +23,6 @@ const HIGH_COUNT: usize = 4096;
 const LOW_COUNT: usize = 1024;
 const HARD_COUNT: usize = HIGH_COUNT + 1;
 const FEED_BATCH: usize = 64 << 10;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Restored {
-    Ok = 0,
-    Rejected = 1,
-    HistoryIncomplete = 2,
-}
 
 impl Restored {
     fn of(code: c_int) -> Restored {
@@ -173,12 +166,10 @@ enum Work {
 
 #[derive(Debug)]
 struct State {
-    generation: u64,
     work: Fifo<Work>,
     work_paused: bool,
     applying: usize,
     current: Option<Arc<Stream>>,
-    skipping: bool,
     resume: Resume,
 }
 
@@ -265,13 +256,11 @@ impl View {
             restore: callbacks.0,
             feed: callbacks.1,
             state: Mutex::new(State {
-                generation: 0,
                 work: Fifo::new(HARD_COUNT, HIGH_WATER + MAX_MESSAGE),
                 work_paused: false,
                 applying: 0,
                 current: None,
-                skipping: false,
-                resume: Resume::default(),
+                resume: Resume::new(),
             }),
             changed: Condvar::new(),
             decoder: Mutex::new(None),
@@ -291,16 +280,15 @@ impl View {
             let (generation, work) = {
                 let mut state = locked(&self.state);
                 loop {
-                    if self.closed.load(Ordering::SeqCst) {
+                    if state.resume.closed() {
                         return;
                     }
                     if let Some(work) = state.work.pop_front() {
                         match &work {
-                            Work::Snapshot(_) => state.skipping = false,
                             Work::Feed(Feed::Bytes { data, .. }) => state.applying = data.len(),
-                            Work::Feed(Feed::Marker { .. }) => {}
+                            Work::Snapshot(_) | Work::Feed(Feed::Marker { .. }) => {}
                         }
-                        break (state.generation, work);
+                        break (state.resume.generation(), work);
                     }
                     state = self
                         .changed
@@ -333,15 +321,8 @@ impl View {
         let result = Restored::of(unsafe { (self.restore)(self.user.0, &snapshot) });
         job.stream.cancel(&self.shared.wake);
         let mut state = locked(&self.state);
-        if state.generation != job.generation || self.closed.load(Ordering::SeqCst) {
+        if self.closed.load(Ordering::SeqCst) || !state.resume.restored(job.generation, result) {
             return;
-        }
-        let ok = result == Restored::Ok;
-        state.skipping = !ok;
-        if ok && job.history {
-            state.resume.at(job.offset);
-        } else {
-            state.resume.clear();
         }
         post(
             &self.shared,
@@ -363,27 +344,25 @@ impl View {
         batch.clear();
         records.clear();
         let mut state = locked(&self.state);
-        if state.generation != generation || self.closed.load(Ordering::SeqCst) {
+        if self.closed.load(Ordering::SeqCst) || !state.resume.current(generation) {
             return;
         }
         let (offset, data) = match feed {
             Feed::Bytes { offset, data } => {
-                let mut end = offset.saturating_add(data.len() as u64);
                 let mut len = data.len();
                 while let Some(Work::Feed(Feed::Bytes {
                     offset: next,
                     data: more,
                 })) = state.work.front()
                 {
-                    if *next != end || !fits(len, more.len(), FEED_BATCH) {
+                    if !joins(*offset, len as u64, *next) || !fits(len, more.len(), FEED_BATCH) {
                         break;
                     }
                     let Some(Work::Feed(Feed::Bytes { data: more, .. })) = state.work.pop_front()
                     else {
                         break;
                     };
-                    len = len.saturating_add(more.len());
-                    end = end.saturating_add(more.len() as u64);
+                    len += more.len();
                     records.push(more);
                 }
                 let data = if records.is_empty() {
@@ -401,8 +380,7 @@ impl View {
         };
         let bytes = data.len();
         state.applying = bytes;
-        if !state.skipping {
-            let mut resume = std::mem::take(&mut state.resume);
+        if state.resume.begin_feed(generation, offset, bytes as u64) {
             drop(state);
             let item = match feed {
                 Feed::Bytes { offset, .. } => FeedItem {
@@ -437,16 +415,9 @@ impl View {
             // and an item that is valid until it returns.
             unsafe { (self.feed)(self.user.0, &item) };
             state = locked(&self.state);
-            if state.generation != generation {
+            if !state.resume.finish_feed(generation) {
                 return;
             }
-            if bytes > 0 {
-                match offset.checked_add(bytes as u64) {
-                    Some(end) if resume.offset() == Some(offset) => resume.advance(end),
-                    _ => resume.clear(),
-                }
-            }
-            state.resume = resume;
         }
         state.applying = 0;
         if state.work.low(LOW_COUNT, LOW_WATER) && std::mem::take(&mut state.work_paused) {
@@ -468,11 +439,14 @@ impl View {
         let mut state = locked(&self.state);
         if slice.first {
             self.discard_work(&mut state);
-            state.resume.clear();
+            if !state.resume.first(slice.offset, slice.history, slice.last) {
+                self.changed.notify_all();
+                return Err("view generation exhausted");
+            }
             let stream = Arc::new(Stream::new());
             state.current = Some(Arc::clone(&stream));
             let job = Job {
-                generation: state.generation,
+                generation: state.resume.generation(),
                 history: slice.history,
                 continuation: slice.continuation,
                 offset: slice.offset,
@@ -483,17 +457,35 @@ impl View {
                 .push(Work::Snapshot(job), 0)
                 .map_err(|_| "view work queue is full")?;
             self.changed.notify_all();
+        } else if !state
+            .resume
+            .continuation(slice.offset, slice.history, slice.last)
+        {
+            self.discard_work(&mut state);
+            return Err("invalid snapshot continuation");
         }
         let stream = state
             .current
-            .clone()
+            .as_ref()
             .ok_or("snapshot missing first slice")?;
-        drop(state);
-        stream.push(body, slice.last)
+        if let Err(message) = stream.push(body, slice.last) {
+            state.resume.skip();
+            self.discard_work(&mut state);
+            self.changed.notify_all();
+            return Err(message);
+        }
+        Ok(())
     }
 
     pub(super) fn feed(&self, feed: Feed) -> Result<(), &'static str> {
         let mut state = locked(&self.state);
+        if state.resume.closed() {
+            return Err("view is closed");
+        }
+        if !state.resume.receive_feed() {
+            self.discard_work(&mut state);
+            return Err("feed before the last snapshot slice");
+        }
         let charge = match &feed {
             Feed::Bytes { data, .. } => data.len(),
             Feed::Marker { .. } => 0,
@@ -539,24 +531,34 @@ impl View {
 
     #[cfg(test)]
     pub(super) fn generation(&self) -> u64 {
-        locked(&self.state).generation
+        locked(&self.state).resume.generation()
+    }
+
+    pub(super) fn resume_closed(&self) -> bool {
+        locked(&self.state).resume.closed()
     }
 
     pub(super) fn resume_offset(&self) -> Option<u64> {
         locked(&self.state).resume.offset()
     }
 
-    pub(super) fn skipped(&self) {
+    pub(super) fn skipped(&self) -> Result<(), &'static str> {
         let mut state = locked(&self.state);
+        let live = state.resume.skip();
         self.discard_work(&mut state);
-        state.resume.clear();
-        state.skipping = true;
+        if live {
+            Ok(())
+        } else {
+            self.changed.notify_all();
+            Err("view generation exhausted")
+        }
     }
 
     pub(super) fn abandon(&self) {
         let mut state = locked(&self.state);
+        state.resume.abandon();
         self.discard_work(&mut state);
-        state.skipping = false;
+        self.changed.notify_all();
     }
 
     fn discard_work(&self, state: &mut State) {
@@ -566,14 +568,17 @@ impl View {
         state.work.clear();
         state.applying = 0;
         state.work_paused = false;
-        state.generation += 1;
     }
 
     pub(super) fn shut(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.up.store(false, Ordering::SeqCst);
-        self.abandon();
-        self.changed.notify_all();
+        {
+            let mut state = locked(&self.state);
+            state.resume.close();
+            self.discard_work(&mut state);
+            self.changed.notify_all();
+        }
         let decoder = locked(&self.decoder).take();
         if let Some(handle) = decoder
             && handle.thread().id() != std::thread::current().id()

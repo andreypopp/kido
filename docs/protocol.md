@@ -1354,13 +1354,17 @@ empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
 6. On reconnect, send a new hello with the last selection, take the
    state from the new welcome's layout and `selected` events, send the
    size report again, and reopen
-   the views with the last offset seen:
+   the views with the end of the bytes that the mirror applied:
    bytes and markers resume if inside the ring, else a snapshot. An
    offset is reused only when the `Welcome`'s instance equals the one
    the client saw before; a new server restarts pane ids at
    `pane_1`, so an old offset would resume on an unrelated pane. A
-   mirror has an offset to resume from only after a full snapshot; a
-   mirror inside a snapshot, or with a screen-only snapshot, opens
+   mirror has an offset to resume from only after a full snapshot;
+   a mirror inside a snapshot, or with a screen-only snapshot, opens
+   again without an offset. The Apple FFI is stricter: its view has an
+   offset only after the decode of a full snapshot returned Ok and its
+   last slice arrived, in either order, and the offset then moves only
+   over bytes that follow without a gap; after a skip or a gap it opens
    again without an offset.
 
 ## 13. Versioning rules

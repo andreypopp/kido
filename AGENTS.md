@@ -235,7 +235,7 @@ Conventions:
 - **Verus.** `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
   `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
   the server's forward machine (`state/forward/machine.rs`),
-  `ko_client::forward` and `ko_client::bounded` are verified with Verus (`make verus`; docs/verification.md, "Verus").
+  `ko_client::forward`, `ko_client::bounded` and `ko_client::resume` are verified with Verus (`make verus`; docs/verification.md, "Verus").
   Specs and proofs are in `verus!{}` beside the code.
   `#[verifier::external_body]` and `external_fn_specification` occur
   only in `ring/backend.rs`, `delivery.rs`, `view.rs` and `conn.rs`,

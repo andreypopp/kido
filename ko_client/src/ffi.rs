@@ -43,7 +43,8 @@ use ko_wire::protocol::{
 
 use crate::bounded::Budget;
 use crate::model::{Model, Notice};
-use view::{Restored, View};
+use crate::resume::Restored;
+use view::View;
 
 unsafe extern "C" {
     fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
@@ -192,7 +193,7 @@ pub struct Mismatch {
 pub struct ViewRestored {
     pub view: *mut c_void,
     pub generation: u64,
-    pub result: Restored,
+    result: Restored,
 }
 
 #[repr(C)]
@@ -3613,6 +3614,12 @@ mod tests {
         BeforeReplacement,
         Feed,
         NoncontiguousFeed,
+        EarlyRestore,
+        LateLast,
+        EarlyFeed,
+        MismatchedOffset,
+        MismatchedHistory,
+        MarkerGap,
     }
 
     fn reconnect_after_resume_break(name: &str, interruption: ResumeBreak) {
@@ -3621,6 +3628,16 @@ mod tests {
         let (restoring, restore_started) = channel();
         let (release_feed, feed_gate) = channel();
         let (reopened, request) = channel();
+        let (reading, decoder_started) = channel();
+        let (pulled, pull_result) = channel();
+        let mismatched = matches!(
+            interruption,
+            ResumeBreak::MismatchedOffset | ResumeBreak::MismatchedHistory
+        );
+        let early = matches!(
+            interruption,
+            ResumeBreak::EarlyRestore | ResumeBreak::LateLast | ResumeBreak::EarlyFeed
+        );
         let server = serve(
             name,
             client_script(|socket, _| {
@@ -3628,26 +3645,36 @@ mod tests {
                 wait_for_hangup(socket);
             })
             .view(move |socket, _| {
-                send_binary(socket, slice_record(100, true, true, true, b"full"));
+                let last = !mismatched && !early;
+                send_binary(socket, slice_record(100, true, last, true, b"full"));
+                if mismatched {
+                    decoder_started.recv_timeout(WAIT).unwrap();
+                    let offset = if interruption == ResumeBreak::MismatchedOffset { 101 } else { 100 };
+                    send_binary(socket, slice_record(offset, false, true, interruption != ResumeBreak::MismatchedHistory, b"bad"));
+                }
                 more.recv_timeout(WAIT).unwrap();
-                if interruption == ResumeBreak::Feed {
-                    send_binary(socket, output_record(100, b"live"));
-                } else if interruption == ResumeBreak::NoncontiguousFeed {
-                    send_binary(socket, output_record(105, b"live"));
-                } else {
-                    send(
-                        socket,
-                        r#"{"type":"skipped","offset":100000,"from":100,"to":100000}"#,
-                    );
-                    if interruption == ResumeBreak::ReplacementRestore {
-                        send_binary(
-                            socket,
-                            slice_record(100_000, true, false, false, b"partial"),
-                        );
+                match interruption {
+                    ResumeBreak::Feed => send_binary(socket, output_record(100, b"live")),
+                    ResumeBreak::NoncontiguousFeed => send_binary(socket, output_record(105, b"live")),
+                    ResumeBreak::MarkerGap => {
+                        send(socket, r#"{"type":"marked","offset":105,"marker":{"type":"resize","cols":100,"rows":30}}"#);
+                        send_binary(socket, output_record(100, b"x"));
                     }
+                    ResumeBreak::ReplacementRestore | ResumeBreak::BeforeReplacement => {
+                        send(socket, r#"{"type":"skipped","offset":100000,"from":100,"to":100000}"#);
+                        if interruption == ResumeBreak::ReplacementRestore {
+                            send_binary(socket, slice_record(100_000, true, false, false, b"partial"));
+                        }
+                    }
+                    ResumeBreak::LateLast => send_binary(socket, slice_record(100, false, true, true, b"")),
+                    ResumeBreak::EarlyRestore | ResumeBreak::EarlyFeed | ResumeBreak::MismatchedOffset | ResumeBreak::MismatchedHistory => {}
                 }
                 disconnected.recv_timeout(WAIT).unwrap();
-                socket.close(None).unwrap();
+                if !mismatched {
+                    socket.close(None).unwrap();
+                } else {
+                    let _ = socket.close(None);
+                }
             })
             .view(move |socket, _| {
                 reopened.send(()).unwrap();
@@ -3664,6 +3691,19 @@ mod tests {
                 restoring.send(()).unwrap();
                 assert_eq!(pull(snapshot, usize::MAX, 64), Err(()));
                 Restored::Rejected
+            } else if early {
+                assert_eq!(pull(snapshot, 4, 4), Ok((b"full".to_vec(), false)));
+                Restored::Ok
+            } else if mismatched {
+                assert_eq!(pull(snapshot, 4, 4), Ok((b"full".to_vec(), false)));
+                reading.send(()).unwrap();
+                let result = pull(snapshot, usize::MAX, 64);
+                pulled.send(result.clone()).unwrap();
+                if result.is_ok() {
+                    Restored::Ok
+                } else {
+                    Restored::Rejected
+                }
             } else {
                 assert_eq!(pull(snapshot, usize::MAX, 64), Ok((b"full".to_vec(), true)));
                 Restored::Ok
@@ -3673,11 +3713,40 @@ mod tests {
             decoder.hold_first_feed(feed_gate);
         }
         let view = open_view(client, decoder, true);
-        assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
+        if !mismatched || pull_result.recv_timeout(WAIT).unwrap().is_ok() {
+            assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
+        }
+        if interruption == ResumeBreak::LateLast {
+            assert_eq!(handle_of(view).view.resume_offset(), None);
+        }
+        let early_feed = if interruption == ResumeBreak::EarlyFeed {
+            Some(handle_of(view).view.feed(view::Feed::Bytes {
+                offset: 100,
+                data: b"x".as_slice().into(),
+            }))
+        } else {
+            None
+        };
         send_more.send(()).unwrap();
         match interruption {
+            ResumeBreak::LateLast => {
+                until("the empty last slice makes the restore resumable", || {
+                    handle_of(view).view.resume_offset() == Some(100)
+                })
+            }
             ResumeBreak::ReplacementRestore => restore_started.recv_timeout(WAIT).unwrap(),
-            ResumeBreak::BeforeReplacement => {}
+            ResumeBreak::BeforeReplacement
+            | ResumeBreak::EarlyRestore
+            | ResumeBreak::EarlyFeed
+            | ResumeBreak::MismatchedOffset
+            | ResumeBreak::MismatchedHistory => {}
+            ResumeBreak::MarkerGap => {
+                assert_eq!(decoder.next_feed(), Fed::Resize(105, 100, 30));
+                assert_eq!(decoder.next_feed(), Fed::Bytes(100, b"x".to_vec()));
+                until("the feed following the marker finished", || {
+                    handle_of(view).view.queued() == 0
+                });
+            }
             ResumeBreak::Feed => until("the feed callback entered", || {
                 locked(&decoder.hold_first_feed).is_none()
             }),
@@ -3694,6 +3763,9 @@ mod tests {
         close_view(view);
         close(client);
         received.unwrap();
+        if let Some(result) = early_feed {
+            assert_eq!(result, Err("feed before the last snapshot slice"));
+        }
         let views: Vec<_> = server
             .targets("GET")
             .into_iter()
@@ -3701,7 +3773,10 @@ mod tests {
             .collect();
         assert_eq!(views.len(), 2);
         let target = &views[1];
-        assert_eq!(target.split_once("offset=").map(|(_, offset)| offset), None);
+        assert_eq!(
+            target.split_once("offset=").map(|(_, offset)| offset),
+            (interruption == ResumeBreak::LateLast).then_some("100")
+        );
     }
 
     #[test]
@@ -3722,6 +3797,32 @@ mod tests {
     #[test]
     fn resume_break_after_noncontiguous_bytes() {
         reconnect_after_resume_break("resume-gap", ResumeBreak::NoncontiguousFeed);
+    }
+
+    #[test]
+    fn resume_break_after_early_restore_ok() {
+        reconnect_after_resume_break("resume-early", ResumeBreak::EarlyRestore);
+    }
+
+    #[test]
+    fn resume_break_after_the_empty_last_slice() {
+        reconnect_after_resume_break("resume-late-last", ResumeBreak::LateLast);
+    }
+
+    #[test]
+    fn resume_break_on_feed_before_last_slice() {
+        reconnect_after_resume_break("resume-early-feed", ResumeBreak::EarlyFeed);
+    }
+
+    #[test]
+    fn resume_break_after_mismatched_slice() {
+        reconnect_after_resume_break("resume-offset", ResumeBreak::MismatchedOffset);
+        reconnect_after_resume_break("resume-history", ResumeBreak::MismatchedHistory);
+    }
+
+    #[test]
+    fn resume_break_after_marker_gap() {
+        reconnect_after_resume_break("resume-marker", ResumeBreak::MarkerGap);
     }
 
     #[test]
@@ -6246,14 +6347,25 @@ mod tests {
     fn a_history_incomplete_restore_asks_the_server_for_a_full_snapshot_and_drops_the_bytes_of_the_failed_one()
      {
         let (asked, resync) = channel::<String>();
+        let (pong, received) = channel();
+        let (replace, next_snapshot) = channel();
         let routes = client_script(|socket, _| {
             welcomed(socket);
             wait_for_hangup(socket);
         })
         .view(move |socket, _| {
-            send_binary(socket, slice_record(10, true, true, true, b"cut"));
-            send_binary(socket, output_record(10, b"lost"));
-            let _ = asked.send(text_messages(socket, 1).concat());
+            for (offset, last) in [(10, false), (20, true)] {
+                send_binary(socket, slice_record(offset, true, last, true, b"cut"));
+                asked.send(text_messages(socket, 1).concat()).unwrap();
+                if !last {
+                    send_binary(socket, slice_record(offset, false, true, true, b""));
+                }
+                send_binary(socket, output_record(offset, b"lost"));
+                socket.send(Message::Ping(Default::default())).unwrap();
+                assert_eq!(socket.read().unwrap(), Message::Pong(Default::default()));
+                pong.send(()).unwrap();
+                next_snapshot.recv_timeout(WAIT).unwrap();
+            }
             send_binary(socket, slice_record(50, true, true, true, b"whole"));
             send_binary(socket, output_record(50, b"kept"));
             wait_for_hangup(socket);
@@ -6263,26 +6375,37 @@ mod tests {
         let client = fixture.connect(&server);
         assert!(matches!(fixture.next(), Seen::Welcome(..)));
         assert!(matches!(fixture.next(), Seen::Layout(0, ..)));
-        let mut calls = 0;
-        let decoder = Decoder::new(move |snapshot| {
-            calls += 1;
-            pull(snapshot, usize::MAX, 64).unwrap();
-            if calls == 1 {
+        let decoder = Decoder::new(|snapshot| match snapshot.offset {
+            10 => {
+                assert_eq!(pull(snapshot, 3, 3), Ok((b"cut".to_vec(), false)));
                 Restored::HistoryIncomplete
-            } else {
+            }
+            20 => {
+                assert_eq!(pull(snapshot, usize::MAX, 64), Ok((b"cut".to_vec(), true)));
+                Restored::HistoryIncomplete
+            }
+            _ => {
+                pull(snapshot, usize::MAX, 64).unwrap();
                 Restored::Ok
             }
         });
         let view = open_view(client, decoder, false);
-        assert_eq!(
-            resync.recv_timeout(WAIT).unwrap(),
-            r#"{"type":"resync","history":"all","images":"none"}"#
-        );
-        assert_eq!(
-            fixture.next(),
-            Seen::Restored(1, Restored::HistoryIncomplete)
-        );
-        assert_eq!(fixture.next(), Seen::Restored(2, Restored::Ok));
+        for generation in 1..=2 {
+            assert_eq!(
+                resync.recv_timeout(WAIT).unwrap(),
+                r#"{"type":"resync","history":"all","images":"none"}"#
+            );
+            assert_eq!(
+                fixture.next(),
+                Seen::Restored(generation, Restored::HistoryIncomplete)
+            );
+            received.recv_timeout(WAIT).unwrap();
+            until("the failed restore's feed left the queue", || {
+                handle_of(view).view.queued() == 0
+            });
+            replace.send(()).unwrap();
+        }
+        assert_eq!(fixture.next(), Seen::Restored(3, Restored::Ok));
         assert_eq!(decoder.next_feed(), Fed::Bytes(50, b"kept".to_vec()));
         assert_eq!(fixture.quiet(), []);
         assert_eq!(

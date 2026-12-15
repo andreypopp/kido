@@ -1203,6 +1203,10 @@ impl Engine<'_> {
         if open.conn.is_some() {
             return;
         }
+        if open.view.resume_closed() {
+            self.end_view(id, Code::Closed, "view generation exhausted");
+            return;
+        }
         let options = *locked(&open.view.options);
         let route = Route::View {
             id: open.view.pane,
@@ -1461,10 +1465,7 @@ fn feed_text(view: &Arc<View>, event: &str) -> Result<(), &'static str> {
             offset: marked.offset,
             marker: marked.marker,
         }),
-        Ok(Wire::Skipped(_)) => {
-            view.skipped();
-            Ok(())
-        }
+        Ok(Wire::Skipped(_)) => view.skipped(),
         Ok(Wire::Pasted(_)) | Err(_) => Ok(()),
     }
 }

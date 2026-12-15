@@ -334,7 +334,7 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
 `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
 the server's forward machine (`state/forward/machine.rs`),
-`ko_client::forward` and `ko_client::bounded` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
+`ko_client::forward`, `ko_client::bounded` and `ko_client::resume` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
 because `verus!` erases the ghost code. Specs and proofs are in
@@ -436,6 +436,26 @@ to charge each entry with its true size, to hold their locks across
 the admission and the commit, and to release each reservation once,
 also on a cancel, an error or a stale completion. No function of the
 module is trusted.
+
+**The view's resume point.** `ko_client::resume` (`Resume`) decides
+the offset from which a view of the Apple FFI opens again after a lost
+link; `ffi/view.rs` calls it under the view's state lock and the
+terminal client keeps its own `wire::Resume`. A ghost witness records
+the offset of the full snapshot and the number of bytes after it,
+those of a feed in progress included: that end is a candidate, which
+the machine publishes only when the feed's callback returns. Verus proves that the machine has an offset only after a full
+snapshot whose decode returned Ok and whose last slice arrived, in
+either order, for the current generation; that a feed moves the offset
+only when its callback returns for the same generation and its bytes
+start at the current end, with no wrap; that a marker at the end keeps
+the offset and one at a gap clears it; that a skip, a failed or
+screen-only restore, a feed before the last slice and a continuation
+slice whose offset or history differs clear it; that only an abandon
+keeps it; and that a generation never repeats: at the end of the
+counter the machine closes. The adapter is trusted to pass the true
+result of the restore callback, the slice's fields and the byte
+lengths, to pair each start of a feed with the return of its
+callback, and to hold the lock across each transition.
 
 **The server's forward.** `ko_server/src/state/forward/machine.rs`
 holds the state machine of one forward on the server (`Machine`):

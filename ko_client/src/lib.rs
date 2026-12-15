@@ -13,6 +13,8 @@ pub mod layout;
 pub mod model;
 pub mod prompt;
 pub mod remote;
+#[cfg(any(all(target_vendor = "apple", feature = "tls"), verus_keep_ghost))]
+mod resume;
 pub mod runtimes;
 pub mod schema;
 pub mod status;
