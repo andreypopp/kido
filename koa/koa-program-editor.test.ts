@@ -14,12 +14,12 @@ const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf
 
 const f_notified = (app: Awaited<ReturnType<typeof realFixture>>, text: string) => app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === text));
 
-async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string[] = []) {
+async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string[] = [], initialPanes = [selfPane()]) {
   const dir = await mkdtemp(join(tmpdir(), "koa-editor-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const panes = join(dir, "panes.json"), feed = join(dir, "feed"), apiLog = join(dir, "api");
   await linkFakeKo(dir);
-  await writeFile(panes, JSON.stringify([selfPane()]));
+  await writeFile(panes, JSON.stringify(initialPanes));
   await writeFile(feed, "");
   const app = await realFixture(t, { replies: [], args, env: { KO_PANE: "pane_1", KO_SOCKET: "", KO_PANE_TOKEN: "", KO_RUNTIME: "", KO_FAKE_PANES: panes, KO_FAKE_CLIENT_FEED: feed, KO_FAKE_API_LOG: apiLog, KO_FAKE_INSTANCE: "a".repeat(32), KO_FAKE_CLIENT_DROP: join(dir, "client-drop"), KO_FAKE_PUT_STALE: join(dir, "stale"), ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}), VISUAL: "", EDITOR: "myeditor --flag", PATH: `${dir}:${process.env.PATH}`, ...env, ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}) } });
   const api = async () => (await readFile(apiLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => { const call: { method: string; path: string; body: string } = JSON.parse(line); return call; });
@@ -44,9 +44,8 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
 }
 
 test('an editor from a session float writes session floats and inherits cell pixels', { timeout: 15000 }, async t => {
-  const f = await editing(t);
   const cell_px = { width: 9, height: 18 };
-  await writeFile(f.panes, JSON.stringify([selfPane({ float: { x: 150, y: 70, cols: 100, rows: 40, z: 0, border: true, title: '', cell_px } }), selfPane({ id: 'pane_2' })]));
+  const f = await editing(t, {}, [], [selfPane({ float: { x: 150, y: 70, cols: 100, rows: 40, z: 0, border: true, title: '', cell_px } }), selfPane({ id: 'pane_2' })]);
   const opened = await f.open('draft');
   assert.equal(opened.status, 200);
   assert.equal(opened.body.error, undefined);

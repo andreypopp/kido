@@ -441,6 +441,10 @@ impl StreamHandle {
     pub(crate) fn pending_read(&self) -> bool {
         !locked(&self.shared.state).input.is_empty()
     }
+    #[cfg(test)]
+    pub(super) fn receive_full(&self) -> bool {
+        locked(&self.shared.state).input.len() == CAPACITY
+    }
     pub(crate) fn read_ready(
         &mut self,
         bytes: &mut [u8],

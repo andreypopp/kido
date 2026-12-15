@@ -547,7 +547,7 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
     let mut peer = HttpPeer::new(peer);
     let mut large = access.open(request("/large")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while peer.blocked.is_empty() {
+    while !large.receive_full() {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
     }
     let mut small = access.open(request("/small")).unwrap();
@@ -889,7 +889,7 @@ fn h3_connection_loss_fails_every_handle_and_queued_open() {
     let mut peer = HttpPeer::new(peer);
     let mut paused = access.open(request("/large")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while peer.blocked.is_empty() {
+    while !paused.receive_full() {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
     }
     paused.interest(crate::wire::quic::h3::Demand::Idle);

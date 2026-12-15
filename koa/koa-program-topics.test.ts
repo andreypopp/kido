@@ -688,7 +688,7 @@ test('a replacement failure clears old queued prompts and topics', { timeout: 15
 test('a successful switch drops old queued work and a cancelled switch loses nothing', { timeout: 20000 }, async t => {
   for (const cancelled of [false, true]) {
     const app = await realFixture(t, {
-      replies: [{ gate: 'old', text: 'old' }, { when: cancelled ? 'heldB' : 'fresh', text: 'next' }],
+      replies: [{ gate: 'old', text: 'old' }, { when: cancelled ? 'heldB' : 'fresh', text: 'next' }, noPost],
       extensions: cancelled ? { 'cancel.ts': `export default function(pi) { pi.on('session_before_switch', () => ({ cancel: true })); }` } : {},
     });
     const previous = state(app).sessionId;
@@ -702,7 +702,7 @@ test('a successful switch drops old queued work and a cancelled switch loses not
       await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'), cursor);
       await send(app, 'fresh', 'cccccccc');
     }
-    await pollUntil(() => app.provider.requests.length === 2, 5000, 'next request');
+    await pollUntil(() => app.provider.requests.length >= 3, 5000, 'next request and its reminder');
     assert.match(JSON.stringify(app.provider.requests[1]?.body.messages), cancelled ? /heldB/ : /fresh/);
     assert.deepEqual(app.provider.violations, []);
     if (!cancelled) assert.ok(!JSON.stringify(app.provider.requests[1]?.body.messages).includes('heldB'));

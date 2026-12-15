@@ -827,9 +827,9 @@ fn saved_opening_guards_fallbacks_and_shutdown_preserve_the_right_sessions() {
     terminal.detach();
 }
 
-fn greeting_fixture(runtime: bool) -> (crate::harness::Server, Value) {
+fn greeting_fixture(runtime: bool, request: Value) -> (crate::harness::Server, Value) {
     let mut server = start(&[]);
-    let pane = crate::panes::post(&server, None, "/panes", &json!({}));
+    let pane = crate::panes::post(&server, None, "/panes", &request);
     let file = server
         .dir
         .join("sessions")
@@ -844,6 +844,11 @@ fn greeting_fixture(runtime: bool) -> (crate::harness::Server, Value) {
         crate::harness::write_config(&server.dir, "runtimes:\n  dev:\n    command: {}\n");
     }
     server.start_again(&[("KO_RUNTIME_COMMAND_KIND", "1")]);
+    let layout = server.ko(&["layout"], "").json();
+    let sessions = layout["layout"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], pane["session"]);
+    assert_eq!(sessions[0]["state"], "closed");
     (server, pane)
 }
 
@@ -873,7 +878,7 @@ fn greeting(
 
 #[test]
 fn saved_greeting_opens_runtime_after_one_full_layout() {
-    let (server, pane) = greeting_fixture(true);
+    let (server, pane) = greeting_fixture(true, json!({}));
     let (_ws, layout, selected) = greeting(&server, &pane["session"]);
     assert_eq!(layout["panes"][0]["id"], pane["pane"]);
     assert!(selected.get("error").is_none());
@@ -881,7 +886,7 @@ fn saved_greeting_opens_runtime_after_one_full_layout() {
 
 #[test]
 fn saved_greeting_unfinished_marker_sends_only_one_layout() {
-    let (server, pane) = greeting_fixture(false);
+    let (server, pane) = greeting_fixture(false, json!({}));
     let path = server
         .dir
         .join("sessions")
@@ -895,23 +900,30 @@ fn saved_greeting_unfinished_marker_sends_only_one_layout() {
 
 #[test]
 fn saved_greeting_spawn_failure_has_its_reason() {
-    let (server, pane) = greeting_fixture(false);
+    let (server, pane) = greeting_fixture(
+        false,
+        json!({"command":{"type":"page","argv":["/bin/cat"]}}),
+    );
     let path = server
         .dir
         .join("sessions")
         .join(pane["session"].as_str().unwrap())
         .join("layout.json");
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    saved["panes"][0]["body"]["command"] = json!({"type":"page","argv":["/no/such/saved-page"]});
+    let missing = server.scratch.join("missing-page");
+    saved["panes"][0]["body"]["command"]["argv"] = json!([missing.to_str().unwrap()]);
     std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let (_ws, _, selected) = greeting(&server, &pane["session"]);
     assert_eq!(selected["error"]["kind"], "io");
-    assert!(!selected["error"]["message"].as_str().unwrap().is_empty());
+    assert_eq!(
+        selected["error"]["message"],
+        missing.symlink_metadata().unwrap_err().to_string()
+    );
 }
 
 #[test]
 fn saved_greeting_contains_panes_from_other_open_sessions() {
-    let (server, pane) = greeting_fixture(false);
+    let (server, pane) = greeting_fixture(false, json!({}));
     let other = crate::panes::post(&server, None, "/panes", &json!({}));
     let (_ws, layout, _) = greeting(&server, &pane["session"]);
     let mut ids: Vec<_> = layout["panes"]

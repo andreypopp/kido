@@ -58,14 +58,15 @@ test("page root close is refused for a pane and asks once for a running user com
 
 test("a root close asks while a turn is running and publishes the question", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { page: true, replies: posted("aaaaaaaa", "done", "turn") });
-  await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] });
+  assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] })).status, 200);
   await app.until(ofType("state", record => !!record.turn));
   await app.feed({ id: "close-running-turn", kind: "close", text: "" });
   const state = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === "" && record.state === "blocked" && record.kind === "question")), 5000, "accepted root question status");
+  const cursor = app.count();
   app.provider.release("turn");
   assert.equal((await app.post("dialog", { id: state.dialogs[0].id, cancelled: true })).status, 200);
-  await app.until(ofType("state", record => !record.turn && !record.dialogs.length));
+  await app.until(ofType("state", record => !record.turn && !record.dialogs.length), cursor);
   await app.feed({ id: "close-after-turn", kind: "close", text: "" });
   assert.deepEqual(await app.close, [0, null]);
 });
