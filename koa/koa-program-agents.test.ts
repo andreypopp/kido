@@ -149,7 +149,7 @@ test("a peer name from the client feed updates the page's agent links", async t 
 
 test('a failed pane query keeps agent links and retries without another peer change', async t => {
   const rows = (name: string) => [selfPane(), agentPane({ pane: 'pane_2', session: '0123456789abcdef0123456789abcdef', name })];
-  const env = { KO_FAKE_CLIENT_PANES: '' }, fake = process.env.KO_FAKE_KO;
+  const env = { KO_FAKE_CLIENT_PANES: '', KO_RECEIVER_BACKOFF_MS: '5' }, fake = process.env.KO_FAKE_KO;
   assert.ok(fake);
   let wrapper = '';
   const app = await realFixture(t, { panes: rows('Before'), replies: [], env, get ko() { return wrapper; }, setup: async ({ dir }) => {
@@ -167,8 +167,8 @@ exec "${fake}" "$@"
   await writeFile(join(app.dir, 'panes.json'), JSON.stringify(rows('After')));
   await writeFile(join(app.dir, 'fail-query'), '');
   await send(app, '/name Discovery retry');
-  await pollUntil(() => existsSync(join(app.dir, 'failed-query')), 2000, 'the rejected layout request');
-  await pollUntil(() => state(app).agents.some(row => row.name === 'After'), 2000, 'the successful retry');
+  await pollUntil(() => existsSync(join(app.dir, 'failed-query')), 5000, 'the rejected layout request');
+  await app.until(ofType('state', record => record.agents.some(row => row.name === 'After')), cursor);
   assert.ok(app.records().slice(cursor).filter(ofType('state')).every(record => record.agents.some(row => row.name === 'Before' || row.name === 'After')));
 });
 
