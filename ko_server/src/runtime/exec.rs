@@ -13,107 +13,12 @@ use crate::runtime::RuntimeKey;
 use ko_wire::exec_wire::{Frames, FromKo, Invalid, ToKo};
 use ko_wire::protocol::{Ended, ExecClient, ExecRequest};
 
-pub(crate) const MAX_SESSIONS: usize = 32;
+pub(crate) mod admission;
+
 const MAX_BACKLOG: usize = 16;
 const READS_PER_TURN: usize = 16;
 const CAPTURE_LIMIT: usize = 1 << 20;
 const STDERR_TAIL: usize = 4096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Admit {
-    Run,
-    Wait,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Retry {
-    Now,
-    Later,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Limiter {
-    cap: usize,
-    running: usize,
-    ends: u64,
-    waiting: VecDeque<Token>,
-    parked: Vec<Token>,
-}
-
-impl Limiter {
-    pub(crate) fn new(cap: usize) -> Limiter {
-        Limiter {
-            cap,
-            running: 0,
-            ends: 0,
-            waiting: VecDeque::new(),
-            parked: Vec::new(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sessions(&self) -> usize {
-        self.running
-            .saturating_add(self.waiting.len())
-            .saturating_add(self.parked.len())
-    }
-
-    pub(crate) fn join(&mut self, ticket: Token) -> Admit {
-        if self.running < self.cap && self.waiting.is_empty() {
-            self.running = self.running.saturating_add(1);
-            Admit::Run
-        } else {
-            self.waiting.push_back(ticket);
-            Admit::Wait
-        }
-    }
-
-    fn fill(&mut self, parked_first: bool) -> Vec<Token> {
-        let mut start = Vec::new();
-        while self.running < self.cap {
-            let next = if parked_first && !self.parked.is_empty() {
-                Some(self.parked.remove(0))
-            } else {
-                self.waiting.pop_front()
-            };
-            let Some(ticket) = next else {
-                break;
-            };
-            self.running = self.running.saturating_add(1);
-            start.push(ticket);
-        }
-        start
-    }
-
-    // How many sessions have ended: a refused session that started before the latest end can
-    // try again at once.
-    pub(crate) fn ends(&self) -> u64 {
-        self.ends
-    }
-
-    pub(crate) fn leave(&mut self) -> Vec<Token> {
-        self.ends = self.ends.saturating_add(1);
-        self.running = self.running.saturating_sub(1);
-        self.fill(true)
-    }
-
-    pub(crate) fn retry(&mut self, ticket: Token, started: u64) -> (Retry, Vec<Token>) {
-        self.running = self.running.saturating_sub(1);
-        if self.running == 0 || self.ends > started {
-            self.running = self.running.saturating_add(1);
-            let mut start = self.fill(false);
-            start.insert(0, ticket);
-            return (Retry::Now, start);
-        }
-        self.parked.push(ticket);
-        (Retry::Later, self.fill(false))
-    }
-
-    pub(crate) fn forget(&mut self, ticket: Token) {
-        self.waiting.retain(|waiting| *waiting != ticket);
-        self.parked.retain(|parked| *parked != ticket);
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct Launch {
@@ -594,10 +499,9 @@ impl From<ExecRequest> for Request {
 pub(crate) struct Running {
     pub(crate) helper: Helper,
     pub(crate) request: Request,
-    pub(crate) retried: bool,
+    pub(crate) permit: admission::Permit<Token>,
     pub(crate) output: bool,
     pub(crate) fed: bool,
-    pub(crate) started: u64,
 }
 
 #[derive(Debug)]
@@ -606,7 +510,6 @@ pub(crate) enum Stage {
     Queued {
         request: Request,
         timer: Option<Timer>,
-        retried: bool,
     },
     Running(Box<Running>),
     Ended,
@@ -676,88 +579,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tickets(count: usize) -> Vec<Token> {
-        let mut poll = Poll::new();
-        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        (0..count)
-            .map(|_| poll.watch(a.as_fd(), Interest::Idle))
-            .collect()
-    }
-
-    #[test]
-    fn a_session_past_the_cap_waits_in_order_and_starts_when_one_ends() {
-        let t = tickets(6);
-        let mut limiter = Limiter::new(2);
-        assert_eq!(
-            [
-                limiter.join(t[1]),
-                limiter.join(t[2]),
-                limiter.join(t[3]),
-                limiter.join(t[4])
-            ],
-            [Admit::Run, Admit::Run, Admit::Wait, Admit::Wait]
-        );
-        assert_eq!(limiter.leave(), vec![t[3]]);
-        assert_eq!(limiter.join(t[5]), Admit::Wait);
-        assert_eq!(limiter.leave(), vec![t[4]]);
-        assert_eq!(limiter.leave(), vec![t[5]]);
-        assert_eq!(limiter.leave(), Vec::<Token>::new());
-        assert_eq!(limiter.sessions(), 1);
-    }
-
-    #[test]
-    fn a_waiting_session_that_gives_up_leaves_the_queue() {
-        let t = tickets(4);
-        let mut limiter = Limiter::new(1);
-        limiter.join(t[1]);
-        limiter.join(t[2]);
-        limiter.join(t[3]);
-        limiter.forget(t[2]);
-        assert_eq!(limiter.leave(), vec![t[3]]);
-    }
-
-    #[test]
-    fn a_refused_helper_retries_after_the_next_end_or_at_once_when_it_is_alone() {
-        let t = tickets(8);
-        let mut limiter = Limiter::new(2);
-        limiter.join(t[1]);
-        limiter.join(t[2]);
-        limiter.join(t[3]);
-        assert_eq!(limiter.retry(t[1], 0), (Retry::Later, vec![t[3]]));
-        assert_eq!(limiter.sessions(), 3);
-        assert_eq!(limiter.leave(), vec![t[1]]);
-        assert_eq!(limiter.leave(), Vec::<Token>::new());
-        assert_eq!(limiter.leave(), Vec::<Token>::new());
-        let mut alone = Limiter::new(2);
-        alone.join(t[7]);
-        assert_eq!(alone.retry(t[7], 0), (Retry::Now, vec![t[7]]));
-        assert_eq!(alone.sessions(), 1);
-    }
-
-    #[test]
-    fn a_refused_session_retries_at_once_when_a_session_ended_since_it_started() {
-        let t = tickets(4);
-        let mut limiter = Limiter::new(3);
-        limiter.join(t[1]);
-        limiter.join(t[2]);
-        limiter.join(t[3]);
-        let started = limiter.ends();
-        limiter.leave();
-        assert_eq!(limiter.retry(t[3], started), (Retry::Now, vec![t[3]]));
-        assert_eq!(limiter.sessions(), 2);
-
-        let t = tickets(6);
-        let mut capped = Limiter::new(2);
-        for ticket in [t[1], t[2], t[3], t[4]] {
-            capped.join(ticket);
-        }
-        let started = capped.ends();
-        assert_eq!(capped.leave(), vec![t[3]]);
-        assert_eq!(capped.retry(t[2], started), (Retry::Now, vec![t[2]]));
-        assert_eq!(capped.running, 2, "t[4] stays queued");
-        assert_eq!(capped.sessions(), 3);
-    }
 
     #[test]
     fn a_request_needs_a_program_and_clean_words() {

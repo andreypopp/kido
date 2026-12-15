@@ -333,8 +333,9 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
 `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
-the server's forward machine (`state/forward/machine.rs`),
-`ko_client::forward`, `ko_client::bounded`, `ko_client::resume` and
+the server's forward machine (`state/forward/machine.rs`), its
+exec admission (`runtime/exec/admission.rs`), `ko_client::forward`,
+`ko_client::bounded`, `ko_client::resume` and
 `ko_client::handles` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
@@ -504,6 +505,33 @@ trusted to apply these decisions: to count the live forwards, to
 start only an admitted forward, to dispose on every close action, to
 read only what the machine allows, and for the byte counts and the
 socket results.
+
+**The exec admission.** `ko_server/src/runtime/exec/admission.rs`
+(`Limiter`) admits the exec sessions of one target, a runtime or the
+host, against the cap `MAX_SESSIONS` (32); `state/exec_ops.rs` is its
+adapter. A running session holds a `Permit`, which is not `Clone`
+or `Copy`; `release` and `refused` consume it, and the admissions
+that they return are permits too, so a slot is freed once and only
+by the session that holds it. A ghost map of the running tickets and
+their attempts is the limiter's record of the permits. Verus proves
+that the running count is the size of that map and never exceeds the
+cap, that every ticket is in exactly one of the running map, the
+waiting queue and the retry queue, that a join adds exactly its
+ticket, a cancel removes exactly the chosen ticket and keeps the
+order of the others, and a release removes exactly its ticket; that
+a release fills every free slot, first from the retries and then
+from the waiting sessions, each in order; that a session waits only
+while every slot is taken; and the retry rule: a refused first
+attempt of a command with no output and no input retries at once
+when it runs alone or a session ended since it started, else it
+leaves its slot to the waiting head and waits for the next end, and
+a refused retry is final. The adapter is trusted to identify a
+session by its connection's token, to join only a session that is
+not in the limiter, to return each permit to the limiter of its own
+target, and for the facts that it passes to `refused`: the kind's
+classification of the helper's exit, the output and the input. It
+starts admissions from one queue, so an end inside a start does not
+recurse. Liveness and the wait's timer are not proved.
 
 **The script.** `scripts/verus.sh` cleans each verified crate first,
 so every run verifies, and it fails without a "verification results"

@@ -58,8 +58,9 @@ layout, the cwd mapping and a pane's host-side argv), `command.rs`
 and podman kinds: one stage machine, its argvs and its cleanup, with
 a table of facts for each engine), `ssh.rs` (the ssh
 kind: its start stages, its argvs, the remote quoting and the
-classification of ssh's exits), `exec.rs` (the helper process,
-the session's stages and the session limiter) and `leaving.rs` (the
+classification of ssh's exits), `exec.rs` (the helper process
+and the session's stages), `exec/admission.rs` (the session
+limiter, verified with Verus) and `leaving.rs` (the
 children that the server ended, until they are reaped).
 `state/runtime_ops.rs` holds the routes, the identity gate and the
 idle rule, `state/exec_ops.rs` drives the exec sessions through
@@ -688,8 +689,17 @@ other kinds keep it for one behaviour. The cap has no configuration
 field: it bounds what ko admits to the loop, and sshd's limit is met
 on the retry path. A helper exit that the kind classifies as a
 refused channel is retried once, after the next session of that
-runtime ends (at once when one ended since it started), then reported
-as `error`. Only the ssh kind classifies one.
+runtime ends (at once when one ended since it started, or when it is
+the only session that runs), then reported as `error`. Only the ssh
+kind classifies one, and only for a command that sent no output and
+read no input. A refusal is not an end: the session leaves its slot
+to the head of the waiting sessions, and its retry waits in a queue
+of its own. When a session ends, the retries take the free slots
+first, in the order of their refusals, then the waiting sessions in
+their order. A new session starts at once only while a slot is free,
+which can be before a retry that waits for an end. A session is
+admitted only while its connection is open and, for a drop, while its
+upload is still valid; else its slot goes to the next one at once.
 
 ## A drop
 

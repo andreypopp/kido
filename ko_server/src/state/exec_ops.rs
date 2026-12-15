@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ko_sys::pid::Exit;
 use ko_sys::signal::Signal;
@@ -6,9 +6,10 @@ use ko_sys::signal::Signal;
 use super::*;
 use crate::conn::{Close, Handling};
 use crate::pane_kind::{self, Kind};
+use crate::runtime::exec::admission::{Admit, Limiter, Permit, Queue, Refusal};
 use crate::runtime::exec::{
-    Admit, Chunk, Launch, Limiter, MAX_SESSIONS, Mode, Purpose, Request, Retry, Running, Session,
-    Source, SshHop, Stage, Stream, Target, spawn,
+    Chunk, Launch, Mode, Purpose, Request, Running, Session, Source, SshHop, Stage, Stream, Target,
+    spawn,
 };
 use crate::runtime::{Ending, RuntimeKey, Wait, Who};
 use ko_wire::exec_wire::{Command, Start, ToKo};
@@ -20,6 +21,7 @@ const FRAMING: usize = 80;
 const READS_PER_TURN: usize = 16;
 const UPLOAD_REPLY: usize = 16 << 10;
 const CHANGED: &str = "the ssh session in this pane changed";
+const UPLOAD_CANCELLED: &str = "upload cancelled";
 fn drop_hop(pane: &Pane, ssh: Option<u32>) -> Result<Option<SshHop>, protocol::Error> {
     let refused = |message: String| protocol::Error::new(protocol::ErrorKind::Refused, message);
     match (pane_kind::of_pane(pane), ssh) {
@@ -53,9 +55,39 @@ fn drop_hop(pane: &Pane, ssh: Option<u32>) -> Result<Option<SshHop>, protocol::E
     }
 }
 
+fn invalid_upload(panes: &Panes, runtime: &Target, purpose: &Purpose) -> bool {
+    let Purpose::Drop {
+        ssh, pane, visit, ..
+    } = purpose
+    else {
+        return false;
+    };
+    !panes.find(*pane).is_some_and(|pane| {
+        pane.dead().is_none()
+            && pane.visit_conn() == *visit
+            && &pane
+                .runtime()
+                .cloned()
+                .map_or(Target::Host, Target::Runtime)
+                == runtime
+            && ssh.as_ref().is_none_or(|hop| {
+                pane.telemetry()
+                    .foreground
+                    .as_ref()
+                    .is_some_and(|foreground| foreground.pid == hop.foreground)
+                    && pane_kind::ssh_args(pane).is_some_and(|args| {
+                        args.iter()
+                            .map(serde_json::Value::as_str)
+                            .eq(hop.args.iter().map(|arg| Some(arg.as_str())))
+                    })
+            })
+    })
+}
+
 #[derive(Debug)]
 pub(super) struct Execs {
-    limiters: BTreeMap<Target, Limiter>,
+    limiters: BTreeMap<Target, Limiter<Token>>,
+    pending: Option<VecDeque<(Target, Permit<Token>)>>,
     scratch: Vec<u8>,
 }
 
@@ -63,14 +95,15 @@ impl Execs {
     pub(super) fn new() -> Execs {
         Execs {
             limiters: BTreeMap::new(),
+            pending: None,
             scratch: vec![0; EXEC_CHUNK],
         }
     }
 
-    fn limiter(&mut self, key: &Target) -> &mut Limiter {
+    fn limiter(&mut self, key: &Target) -> &mut Limiter<Token> {
         self.limiters
             .entry(key.clone())
-            .or_insert_with(|| Limiter::new(MAX_SESSIONS))
+            .or_insert_with(Limiter::new)
     }
 }
 
@@ -126,13 +159,6 @@ fn fit(room: usize) -> usize {
 }
 
 impl State {
-    fn exec_key(&self, index: usize) -> Option<Target> {
-        self.conns
-            .get(index)?
-            .exec()
-            .map(|session| session.runtime.clone())
-    }
-
     fn exec_send(&mut self, index: usize, message: &ExecServer) {
         if let Some((Role::Exec(_), wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
             wire.ws.send(wire.out, protocol::json(message));
@@ -228,19 +254,30 @@ impl State {
                 if let Some(timer) = timer {
                     poll.free(timer);
                 }
-                self.execs.limiter(key).forget(token);
+                let limiter = self.execs.limiter(key);
+                for queue in [Queue::Waiting, Queue::Parked] {
+                    if let Some(index) = limiter
+                        .queue(queue)
+                        .iter()
+                        .position(|ticket| *ticket == token)
+                    {
+                        limiter.cancel(queue, index);
+                        break;
+                    }
+                }
                 self.runtimes.forget_wait(poll, token);
             }
             Stage::Running(running) => {
-                let Running { mut helper, .. } = *running;
+                let Running {
+                    mut helper, permit, ..
+                } = *running;
                 helper.release(poll);
                 if helper.reap().is_none() {
                     self.leaving
                         .hand_over(poll, helper.pid(), self.config.stop_escalation);
                 }
-                for ticket in self.execs.limiter(key).leave() {
-                    self.exec_start(poll, ticket);
-                }
+                let admitted = self.execs.limiter(key).release(permit);
+                self.exec_start(poll, key, admitted);
             }
         }
         if let Target::Runtime(key) = key {
@@ -331,43 +368,18 @@ impl State {
     }
 
     pub(super) fn cancel_uploads(&mut self, poll: &mut Poll) {
-        let cancelled: Vec<_> = self
+        let (queued, running): (Vec<_>, Vec<_>) = self
             .conns
             .iter()
             .enumerate()
             .filter_map(|(index, conn)| {
                 let session = conn.exec()?;
-                let Purpose::Drop {
-                    ssh, pane, visit, ..
-                } = &session.purpose
-                else {
-                    return None;
-                };
-                let live = self.panes.find(*pane).is_some_and(|pane| {
-                    pane.dead().is_none()
-                        && pane.visit_conn() == *visit
-                        && pane
-                            .runtime()
-                            .cloned()
-                            .map_or(Target::Host, Target::Runtime)
-                            == session.runtime
-                        && ssh.as_ref().is_none_or(|hop| {
-                            pane.telemetry()
-                                .foreground
-                                .as_ref()
-                                .is_some_and(|foreground| foreground.pid == hop.foreground)
-                                && pane_kind::ssh_args(pane).is_some_and(|args| {
-                                    args.iter()
-                                        .map(serde_json::Value::as_str)
-                                        .eq(hop.args.iter().map(|arg| Some(arg.as_str())))
-                                })
-                        })
-                });
-                (!live).then_some(index)
+                invalid_upload(&self.panes, &session.runtime, &session.purpose)
+                    .then_some((index, matches!(session.stage, Stage::Queued { .. })))
             })
-            .collect();
-        for index in cancelled {
-            self.exec_fail(poll, index, "upload cancelled".to_owned());
+            .partition(|&(_, queued)| queued);
+        for (index, _) in queued.into_iter().chain(running) {
+            self.exec_fail(poll, index, UPLOAD_CANCELLED.to_owned());
         }
     }
 
@@ -429,16 +441,14 @@ impl State {
     }
 
     fn exec_begin(&mut self, poll: &mut Poll, index: usize, request: Request) {
-        let Some(key) = self.exec_key(index) else {
+        let Some(session) = self.conns.get_mut(index).and_then(Conn::exec_mut) else {
             return;
         };
-        if let Some(session) = self.conns.get_mut(index).and_then(Conn::exec_mut) {
-            session.stage = Stage::Queued {
-                request,
-                timer: None,
-                retried: false,
-            };
-        }
+        let key = session.runtime.clone();
+        session.stage = Stage::Queued {
+            request,
+            timer: None,
+        };
         if let Target::Runtime(key) = &key
             && let Err(error) = self.start_runtime(poll, key)
         {
@@ -502,49 +512,67 @@ impl State {
     }
 
     fn exec_join(&mut self, poll: &mut Poll, index: usize, key: &Target) {
-        let Some(token) = self.token(index) else {
+        let Some(conn) = self.conns.get(index) else {
             return;
         };
-        match self.execs.limiter(key).join(token) {
-            Admit::Run => self.exec_spawn(poll, index),
+        if !conn.out.is_open()
+            || !matches!(conn.exec(), Some(Session { runtime, stage: Stage::Queued { timer: None, .. }, .. }) if runtime == key)
+        {
+            return;
+        }
+        match self.execs.limiter(key).join(conn.token) {
+            Admit::Run(permit) => self.exec_start(poll, key, vec![permit]),
             Admit::Wait => self.exec_wait_timer(poll, index),
         }
     }
 
-    fn exec_start(&mut self, poll: &mut Poll, ticket: Token) {
-        let Some(index) = self.index(ticket) else {
+    fn exec_start(&mut self, poll: &mut Poll, key: &Target, admitted: Vec<Permit<Token>>) {
+        let admitted = admitted.into_iter().map(|permit| (key.clone(), permit));
+        if let Some(pending) = &mut self.execs.pending {
+            pending.extend(admitted);
             return;
-        };
-        if let Some(Session {
-            stage: Stage::Queued { timer, .. },
-            ..
-        }) = self.conns.get_mut(index).and_then(Conn::exec_mut)
-            && let Some(timer) = timer.take()
-        {
-            poll.free(timer);
         }
-        self.exec_spawn(poll, index);
+        self.execs.pending = Some(admitted.collect());
+        while let Some((key, permit)) = self.execs.pending.as_mut().and_then(VecDeque::pop_front) {
+            if let Err(permit) = self.exec_spawn(poll, &key, permit) {
+                let admitted = self.execs.limiter(&key).release(permit);
+                self.exec_start(poll, &key, admitted);
+            }
+        }
+        self.execs.pending = None;
     }
 
-    fn exec_spawn(&mut self, poll: &mut Poll, index: usize) {
-        let Some(key) = self.exec_key(index) else {
-            return;
+    fn exec_spawn(
+        &mut self,
+        poll: &mut Poll,
+        key: &Target,
+        permit: Permit<Token>,
+    ) -> Result<(), Permit<Token>> {
+        let Some(index) = self.index(permit.ticket()) else {
+            return Err(permit);
         };
-        let Some((request, retried)) =
-            self.conns
-                .get(index)
-                .and_then(Conn::exec)
-                .and_then(|session| match &session.stage {
-                    Stage::Queued {
-                        request, retried, ..
-                    } => Some((request.clone(), *retried)),
-                    _ => None,
-                })
-        else {
-            return;
+        let conn = &mut self.conns[index];
+        if !conn.out.is_open() {
+            return Err(permit);
+        }
+        let Some(session) = conn.exec_mut() else {
+            return Err(permit);
         };
-        let started = self.execs.limiter(&key).ends();
-        let launch = match &key {
+        let Stage::Queued { request, timer } = &mut session.stage else {
+            return Err(permit);
+        };
+        if &session.runtime != key {
+            return Err(permit);
+        }
+        if invalid_upload(&self.panes, key, &session.purpose) {
+            self.exec_fail(poll, index, UPLOAD_CANCELLED.to_owned());
+            return Err(permit);
+        }
+        if let Some(timer) = timer.take() {
+            poll.free(timer);
+        }
+        let request = request.clone();
+        let launch = match key {
             Target::Runtime(key) => self
                 .runtimes
                 .settings(key)
@@ -573,27 +601,15 @@ impl State {
         });
         match helper {
             Ok(mut helper) => {
-                if !request.stdin
-                    || matches!(
-                        self.conns
-                            .get(index)
-                            .and_then(Conn::exec)
-                            .map(|s| &s.purpose),
-                        Some(Purpose::Drop { remaining: 0, .. })
-                    )
-                {
+                if !request.stdin || matches!(session.purpose, Purpose::Drop { remaining: 0, .. }) {
                     helper.send(poll, &ToKo::Eof);
                 }
-                let Some(session) = self.conns.get_mut(index).and_then(Conn::exec_mut) else {
-                    return;
-                };
                 session.stage = Stage::Running(Box::new(Running {
                     helper,
                     request,
-                    retried,
+                    permit,
                     output: false,
                     fed: false,
-                    started,
                 }));
                 let backlog = std::mem::take(&mut session.backlog);
                 for message in backlog {
@@ -605,12 +621,11 @@ impl State {
                     self.conns[index].feed_upload(poll);
                 }
                 self.pump_exec(poll, index);
+                Ok(())
             }
             Err(message) => {
                 self.exec_fail(poll, index, message);
-                for ticket in self.execs.limiter(&key).leave() {
-                    self.exec_start(poll, ticket);
-                }
+                Err(permit)
             }
         }
     }
@@ -697,78 +712,70 @@ impl State {
     }
 
     fn exec_finished(&mut self, poll: &mut Poll, index: usize, exit: Exit) {
-        let Some(token) = self.token(index) else {
+        let Some(session) = self.conns.get_mut(index).and_then(Conn::exec_mut) else {
             return;
         };
-        let Some(key) = self.exec_key(index) else {
+        let Stage::Running(running) = &session.stage else {
             return;
         };
-        let framed = match self.conns.get(index).and_then(Conn::exec) {
-            Some(Session {
-                stage: Stage::Running(running),
-                ..
-            }) => running.helper.ended(),
-            _ => return,
-        };
-        if let Some(ended) = framed {
+        if let Some(ended) = running.helper.ended() {
             return self.exec_exit(poll, index, ended);
         }
-        let runtime = match &key {
-            Target::Runtime(key) => self.runtimes.settings(key).ok(),
-            Target::Host => None,
+        let key = session.runtime.clone();
+        let ending = match &key {
+            Target::Runtime(runtime) => self
+                .runtimes
+                .settings(runtime)
+                .map_or(Ending::Exit, |settings| {
+                    crate::runtime::ending(&settings, exit, running.helper.tail())
+                }),
+            Target::Host => Ending::Exit,
         };
-        let ending = match self.conns.get(index).and_then(Conn::exec) {
-            Some(Session {
-                stage: Stage::Running(running),
-                purpose,
-                ..
-            }) => match &runtime {
-                Some(runtime) => match crate::runtime::ending(runtime, exit, running.helper.tail())
-                {
-                    Ending::Refused(_)
-                        if !running.output
-                            && !running.retried
-                            && !running.fed
-                            && matches!(purpose, Purpose::Command) =>
-                    {
-                        Err((running.request.clone(), running.started))
+        let message = match ending {
+            Ending::Exit => return self.exec_exit(poll, index, Ended::from(exit)),
+            Ending::Error(message) => message,
+            Ending::Refused(message) => {
+                let Stage::Running(mut running) =
+                    std::mem::replace(&mut session.stage, Stage::Ended)
+                else {
+                    return;
+                };
+                let refusal = self.execs.limiter(&key).refused(
+                    running.permit,
+                    matches!(session.purpose, Purpose::Command),
+                    running.output,
+                    running.fed,
+                );
+                let (parked, admitted) = match refusal {
+                    Refusal::Final(permit) => {
+                        running.permit = permit;
+                        session.stage = Stage::Running(running);
+                        if let Target::Runtime(runtime) = &key {
+                            self.runtimes.suspect(poll, runtime);
+                        }
+                        return self.exec_fail(poll, index, message);
                     }
-                    Ending::Refused(message) => Ok(Ending::Error(message)),
-                    other => Ok(other),
-                },
-                None => Ok(Ending::Exit),
-            },
-            _ => return,
-        };
-        let (request, started) = match ending {
-            Ok(Ending::Exit) => return self.exec_exit(poll, index, Ended::from(exit)),
-            Ok(Ending::Error(message) | Ending::Refused(message)) => {
-                if let Target::Runtime(key) = &key {
-                    self.runtimes.suspect(poll, key);
-                }
-                return self.exec_fail(poll, index, message);
-            }
-            Err(retry) => retry,
-        };
-        if let Some(session) = self.conns.get_mut(index).and_then(Conn::exec_mut)
-            && let Stage::Running(mut running) = std::mem::replace(
-                &mut session.stage,
-                Stage::Queued {
-                    request,
+                    Refusal::Now(permit) => (false, Some(permit)),
+                    Refusal::Later(permit) => (true, permit),
+                };
+                running.helper.release(poll);
+                session.stage = Stage::Queued {
+                    request: running.request,
                     timer: None,
-                    retried: true,
-                },
-            )
-        {
-            running.helper.release(poll);
+                };
+                if parked {
+                    self.exec_wait_timer(poll, index);
+                }
+                if let Some(permit) = admitted {
+                    self.exec_start(poll, &key, vec![permit]);
+                }
+                return;
+            }
+        };
+        if let Target::Runtime(runtime) = &key {
+            self.runtimes.suspect(poll, runtime);
         }
-        let (when, admitted) = self.execs.limiter(&key).retry(token, started);
-        if when == Retry::Later {
-            self.exec_wait_timer(poll, index);
-        }
-        for ticket in admitted {
-            self.exec_start(poll, ticket);
-        }
+        self.exec_fail(poll, index, message);
     }
 
     pub(super) fn exec_ready(&mut self, poll: &mut Poll, ready: Ready) -> bool {
@@ -901,6 +908,118 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queued_drops(name: &str) -> (State, Poll, [std::os::unix::net::UnixStream; 2]) {
+        use std::os::unix::net::UnixStream;
+        use std::path::PathBuf;
+
+        let mut poll = Poll::new();
+        let dir = crate::server::tests::scratch(name);
+        let mut config = crate::config::scratch(&dir, PathBuf::from("/nonexistent/ko-pane"));
+        config.exe = PathBuf::from("/usr/bin/true");
+        let mut state = State::new(
+            config,
+            ko_wire::ids::Instance::mint().unwrap(),
+            ko_wire::ids::IdSpace::mint().unwrap(),
+            &mut poll,
+            std::time::Duration::from_secs(60),
+        );
+        state
+            .execs
+            .limiters
+            .insert(Target::Host, Limiter::for_test(1));
+        let peers = std::array::from_fn(|index| {
+            let (peer, stream) = UnixStream::pair().unwrap();
+            state.accept(&mut poll, crate::server::Verified::admit(stream).unwrap());
+            state.conns[index].phase = Phase::Handling(Handling::Exec(Box::new(Session {
+                runtime: Target::Host,
+                purpose: Purpose::Command,
+                stage: Stage::Open,
+                backlog: Default::default(),
+            })));
+            state.exec_begin(
+                &mut poll,
+                index,
+                Request {
+                    command: Command::Ko { args: Vec::new() },
+                    cwd: None,
+                    env: BTreeMap::new(),
+                    stdin: true,
+                },
+            );
+            state.conns[index].exec_mut().unwrap().purpose = Purpose::Drop {
+                ssh: None,
+                pane: "pane_1".parse().unwrap(),
+                visit: None,
+                remaining: 1,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            peer
+        });
+        let Stage::Running(running) = &mut state.conns[0].exec_mut().unwrap().stage else {
+            panic!("expected a running helper");
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while running.helper.reap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(matches!(
+            state.conns[1].exec().unwrap().stage,
+            Stage::Queued { .. }
+        ));
+        state.config.exe = PathBuf::from("/nonexistent/ko");
+        std::fs::remove_dir_all(dir).unwrap();
+        (state, poll, peers)
+    }
+
+    #[test]
+    fn queued_drops_do_not_launch_when_both_outputs_are_shut() {
+        let (mut state, mut poll, _peers) = queued_drops("shut-drops");
+        for conn in &mut state.conns {
+            conn.out.shut();
+        }
+        state.exec_release(&mut poll, 0);
+        assert!(
+            matches!(state.conns[1].phase, Phase::Handling(Handling::Exec(_))),
+            "shut waiter got a launch error"
+        );
+    }
+
+    #[test]
+    fn queued_drops_are_cancelled_before_running_drops() {
+        let (mut state, mut poll, [_, peer]) = queued_drops("cancel-drops");
+        state.cancel_uploads(&mut poll);
+        assert_eq!(state.execs.limiter(&Target::Host).completed(), 1);
+        assert_upload_cancelled(&mut state, peer);
+    }
+
+    #[test]
+    fn an_invalid_queued_drop_does_not_launch_before_the_cancel_pass() {
+        let (mut state, mut poll, [_, peer]) = queued_drops("promote-invalid-drop");
+        state.exec_release(&mut poll, 0);
+        assert_eq!(state.execs.limiter(&Target::Host).completed(), 2);
+        assert_upload_cancelled(&mut state, peer);
+    }
+
+    fn assert_upload_cancelled(state: &mut State, mut peer: std::os::unix::net::UnixStream) {
+        use std::io::Read;
+
+        state.conns[1].out.flush();
+        state.conns[1].out.shut();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        peer.read_to_string(&mut response).unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            protocol::decode::<protocol::Error>(body.as_bytes())
+                .unwrap()
+                .message,
+            "upload cancelled"
+        );
+    }
 
     #[test]
     fn a_message_always_fits_the_room_it_was_sized_for() {
