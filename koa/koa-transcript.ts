@@ -1,6 +1,7 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
-import { countedMessage, firstRunPart, isInput } from './runs.ts';
+import { countedMessage, firstRunPart, hasRunStep, isInput, liveSource, openWork, runParts } from './runs.ts';
+import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
@@ -12,7 +13,7 @@ import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, type Annotation } from "./koa-records.ts";
 import { isRelation, isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult } from "./koa-records.ts";
+import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult } from "./koa-records.ts";
 import { send, forget, follow, take, expire, type ViewAddress } from "./koa-feed.ts";
 import type { JobPlace, AgentRef, AgentOutcome, JobRef, JobEnd, Inbound, AgentDetails, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
@@ -138,7 +139,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       default: return undefined;
     }
   };
-  const wireItem = (item: Item): WireItem => {
+  const wireItem = (item: Item): FullItem => {
     const topic = itemTopic(item), owner = topic ? { topic } : {}, fold = bound;
     switch (item.kind) {
       case 'assistant': {
@@ -207,6 +208,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const unreadFrame = () => unreadRecord ? frame(JSON.stringify(unreadRecord)) : '';
   const foldChanged = (changes: readonly TopicChange[]) => {
     if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
+    for (const change of changes) if (change.type === 'listing' || change.type === 'merge') {
+      for (const seq of history?.topicRows(change.type === 'listing' ? change.topic : change.source) ?? []) {
+        if (ranges.get(head(seq))?.kind === 'work') dirty.add(seq);
+      }
+    }
     history?.foldChanged(changes, key => key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
     let corrected = false;
     for (const change of changes) if (change.type === 'bash' && bound) {
@@ -220,7 +226,94 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   if (bound) watchTopics(bound, foldChanged);
   let replayCalls: Set<string> | undefined;
-  const dirty = new Set<number>();
+  const dirty = new Set<number>(), ordinal = new Map<number, number>();
+  const ranges = new Map<number, Work | Digest>(), heads = new Map<number, number>();
+  let heldWork = new Set<number>();
+  const blocked = new Set<number>();
+  let publishedTurn: number | undefined;
+  const activeShapes = new Map<number, string>();
+  const head = (seq: number) => heads.get(seq) ?? seq;
+  const published = (seqs: Iterable<number>): WireItem[] => [...new Set([...seqs].map(head))].sort((a, b) => a - b)
+    .map(seq => ranges.get(seq) ?? wireItem(items[seq]));
+  const seal = (changed: ReadonlySet<number>, turn: State['turn'], rebuild = false) => {
+    if (!rebuild && changed.size === 0 && publishedTurn === turn?.from) return { emitted: new Set<number>(), split: false };
+    let structureChanged = rebuild || publishedTurn !== turn?.from;
+    publishedTurn = turn?.from;
+    if (structureChanged) activeShapes.clear();
+    const shape = (item: Item) => [item.kind === 'assistant' && item.post && !item.final ? 'pending-post' : '', ...runParts(item).map(part =>
+      part.kind === 'boundary' ? 'boundary' : part.kind + (liveSource(item, part.source) ? ':live' : ''))].join('|');
+    if (turn && !structureChanged) for (const seq of changed) if (seq >= turn.from) {
+      const next = shape(items[seq]);
+      if (activeShapes.get(seq) !== next) { structureChanged = true; activeShapes.set(seq, next); }
+    }
+    let held = heldWork;
+    if (structureChanged) {
+      const active = turn ? items.slice(turn.from) : [];
+      held = turn ? new Set(openWork(active, turn.from).steps.map(source => source.seq)) : new Set();
+      for (const item of active) {
+        if (!activeShapes.has(item.seq)) activeShapes.set(item.seq, shape(item));
+        if (item.kind !== 'assistant' || !item.post || item.final) continue;
+        for (let seq = item.seq - 1; seq >= (turn?.from ?? 0); seq--) {
+          if (firstRunPart(items[seq])?.kind === 'boundary') break;
+          held.add(seq);
+        }
+      }
+    }
+    const refresh = new Set([...changed, ...blocked, ...[...heldWork].filter(seq => !held.has(seq))].map(head));
+    const emitted = new Set<number>();
+    blocked.clear();
+    heldWork = held;
+    let split = false;
+    const resolve = (topic: TopicId) => bound ? resolveTopic(bound, topic) : topic;
+    const compact = (seq: number): Work | Digest | undefined => {
+      const item = items[seq];
+      if (!item || !item.final || held.has(seq)) return;
+      if (item.kind === 'summary') return digest(item);
+      const id = ordinal.get(seq);
+      if (id !== undefined && (item.kind === 'assistant' || item.kind === 'agent' || item.kind === 'job'))
+        return work({ ...item, topic: itemTopic(item) }, id, resolve);
+    };
+    pendingRanges: for (const seq of [...refresh].sort((a, b) => a - b)) {
+      if (head(seq) !== seq) continue;
+      const candidate = compact(seq);
+      if (!candidate) continue;
+      let first = seq, last = seq, result = candidate;
+      if (candidate.kind === 'work') {
+        const owner = history?.owner(seq), row = items[seq];
+        const topic = row.kind === 'agent' || row.kind === 'job' ? row.topic : undefined;
+        const compatible = (other: number) => {
+          const item = items[other], original = item?.kind === 'agent' || item?.kind === 'job' ? item.topic : undefined;
+          return original === topic && (!history || owner !== undefined && owner === history.owner(other));
+        };
+        const hasError = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !!item.error; };
+        const pending = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !item.post && !item.final && !item.error; };
+        if (candidate.role !== 'mixed' && candidate.role !== 'input' && pending(seq - 1) && compatible(seq - 1)) { blocked.add(seq); continue; }
+        const previous = ranges.get(head(seq - 1));
+        const joined = previous?.kind === 'work' && !hasError(previous.through) && compatible(previous.seq) ? extendWork(previous, candidate) : undefined;
+        let stretch = joined ?? candidate;
+        first = stretch.seq;
+        for (let next = seq + 1; next < items.length && !hasError(next - 1) && compatible(next); next++) {
+          if (stretch.role === 'work' && pending(next)) { blocked.add(seq); continue pendingRanges; }
+          const part = compact(next);
+          const joined = part?.kind === 'work' ? extendWork(stretch, part) : undefined;
+          if (!joined) break;
+          stretch = joined;
+        }
+        result = stretch; last = stretch.through;
+      }
+      const old = ranges.get(first);
+      if (old?.kind === 'work' && old.through > last) { split = true; continue; }
+      if (!rebuild) items[first].revision++;
+      result = { ...result, revision: items[first].revision };
+      for (let member = seq; member <= last; member++) {
+        if (member !== first) { heads.set(member, first); ranges.delete(member); emitted.delete(member); }
+        sent.delete(member);
+      }
+      ranges.set(first, result);
+      emitted.add(first);
+    }
+    return { emitted, split };
+  };
   const sent = new Map<number, Assistant & { topic?: TopicId }>();
   const pending = new Map<number, { message: Extract<AgentMessage, { role: "assistant" }>; phase: "update" | "end" }>();
   const pendingTimes: { seq: number; index: number; edge: 'started' | 'ended'; at: number }[] = [];
@@ -234,16 +327,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
   const window = (before: number, selection?: RootSelection) => {
+    before = head(before);
     if (history && selection) {
       const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES);
-      return { items: rows.map(seq => wireItem(items[seq])), from, more };
+      return { items: published(rows), from: head(from), more };
     }
     const end = Math.min(before, items.length);
     let start = end, messages = 0;
     while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
     while (start > 0 && firstRunPart(items[start])?.kind !== 'boundary') start--;
     for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row.kind === 'agent' ? { kind: 'agent', inbound: row.inbound } : row)); row = items[start]) start--;
-    return { items: items.slice(start, end).map(item => wireItem(item)), more: start > 0, from: start < end ? start : before };
+    start = head(start);
+    return { items: published(items.slice(start, end).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
   };
   function* storedPosts() {
     if (bound) for (const [call, item] of posts) {
@@ -279,7 +374,13 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
   const publish = (item: Item): void => { dirty.add(item.seq); };
-  const advanceFinal = (): void => { while (items[finalAfter + 1]?.final) finalAfter++; };
+  const advanceFinal = (): void => {
+    for (let seq = finalAfter + 1; items[seq]?.final; seq = finalAfter + 1) {
+      const range = ranges.get(head(seq));
+      if (!range && hasRunStep(items[seq])) break;
+      finalAfter = range?.kind === 'work' ? range.through : seq;
+    }
+  };
   const final = (item: Assistant): boolean => {
     if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
     return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
@@ -410,8 +511,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       history.update(changed, classify, items.length, activityBefore);
     }
-    if (notify && dirty.size) {
-      const seqs = [...dirty].filter(seq => seq <= finalAfter);
+    const sealed = notify ? seal(dirty, currentState?.turn) : { emitted: new Set<number>(), split: false };
+    if (sealed.split) {
+      epoch = mintId(); finalAfter = -1; corrections = {}; ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
+      seal(new Set(items.map(item => item.seq)), currentState?.turn, true); advanceFinal();
+      unreadDirty = true; updateUnread(false);
+      const record = reset();
+      for (const req of subscribers) body(req, record, 'reset');
+      return;
+    }
+    const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted]));
+    if (notify && changedHeads.size) {
+      const seqs = [...changedHeads].filter(seq => seq <= finalAfter);
       if (seqs.length) {
         corrections.next = { seqs, tail: {} };
         corrections = corrections.next.tail;
@@ -420,9 +531,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     advanceFinal();
     if (!notify) { dirty.clear(); return; }
-    for (const seq of dirty) {
+    for (const seq of changedHeads) {
       const item = items[seq];
       if (!item) continue;
+      const compact = ranges.get(seq);
+      if (compact) { broadcast({ type: 'item', item: compact }); continue; }
       if (bound && item.kind === 'assistant' && item.post && postMessage(bound, item.post.call)) unreadDirty = true;
       const previous = sent.get(seq);
       if (item.kind === "assistant" && previous && previous.topic === itemTopic(item) && item.blocks.length === previous.blocks.length) {
@@ -465,6 +578,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (phase === "start" || branch || item?.kind !== "assistant") {
         item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", blocks: [], stop: "", error: "", lifecycle: "streaming" };
         items.push(item);
+        ordinal.set(item.seq, ordinal.size);
         if (!branch) assistant = item.seq;
       }
       if (item.kind !== "assistant") return;
@@ -511,6 +625,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const running = !branch && message.role === 'compactionSummary' ? items.findLast(value => value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running') : undefined;
     if (running) { item.seq = running.seq; item.revision = running.revision; if (running.sendId) item.sendId = running.sendId; items[running.seq] = item; }
     else items.push(item);
+    if (item.kind === 'agent' || item.kind === 'job') ordinal.set(item.seq, ordinal.size);
     if (!branch) { publish(item); flush(); }
     return item;
   };
@@ -575,7 +690,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
-    users.clear(); userIndices.clear(); bashRows.length = 0; bashCorrections.clear();
+    users.clear(); userIndices.clear(); bashRows.length = 0; bashCorrections.clear(); ordinal.clear();
+    ranges.clear(); heads.clear(); heldWork.clear(); blocked.clear();
     assistant = undefined;
     sent.clear();
     dirty.clear();
@@ -611,8 +727,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       flush(false);
       replayCalls = undefined;
       for (const item of items) if (item.kind === "assistant") notRun(item);
-      advanceFinal();
       history?.build(classify, items.length); rebuilding = false; activityBefore.clear();
+      seal(new Set(items.map(item => item.seq)), undefined, true); advanceFinal();
       if (bound) watchTopics(bound, foldChanged);
     }
     sent.clear();
@@ -627,9 +743,16 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const corrected = new Set<number>();
     if (!since) for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
     for (let change = since?.next; change; change = change.tail.next) for (const seq of change.seqs) if (seq <= after) corrected.add(seq);
-    const emit = (seq: number) => { replay += frame(JSON.stringify({ type: 'item', item: wireItem(items[seq]) } satisfies PageRecord)); };
-    for (const seq of corrected) emit(seq);
-    for (let seq = after + 1; seq < items.length; seq++) emit(seq);
+    for (let seq = after + 1; seq < items.length; seq++) {
+      const item = items[seq];
+      if (item.kind === 'retopic') for (const [first, last] of item.ranges) for (let moved = first; moved <= last; moved++) {
+        const row = items[moved];
+        const tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
+        if (tool) corrected.add(tool.item.seq);
+      }
+      corrected.add(seq);
+    }
+    for (const item of published(corrected)) replay += frame(JSON.stringify({ type: 'item', item } satisfies PageRecord));
     return replay + frame(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
   };
   const release = (): Set<ServerResponse> => {
@@ -661,7 +784,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     items.push(item); publish(item); flush();
   };
   const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
-  const state = (record: State): void => { currentState = { ...record, type: "state" }; broadcast(currentState); };
+  const state = (record: State): void => {
+    const settled = currentState?.turn && !record.turn;
+    currentState = { ...record, type: 'state' }; broadcast(currentState);
+    if (settled) flush();
+  };
   const toolRunning = (id: string, at: number): void => {
     flush();
     const found = tools.get(id);
@@ -734,8 +861,36 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const file = item?.kind === 'user' ? item.attachments[index] : undefined;
     return file?.kind === 'file' ? file.path : undefined;
   };
+  const iterateRuns = (asked: string, refs: readonly Ref[]) => {
+    flush();
+    if (asked !== epoch) return { type: 'stale' as const };
+    const groups: { ref: Ref; items: Iterable<FullItem>; current(): boolean }[] = [];
+    for (const ref of refs) {
+      const range = ranges.get(ref.seq);
+      if (!range) return { type: 'invalid' as const };
+      if (range.revision !== ref.revision) return { type: 'stale' as const };
+      const current = () => asked === epoch && ranges.get(ref.seq) === range;
+      if (range.kind === 'work' && range.role === 'mixed') {
+        const part = ref.part, index = range.parts.findIndex(entry => entry.type === 'work' && entry.index === part), row = items[ref.seq];
+        if (part === undefined || index < 0 || row.kind !== 'assistant') return { type: 'invalid' as const };
+        const end = range.parts[index + 1]?.index ?? row.blocks.length;
+        groups.push({ ref, current, items: { *[Symbol.iterator]() {
+          yield wireItem({ ...row, blocks: row.blocks.slice(part, end), error: end === row.blocks.length ? row.error : '' });
+        } } });
+      } else {
+        if (ref.part !== undefined) return { type: 'invalid' as const };
+        const end = range.kind === 'work' ? range.through : range.seq;
+        groups.push({ ref, current, items: { *[Symbol.iterator]() { for (let seq = range.seq; seq <= end; seq++) yield wireItem(items[seq]); } } });
+      }
+    }
+    return { type: 'details' as const, epoch, groups };
+  };
+  const readRuns = (asked: string, refs: readonly Ref[]) => {
+    const result = iterateRuns(asked, refs);
+    return result.type !== 'details' ? result : { ...result, groups: result.groups.map(({ ref, items }) => ({ ref, items: [...items] })) };
+  };
   return {
-    items: (): readonly Item[] => items,
+    readRuns, iterateRuns, items: (): readonly Item[] => items,
     get epoch() { return epoch; },
     userIndex(at: number) { return userIndices.get(at) ?? 0; },
     messageAt(seq: number): { type: 'user'; at: number; index: number } | { type: 'post'; at: number; call: string } | undefined { const item = items[seq]; return item?.kind === 'user' ? { type: 'user', at: item.at, index: item.index } : item?.kind === 'assistant' && item.post ? { type: 'post', at: item.at, call: item.post.call } : undefined; },

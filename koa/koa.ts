@@ -19,6 +19,8 @@ import { isRecord, errorText, cleanLine, replaceControlCharacters, utf8Prefix } 
 import { webview, type RootStatus } from "../webview/index.ts";
 import { assemblePage, readPage, type PageSource } from "./koa-assemble.ts";
 import { complete, findFd } from "./koa-complete.ts";
+import { exportParts, findSegments, FOLD, lowered, matchesIn } from './page/find.ts';
+import { shownInTopic, type Source } from './runs.ts';
 import { pickSession, piPackage } from "./koa-child.ts";
 import { loadSdk } from "./koa-sdk.ts";
 import { parseKoaArgs, restartArgs, startupResult } from "./koa-args.ts";
@@ -28,7 +30,7 @@ import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts
 import { installedIdentity } from './koa-identity.ts';
 import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor } from "./koa-editor.ts";
-import { wholePath } from "./path-token.ts";
+import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
@@ -38,7 +40,7 @@ import { jobRecord, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, type Ref, type RunsReply, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -664,6 +666,66 @@ Everything after -- is message text.
       return id;
     };
     const routes: Record<string, Route> = {
+      '/runs': { method: 'POST', access: 'any', scope: 'agent', handle: async (value, response, { agent, valid }) => {
+        const bad = () => respond(response, 400, JSON.stringify({ error: 'Invalid run address' }));
+        const stale = () => respond(response, 409, JSON.stringify({ error: 'The transcript changed' }));
+        if (!isRecord(value) || typeof value.epoch !== 'string' || !Array.isArray(value.refs)) return bad();
+        const { type, epoch, query } = value;
+        if (type !== 'details' && type !== 'copy' && (type !== 'find' || typeof query !== 'string')) return bad();
+        const state = agent.view.state;
+        const selected = value.topic === 'all' ? 'all' : parseTopicId(value.topic);
+        if (value.topic !== undefined && !selected) return bad();
+        if (agent.parent ? selected !== undefined : !selected) return stale();
+        const refs: Ref[] = [], seen = new Set<string>();
+        const integer = (part: unknown): part is number => typeof part === 'number' && Number.isSafeInteger(part) && part >= 0;
+        for (const ref of value.refs) {
+          if (!isRecord(ref) || !integer(ref.seq) || !integer(ref.revision) || ref.part !== undefined && !integer(ref.part)
+            || Object.keys(ref).some(key => key !== 'seq' && key !== 'revision' && key !== 'part')) return bad();
+          const key = ref.seq + ':' + (ref.part ?? 'all');
+          if (seen.has(key)) return bad();
+          seen.add(key);
+          refs.push({ seq: ref.seq, revision: ref.revision, part: ref.part });
+        }
+        const feed = agent.view.feed;
+        if (epoch !== feed.epoch) return stale();
+        if (type === 'details') {
+          const result = feed.readRuns(epoch, refs);
+          if (result.type === 'invalid') return bad();
+          if (result.type === 'stale' || !valid()) return stale();
+          respond(response, 200, JSON.stringify(result satisfies RunsReply)); return;
+        }
+        const snapshot = agent.parent ? undefined : topicProjection(agent).snapshot;
+        const topics = snapshot?.topics ?? [], aliases = new Map(snapshot?.merged);
+        const resolve = (topic: NonNullable<ReturnType<typeof parseTopicId>>) => {
+          for (let next = aliases.get(topic); next; next = aliases.get(topic)) topic = next;
+          return topic;
+        };
+        const visibility = selected === 'all' ? new Set(topics.filter(topic => !topic.archived).map(topic => topic.id)) : selected && resolve(selected);
+        const context = { owners: new Map<string, Source>(), fold: FOLD, cwd: displayPath(state.cwd, state.home), topicName: (id: NonNullable<ReturnType<typeof parseTopicId>>) => topics.find(topic => topic.id === resolve(id))?.name ?? 'New topic' };
+        const counts: number[] = [], groups: { seq: number; text: string }[][] = [], needle = typeof query === 'string' ? lowered(query) : '';
+        const data = feed.iterateRuns(epoch, refs);
+        if (data.type === 'invalid') return bad();
+        if (data.type === 'stale') return stale();
+        let visited = 0;
+        for (const group of data.groups) {
+          if (!group.current()) return stale();
+          let count = 0;
+          const parts: { seq: number; text: string }[] = [];
+          for (const raw of group.items) {
+            if (visited++ % 64 === 63) {
+              await new Promise<void>(resolve => setImmediate(resolve));
+              if (!valid() || !group.current()) return stale();
+            }
+            const item = visibility ? shownInTopic(raw, visibility) : raw;
+            if (type === 'find') for (const segment of findSegments(item, context)) count += matchesIn(segment, needle).length;
+            else for (const part of exportParts(item, context)) parts.push({ seq: item.seq, text: part.text });
+          }
+          if (type === 'find') counts.push(count); else groups.push(parts);
+        }
+        if (!valid() || epoch !== feed.epoch || data.groups.some(group => !group.current())) return stale();
+        const result: RunsReply = type === 'find' ? { type, epoch, counts } : { type, epoch, groups };
+        respond(response, 200, JSON.stringify(result));
+      } },
       "/seen": { method: "POST", scope: "root", handle: (value, response) => {
         if (!isRecord(value) || typeof value.sessionId !== 'string') { respond(response, 400, '{}'); return; }
         const times = decodeSeenTimes(value.topics);

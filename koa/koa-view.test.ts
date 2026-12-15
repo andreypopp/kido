@@ -230,7 +230,7 @@ test('saved compaction adds one summary without resetting the live transcript', 
   view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' }, aborted: false, willRetry: false });
   assert.equal(records.filter(record => record.type === 'reset').length, 1);
   const updates = records.filter(record => record.type === 'item').map(record => record.item);
-  assert.deepEqual(updates.map(item => item?.kind), ['command', 'summary']);
+  assert.deepEqual(updates.map(item => item?.kind), ['command', 'digest']);
   assert.equal(updates[0]?.seq, updates[1]?.seq);
   assert.equal(updates[1]?.revision, (updates[0]?.revision ?? 0) + 1);
   assert.equal(updates[1]?.at, 3);

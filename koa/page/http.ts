@@ -1,4 +1,4 @@
-import type { ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
+import type { RunsReply, RunsRequest, ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
 
 
 import type { TopicId, RootSelection } from '../records.ts';
@@ -11,6 +11,7 @@ export type Routes = {
   '/complete': { request: Session & CompletionQuery; response: CompletionResult };
   '/history': { request: undefined; response: { entries: string[] } };
   '/items': { request: Session & { before: number; topic?: TopicId }; response: { epoch: string; from: number; more: boolean; items: WireItem[] } };
+  '/runs': { request: RunsRequest; response: RunsReply };
   '/sessions/list': { request: Session & { scope: SessionScope }; response: { rows: SessionRow[] } };
   '/sessions/switch': { request: Session & { path: string }; response: { cancelled: boolean } };
   '/sessions/new': { request: Session; response: { cancelled: boolean } };

@@ -10,22 +10,37 @@ type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
 const colour = (ctx: Ctx, topic: string | undefined) => { const state = ctx.host.state(); return String('topics' in state ? state.topics.find(row =>
   row.id === topic)?.colour ?? 0 : 0); };
 
-export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLElement {
+export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?: (handle: ReturnType<typeof fold>) => void): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
   if (result?.type === 'compaction' && result.state.type === 'running') {
     const { row: run, line, sum } = bareRun(); run.classList.remove('transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
     line.append(node('time', timestamp(at), 'ko-time')); return bodyOnly ? sum : run;
   }
   const row = node('div', undefined, 'nrow');
-  if (content.type === 'summary') {
+  if (content.type === 'summary' || content.type === 'digest') {
     row.classList.add('ko-run');
-    const line = node('div', undefined, 'ko-run-line'), summary = node('span', content.lead + ' · ' + content.text.split('\n')[0], 'ko-run-summary');
-    line.append(node('span', '›', 'ko-run-mark'), summary, node('time', timestamp(at), 'ko-time'));
-    const body = node('div', undefined, 'ko-run-steps'), paragraphs = node('div');
-    for (const paragraph of content.text.split(/\n\s*\n/)) paragraphs.append(node('p', paragraph.trim()));
-    body.append(paragraphs);
-    if (bodyOnly) { body.className = 'ko-run-body'; return body; }
-    fold(ctx, row, key, line, body); return row;
+    const lf = content.type === 'summary' ? content.text.indexOf('\n') : -1;
+    const lead = content.type === 'summary' ? lf < 0 ? content.text : content.text.slice(0, lf) : content.lead;
+    const line = node('div', undefined, 'ko-run-line'), summary = node('span', undefined, 'ko-run-summary'), mark = node('span', '›', 'ko-run-mark');
+    const first = node('span', lead);
+    summary.append(data.name + ' · ', first); line.append(mark, summary, node('time', timestamp(at), 'ko-time'));
+    const body = node('div', undefined, 'ko-run-steps');
+    const show = () => {
+      if (body.firstChild) return;
+      const saved = content.type === 'digest' ? ctx.details(content.ref)?.[0] : undefined;
+      const text = content.type === 'summary' ? content.text : saved?.kind === 'summary' ? saved.text : undefined;
+      if (text === undefined) return;
+      const paragraphs = node('div');
+      for (const paragraph of text.split(/\n\s*\n/)) paragraphs.append(node('p', paragraph.trim()));
+      body.append(paragraphs);
+    };
+    if (bodyOnly) { show(); body.className = 'ko-run-body'; return body; }
+    const read = fold(ctx, row, key, line, body, show, 'ko-run-open', () => {
+      if (!ctx.folds.get(key)) body.replaceChildren();
+    }, content.type === 'digest' ? { mark, refs: () => [content.ref], status(state) {
+      first.classList.toggle('ko-load-error', state === 'error'); setText(first, state === 'error' ? 'did not load' : lead);
+    } } : undefined);
+    mounted?.(read); return row;
   }
   const line = node('div', undefined, 'ko-notice' + (level ? ' ko-notice-' + level : '')), shown = node('div', undefined, 'ko-notice-text');
   let details: HTMLElement | undefined;
@@ -122,7 +137,7 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {
   const el = node('div'), slots = new Map<string, HTMLButtonElement>();
-  let source: unknown, signature = '', card: ReturnType<typeof commandRun> | undefined;
+  let source: unknown, signature = '', card: ReturnType<typeof commandRun> | undefined, notice: ReturnType<typeof fold> | undefined;
   if (row.kind === 'ending') el.id = 'tail-slot';
   const fresh = (value: unknown, key = '') => { if (value === source && key === signature) return false; source = value; signature = key;
     return true; };
@@ -163,7 +178,8 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         if (!fresh(item, warning)) return false;
         const data = row.warning ? warning === undefined || !item ? undefined : { key: 'path:' + row.seq, at: item.at, level: 'warning' as const,
           name: 'notify' as const, content: { type: 'text' as const, text: warning } } : item && noticeOf(item);
-        el.replaceChildren(...(data ? [noticeRow(ctx, data)] : []));
+        notice?.dispose(); notice = undefined;
+        el.replaceChildren(...(data ? [noticeRow(ctx, data, false, fold => { notice = fold; fold.update(); })] : []));
         return true;
       }
       case 'bash': case 'card': {
@@ -197,6 +213,6 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       if (row.seq !== undefined) el.dataset.seq = String(row.seq);
       if (render()) ctx.mark(el);
     },
-    dispose() {},
+    dispose() { notice?.dispose(); },
   };
 }

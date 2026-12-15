@@ -228,8 +228,13 @@ test("a turn that an extension starts at session_start survives /new", async t =
   await app.until(ofType("state", record => !!record.turn && record.life.type === "ready"), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 10000, "the startup turn request");
   app.provider.release("turn");
-  await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started reply")), cursor);
-  await app.until(ofType("state", record => !record.turn), app.count() - 1);
+  const sealed = await app.until(ofType("item", record => record.item.kind === "work" && record.item.role === "terminal"), cursor);
+  const current = state(app), reset = app.records().filter(ofType("reset")).at(-1); assert.ok(reset);
+  const { seq, revision } = sealed.item;
+  const details = await app.post("runs", { type: "details", topic: "all", view: current.view.id, epoch: reset.epoch, refs: [{ seq, revision }] });
+  assert.equal(details.status, 200);
+  assert.match(JSON.stringify(await details.json()), /started reply/);
+  await app.until(ofType("state", record => !record.turn), cursor);
 });
 
 test("an extension's ctx.newSession() resets and refreshes the page like /new", async t => {

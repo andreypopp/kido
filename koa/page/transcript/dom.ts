@@ -1,6 +1,6 @@
 import type { Row } from './rows.ts';
 import type { TextMemo } from './row-text.ts';
-import type { State, WireItem } from '../../koa-records.ts';
+import type { FullItem, Ref, RunsReply, RunsOperation, State, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 
 export const element = (id: string) => { const found = document.getElementById(id); if (!found) throw Error('Missing element: ' + id); return found; };
@@ -12,6 +12,45 @@ export const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: strin
   if (className) result.className = className;
   return result;
 };
+
+export function disclosure(ctx: Ctx, line: HTMLElement, mark: HTMLElement, refs: () => readonly Ref[], open: () => void,
+  status: (state: 'idle' | 'breathe' | 'error') => void) {
+  type Pending = { type: 'pending'; timer: ReturnType<typeof setTimeout>; scope: string; address: string };
+  let state: Pending | { type: 'idle' | 'error' } = { type: 'idle' };
+  const paint = (next: 'idle' | 'breathe' | 'error') => {
+    mark.classList.toggle('ko-load-breathe', next === 'breathe'); mark.classList.toggle('ko-load-error', next === 'error'); status(next);
+  };
+  const cancel = () => { if (state.type === 'pending') clearTimeout(state.timer); state = { type: 'idle' }; paint('idle'); };
+  const address = () => JSON.stringify(refs());
+  const begin = () => {
+    const addresses = refs(); paint('idle');
+    if (addresses.every(ref => ctx.details(ref))) { ctx.toggle(line, open); return; }
+    const mine: Pending = { type: 'pending', scope: ctx.detailScope(), address: address(), timer: setTimeout(() => {
+      if (state === mine && mine.scope === ctx.detailScope() && mine.address === address() && line.isConnected) paint('breathe');
+    }, 200) };
+    state = mine;
+    void ctx.load(addresses).then(() => finish('idle'), () => finish('error'));
+    function finish(next: 'idle' | 'error') {
+      if (state !== mine) return;
+      clearTimeout(mine.timer);
+      if (!line.isConnected || mine.scope !== ctx.detailScope() || mine.address !== address() || !addresses.every(ctx.refCurrent)) return;
+      state = { type: next };
+      ctx.toggle(line, () => { paint(next); if (next === 'idle') open(); });
+    }
+  };
+  return {
+    cancel,
+    start() { if (state.type === 'pending') { cancel(); return false; } begin(); return true; },
+    update(kept = false) {
+      if (state.type === 'pending') {
+        if (state.scope !== ctx.detailScope()) { cancel(); return; }
+        if (state.address === address()) return;
+        cancel(); begin(); return;
+      }
+      if (kept && state.type === 'idle') begin();
+    },
+  };
+}
 
 export type Host = {
   state(): State;
@@ -32,6 +71,12 @@ export type Ctx = {
   host: Host;
   item(seq: number): WireItem | undefined;
   next(seq: number): number | undefined;
+  detailScope(): string;
+  refCurrent(ref: Ref): boolean;
+  details(ref: Ref): readonly FullItem[] | undefined;
+  load(refs: readonly Ref[]): Promise<void>;
+  readRuns(request: Exclude<RunsOperation, { type: 'details' }>): Promise<RunsReply>;
+  show(item: FullItem): FullItem;
   annotations(seq: number, block: number): Extract<WireItem, { kind: 'annotations' }> | undefined;
   folds: Map<string, boolean>;
   fences: Set<string>;

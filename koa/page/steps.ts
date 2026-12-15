@@ -1,14 +1,18 @@
 import { markdownLine } from '../markdown-line.ts';
 import type { TopicId } from '../records.ts';
-import type { AgentCall, Block, WireAssistant, WireItem } from '../koa-records.ts';
+import { failedJob } from '../runs.ts';
+import type { AgentCall, Block, Ref, WireAssistant, WireItem } from '../koa-records.ts';
 
-export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
+export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'digest'; lead: string; ref: Ref } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
 export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
   switch (item.kind) {
     case 'assistant': return item.error ? { ...base, name: 'error', level: item.stop === 'error' ? 'error' : undefined, content: { type: 'text', text: item.error } } : undefined;
     case 'notify': return { ...base, name: 'notify', level: item.level === 'info' ? undefined : item.level, content: { type: 'text', text: item.text.text } };
     case 'notice': return { ...base, name: 'note', content: { type: 'markdown', text: item.text } };
+    case 'work': return 'error' in item && item.error ? { ...base, name: 'error', level: 'error', content: { type: 'text', text: item.error } } : undefined;
+    case 'digest': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'digest', lead: item.lead,
+      ref: { seq: item.seq, revision: item.revision } } };
     case 'summary': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'summary', lead: item.source === 'branch' ? 'branch' : 'compacted', text: item.text } };
     case 'command': return { ...base, name: 'command', level: item.result.type === 'compaction' && item.result.state.type === 'failed' ? 'error' : undefined, content: { type: 'command', seq: item.seq, result: item.result } };
     default: return undefined;
@@ -22,6 +26,7 @@ export function sessionFields(result: Extract<Extract<WireItem, { kind: 'command
 export function noticeText(row: NoticeData): string {
   const content = row.content;
   if (content.type === 'text' || content.type === 'markdown') return content.text;
+  if (content.type === 'digest') return row.name + ' · ' + content.lead;
   if (content.type === 'summary') return content.lead + ' · ' + content.text;
   const result = content.result;
   switch (result.type) {
@@ -60,14 +65,12 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }, to
   if (card) {
     const inbound = card.direction === 'in', ref = inbound ? card.from : card.to;
     let phrase: string = inbound ? card.inbound.form : card.call.tool === 'spawn' ? 'task' : card.call.mode === 'interrupt-and-steer' ? 'interrupt' : card.call.mode;
-    const failed = card.direction === 'out' && card.outcome?.ok === false;
     if (card.direction === 'out' && card.outcome?.ok === false) phrase = card.call.tool === 'spawn' ? 'refused' : card.outcome.failure === 'refused' || card.outcome.failure === 'gone' ? card.outcome.failure : card.outcome.message;
     const direction = inbound ? 'from' : 'to';
-    return { label: phrase + ' ' + direction + ' @' + ref.name, labelClass: 'agent-name', detail: markdownLine(agentBody(card)), kind: direction + ':' + (ref.session ?? ref.name), summary: direction + ' @' + ref.name, card, failed };
+    return { label: phrase + ' ' + direction + ' @' + ref.name, labelClass: 'agent-name', detail: markdownLine(agentBody(card)), kind: direction + ':' + (ref.session ?? ref.name), summary: direction + ' @' + ref.name, card };
   }
   if (step.kind === 'job') {
     const { job, event } = step.item;
-    const end = event.type === 'ended' ? event.end : undefined;
     let detail: string;
     if (event.type === 'stream') detail = event.batch.text.split('\n').length + ' lines';
     else switch (event.end.type) {
@@ -77,7 +80,7 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }, to
       case 'stopped': detail = 'stopped'; break;
       case 'timeout': detail = 'timeout ' + event.end.seconds + 's'; break;
     }
-    return { label: 'job ' + job.name, labelClass: 'job-name', detail, kind: 'job:' + job.id, summary: 'job ' + job.name, failed: !!end && (end.type === 'exit' ? end.code !== 0 : end.type !== 'stopped') };
+    return { label: 'job ' + job.name, labelClass: 'job-name', detail, kind: 'job:' + job.id, summary: 'job ' + job.name, failed: failedJob(step.item) };
   }
   if (step.kind !== 'block') throw Error('Missing agent step');
   const { block, item } = step;
@@ -87,7 +90,7 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }, to
     const second = first < 0 ? -1 : block.text.indexOf('\n', first + 1);
     return { label: 'thinking', labelClass: 'name', detail: block.redacted ? 'redacted' : markdownLine(second < 0 ? block.text : block.text.slice(0, second)), kind: 'thinking' };
   }
-  if (block.post) { const name = block.post.type === 'topic' ? topicName(block.post.topic) : block.post.name, prefix = 'post to '; return { label: prefix + name, post: { prefix, name, destination: block.post }, labelClass: 'post-step', detail: '', kind: 'post:' + (block.post.type === 'topic' ? block.post.topic : name), failed: block.state.type === 'not_run' }; }
+  if (block.post) { const name = block.post.type === 'topic' ? topicName(block.post.topic) : block.post.name, prefix = 'post to '; return { label: prefix + name, post: { prefix, name, destination: block.post }, labelClass: 'post-step', detail: '', kind: 'post:' + (block.post.type === 'topic' ? block.post.topic : name) }; }
   const values = step.args;
   const kind = block.name;
   if (block.name === 'async_bash' && block.job && block.state.type === 'done' && !block.state.error) return { label: 'job ' + block.job.name, labelClass: 'job-name', detail: 'started', kind: 'job:' + block.job.id, summary: 'job ' + block.job.name };

@@ -1,12 +1,13 @@
 import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../steps.ts';
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
-import { pathArg, type Attachment, type WireItem } from '../../koa-records.ts';
-import { runParts, sourceKey, type Source } from '../../runs.ts';
+import { pathArg, type Attachment, type Ref, type Summary, type WireItem } from '../../koa-records.ts';
+import { failedBlock, runParts, sourceKey, type Source } from '../../runs.ts';
 import { scoped } from '../http.ts';
-import { node, setText, type Ctx, type RowView } from './dom.ts';
+import { displayPath } from '../../path-token.ts';
+import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
-import { runFold, type Row } from './rows.ts';
+import { refKey, runFold, sourceRef, type Row } from './rows.ts';
 
 type ImageRef = NonNullable<Extract<Extract<WireItem, { kind: 'assistant' }>['blocks'][number], { type: 'tool' }>['state'] extends infer S
   ? S extends { result?: { images: infer I } } ? I : never : never>[number];
@@ -18,16 +19,15 @@ type StepMarks = {
   label: HTMLElement; tail: HTMLElement[]; tailKey: string; result: HTMLElement; time: HTMLElement; detail: HTMLElement; current: Step;
   file?: string; postName?: HTMLElement; show?: () => void; images?: ReturnType<typeof thumbnails>;
 };
-type RunMarks = { summary: HTMLElement; names: HTMLElement; namesKey: string; steps: StepMarks[]; dur?: { el: HTMLElement; shape: string } };
+type RunMarks = { summary: HTMLElement; names: HTMLElement; steps: StepMarks[]; label?: string };
 
-const homePath = (ctx: Ctx, value: string) => { const home = ctx.host.state().home; return home && (value === home || value.startsWith(home + '/'))
-  ? '~' + value.slice(home.length) : value; };
+const cwdOf = (ctx: Ctx) => { const { cwd, home } = ctx.host.state(); return displayPath(cwd, home); };
 export const duration = (ms: number | undefined) => ms === undefined ? '' : ms < 100 ? Math.round(ms) + 'ms' : ms >= 60000 ? Math.floor(ms / 60000)
   + 'm' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + 's' : Number((ms / 1000).toFixed(1)) + 's';
 export const worked = (ms: number) => { const seconds = Math.max(1, Math.ceil(ms / 1000)); return seconds < 60 ? seconds + 's' : seconds < 3600
   ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm'; };
 const stepShape = (step: Step) => step.kind !== 'block' ? step.kind : step.block.type === 'tool' ? 'tool:' + step.block.name : step.block.type;
-export const stepFailed = (step: Step) => step.kind === 'block' && step.block.type === 'tool' && step.block.state.type === 'done' && step.block.state.error;
+export const stepFailed = (step: Step) => step.kind === 'block' && failedBlock(step.block);
 
 function who(ctx: Ctx, ref: AgentRef) {
   const state = ctx.host.state();
@@ -46,7 +46,7 @@ function agentLead(ctx: Ctx, card: NonNullable<ReturnType<typeof stepInfo>['card
     'rel'));
   return lead;
 }
-export function jobOpen(ctx: Ctx, ref: JobRef) {
+function jobOpen(ctx: Ctx, ref: JobRef) {
   const link = node('a', 'open', 'jopen');
   link.dataset.job = ref.id;
   link.hidden = !ctx.host.state().jobs.includes(ref.id);
@@ -97,19 +97,41 @@ export function thumbnails(ctx: Ctx, refs: readonly (ImageRef | Extract<Attachme
 }
 
 export function fold(ctx: Ctx, view: HTMLElement, key: string, line: HTMLElement, details: HTMLElement, show?: () => void, className = 'ko-run-open',
-  changed?: () => void) {
-  view.classList.toggle(className, ctx.folds.get(key) === true);
+  changed?: () => void, lazy?: { mark: HTMLElement; refs(): readonly Ref[]; status(state: 'idle' | 'breathe' | 'error'): void }) {
+  const ready = () => !lazy || lazy.refs().every(ref => ctx.details(ref));
+  view.classList.toggle(className, ctx.folds.get(key) === true && ready());
   line.setAttribute('role', 'button'); line.tabIndex = -1;
-  line.setAttribute('aria-expanded', String(ctx.folds.get(key) === true));
-  const toggle = () => { if (view.classList.contains('no-detail')) return; const open = !view.classList.contains(className); ctx.folds.set(key, open);
+  const apply = (open: boolean) => { ctx.folds.set(key, open);
     view.classList.toggle(className, open); line.setAttribute('aria-expanded', String(open)); if (open) show?.(); changed?.(); ctx.mark(view); };
+  line.setAttribute('aria-expanded', String(view.classList.contains(className)));
+  const reader = lazy && disclosure(ctx, line, lazy.mark, lazy.refs, () => apply(true), state => {
+    if (state === 'error') ctx.folds.set(key, false);
+    lazy.status(state);
+  });
+  const toggle = () => {
+    if (view.classList.contains('no-detail')) return;
+    if (view.classList.contains(className)) { reader?.cancel(); ctx.toggle(line, () => apply(false)); }
+    else if (reader) { if (!reader.start()) ctx.folds.set(key, false); }
+    else ctx.toggle(line, () => apply(true));
+  };
   ctx.openers.set(key, { view, open: () => { if (!view.classList.contains(className)) toggle(); } });
-  line.onclick = event => { if (!(event?.target instanceof Element && event.target.closest('a'))) ctx.toggle(line, toggle); };
+  line.onclick = event => { if (!(event?.target instanceof Element && event.target.closest('a'))) toggle(); };
   line.onkeydown = event => { if (!(event.target instanceof Element && event.target.closest('a')) && !event.metaKey && !event.ctrlKey
-    && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); ctx.toggle(line, toggle); } };
+    && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); toggle(); } };
   if (view !== line && line.parentNode !== view) view.append(line);
   view.append(details);
-  if (ctx.folds.get(key)) show?.();
+  if (view.classList.contains(className)) show?.();
+  return {
+    update() {
+      if (reader) {
+        const kept = ctx.folds.get(key) === true;
+        if (kept && !ready()) { view.classList.remove(className); line.setAttribute('aria-expanded', 'false'); }
+        queueMicrotask(() => { if (line.isConnected) reader.update(ctx.folds.get(key) === true && !ready()); });
+      }
+      return view.classList.contains(className);
+    },
+    dispose() { reader?.cancel(); if (ctx.openers.get(key)?.view === view) ctx.openers.delete(key); },
+  };
 }
 
 export function bareRun() {
@@ -138,7 +160,7 @@ function stepDetail(ctx: Ctx, marks: StepMarks, step: Entry['value'], info: Retu
   const refs = block?.type === 'tool' && 'result' in block.state ? block.state.result?.images : undefined;
   marks.images = refs?.length ? thumbnails(ctx, refs, slots, step.file) : undefined;
   let diff: HTMLElement | undefined;
-  for (const part of stepParts(step, info, homePath(ctx, ctx.host.state().cwd), !!marks.images)) {
+  for (const part of stepParts(step, info, cwdOf(ctx), !!marks.images)) {
     switch (part.kind) {
       case 'notice': { const body = noticeRow(ctx, part.row, true); if (body.childNodes.length) nodes.push(body); break; }
       case 'agent': { const body = prose(ctx, undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body ko-prose'; nodes.push(body);
@@ -171,7 +193,7 @@ function stepDetail(ctx: Ctx, marks: StepMarks, step: Entry['value'], info: Retu
   noticeDisclosure(ctx, marks);
 }
 
-export function noticeDisclosure(ctx: Ctx, marks: StepMarks) {
+function noticeDisclosure(ctx: Ctx, marks: StepMarks) {
   if (marks.current.kind !== 'notice') return;
   const full = (marks.detail.textContent ?? '').replace(/\s+/g, ' ').trim(), label = (marks.label.textContent ?? '').replace(/\s+/g, ' ').trim();
   const more = !!full && (!label.includes(full) || marks.sum.scrollWidth > marks.sum.clientWidth), line = marks.child.firstElementChild;
@@ -194,7 +216,7 @@ function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo
 
 function patchStep(ctx: Ctx, marks: StepMarks, entry: Entry, links: string, slots: Map<string, HTMLButtonElement>) {
   const { value: step, info } = entry, block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
-  const previous = marks.current, cwd = block?.type === 'tool' && block.name === 'bash' ? homePath(ctx, ctx.host.state().cwd) : '';
+  const previous = marks.current, cwd = block?.type === 'tool' && block.name === 'bash' ? cwdOf(ctx) : '';
   const changed = step.kind === 'block' ? previous.kind !== 'block' || previous.block !== step.block : previous.kind !== step.kind
     || previous.item !== step.item;
   const detailsChanged = (info.card ? marks.card !== info.card || marks.links !== links : changed || marks.cwd !== cwd) || !marks.tail.length;
@@ -224,7 +246,7 @@ function patchStep(ctx: Ctx, marks: StepMarks, entry: Entry, links: string, slot
         topic.id === post.topic) : undefined, colour = String(topic?.colour ?? 'new');
           if (name.dataset.topicColour !== colour) name.dataset.topicColour = colour; } }
   } else if (!info.card) setText(marks.label, info.label);
-  for (const mention of marks.label.querySelectorAll('.ko-mention')) mention.classList.toggle('ko-run-error', error);
+  for (const mention of marks.label.querySelectorAll('.ko-mention')) mention.classList.toggle('ko-run-error', !!error);
   marks.card = info.card; marks.links = links; marks.cwd = cwd;
   if (marks.tailKey !== info.detail || !marks.tail.length) {
     marks.tailKey = info.detail;
@@ -255,61 +277,23 @@ export function entries(ctx: Ctx, input: Step[]): Entry[] {
       ctx.host.topicName(id)) }; });
 }
 
-function patchRunLine(ctx: Ctx, marks: RunMarks, list: Entry[], end: (from: number) => number, links: string) {
-  const input = list.map(entry => entry.step);
-  const failed = new Set(list.filter(({ step, info }) => (step.kind !== 'notice' || step.item.kind === 'assistant') && (stepFailed(step)
-    || info.failed)).map(({ info }) => info.kind));
-  marks.names.className = 'names worked' + (failed.size ? ' ko-run-error' : '');
-  const aborted = input.some(step => step.kind === 'block' && step.item.stop === 'aborted' && step.item.blocks.slice(step.index + 1).every(block =>
-    block.type !== 'text' || !block.text));
-  const counts = new Map<string, { count: number; info: ReturnType<typeof stepInfo> }>();
-  for (const { info } of list) { const old = counts.get(info.kind); counts.set(info.kind, { count: (old?.count ?? 0) + 1, info }); }
-  const namesKey = [...counts].map(([kind, { count }]) => kind + ':' + count + (failed.has(kind) ? '!' : '')).join(',') + ':' + links;
-  if (marks.namesKey !== namesKey) {
-    marks.namesKey = namesKey; const parts: (Node | string)[] = [];
-    for (const [kind, { count, info }] of counts) {
-      if (parts.length) parts.push(', ');
-      const name = node('span', undefined, failed.has(kind) ? 'ko-run-error' : '');
-      if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to, mention = who(ctx, ref);
-        mention.classList.toggle('ko-run-error', failed.has(kind)); name.append((info.card.direction === 'in' ? 'from' : 'to') + ' ', mention); }
-      else name.textContent = (info.summary ?? info.kind) + (count > 1 ? ' x' + count : '');
-      if (info.card && count > 1) name.append(' x' + count);
-      parts.push(name);
-    }
-    marks.names.replaceChildren(...parts);
-    marks.summary.parentElement?.setAttribute('title', [...counts.values()].map(({ count, info }) => (info.card ? (info.card.direction === 'in'
-      ? 'from @' + info.card.from.name : 'to @' + info.card.to.name) : info.summary ?? info.kind) + (count > 1 ? ' x' + count : '')).join(', '));
-  }
-  let start = Infinity, stop = -Infinity, blocks = false;
-  for (const step of input) {
-    if (step.kind !== 'block') { start = Math.min(start, step.item.at); stop = Math.max(stop, step.item.at); continue; }
-    blocks = true;
-    const block = step.block, from = block.started;
-    if (from === undefined) continue;
-    start = Math.min(start, from);
-    stop = Math.max(stop, from, block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? from + block.durationMs : from),
-      step.item.ended ?? from);
-  }
-  if (blocks) {
-    const text = worked(start === Infinity ? 0 : end(stop) - start);
-    const shape = aborted ? 'aborted' : 'worked', dur = marks.dur?.el ?? node('span', undefined, 'dur');
-    setText(dur, text);
-    if (marks.dur?.shape !== shape || dur.parentNode !== marks.names) {
-      marks.dur = { el: dur, shape };
-      marks.names.replaceChildren('Worked for ', dur);
-      if (aborted) marks.names.append(' ', node('span', '· aborted', 'ab'));
-    }
-    const line = marks.summary.parentElement;
-    line?.setAttribute('aria-label', 'Worked for ' + text + (aborted ? ' · aborted' : '') + ', ' + line.getAttribute('title'));
-  }
+function patchRunLine(marks: RunMarks, summary: Summary) {
+  marks.names.className = 'names worked' + (summary.failed ? ' ko-run-error' : '');
+  const duration = summary.span && worked(summary.span.end - summary.span.start);
+  const label = (duration ? 'Worked for ' + duration : 'Worked') + (summary.aborted ? ' · aborted' : '');
+  if (label === marks.label) return;
+  marks.label = label;
+  marks.names.replaceChildren(...duration ? ['Worked for ', node('span', duration, 'dur')] : ['Worked']);
+  if (summary.aborted) marks.names.append(' ', node('span', '· aborted', 'ab'));
+  marks.summary.parentElement?.setAttribute('aria-label', label);
 }
 
-export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: readonly Source[]): Step[] {
+export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: readonly Source[], offset = 0): Step[] {
   return sources.flatMap((source): Step[] => {
-    const item = lookup(source.seq), key = sourceKey(source);
+    const item = lookup(source.seq), key = sourceKey(source.kind === 'block' ? { ...source, index: source.index + offset } : source);
     if (!item) return [];
     if (source.kind === 'block') { const block = item.kind === 'assistant' ? item.blocks[source.index] : undefined; return item.kind === 'assistant' && block
-      && block.type !== 'text' ? [{ kind: 'block', item, block, index: source.index, key }] : []; }
+      && block.type !== 'text' ? [{ kind: 'block', item, block, index: source.index + offset, key }] : []; }
     if (item.kind === 'agent') return [{ kind: 'agent', item, key }];
     if (item.kind === 'job') return [{ kind: 'job', item, key }];
     const row = noticeOf(item);
@@ -317,15 +301,32 @@ export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: 
   });
 }
 
-export function runView(ctx: Ctx, key: string, changed: () => void) {
+function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonly Ref[]) {
   const slots = new Map<string, HTMLButtonElement>();
   const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'ko-run-steps');
-  line.insertBefore(node('span', '›', 'ko-run-mark'), summary); summary.insertBefore(names, summary.firstChild);
-  const marks: RunMarks = { summary, names, namesKey: '', steps: [] };
-  fold(ctx, view, key, line, children, undefined, 'ko-run-open', changed);
+  const mark = node('span', '›', 'ko-run-mark'), failure = node('span'), words = node('span', 'did not load', 'ko-load-error');
+  line.insertBefore(mark, summary); summary.insertBefore(names, summary.firstChild); summary.append(failure);
+  const marks: RunMarks = { summary, names, steps: [] };
+  const opened = fold(ctx, view, key, line, children, undefined, 'ko-run-open', changed, { refs, mark, status(state) {
+    if (state === 'error') failure.replaceChildren(' · ', words); else failure.replaceChildren();
+  } });
   let previous: string | undefined;
-  const patch = (input: Step[], end: (from: number) => number, relayout: boolean) => {
-    const links = JSON.stringify(ctx.host.state().agents), cwd = homePath(ctx, ctx.host.state().cwd), signature = links + cwd + input.map(step =>
+  const remove = (record: StepMarks) => {
+    ctx.openers.delete(record.key);
+    for (const pre of record.child.querySelectorAll<HTMLElement>('[data-fence-key]')) {
+      if (pre.dataset.fenceKey !== undefined) ctx.fenceOpeners.delete(pre.dataset.fenceKey);
+    }
+    ctx.texts.delete(record.key); ctx.texts.delete(record.key + ':post');
+    record.child.remove();
+  };
+  const patch = (summary: Summary, steps: () => Step[], relayout: boolean) => {
+    patchRunLine(marks, summary);
+    if (!opened.update()) {
+      for (const record of marks.steps) remove(record);
+      marks.steps = []; slots.clear(); previous = undefined; return;
+    }
+    const input = steps();
+    const links = JSON.stringify(ctx.host.state().agents), cwd = cwdOf(ctx), signature = links + cwd + input.map(step =>
       step.key).join();
     const list = entries(ctx, input), known = new Map(marks.steps.map(record => [record.key, record]));
     const same = previous === signature && marks.steps.length === input.length && input.every((step, index) => {
@@ -339,47 +340,55 @@ export function runView(ctx: Ctx, key: string, changed: () => void) {
     if (!same || relayout) {
       marks.steps = list.map(entry => {
         let record = known.get(entry.step.key); known.delete(entry.step.key);
-        if (record && record.shape !== stepShape(entry.step)) { record.child.remove(); record = undefined; }
+        if (record && record.shape !== stepShape(entry.step)) { remove(record); record = undefined; }
         record ??= stepMarks(ctx, entry.step); patchStep(ctx, record, entry, links, slots);
         if (entry.value.kind === 'agent') record.child.dataset.turnSeq = String(entry.value.item.seq);
         return record;
       });
-      for (const old of known.values()) old.child.remove();
+      for (const old of known.values()) remove(old);
       marks.steps.forEach((record, index) => { if (children.children[index] !== record.child) children.insertBefore(record.child,
         children.children[index] ?? null); });
       for (const record of marks.steps) noticeDisclosure(ctx, record);
     } else input.forEach((step, index) => { marks.steps[index].current = step; });
-    patchRunLine(ctx, marks, list, end, links);
   };
-  return { view, patch };
+  return { view, patch, dispose: opened.dispose };
 }
 
 export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
   const el = node('div');
   const run = runView(ctx, runFold(row.owner), () => { if (row.trailing) ctx.trailing(row.seq, ctx.folds.get(runFold(row.owner)) === true);
-    else self.update(row, false); });
+    else self.update(row, false); }, () => row.refs);
   el.append(run.view);
-  const end = (from: number) => {
-    let at = from;
-    const last = row.steps.at(-1);
-    for (let seq: number | undefined = last?.seq; seq !== undefined; seq = ctx.next(seq)) {
-      const item = ctx.item(seq);
-      if (!item) break;
-      if (item.kind === 'assistant') { if (item.post) return item.at; at = Math.max(at, item.ended ?? -Infinity); }
-      if (seq !== last?.seq && runParts(item).some(part => part.kind === 'boundary')) break;
-    }
-    return at;
-  };
+  let expandedTrail = false;
   const self: RowView = {
     el,
     update(next, relayout) {
       if (next.kind !== 'run') return;
       row = next;
       el.dataset.seq = String(row.seq);
-      run.patch(stepsOf(seq => ctx.item(seq), row.steps), end, relayout);
+      if (!ctx.folds.get(runFold(row.owner))) expandedTrail = false;
+      run.patch(row.summary, () => {
+        const seen = new Set<string>();
+        const steps = row.steps.flatMap(source => {
+          const ref = sourceRef(ctx.item(source.seq), source);
+          if (!ref) return stepsOf(seq => ctx.item(seq), [source]);
+          const key = refKey(ref);
+          if (seen.has(key)) return [];
+          seen.add(key);
+          return (ctx.details(ref) ?? []).flatMap(raw => {
+            const item = ctx.show(raw);
+            return stepsOf(() => item, runParts(item).flatMap(part => part.kind === 'boundary' ? [] : [part.source]), ref.part);
+          });
+        });
+        if (row.trailing && !expandedTrail) {
+          for (const step of steps) ctx.folds.set(step.key, true);
+          expandedTrail = true;
+        }
+        return steps;
+      }, relayout);
       ctx.mark(el);
     },
-    dispose() {},
+    dispose: run.dispose,
   };
   return self;
 }

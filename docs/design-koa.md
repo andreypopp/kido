@@ -399,7 +399,9 @@ test that checks only the final state does not find these defects.
 koa's frame checks run in WebKit in `koa/visual/driver.ts`: a send
 (idle and while working), a switch to a shorter view, a restored
 selection and anchor, "Load earlier", a wide title, an inline reply
-that changes height, a font change, a job view and Latest. In koa,
+that changes height, a font change, a job view, Latest, and the load
+of a run's details from the click to the open, a failure and a
+retry, in a short and a scrolled chat. In koa,
 the transcript stays hidden while a restored selection or anchor is
 not ready, the old typography stays until the new font is ready, and
 a row's size change is measured and placed before the paint.
@@ -691,6 +693,70 @@ The module caps large arguments, results and agent text and reports
 truncation. It keeps the session's projected history in memory; the
 wire windows and the mounted DOM, not the whole session, are bounded.
 
+#### Compact work and digests
+
+The feed does not send the bodies of final work. A folded run shows
+only how long it worked, so its steps (tool names, arguments, results,
+thinking, output, reports and job facts) stay on the host until the
+reader opens the run. Compaction summaries, not tools, were most of
+the bytes: on a long session the two summaries of one reset were
+1.2 MB of its 2 MB. `koa/koa-records.ts` defines the three kinds of
+a feed item: a full item, a `work` item and a `digest`.
+
+A `work` item replaces one maximal stretch of final items that have
+the same filing and display behaviour, from `seq` to `through`,
+inclusive, in the original seqs. It is not a filing `Segment` and
+not a displayed run: a run holds an ordered list of these stretches
+and the notices between them. A stretch ends at every cut that the
+projection can make: a user message, a post, a `!` command, a notice,
+a summary, metadata, a terminal assistant, an error, prose of a
+subagent, a change of the filing owner, and, in all topics, each
+break of unowned work. An `input` (a message or steer) and a `report`
+are singletons, because their topic decides where they show. A
+subagent message with prose and steps is one `mixed` item whose parts
+keep their original block indices. The item carries a `Summary`: the
+span in milliseconds before the page applies the closing edge, and
+whether it failed or aborted. It has no count, no names and no steps.
+`posts` is one entry for each distinct target of the successful
+`post_message` calls in the stretch, because those calls show as
+steps only in the chats that do not show the post. `id` is the
+ordinal of the stretch's first source message on the branch
+(non-post assistant, agent and job messages), which the page uses
+with the session and view as the logical identity of a run; it is
+never a cache key across epochs.
+
+A `digest` replaces a completed compaction or branch summary: its
+first line (`lead`) without the body. A digest is a notice, not an
+opener, and an embedded summary comes with the run that holds it.
+
+While a turn runs, the feed sends its open work full, as before: the
+work line and `openWork` read the full sources. A stretch seals
+when its close is definitive and every member is final; a late
+result of a parallel call joins its old owner. The seal is one
+`item` record at the first seq with a revision above every earlier
+publication there, and it removes the full items of the range. A
+correction of any member (a result, a `retopic`) publishes the owner
+again with a higher revision, never an inner item or a patch. A
+settle seals the remaining final work even when nothing else
+changed. A reset, a replay and a catch-up use the same split; a
+catch-up holds every range that touches its suffix, also when its
+owner is below the cursor. A history page cut inside a stretch moves
+the cut to the stretch's first seq, so no answer holds a part of a
+stretch, and its context rows never move a cursor.
+
+The page reads the details with POST `/runs` of koa (not of ko), on
+the same session and view gates as the other koa routes. A request
+names the epoch and a list of refs (`seq`, `revision`, and the
+`part` of a mixed item); the host resolves each against its
+published heads and refuses a malformed, duplicate, overlapping,
+out-of-range or wrong-part ref (400), a stale epoch, revision,
+session or view kind (409) and a gone named view (404). The ref is
+an address, never an end that the caller chooses. One request
+loads a whole run; there is no paging of steps and no new cap. The
+same route counts find matches (`find`) and exports plain text for
+Select All and quote (`copy`), so the host never ships all bodies
+for a miss.
+
 A root transcript also keeps a history index for its epoch
 (`koa/koa-history.ts`, on the weighted ordered tree of
 `koa/seq-index.ts`), so that a history window does not project the
@@ -789,7 +855,8 @@ Transport loss and revision gaps have their explicit recovery paths.
 
 A run is page presentation, not a feed record. It groups consecutive
 thinking, output, tool, agent and job steps between visible prose or
-user messages; in a root, a post is the prose ("Topics", "The agent's
+user messages, or the compact stretches that hold such steps
+("Compact work and digests"); in a root, a post is the prose ("Topics", "The agent's
 posts"). A notice joins an existing run but does not open one.
 Whitespace-only text and hidden metadata do not split a run. An
 output or thinking block with no text (a model that sends only its
@@ -805,16 +872,19 @@ A run is one row of the projection (`project` in
 `koa/page/transcript/rows.ts`), built by one walk over the shown
 parts; the host's "a page does not cut a run" reads the same rule in
 `koa/runs.ts`. A run never crosses a group of all topics. Its key
-names its first step, so its fold and its measured height survive
-every new projection and a reset of the same epoch.
+names its first work message and the stretch's original index, also
+when a first block is hidden, and the live and the sealed run have
+the same key, so its fold and its measured height survive every new
+projection, a seal and a reset of the same epoch.
 
 The grouping is independent of turn boundaries. A report received
 while idle can join the last run. Fold state is
 page-local. `koa/page/steps.ts` supplies labels and detail text to
-both rendering and find; the page never parses model-facing message
-headers to recover agent or job facts. Find matches step labels and
-opens the folded run; copy takes the steps from the model, never the
-run line.
+both rendering and find, on the page and on the host; the page never
+parses model-facing message headers to recover agent or job facts.
+Find matches step labels and opens the folded run; copy takes the
+steps from the model, never the run line. A folded run has no step
+nodes and allocates no steps: it renders from its `Summary` alone.
 
 A run's line, folded or open, says how long the run worked, not
 which tools ran: the wall-clock span from the earliest step start
@@ -825,16 +895,45 @@ A tool's start plus its duration supplies an end when needed; a
 moment step uses its item's time. Thus gaps between steps count.
 While live, the end is now. If the closing time has not loaded, the
 last known step end supplies the end. The feed's existing timestamps
-supply these times; missing timestamps are not invented. A run without
-block steps keeps the names summary instead. The line reads
+supply these times; missing timestamps are not invented. The host
+computes the span of a sealed stretch with the same rules
+(`summarize` and `combine` in `koa/runs.ts`), and the page applies
+the closing edge, so a full and a compact run give the same line. A
+run of only moment steps reads "Worked for 1s"; a run with no known
+time reads "Worked". The line reads
 "Worked for", in the error colour when a step of
 its own turn failed (a failed tool, an errored reply) and with
 "· aborted" after an abort. A session-wide notice inside the run
 keeps its own colour and does not colour the run. A tool that the user's stop
 cancelled ends as a tool with an error, so it is a failed step. A notice as a step has the chevron and opens only when it
 has more than its label shows; else its slot stays empty. The duration is whole
-seconds rounded up, so it is never zero. The names summary stays in
-the line's title and accessible label.
+seconds rounded up, so it is never zero. The line has no tool names,
+also not in its title or accessible label: the folded run does not
+have them.
+
+A sealed run's steps load when the reader opens it, through one
+detail reader (`koa/page/transcript/engine.ts`) for the three
+disclosures: a run, a standalone digest and a post that opens its
+trailing run. The design is in `app/design/koa2/NOTES.md`
+(2026-12-15). A click is a pending intent, not an open state: the
+row keeps its whole folded look and height, with no dots, body or
+spacer. After 200 ms the mark breathes (with reduced motion it holds
+at 35% opacity). A second click cancels the open and keeps a
+successful answer. On success the mark turns, and the steps mount,
+are measured, anchored and placed in one engine frame, from the
+reader's position at that frame, not at the click; a follower holds
+the clicked row, not the new bottom. On failure the row stays
+folded, the mark is in the error ink, and the run line gets
+" · did not load" (only the words in the error ink); a digest's
+first line reads "did not load" until a load succeeds, and a post
+shows only the red mark, labelled "Did not load. Click to try
+again." The next click retries. The reader coalesces refs that are
+missing or in flight, keeps answers by their immutable address
+(epoch, seq, revision, part) through a collapse and a remount, drops
+them at an epoch or view change and for a revised ref, and checks
+the epoch, view, revision and projected owners before it applies an
+answer. A row that a revision or a reset changes while open loads
+again.
 
 Running work is not in the chat: the work line shows it ("The work
 line"). A step is in the chat once it ended, so `View.open`
@@ -1320,10 +1419,23 @@ hook searches its model, loads older history, opens the required folds,
 mounts the match and places the selection for WebKit to highlight it.
 `koa/page/find.ts` uses displayed plain text, including folded details,
 not raw Markdown syntax. A changed query, view or item cancels stale
-work before it moves the selection.
+work before it moves the selection. The host runs the same pure
+module (the build bundles it into the installed `page/find.ts`) to
+count the matches of each compact ref through `/runs`, in batches of
+bounded size and in projection order, with the page's displayed cwd,
+topic labels and fence cutoff. The page sums the counts and loads
+the details only of the run that holds the selected match. A miss
+loads no details.
 
 Select All copy uses the model when the selection covers the whole
 transcript. It exports all loaded items without mounting every row.
+For compact refs it asks `/runs` for their plain text and merges it
+in row order; that text is never kept as details. Because the export
+can wait, the page claims the clipboard in the gesture with promised
+`text/plain` and `text/html` blobs, and it reports a failure rather
+than copy a part of the transcript. Cmd-O quotes the same text after
+it checks that the binding, the draft, the view and the selection
+are unchanged.
 Transcript selections copy Markdown as `text/plain` and filtered HTML as
 `text/html`. Partial selections convert the selected DOM to Markdown.
 The copy excludes question controls, timestamps, topic and thread chips,

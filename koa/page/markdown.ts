@@ -30,6 +30,7 @@ const userParser = new Marked(rendering, { tokenizer: {
 } });
 
 type Plain = { text: string; fence?: { block: number; ordinal: number } };
+export const FOLD = 15;
 export function markdownPlain(source: string, fold: number, user = false): Plain[] {
   const plain = (token: Token): string => {
     if ('items' in token && Array.isArray(token.items)) return token.items.map(plain).join('\n');

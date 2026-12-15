@@ -1,12 +1,11 @@
-import { markdown, type Tail } from '../markdown.ts';
+import { FOLD, markdown, type Tail } from '../markdown.ts';
 import { unitsOf } from '../reveal.ts';
 import { annotations } from '../annotations.ts';
 import { pathToken } from '../../path-token.ts';
-import { node, type Ctx, type RowView } from './dom.ts';
-import type { Row } from './rows.ts';
+import { disclosure, node, type Ctx, type RowView } from './dom.ts';
+import { indexedProse, type Row } from './rows.ts';
 import type { WireItem } from '../../koa-records.ts';
 
-export const FOLD = 15;
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
 type Reveal = { tail?: { block: Tail; view: HTMLElement } };
@@ -65,6 +64,7 @@ function foldFence(ctx: Ctx, pre: HTMLElement, key: string) {
   pre.style.setProperty('--fold', String(FOLD));
   const expand = () => { ctx.fences.add(key); pre.classList.remove('folded'); bar.remove(); ctx.mark(pre); };
   bar.onclick = () => ctx.toggle(bar, expand);
+  pre.dataset.fenceKey = key;
   ctx.fenceOpeners.set(key, { view: pre, open: () => { if (pre.classList.contains('folded')) expand(); } });
   pre.after(bar);
 }
@@ -176,35 +176,48 @@ export function timestamp(at: number, today = new Date(), kind: 'message' | 'ses
 export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView {
   const el = node('div', undefined, 'assistant');
   let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
+  let reader: ReturnType<typeof disclosure> | undefined;
   return {
     el,
     update(next) {
       if (next.kind !== 'text') return;
       row = next;
       const item = ctx.item(row.seq);
-      if (item?.kind !== 'assistant') return;
-      const block = item.blocks[row.index], key = row.seq + ':' + row.index;
-      if (block?.type !== 'text') return;
-      const message = prose(ctx, key, block.text, item.final || row.index < item.blocks.length - 1, ctx.annotations(row.seq, row.index), 'assistant');
+      const text = indexedProse(item, row.index), key = row.seq + ':' + row.index;
+      if (!item || text === undefined) return;
+      const final = item.final || item.kind === 'assistant' && row.index < item.blocks.length - 1;
+      const message = prose(ctx, key, text, final, ctx.annotations(row.seq, row.index), 'assistant');
       shown?.mark?.remove();
-      if (!item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())) messageTime(message, item.at);
+      const earlier = item.kind === 'assistant' ? item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())
+        : item.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text' && part.index < row.index);
+      if (!earlier) messageTime(message, item.at);
       message.classList.toggle('ko-trailing-post', !!row.trail);
       message.classList.toggle('ko-trailing-open', !!row.trail?.open);
       let mark = shown?.mark;
       if (row.trail) {
         const open = row.trail.open;
-        if (!mark) { mark = node('button', '›', 'ko-run-mark ko-trailing-mark'); mark.tabIndex = -1; mark.setAttribute('aria-label', 'Show trailing work'); }
+        if (!mark) {
+          const target = node('button', '›', 'ko-run-mark ko-trailing-mark');
+          mark = target;
+          target.setAttribute('aria-label', 'Show trailing work');
+          reader = disclosure(ctx, target, target, () => row.trail?.refs ?? [], () => ctx.trailing(row.seq, true), state => {
+            if (state === 'error') ctx.trailing(row.seq, false);
+            target.setAttribute('aria-label', state === 'error' ? 'Did not load. Click to try again.' : 'Show trailing work');
+          });
+        }
         mark.setAttribute('aria-expanded', String(open));
         const target = mark;
-        mark.onclick = () => ctx.toggle(target, () => ctx.trailing(row.seq, !open));
+        queueMicrotask(() => { if (target.isConnected) reader?.update(row.trail?.kept === true); });
+        mark.onclick = () => { if (open) ctx.toggle(target, () => ctx.trailing(row.seq, false));
+          else if (reader?.start() === false) ctx.trailing(row.seq, false); };
         if (message.firstChild !== mark) message.prepend(mark);
-      } else mark?.remove();
+      } else { reader?.cancel(); reader = undefined; mark?.remove(); }
       shown = { message, mark: row.trail ? mark : undefined };
       if (el.firstChild !== message) el.replaceChildren(message);
       el.dataset.seq = String(row.seq);
       const memo = ctx.texts.get(key);
       if (memo) revealTail(memo);
     },
-    dispose() {},
+    dispose() { reader?.cancel(); },
   };
 }

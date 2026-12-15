@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { sse, ofType, selfPane, agentPane, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import type { PageRecord } from "./koa-records.ts";
+import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
 import { postTool, realFixture } from "./koa-program-fixture.ts";
 import { topicKids } from './page/topics.ts';
 import { parseTopicId } from './records.ts';
@@ -619,7 +619,7 @@ test('two jobs and a child arriving together each arrive once with their explici
     const cursor = app.count();
     await app.post('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
     await app.until(ofType('state', record => !record.turn && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
-    if (index < 2) { const job = jobIdIn(app.records().slice(cursor)); assert.ok(job); jobs.push(job); }
+    if (index < 2) { const job = state(app).jobs.find(id => !jobs.includes(id)); assert.ok(job); jobs.push(job); }
   }
   const jobViews = await Promise.all(jobs.map(job => app.subscribe(job)));
   const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
@@ -653,9 +653,15 @@ test('two jobs and a child arriving together each arrive once with their explici
     assert.deepEqual(markers.length, 3);
     const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
     assert.deepEqual(deliveries.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
-    await Promise.all(['job-A', 'job-B'].map(name => app.until(ofType('item', record => record.item.kind === 'job' && record.item.job.name === name && record.item.event.type === 'ended'))));
-    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'kid' && record.item.inbound.form === 'report'));
-    const notices = app.records().filter(ofType('item', record => record.item.kind === 'agent' && record.item.inbound.form === 'report' || record.item.kind === 'job' && record.item.event.type === 'ended')).map(record => record.item);
-    assert.deepEqual(notices.flatMap(item => item.kind === 'agent' ? [[item.from.name, item.topic]] : item.kind === 'job' ? [[item.job.name, item.topic]] : []).sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
+    const response = await fetch(app.url(`items?topic=all&before=${Number.MAX_SAFE_INTEGER}`));
+    assert.equal(response.status, 200);
+    const { epoch, items }: { epoch: string; items: WireItem[] } = await response.json();
+    const refs = items.flatMap(item => item.kind === 'work' && item.role === 'report' ? [{ seq: item.seq, revision: item.revision }] : []);
+    const hydrated = await app.post('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
+    assert.equal(hydrated.status, 200);
+    const detail: RunsReply = await hydrated.json(); assert.equal(detail.type, 'details');
+    const notices = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'agent' && item.inbound.form === 'report'
+      ? [[item.from.name, item.topic]] : item.kind === 'job' && item.event.type === 'ended' ? [[item.job.name, item.topic]] : []));
+    assert.deepEqual(notices.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
   } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); }
 });

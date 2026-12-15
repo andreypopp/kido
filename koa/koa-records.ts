@@ -55,7 +55,25 @@ export type Item = { seq: number; revision: number; at: number; final: boolean; 
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
 export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;
-export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) }[Item['kind']];
+export type Summary = { span?: { start: number; end: number }; failed: boolean; aborted: boolean };
+type Header = { seq: number; at: number; revision: number; final: true };
+export type Work = Header & { kind: 'work'; id: number; through: number } & (
+  | { role: 'work' | 'terminal'; summary?: Summary; posts?: { topic: TopicId; span?: Summary['span'] }[]; ended?: number; error?: string }
+  | { role: 'input' | 'report'; topic?: TopicId; summary: Summary }
+  | { role: 'mixed'; parts: ({ type: 'text'; index: number; text: string } | { type: 'work'; index: number; summary: Summary })[]; error?: string; ended?: number }
+);
+export type Digest = Header & { kind: 'digest'; source: 'branch' | 'compaction'; lead: string; sendId?: string };
+export type Ref = { seq: number; revision: number; part?: number };
+export type RunsOperation = { refs: Ref[] } & ({ type: 'details' } | { type: 'find'; query: string } | { type: 'copy' });
+export type RunsRequest = RunsOperation & { sessionId: string | undefined; view?: string; epoch: string; topic?: TopicId | 'all' };
+export type RunsReply = { epoch: string } & (
+  | { type: 'details'; groups: { ref: Ref; items: FullItem[] }[] }
+  | { type: 'find'; counts: number[] }
+  | { type: 'copy'; groups: { seq: number; text: string }[][] }
+);
+export type WireItem = FullItem | Work | Digest;
+export const through = (item: WireItem) => item.kind === 'work' ? item.through : item.seq;
+export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) }[Item['kind']];
 export type AbortTarget = 'command' | 'turn';
 export type Life = { type: "starting" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (

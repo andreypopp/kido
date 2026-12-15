@@ -1,3 +1,7 @@
+export function displayPath(value: string, home: string): string {
+  return home && (value === home || value.startsWith(home + '/')) ? '~' + value.slice(home.length) : value;
+}
+
 export function wholePath(path: string): { path: string } {
   return { path };
 }
