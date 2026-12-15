@@ -203,24 +203,26 @@ impl Reader {
                     };
                     return Ok(Some(Event::Body(body)));
                 }
-                Phase::ChunkHead => match httparse::parse_chunk_size(self.buffered()) {
-                    Ok(httparse::Status::Complete((size, count))) => {
-                        self.start = self.start.saturating_add(size);
-                        let count =
-                            usize::try_from(count).map_err(|_| invalid("invalid HTTP chunk"))?;
-                        self.phase = if count == 0 {
-                            Phase::Trailers(0)
-                        } else {
-                            Phase::ChunkData(count)
-                        };
+                Phase::ChunkHead => {
+                    let buffered = self.buffered();
+                    let prefix = buffered.get(..MAX_RESPONSE_HEAD).unwrap_or(buffered);
+                    match httparse::parse_chunk_size(prefix) {
+                        Ok(httparse::Status::Complete((size, count))) => {
+                            self.start = self.start.saturating_add(size);
+                            let count = usize::try_from(count)
+                                .map_err(|_| invalid("invalid HTTP chunk"))?;
+                            self.phase = if count == 0 {
+                                Phase::Trailers(0)
+                            } else {
+                                Phase::ChunkData(count)
+                            };
+                        }
+                        Ok(httparse::Status::Partial) if prefix.len() == buffered.len() && !eof => {
+                            return Ok(None);
+                        }
+                        _ => return Err(invalid("invalid HTTP chunk")),
                     }
-                    Ok(httparse::Status::Partial)
-                        if self.buffered().len() <= MAX_RESPONSE_HEAD && !eof =>
-                    {
-                        return Ok(None);
-                    }
-                    _ => return Err(invalid("invalid HTTP chunk")),
-                },
+                }
                 Phase::ChunkEnd => {
                     if self.buffered().len() < 2 {
                         if eof {
@@ -372,6 +374,46 @@ mod tests {
                 assert_eq!(body, b"abcdefg");
                 assert_eq!(ends, 1);
             }
+        }
+    }
+
+    #[test]
+    fn oversized_chunk_header_is_refused_at_each_cut() {
+        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let input = format!(
+            "{head}1;ext={}\r\nx\r\n0\r\n\r\n",
+            "a".repeat(MAX_RESPONSE_HEAD)
+        );
+        let input = input.as_bytes();
+        for cuts in [
+            [PIECE, PIECE],
+            [PIECE, head.len() + MAX_RESPONSE_HEAD + 1],
+            [input.len(), input.len()],
+        ] {
+            let [first, second] = cuts;
+            let mut reader = Reader::default();
+            let error = [&input[..first], &input[first..second], &input[second..]]
+                .into_iter()
+                .find_map(|piece| {
+                    if piece.len() <= PIECE {
+                        reader.read_buffer()[..piece.len()].copy_from_slice(piece);
+                        reader.commit_read(piece.len());
+                    } else {
+                        reader.push(piece);
+                    }
+                    loop {
+                        match reader.next(false) {
+                            Ok(Some(_)) => (),
+                            Ok(None) => break None,
+                            Err(error) => break Some((error.kind(), error.to_string())),
+                        }
+                    }
+                });
+            assert_eq!(
+                error,
+                Some((io::ErrorKind::InvalidData, "invalid HTTP chunk".into())),
+                "cuts at {cuts:?}"
+            );
         }
     }
 
