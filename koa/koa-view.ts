@@ -1,4 +1,5 @@
-import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { SEEN, foldSeen, stepSeen, seenAt, type SeenEdit, type SeenTime } from './koa-seen.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, newestPostAt, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -55,7 +56,7 @@ function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }
 }
 
 export function createView(options: ViewOptions) {
-  let topics = noTopics();
+  let topics = noTopics(), seen = foldSeen([]);
   let unread: { epoch: string; counts: Map<TopicId, number> } | undefined;
   const listedTopics = (keep: ReadonlySet<TopicId> = new Set()) => {
     const activity = pendingPrompts.topics();
@@ -65,12 +66,16 @@ export function createView(options: ViewOptions) {
   const completedTopics: { topic?: TopicId; sendId?: string }[] = [];
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, activityChanged: () => publish() } : {}) });
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish() } : {}) });
   const syncTopics = (id: string | null) => {
     const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
     if (entry) { stepTopics(topics, entry); }
   };
   const appendTopic = (customType: string, data: unknown) => syncTopics(options.agent().session.sessionManager.appendCustomEntry(customType, data));
+  const appendSeen = (edit: SeenEdit) => {
+    options.agent().session.sessionManager.appendCustomEntry(SEEN, edit);
+    stepSeen(seen, edit);
+  };
   const editTopic = (edit: TopicEdit) => {
     if (edit.change.type === 'merge' || edit.change.type === 'dropped' || edit.change.type === 'name' && edit.change.by === 'user') { naming.get(edit.topic)?.abort(); naming.delete(edit.topic); }
     appendTopic(TOPIC, edit);
@@ -165,8 +170,10 @@ export function createView(options: ViewOptions) {
     state.bash = previous.filter(item => !completed.includes(item));
     try {
       topics = foldTopics(session.sessionManager.getBranch());
+      const entries = session.sessionManager.getEntries();
+      if (options.root) seen = foldSeen(entries);
       completedTopics.length = 0;
-      feed.rebuild(session.sessionManager.getEntries(), state.sessionId, session.sessionManager.getLeafId());
+      feed.rebuild(entries, state.sessionId, session.sessionManager.getLeafId());
     }
     catch (error) { state.bash = previous; throw error; }
     if (state.bash.length !== previous.length) publish();
@@ -290,7 +297,7 @@ export function createView(options: ViewOptions) {
     }
   };
   const resetSession = () => {
-    unread = undefined;
+    unread = undefined; seen = foldSeen([]);
     cancelNames(); wake('stopped');
     topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
     state.aborted = false; delete state.turn; delete state.editor; delete state.context;
@@ -382,6 +389,22 @@ export function createView(options: ViewOptions) {
       if (unread?.epoch === epoch && counts.size === unread.counts.size && [...counts].every(([topic, count]) => unread?.counts.get(topic) === count)) return 'unchanged';
       unread = { epoch, counts }; return 'changed';
     },
+    acceptSeen(report: SeenTime[]) {
+      if (seen.floor === undefined || !report.length) return;
+      const newest = feed.newestPosts(), accepted = new Map<TopicId, number>();
+      for (const { topic, at } of report) {
+        const row = lookupTopic(topic);
+        if (!row) continue;
+        const latest = newest.get(row.id), previous = accepted.get(row.id) ?? seenAt(seen, topics, row.id);
+        if (latest === undefined || previous === undefined) continue;
+        const time = Math.min(at, latest);
+        if (time > previous) accepted.set(row.id, time);
+      }
+      if (accepted.size) {
+        appendSeen({ type: 'topics', times: [...accepted].map(([topic, at]) => ({ topic, at })) });
+        feed.seenChanged();
+      }
+    },
     dropEmptyTopic(topic: TopicId, keep: ReadonlySet<TopicId>) { if (!listedTopics(keep).topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
     workTopic,
     post(call: string, text: string, message: string): string {
@@ -391,6 +414,7 @@ export function createView(options: ViewOptions) {
       const restored = row?.archived;
       if (restored) editTopic({ topic, change: { type: 'archive', archived: false } });
       const at = feed.postAt(call) ?? Date.now();
+      if (seen.floor === undefined) appendSeen({ type: 'floor', at: newestPostAt(options.agent().session.sessionManager.getEntries(), call) });
       appendTopic(MESSAGE, { type: 'post', call, topic, at });
       feed.post(call, topic, message, at);
       const line = sidebarLine(message);
@@ -443,7 +467,10 @@ export function createView(options: ViewOptions) {
       if (!from || !into) return { type: 'unknown' };
       if (from.id === into.id) return { type: 'refused', reason: 'same' };
       const sourceName = from.name ?? 'New topic', targetName = into.name ?? 'New topic';
+      const fromAt = seenAt(seen, topics, from.id), intoAt = seenAt(seen, topics, into.id);
+      if (fromAt !== undefined && intoAt !== undefined && fromAt < intoAt) appendSeen({ type: 'topics', times: [{ topic: into.id, at: fromAt }] });
       editTopic({ topic: from.id, change: { type: 'merge', into: into.id } });
+      feed.seenChanged();
       notice(into.id, targetName, `The user merged topic "${sourceName}" (${from.id}) into this topic; use this topic for it.`);
       publish();
       return { type: 'changed' };
@@ -453,7 +480,14 @@ export function createView(options: ViewOptions) {
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const message = feed.messageAt(seq);
       if (!message) return { type: 'refused', reason: 'row' };
-      if ((message.type === 'user' ? messageTopic(topics, message.at, message.index) : postMessage(topics, message.call)?.topic) === row.id) return { type: 'unchanged' };
+      const source = message.type === 'user' ? messageTopic(topics, message.at, message.index) : postMessage(topics, message.call)?.topic;
+      if (source === row.id) return { type: 'unchanged' };
+      if (message.type === 'post' && source) {
+        const from = seenAt(seen, topics, source), into = seenAt(seen, topics, row.id);
+        if (from !== undefined && into !== undefined && message.at <= from && message.at > into && !feed.hasUnread(row.id, into)) {
+          appendSeen({ type: 'topics', times: [{ topic: row.id, at: message.at }] });
+        }
+      }
       appendTopic(MESSAGE, { ...message, topic: row.id });
       feed.retopic(seq, row.id); publish();
       return { type: 'changed' };

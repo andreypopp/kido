@@ -125,7 +125,7 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, completedBash, activityChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, completedBash, activityChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void; historyMetrics?: HistoryMetrics }) {
   let bashIndex = 0, bound = topics?.();
   const userIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
@@ -200,8 +200,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const transient = item.kind === 'assistant' && !!item.post && !postMessage(bound, item.post.call);
     return historyFacts(item, itemTopic(item), bound, transient);
   };
-  const foldChanged = (changes: readonly TopicChange[]) => history?.foldChanged(changes, key =>
-    key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
+  let unreadDirty = true, unreadLine = '';
+  const foldChanged = (changes: readonly TopicChange[]) => {
+    if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
+    history?.foldChanged(changes, key => key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
+  };
   if (bound) watchTopics(bound, foldChanged);
   let replayCalls: Set<string> | undefined;
   const dirty = new Set<number>();
@@ -229,7 +232,30 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row.kind === 'agent' ? { kind: 'agent', inbound: row.inbound } : row)); row = items[start]) start--;
     return { items: items.slice(start, end).map(item => wireItem(item)), more: start > 0, from: start < end ? start : before };
   };
-  const reset = (): string => { const { items: rows, more } = window(items.length); return frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
+  function* storedPosts() {
+    if (bound) for (const [call, item] of posts) {
+      const stored = postMessage(bound, call);
+      if (stored) yield { item, ...stored };
+    }
+  }
+  const updateUnread = (notify: boolean) => {
+    if (!topicSeenAt || !unreadDirty) return;
+    unreadDirty = false;
+    const topics = new Map<TopicId, Extract<PageRecord, { type: 'unread' }>['topics'][number]>();
+    for (const { item, topic, at } of storedPosts()) {
+      if (!countedMessage(item)) continue;
+      const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
+      if (seen === undefined || at <= seen) continue;
+      if (row) row.count++;
+      else topics.set(topic, { topic, at: seen, count: 1, first: item.seq });
+    }
+    const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
+    const line = frame(JSON.stringify(record));
+    if (line === unreadLine) return;
+    unreadLine = line;
+    if (notify) for (const req of subscribers) body(req, line, 'live');
+  };
+  const reset = (): string => { const { items: rows, more } = window(items.length); return unreadLine + frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
@@ -368,6 +394,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const seq of dirty) {
       const item = items[seq];
       if (!item) continue;
+      if (bound && item.kind === 'assistant' && item.post && postMessage(bound, item.post.call)) unreadDirty = true;
       const previous = sent.get(seq);
       if (item.kind === "assistant" && previous && previous.topic === itemTopic(item) && item.blocks.length === previous.blocks.length) {
         const blocks = item.blocks.flatMap<{ index: number; suffix: string } | { index: number; block: Block }>((block, index) => {
@@ -386,6 +413,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     if (counters && dirty.size) { counters.flushes++; broadcast(flushRecord(counters.bytes, counters.flushes)); }
     dirty.clear();
+    updateUnread(true);
     if (activityBefore.size) {
       let changed = false;
       for (const [id, at] of activityBefore) changed ||= at !== history?.maxima.get(id);
@@ -544,6 +572,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (bound) watchTopics(bound, foldChanged);
     }
     sent.clear();
+    unreadDirty = true;
+    updateUnread(false);
     const record = reset();
     for (const req of [...subscribers]) body(req, record, "reset");
   };
@@ -614,7 +644,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (counters) counters.cursors++;
         const after = Number(url.searchParams.get("after") ?? -1);
         if (!Number.isSafeInteger(after) || after < -1) { body(req, ""); return true; }
-        let replay = "";
+        let replay = unreadLine;
         for (const item of items.slice(after + 1)) replay += frame(JSON.stringify({ type: "item", item: wireItem(item) }));
         body(req, replay, "reset");
       } else { if (counters) counters.resets++; body(req, reset(), "reset"); }
@@ -648,6 +678,16 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     post(call: string, topic: TopicId, text: string, at: number) { flush(); post(call, topic, text, at); flush(); },
     completeToolCall(call: string) { completedCalls.add(call); flush(); },
     postAt(call: string) { flush(); return posts.get(call)?.at ?? postStarts.get(call); },
+    newestPosts() {
+      const newest = new Map<TopicId, number>();
+      for (const { topic, at } of storedPosts()) newest.set(topic, Math.max(at, newest.get(topic) ?? 0));
+      return newest;
+    },
+    hasUnread(target: TopicId, seen: number) {
+      for (const { item, topic, at } of storedPosts()) if (topic === target && at > seen && countedMessage(item)) return true;
+      return false;
+    },
+    seenChanged() { unreadDirty = true; flush(); },
     topicActivity,
     hasTopicActivity: (id: TopicId) => history?.maxima.has(id) ?? false,
     lastAssistantText(topic?: TopicId): string | undefined {

@@ -14,6 +14,7 @@ import { bashResult } from "./koa-transcript.ts";
 import { later } from "./koa-timer.ts";
 import { afterReply, respond, readBody, serveFile, wrongPostType } from "./koa-http.ts";
 import { reloadPages, type ViewAddress } from "./koa-feed.ts";
+import { decodeSeenTimes } from './koa-seen.ts';
 import { isRecord, errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import { webview, type RootStatus } from "../webview/index.ts";
 import { assemblePage, readPage, type PageSource } from "./koa-assemble.ts";
@@ -633,6 +634,15 @@ Everything after -- is message text.
       return id;
     };
     const routes: Record<string, Route> = {
+      "/seen": { method: "POST", scope: "root", handle: (value, response) => {
+        if (!isRecord(value) || typeof value.sessionId !== 'string') { respond(response, 400, '{}'); return; }
+        const times = decodeSeenTimes(value.topics);
+        if (!times) { respond(response, 400, '{}'); return; }
+        const view = root().view;
+        if (value.sessionId !== view.state.sessionId || !view.running()) { respond(response, 409, '{}'); return; }
+        view.acceptSeen(times);
+        respond(response, 200, '{}');
+      } },
       "/topics/unread": { method: "POST", scope: "root", handle: (value, response) => {
         if (!isRecord(value) || typeof value.sessionId !== "string" || typeof value.epoch !== "string" || !Array.isArray(value.counts)) { respond(response, 400, "{}"); return; }
         const counts = new Map<TopicId, number>();

@@ -56,6 +56,14 @@ function messageDetails(value: unknown): MessageTopic | undefined {
   if (value.type === 'user' && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) return { type: 'user', topic, at: value.at, index: value.index };
   if (value.type === 'post' && typeof value.call === 'string' && value.call) return { type: 'post', topic, at: value.at, call: value.call };
 }
+export function newestPostAt(entries: readonly SessionEntry[], except: string): number {
+  let at = 0;
+  for (const entry of entries) if (entry.type === 'custom' && entry.customType === MESSAGE) {
+    const message = messageDetails(entry.data);
+    if (message?.type === 'post' && message.call !== except) at = Math.max(at, message.at);
+  }
+  return at;
+}
 function topicEdit(value: unknown): TopicEdit | undefined {
   if (!isRecord(value) || !isRecord(value.change)) return;
   const topic = parseTopicId(value.topic), change = value.change;

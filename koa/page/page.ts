@@ -553,6 +553,7 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
     return;
   }
   switch (record.type) {
+    case 'unread': break;
     case 'reset': resetTranscript(record); break;
     case 'item': {
       const current = store.items.get(record.item.seq);
