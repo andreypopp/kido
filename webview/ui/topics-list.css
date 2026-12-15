@@ -49,7 +49,7 @@
 }
 .ko-topic-mark .ko-count, .ko-topics-line .ko-count { color: var(--ko-topic-ink); }
 .ko-topic-all .ko-count, .ko-topics-line-all .ko-count { color: var(--accent); }
-.ko-topics-line-all > .ko-topics-line-name { color: var(--ko-fg); }
+.ko-topics-line-all:not(.ko-topics-line-reading) > .ko-topics-line-name { color: var(--ko-fg); }
 .ko-dot-waiting { background: var(--warning); }
 .ko-topic-act {
   display: none;

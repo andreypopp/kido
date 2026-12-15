@@ -108,7 +108,7 @@ test('a reader scroll moves the anchor and is never written back, and elastic po
 
 test('a landing writes its target until settled, then reads; the lead landing puts the row under the lead', () => {
   const w = world(items(10)), at = w.view.index.get('u4') ?? 0;
-  let scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u4', seq: 4, offset: 0 }, lead: true } } };
+  let scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u4', seq: 4, offset: 0 }, align: 'lead' } } };
   const unsettled = place(scroll, geometry(w, 0, { settled: false }));
   assert.equal(unsettled.top, w.layout.tops[at] - lead);
   assert.equal(unsettled.scroll.mode.kind, 'landing');
@@ -121,7 +121,7 @@ test('a landing at the end follows once settled, and an unloaded anchor asks for
   const initial = scrollInitial(agent);
   assert.equal(place(initial, geometry(w, 0, { settled: false })).scroll.mode.kind, 'landing');
   assert.equal(place(initial, geometry(w, 0)).scroll.mode.kind, 'following');
-  const far: Scroll = { ...initial, generation: 3, mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u-5', seq: -5, offset: 0 }, lead: false } } };
+  const far: Scroll = { ...initial, generation: 3, mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u-5', seq: -5, offset: 0 }, align: 'anchor' } } };
   const load = place(far, geometry(w, 0, { unloaded: seq => seq < 0 }));
   assert.equal(load.load, -5);
   assert.equal(reduce(far, [{ type: 'load-failed', generation: 2 }], { top: 0, max: 0 }).scroll.mode, far.mode, 'a stale failure changes nothing');
@@ -130,7 +130,7 @@ test('a landing at the end follows once settled, and an unloaded anchor asks for
 
 test('a saved row lands on the first frame when the destination is shorter than the source', () => {
   const w = world(items(15));
-  const scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u4', seq: 4, offset: 10 }, lead: false } } };
+  const scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'row', anchor: { key: 'u4', seq: 4, offset: 10 }, align: 'anchor' } } };
   const landing = place(scroll, geometry(w, 5000, { extent: 6000 }));
   assert.equal(landing.top, w.layout.tops[w.view.index.get('u4') ?? 0] - 10);
 });
@@ -161,7 +161,7 @@ test('each scope keeps its position, another session starts at the end, and a re
   scroll = reduce(scroll, [{ type: 'scope', scope: alpha }], { top: 0, max: 0 }).scroll;
   assert.deepEqual(scroll.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } });
   scroll = reduce(scroll, [{ type: 'scope', scope: all }], { top: 0, max: 0 }).scroll;
-  assert.deepEqual(scroll.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'row', anchor: { key: 'u2', seq: 2, offset: 7 }, lead: false } } });
+  assert.deepEqual(scroll.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'row', anchor: { key: 'u2', seq: 2, offset: 7 }, align: 'anchor' } } });
   const other = reduce(scroll, [{ type: 'scope', scope: { ...all, sessionId: 'other' } }], { top: 0, max: 0 }).scroll;
   assert.deepEqual(other.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } });
   const replaced = reduce(scroll, [{ type: 'reset', epoch: 'new' }], { top: 0, max: 0 }).scroll;
@@ -177,6 +177,30 @@ test('the unread landing takes the line row at the lead and otherwise its fallba
   assert.equal(placed.top, w.layout.tops[at] - lead);
   assert.equal(placed.scroll.mode.kind, 'landing');
   assert.equal(place(root, geometry(w, 0)).scroll.mode.kind, 'following');
+});
+
+test('wide group landings reserve the title and its flow gap, but a restore keeps its offset', () => {
+  const scope: Scope = { ...agent, type: 'root', selection: { type: 'all' } };
+  const rows = items(20).map(item => ({ ...item, topic: A }));
+  const view = project({ items: rows, queue: { steering: [], followUp: [] }, scope, listed: new Set([A]), live: new Set([A]), first: false, covered: 0,
+    cards: [], line: 7, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const heights = new Map<string, Height>([['u0', { px: 40, exact: true }]]);
+  const layout = arrange(view, heights, row => row.kind === 'title' ? 36 : 40, spacing, () => false);
+  const stickyInset = 9, at = view.index.get('t7.0'), line = view.index.get('new');
+  assert.ok(at !== undefined && line !== undefined);
+  const g = { ...geometry({ view, layout, heights }, 0), stickyInset };
+  const anchor = { key: 't7.0', seq: 7, offset: 4 };
+  const start = scrollInitial(scope);
+  const navigate = reduce(start, [{ type: 'navigate', anchor, align: 'find' }], { top: 0, max: 0 }).scroll;
+  const restore = reduce(start, [{ type: 'restore', saved: { scope, anchor } }], { top: 0, max: 0 }).scroll;
+  const room = { sendId: 'message', after: 7 };
+  const send = reduce(start, [{ type: 'sent', room }], { top: 0, max: 0 }).scroll;
+  assert.deepEqual([
+    layout.tops[at] - place(navigate, g).top,
+    layout.tops[line] - place(restore, { ...g, unread: { key: 'new', seq: 7, offset: 0, height: 16 } }).top,
+    layout.tops[at] - place(send, { ...g, sent: { at, lead: at, exact: true } }).top,
+    layout.tops[at] - place(restore, g).top,
+  ], [45, 53, 45, anchor.offset]);
 });
 
 test('Latest follows, a toggle reads at its anchor', () => {

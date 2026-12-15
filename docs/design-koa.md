@@ -1059,7 +1059,9 @@ field on all topics) puts its row at the chat's end ("Waiting
 messages") and lands it at the top of the view: the row stands at
 the transcript's top padding, and when it starts a group on all
 topics, the group's name stands there with the row under it, so no
-name is cut under the pinned line (user decision). A second send
+name is cut under the pinned line (user decision); a sent row inside
+a group of a wide all topics stands under the group's stuck name
+("The page" under "Topics"). A second send
 while the first is worked on lands again. The landing paints in the
 row's first frame ("Painting"): the page inserts the row, measures
 it, sets the room and writes the position before the browser paints;
@@ -2205,6 +2207,38 @@ place and unread state. Only a `started` send (or one that wrote a
 row) switches; a `queued` send never does (user decision), and its
 new group shows on all topics at once, with its waiting row. The pending switch is
 `newTopicSend` in `koa/page/page.ts`.
+
+The name of the group at the top stays in sight while the user
+scrolls ("All topics: the group's title sticks" in
+`app/design/koa2/NOTES.md`, which the user approved). In a wide pane the
+name is `position: sticky` at the pane's inset top. The rows are
+absolute and windowed, so no element holds a whole group: the name's
+row keeps its measured height, and a carrier in it reaches from the
+name to the bottom of the group's reply field, from the table; the
+name sticks inside the carrier. So the browser, not a script, moves
+the name: a position that the page writes in its frame follows an
+asynchronous scroll late, and the name would jitter. The browser
+also pushes the name off when the group ends, so no name stands over
+session-wide rows. The stuck name changes no layout; it has the
+opaque page fill, and its 1 px line shows while it is not at its
+flow place, also while it leaves. The frame keeps the top group's
+name mounted, also when its row is far above the view (`groups` of
+the projection, `groupAt` in `koa/page/transcript/rows.ts`). In a
+narrow pane no name sticks: the pinned line shows the name and the
+colour of the group at the top, from the table in the same frame.
+The swap is at the position where the group's name is exactly behind
+the line, so the name does not jump and never shows twice; the line
+shows all topics again when the group's reply field passes the
+line's bottom.
+
+With a stuck name, a landing of the page (the sent row, the first
+unread message or its line, find) on a row inside a group puts the
+row under the name, at the flow distance of a group's first row from
+its name, so it looks as the start of a group. A landing on a name
+or on a session-wide row, a saved anchor and a narrow pane are as in
+"The scroll contract". The read rule's view starts under the head:
+under the stuck name or under the pinned line, so a post that only
+the head covers is not read.
 
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new

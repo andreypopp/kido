@@ -10,7 +10,7 @@ const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, nam
 const noop = () => {};
 const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[]) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
-const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide', reading?: string) => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} reading={reading} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 test('all aggregates live unread even while working, with a neutral selection', () => {
   const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
@@ -31,6 +31,15 @@ test('narrow all names and counts live topics, and hides an empty session', () =
   assert.match(allList([row('a')], 'narrow'), />1 topic</);
   assert.equal(allList([], 'narrow'), '');
   assert.doesNotMatch(allList([row('old', { archived: true })], 'narrow'), /ko-topics-line-rest/);
+});
+
+test('the narrow reading topic changes the name and bar, not the aggregate', () => {
+  const rows = [row('a', { name: 'Reading', colour: 3 }), row('b', { name: 'All topics', colour: 2, waiting: true, unread: 2 })];
+  const reading = allList(rows, 'narrow', 'a'), plain = allList(rows, 'narrow');
+  assert.match(reading, /ko-topics-line-reading" data-topic-colour="3" aria-haspopup="dialog".*>Reading<\/span>/);
+  const tail = 'class="ko-topics-line-rest"';
+  assert.equal(reading.split(tail)[1], plain.split(tail)[1]);
+  assert.match(reading, /ko-dot-waiting.*aria-label="2 new">2<.*>2 topics</);
 });
 
 test('all stays first while the supplied topic order is held', () => {

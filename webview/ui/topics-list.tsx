@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 're
 import { listKey } from './list-key.ts';
 import { topicLabel, topicMark, createTopicOrder, kidDots, KID_LIMIT, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; reading?: string; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -40,10 +40,12 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     if (!child && isAll && props.rows.length === 0) return null;
     const current = rows.find(row => row.id === props.current);
     if (!isAll && !current) return null;
+    const reading = props.current === props.all ? rows.find(row => row.id === props.reading) : undefined;
+    const shown = reading ?? current;
     const others = isAll ? live : rows.filter(row => row.id !== props.current && !row.archived);
     const unread = isAll ? aggregate : others.reduce((sum, row) => sum + row.unread, 0);
-    return <button type="button" tabIndex={-1} className={`ko-topics-line${isAll ? ' ko-topics-line-all' : ''}${child ? ' ko-topics-line-child' : ''}`} data-topic-colour={current ? current.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
-      {!child && <span className="ko-topics-line-name">{isAll ? 'All topics' : current?.name ?? 'New topic'}</span>}
+    return <button type="button" tabIndex={-1} className={`ko-topics-line${isAll ? ' ko-topics-line-all' : ''}${child ? ' ko-topics-line-child' : ''}${reading ? ' ko-topics-line-reading' : ''}`} data-topic-colour={shown ? shown.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
+      {!child && <span className="ko-topics-line-name">{isAll && !reading ? 'All topics' : shown?.name ?? 'New topic'}</span>}
       {(child || others.length > 0) && <span className="ko-topics-line-rest">{(others.some(row => row.waiting || child && row.kids.some(kid => kid.status === 'waits')) || child && props.unfiled?.some(kid => kid.status === 'waits')) && <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" />}{unread > 0 && <span className="ko-count" aria-label={isAll ? `${unread} new` : undefined}>{unread}</span>}<span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span></span>}
     </button>;
   }

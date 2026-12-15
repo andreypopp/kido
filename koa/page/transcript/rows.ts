@@ -18,11 +18,19 @@ export type Row =
   | { kind: 'unread'; key: RowKey; seq: number }
   | { kind: 'ending'; key: RowKey; seq?: undefined }
   | { kind: 'log'; key: RowKey; seq: number };
+type Group = { title: number; reply: number; topic: TopicId };
 export type View = {
+  groups: readonly Group[];
   rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
   messages: ReadonlyMap<number, readonly RowKey[]>; shared: ReadonlySet<number>; live: number; owners: ReadonlyMap<string, Source>;
   open: ReadonlySet<string>; work?: Work;
 };
+export function groupAt(view: View, at: number): Group | undefined {
+  let low = 0, high = view.groups.length;
+  while (low < high) { const mid = (low + high) >> 1; if (view.groups[mid].reply < at) low = mid + 1; else high = mid; }
+  const group = view.groups[low];
+  if (group && group.title <= at) return group;
+}
 export type Work = { topic?: TopicId; steps: readonly Source[] };
 export type Scope = { type: 'agent' } | { type: 'root'; selection: RootSelection };
 export type SendPlacement = { after: number; work: readonly Source[] };
@@ -113,7 +121,8 @@ export function project(input: Projection): View {
     return pending.get(seq)?.prompt.id ?? (item?.kind === 'user' ? item.sendId : undefined);
   };
   const shared = new Set([...breaks].filter(seq => !firsts.has(seq)));
-  const rows: Row[] = [], messages = new Map<number, RowKey[]>();
+  const rows: Row[] = [], ranges: Group[] = [], messages = new Map<number, RowKey[]>();
+  let title = 0;
   const runRow = (owner: Source, seq: number, trailingRun = false) => {
     const sources = steps.get(sourceKey(owner));
     if (sources) rows.push({ kind: 'run', key: runKey(owner), seq, owner, steps: sources, trailing: trailingRun });
@@ -127,6 +136,7 @@ export function project(input: Projection): View {
     const seq = item.seq, waiting = pending.get(seq), owning = firsts.get(seq), closing = lasts.get(seq);
     if (input.scope.type === 'root' && input.line === seq) rows.push({ kind: 'unread', key: 'new', seq });
     if (owning) {
+      title = rows.length;
       const id = groupKey(seq);
       rows.push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
     }
@@ -157,6 +167,7 @@ export function project(input: Projection): View {
     if (input.warnings.has(seq)) rows.push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
     if (closing) {
+      ranges.push({ title, reply: rows.length, topic: closing.topic });
       const id = groupKey(closing.first);
       rows.push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: waiting ? undefined : seq, topic: closing.topic,
         newest: newest.get(closing.topic) === closing.first });
@@ -180,6 +191,6 @@ export function project(input: Projection): View {
       if (id) sends.set(id, row.key);
     }
   }
-  return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages, shared,
+  return { rows, groups: ranges, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages, shared,
     live: liveFrom, owners, open, ...(work ? { work } : {}) };
 }

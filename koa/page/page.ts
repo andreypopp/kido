@@ -137,7 +137,7 @@ const transcript = createTranscript({
     if (reply.seq !== undefined && at !== undefined && last) {
       const top = transcript.layout.tops[at] + last.origin;
       if (top < last.top || top + transcript.layout.heights[at] > last.top + last.viewport) {
-        transcript.navigate({ key: reply.key, seq: reply.seq, offset: last.viewport / 3 });
+        transcript.navigate({ key: reply.key, seq: reply.seq, offset: last.viewport / 3 }, 'anchor');
         transcript.frame();
       }
     }
@@ -174,16 +174,18 @@ const transcript = createTranscript({
   unread() { unreadDirty = true; },
   prepare() { element('older').hidden = !transcriptHistory.more; renderTopics(); },
   presentationReady: () => state.view.type !== 'root' || restoration?.sessionId !== state.sessionId || !restoration,
+  topicsForm: () => topicsForm,
   rendered: afterFrame,
 }, memory?.scroll);
 const store = transcript.store;
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
-function afterFrame() {
+function afterFrame(reading?: TopicId) {
   updateAnswers();
   if (locationPending && transcript.scroll.mode.kind !== 'landing' && !switching) { writeLocation(true); locationPending = false; }
   if (unreadDirty) { topicsDirty = true; unreadDirty = false; }
   renderTopics();
+  topicsView.reading(reading);
   reportSeen();
   renderWork();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
@@ -687,7 +689,7 @@ function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: To
   transcriptHistory.cancel('request');
   rescope(); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
   refreshComposer(); dialogs();
-  if (landing !== undefined && store.items.has(landing)) transcript.navigate({ key: 'u' + landing, seq: landing, offset: 0 }, true);
+  if (landing !== undefined && store.items.has(landing)) transcript.navigate({ key: 'u' + landing, seq: landing, offset: 0 }, 'lead');
   if (!store.items.size && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
   writeLocation();
 }
@@ -847,7 +849,7 @@ function resizeTopics() {
   const anchor = transcript.scroll.mode.kind === 'reader' ? transcript.anchor() : undefined;
   topicsForm = innerWidth >= 960 * (Number.isFinite(size) ? size / 13 : 1) ? 'wide' : 'narrow';
   if (before !== topicsForm && anchor && transcript.view.rows[transcript.view.index.get(anchor.key) ?? -1]?.kind === 'title'
-    && Math.abs(anchor.offset - (transcript.last?.lead ?? NaN)) < 1) transcript.navigate(anchor, true);
+    && Math.abs(anchor.offset - (transcript.last?.lead ?? NaN)) < 1) transcript.navigate(anchor, 'lead');
   invalidateTopics();
   if (before !== topicsForm) renderTopics();
 }

@@ -61,7 +61,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (context.fixture === 'AllTopics') {
+if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
@@ -91,8 +91,9 @@ if (context.fixture === 'AllTopics') {
   await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
   const showLatest = !context.selection || context.selection.has('latest-new-light') || context.selection.has('latest-new-dark');
   if (showLatest) await js(web, "window.latestExample={state:topicsState,reset:topicsReset}");
-  const capture = async (name: string) => {
+  const capture = async (name: string, rule?: { selector: string; opacity: string }) => {
     for (const theme of ['light', 'dark'] as const) {
+      if (context.fixture === 'StickyTopics' && context.selection && !context.selection.has(name + '-' + theme)) continue;
       await context.setTheme(theme);
       await ready(web);
       await js(web, `new Promise((resolve, reject) => {
@@ -108,10 +109,137 @@ if (context.fixture === 'AllTopics') {
         requestAnimationFrame(frame);
       })`);
       await context.until(web, "getComputedStyle(document.querySelector('#latest')).opacity===(document.querySelector('#latest').classList.contains('show')?'1':'0')");
-      await context.pageSnapshot(name + '-' + theme, 'testKoaAllTopics()');
+      if (rule) await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(rule.selector)}),'::after').opacity===${JSON.stringify(rule.opacity)}`);
+      await context.pageSnapshot(name + '-' + theme, context.fixture === 'StickyTopics' ? 'testKoaStickyTopics()' : 'testKoaAllTopics()');
     }
   };
   const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${source};return true})()`); await ready(web); };
+  if (context.fixture === 'StickyTopics') {
+    await push(`const style=document.createElement('style');style.textContent=':root{--ko-inset-top:9px!important}';document.head.append(style);
+      push({...topicsState,turn:undefined});push({type:'unread',epoch:'sticky',topics:[]});
+      const rows=Array.from({length:101},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq<80?'cccccccc':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));
+      rows[56]={kind:'assistant',seq:56,revision:0,at:1700000012056,final:true,topic:'cccccccc',post:{call:'covered'},blocks:[{type:'text',text:'Short reply.'}],stop:'stop',error:''};
+      rows[80]={kind:'notify',level:'info',seq:80,revision:0,at:1700000012080,final:true,text:{text:'reloaded',cut:0}};
+      push({type:'reset',epoch:'sticky',more:false,items:rows})`);
+    const go = async (position: string) => {
+      await js(web, `new Promise(resolve=>{const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));s.scrollTop=${position};s.dispatchEvent(new Event('scroll'));requestAnimationFrame(()=>resolve(true))})`);
+      await ready(web);
+    };
+    await go('0');
+    const title = '#items .ko-topic-group[data-topic-colour="2"]';
+    const flow = await web.locator('#items>[data-key="u2"]').evaluate(el => el.getBoundingClientRect().top);
+    const box = (selector: string) => js<{ top: number; bottom: number } | null>(web, `(()=>{const rect=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return rect?{top:rect.top,bottom:rect.bottom}:null})()`);
+    const normal = requireValue(await box(title)), first = requireValue(await box('#items>[data-key="u0"]'));
+    const gap = first.top - normal.bottom;
+    await web.emulateMedia({ reducedMotion: 'reduce' });
+    await go('90');
+    const anchored = await web.locator('#items>[data-key="u2"]').evaluate(el => el.getBoundingClientRect().top);
+    near(anchored, flow - 90, 1, 'Sticking does not move a transcript row');
+    const stuck = requireValue(await box(title));
+    const height = normal.bottom - normal.top;
+    near(stuck.bottom - stuck.top, height, 0, 'Sticking does not resize the title');
+    const failures: string[] = [];
+    const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
+    const atInset = async () => { const rect = await box(title); return !!rect && Math.abs(rect.top - 9) <= 1; };
+    check(await atInset(), 'Wide title does not stick at the 9 px inset');
+    await js(web, `(()=>{
+      const s=document.querySelector('#scroll'),head=document.querySelector('${title}');
+      const frames=window.stickyWheel=[];
+      let last=s.scrollTop;
+      const deadline=performance.now()+5000;
+      const sample=()=>{
+        if(last!==s.scrollTop){last=s.scrollTop;frames.push(head.getBoundingClientRect().top);}
+        if(frames.length<3&&performance.now()<deadline)requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);return true;
+    })()`);
+    await web.mouse.move(350, 160);
+    for (let frame = 0; frame < 3; frame++) {
+      await web.mouse.wheel(0, 20);
+      await context.until(web, `stickyWheel.length>${frame}`);
+    }
+    const wheel = await js<number[]>(web, 'stickyWheel');
+    check(wheel.every(y => Math.abs(y - 9) <= 1), `Wide title slipped in a wheel frame: ${JSON.stringify(wheel)}`);
+    await go('3200');
+    check(await atInset(), 'Windowing removed the active title');
+    await capture('wide-stuck', { selector: title, opacity: '1' });
+    const shared = '#items>[data-key="n80"]', reply = '#items>[data-key="f0"]';
+    await go('s.scrollHeight - s.clientHeight - 900');
+    await go(`s.scrollTop + document.querySelector('${reply}').getBoundingClientRect().bottom - 26`);
+    const leaving = await box(title), end = await box(reply);
+    check(!!leaving && !!end && leaving.top < 9 && Math.abs(leaving.bottom - end.bottom) <= 1, 'Wide title does not leave with its reply field');
+    check(await js(web, `getComputedStyle(document.querySelector('${title}'),'::after').opacity`) === '1', 'The wide rule disappeared during push-off');
+    await capture('push-off', { selector: title, opacity: '1' });
+    await go(`s.scrollTop + document.querySelector('${shared}').getBoundingClientRect().top - 9`);
+    check(((await box(title))?.bottom ?? 9) <= 10, 'Wide title covers a session-wide row');
+    const result = await js(web, "window.__koFind('Windowed message 55', false)");
+    const found = await box('#items>[data-key="u55"]'), foundTitle = await box(title);
+    const landedGap = found && foundTitle ? found.top - foundTitle.bottom : null;
+    check(landedGap !== null && Math.abs(landedGap - gap) <= 1, `Find did not land at the ${gap} px flow gap: ${JSON.stringify({result, found, foundTitle})}`);
+    const post = '#items>[data-key="t56.0"]', badge = '#topics .ko-topic-all .ko-count';
+    const seen = '**/seen';
+    await web.route(seen, route => route.fulfill({ json: {} }));
+    await go(`s.scrollTop+document.querySelector('${post}').getBoundingClientRect().top-document.querySelector('${title}').getBoundingClientRect().bottom+4`);
+    await push(`push({type:'unread',epoch:'sticky',topics:[{topic:'cccccccc',at:0,count:1,first:56}]});window.koaFocused=true;window.dispatchEvent(new Event('focus'))`);
+    await js(web, 'new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))');
+    check(await web.locator(badge).count() === 1, 'The covered reply was marked read');
+    await go('s.scrollTop-8');
+    await context.until(web, `!document.querySelector('${badge}')`);
+    await push("push({type:'unread',epoch:'sticky',topics:[]})");
+    await web.unroute(seen);
+    await web.setViewportSize({ width: 460, height: 700 }); await ready(web);
+    await go('0');
+    const line = '#topics>.ko-topics-line';
+    const reading = await js<{ name: string; colour: string; top: number; visible: boolean; left: number; textBottom: number; dx: number; dy: number }[]>(web, `new Promise(resolve=>{
+      const frames=[],s=document.querySelector('#scroll'),line=document.querySelector('${line}'),title=document.querySelector('${title}');
+      if(!title)throw Error('Missing narrow title at scroll '+s.scrollTop);
+      const name=line.querySelector('.ko-topics-line-name');
+      const threshold=Math.ceil(title.getBoundingClientRect().top-line.getBoundingClientRect().top);
+      const positions=[threshold-2,threshold-1,threshold,threshold+1,threshold+80];
+      const textBox=element=>{const range=document.createRange();range.selectNodeContents(element);return range.getBoundingClientRect()};
+      const next=()=>{s.scrollTop=positions.shift();s.dispatchEvent(new Event('scroll'));requestAnimationFrame(()=>{
+        const a=textBox(name),b=textBox(title.querySelector('button')),box=title.getBoundingClientRect();
+        frames.push({name:name.textContent,colour:line.dataset.topicColour,top:box.top,visible:box.bottom>line.getBoundingClientRect().bottom,left:a.left,textBottom:a.bottom,dx:a.left-b.left,dy:a.bottom-b.bottom});
+        if(positions.length)next();else resolve(frames);
+      })};next();
+    })`);
+    check(reading.every(frame => !frame.visible || frame.name === 'All topics'), `The narrow name appeared twice in a frame: ${JSON.stringify(reading)}`);
+    check(reading.map(frame => frame.name).join('|') === 'All topics|All topics|Release 0.32|Release 0.32|Release 0.32', `Narrow name did not switch in the crossing frame: ${JSON.stringify(reading)}`);
+    check(reading[2].colour === '2', 'Narrow bar did not take the reading topic colour');
+    check(Math.abs(reading[2].dx) <= 1 && Math.abs(reading[2].dy) <= 1, `The swapped name does not align with the title: ${JSON.stringify(reading[2])}`);
+    near(reading[2].left, reading[1].left, 0, 'The swap holds the name’s left edge');
+    near(reading[2].textBottom, reading[1].textBottom, 0, 'The swap holds the bottom of the same-font text box');
+    console.log('StickyTopics geometry', JSON.stringify({ normal, stuck, height, gap, landedGap, names: reading.slice(1, 3) }));
+    check(Math.abs(reading[2].top - reading[4].top - 80) <= 1, 'Narrow title did not scroll in flow');
+    await capture('narrow-swapped');
+    await go('s.scrollHeight - s.clientHeight - 900');
+    await go(`s.scrollTop + document.querySelector('${shared}').getBoundingClientRect().top - document.querySelector('${line}').getBoundingClientRect().bottom`);
+    equal(await web.locator(line + ' .ko-topics-line-name').textContent(), 'All topics', 'A session-wide row restores the All topics name');
+    await go('100');
+    await push(`push({...topicsState,turn:undefined,topics:topicsState.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,name:'All topics'}:topic)})`);
+    await context.until(web, `document.querySelector('${line} .ko-topics-line-name')?.textContent==='Release 0.32'`);
+    await web.route('**/view', async route => {
+      const { selection } = route.request().postDataJSON();
+      await route.fulfill({ json: {} });
+      await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(selection)}}})`);
+    });
+    await web.locator(line).click();
+    await web.locator('.ko-popup .ko-topic[data-topic-colour="1"]').click();
+    await context.until(web, `document.querySelector('${line}:not(.ko-topics-line-all)')?.dataset.topicColour==='1'&&!document.querySelector('#presentation')`);
+    check(await web.locator(line + ' .ko-topics-line-name').textContent() === 'All topics', 'Selecting a topic called All topics left the old reading name');
+    await web.setViewportSize({ width: 1080, height: 700 });
+    await push(`window.koaFocused=false;window.dispatchEvent(new Event('blur'));
+      push({type:'item',item:{kind:'assistant',seq:57,revision:1,at:1700000012057,final:true,topic:'cccccccc',post:{call:'unread-label'},blocks:[{type:'text',text:'Unread label example.'}],stop:'stop',error:''}});
+      push({type:'unread',epoch:'sticky',topics:[{topic:'cccccccc',at:1700000012056,count:1,first:57}]})`);
+    await web.locator('#topics .ko-topic-all').click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')&&!!document.querySelector('#items .ko-unread')");
+    const unreadLabel = requireValue(await box('#items .ko-unread')), unreadTitle = requireValue(await box(title));
+    check(unreadLabel.top >= unreadTitle.bottom, `The unread label at ${unreadLabel.top} px overlaps the title ending at ${unreadTitle.bottom} px`);
+    await web.unroute('**/view');
+    equal(failures, [], 'Sticky topics geometry');
+    context.captured.add('sticky');
+    return;
+  }
   const replyGrowth = async () => {
     await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'reply-growth',more:false,items:rows})`);
     await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");

@@ -176,10 +176,10 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       case 'title': {
         const name = ctx.host.topicName(row.topic), paint = colour(ctx, row.topic), topic = row.topic;
         if (!fresh(topic, name + paint)) return false;
-        const title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
+        const carrier = node('div', undefined, 'ko-topic-carrier'), title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
         title.dataset.topicColour = paint;
         button.onclick = () => ctx.host.showTopic(topic); title.append(button);
-        el.replaceChildren(title);
+        carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }
       case 'reply': ctx.host.reply(el, row); return true;

@@ -1,6 +1,7 @@
 type Policy = "geometry" | "light" | "dark" | "both";
 export const fixtures: { name: string; setup?: "dots"; captures: Record<string, Policy> }[] = [
   {"name":"ReaderAnchorLive","captures":{"anchor":"geometry"}},
+  {"name":"StickyTopics","captures":{"sticky":"geometry","wide-stuck-light":"light","wide-stuck-dark":"dark","push-off-light":"light","push-off-dark":"dark","narrow-swapped-light":"light","narrow-swapped-dark":"dark"}},
   {
     "name": "AllTopics",
     "captures": {

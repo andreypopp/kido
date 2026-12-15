@@ -106,7 +106,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     const key = target(seq, segment);
     if (key === undefined) return false;
     transcript.refresh();
-    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 });
+    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
     for (let turn = 0; turn < 8; turn++) { await transcript.rendered(); if (!alive()) return false; if (transcript.rowEl(key)
       && transcript.scroll.mode.kind !== 'landing') break; }
     for (const fold of segment.folds) transcript.ctx.openers.get(fold)?.open();
