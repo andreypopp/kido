@@ -34,7 +34,7 @@ final class SessionView: NSView {
             for view in views { view.releaseUnusedPanes() }
         }
     }
-    var floatsAllowed: () -> Bool = { true }
+    var outageBannerVisible: () -> Bool = { false }
     var ownsFloats: () -> Bool = { true }
     var floatTitle: (PaneID, SessionID) -> String = { _, _ in "" }
     var floatDropView: (CGPoint, PaneID) -> WindowView? = { _, _ in nil }
@@ -263,6 +263,11 @@ final class SessionView: NSView {
     func refreshFloats() { views.forEach { $0.refreshFloats() } }
 
     func syncHosts() { views.forEach { $0.syncHosts() } }
+
+    func outageBannerChanged() {
+        forEachPane { $0.refreshReconnect() }
+        syncHosts()
+    }
 
     func editsSettled() {
         views.forEach { $0.editsSettled() }

@@ -655,6 +655,7 @@ final class WindowView: NSView {
         view.onFontChange = { [weak self] in self?.session?.fontChanged($0) }
         view.onFontAction = { [weak self] in self?.session?.changeFont($0) ?? false }
         view.onFontKey = { [weak self] in self?.session?.fontKey($0) ?? false }
+        view.outageBannerVisible = { [weak self] in self?.session?.outageBannerVisible() == true }
         view.pageTitle = { [weak self] in self?.session?.paneTitle(id) ?? "" }
         view.pageMetric = { [weak self] in (self?.session?.font ?? 0, self?.session?.cell ?? .zero) }
     }
@@ -885,7 +886,7 @@ final class WindowView: NSView {
             if case .floating(let z) = pane.layer { (z, pane.id) } else { nil }
         }.sorted { $0.z < $1.z }
         let wanted = Set(floats.map(\.id))
-        let open = session?.ownsFloats() != false && session?.floatsAllowed() != false
+        let open = session?.ownsFloats() != false && session?.outageBannerVisible() != true
         var changed = false
         for (id, host) in hosts where !wanted.contains(id) { changed = host.present(false) || changed }
         for pane in floats {

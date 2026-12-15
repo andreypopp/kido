@@ -135,10 +135,14 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         fileprivate let backing = TerminalView(frame: PaneView.initialFrame)
         // The surface's size as main knows it: layout never reads the surface while the decoder may write it.
         var geometry: SurfaceGeometry
-        var view: KoView?
+        private var attachment: (id: UUID, view: KoView)?
+        var view: KoView? { attachment?.view }
         var images: PaneImages?
         var restoring = false
         private var inputFailure: ko_code?
+        private var keptInput = KeptInput()
+        private var inputDeadline: Task<Void, Never>?
+        fileprivate var reconnecting: String? { keptInput.capsule }
         private var imageLimit: UInt64?
         var page: WebviewPaneView?
         var presented = (visible: true, realized: true)
@@ -279,8 +283,47 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             owner.visualSent.append(data)
             #endif
             guard let view else { return inputFailed(KO_ERR_CLOSED) }
-            do { try view.text(data); inputFailure = nil }
-            catch { inputFailed((error as? KoError)?.code ?? KO_ERR_IO) }
+            let now = ContinuousClock.now
+            var offer = keptInput.offer(data, now: now)
+            if offer == .send {
+                do {
+                    try view.text(data)
+                    inputFailure = nil
+                    return
+                } catch let error as KoError where error.code == KO_ERR_CLOSED {
+                    let now = ContinuousClock.now
+                    inputLinkDown(now: now, owner: owner)
+                    offer = keptInput.offer(data, now: now)
+                } catch {
+                    inputFailed((error as? KoError)?.code ?? KO_ERR_IO)
+                    return
+                }
+            }
+            if offer == .refuse(beep: true) { owner.beep() }
+            owner.refreshReconnect()
+        }
+
+        fileprivate func inputOpening(owner: PaneView) {
+            let now = ContinuousClock.now
+            keptInput = KeptInput(openingAt: now)
+            armInputDeadline(now: now, owner: owner)
+            owner.refreshReconnect()
+        }
+
+        private func inputLinkDown(now: ContinuousClock.Instant, owner: PaneView) {
+            guard keptInput.linkDown(now: now) else { return }
+            armInputDeadline(now: now, owner: owner)
+        }
+
+        private func armInputDeadline(now: ContinuousClock.Instant, owner: PaneView) {
+            inputDeadline?.cancel()
+            inputDeadline = Task { [weak self, weak owner] in
+                do { try await Task.sleep(until: now + KeptInput.duration, clock: .continuous) }
+                catch { return }
+                self?.keptInput.expired(now: .now)
+                self?.inputDeadline = nil
+                owner?.refreshReconnect()
+            }
         }
 
         func attach(_ client: KoClient, owner: PaneView) {
@@ -317,10 +360,13 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 }
             })
             do {
-                view = try client.openView(pane: pane, surface: surface, hooks: hooks) { [weak owner, self] event in
-                    guard let owner else { return }
+                let id = UUID()
+                let view = try client.openView(pane: pane, surface: surface, hooks: hooks) { [weak owner, self] event in
+                    guard let owner, attachment?.id == id else { return }
                     viewEvent(event, owner: owner)
                 }
+                attachment = (id, view)
+                inputOpening(owner: owner)
             } catch {
                 restoring = false
                 note("view of \(pane) did not open: \(error)")
@@ -331,7 +377,11 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         // surface stays alive until it returned.
         func detach(owner: PaneView?) {
             guard let view else { return }
-            self.view = nil
+            attachment = nil
+            inputDeadline?.cancel()
+            inputDeadline = nil
+            keptInput = KeptInput()
+            owner?.refreshReconnect()
             restoring = false
             DispatchQueue.global(qos: .utility).async { [self, owner] in
                 view.close()
@@ -346,7 +396,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             note("input to \(context.pane) dropped: \(reason)")
         }
 
-        private func viewEvent(_ event: KoViewEvent, owner: PaneView) {
+        fileprivate func viewEvent(_ event: KoViewEvent, owner: PaneView) {
+            guard let view else { return }
             let pane = context.pane
             switch event {
             case .restored(let generation, let result):
@@ -364,8 +415,28 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 note("view of \(pane) closed: \(message)")
                 detach(owner: owner)
             case .link(let code, let message):
-                if code == KO_OK { inputFailure = nil; note("view of \(pane) up") }
-                else { note("view of \(pane) lost: \(message)") }
+                let now = ContinuousClock.now
+                if code == KO_OK {
+                    var linked = keptInput
+                    let bytes = linked.linkUp(now: now)
+                    inputFailure = nil
+                    if !bytes.isEmpty, owner.acceptingInput {
+                        do { try view.text(bytes) }
+                        catch let error as KoError where error.code == KO_ERR_CLOSED {
+                            keptInput.flushClosed()
+                            return
+                        }
+                        catch { inputFailed((error as? KoError)?.code ?? KO_ERR_IO) }
+                    }
+                    keptInput = linked
+                    inputDeadline?.cancel()
+                    inputDeadline = nil
+                    owner.refreshReconnect()
+                    note("view of \(pane) up")
+                } else {
+                    inputLinkDown(now: now, owner: owner)
+                    note("view of \(pane) lost: \(message)")
+                }
             }
         }
 
@@ -1950,7 +2021,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         guard let pageHost else { return false }
         return responder.isDescendant(of: pageHost)
     }
-    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, runtimePill] + [find].compactMap { $0 } }
+    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill] + [find].compactMap { $0 } }
 
     func updateSurface(_ surface: KoSchema.Surface) {
         let path: String
@@ -2087,6 +2158,9 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     }
 
     private let copyLabel: Overlay
+    private let reconnectCapsule: Overlay
+    private let reconnectLabel = NSTextField(labelWithString: "")
+    var outageBannerVisible: () -> Bool = { false }
     private let runtimePill: RuntimePill
     // Where the pane runs, from the model; the pill shows it and the chrome draws its stripe.
     var runtimeMark: RuntimeMark? { didSet { if runtimeMark != oldValue { showRuntime(); webviewView?.updateTheme() } } }
@@ -2206,6 +2280,13 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
 
     #if KIDO_STRESS || KIDO_VISUAL
     var visualCopyLabel: String? { copyLabel.isHidden ? nil : (copyLabel.subviews[0] as? NSTextField)?.stringValue }
+    var visualReconnectLabel: String? { visibleReconnectText }
+    func visualViewOpening() {
+        if case .terminal(let terminal) = paneContent { terminal.inputOpening(owner: self) }
+    }
+    func visualViewLink(_ code: ko_code) {
+        if case .terminal(let terminal) = paneContent { terminal.viewEvent(.link(code: code, message: "visual test"), owner: self) }
+    }
     var visualPressed: Int {
         switch paneContent { case .terminal(let terminal): terminal.pressed.count; case .page: 0 }
     }
@@ -2258,15 +2339,32 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         let copy = copyLabel.subviews[0]
         copy.frame = NSRect(origin: NSPoint(x: 7, y: 4), size: copy.fittingSize)
         let copyWidth = copy.frame.width + 14
-        let copyEnd = copyMode == nil ? 8 : 8 + copyWidth + 6
+        let copyEnd = copyLabel.isHidden ? 8 : 8 + copyWidth + 6
+        let reconnectSize = reconnectCapsule.isHidden ? nil : reconnectLabel.fittingSize
+        let reconnectWidth = reconnectSize.map { ceil($0.width) + 14 } ?? 0
         let obstacles = parent.subviews.filter { ($0 is PaneFind || ($0 is PaneToolbar && toolbarShown)) && !$0.isHidden }
         let right = obstacles.map { $0.frame.minX - 6 }.min() ?? chrome.width - 8
-        let y: CGFloat = !obstacles.isEmpty && right - copyEnd < 72 ? 48 : 8
+        let y: CGFloat = !obstacles.isEmpty && right - copyEnd < max(72, reconnectWidth) ? 48 : 8
         copyLabel.frame = NSRect(x: contentOrigin.x + 8, y: contentOrigin.y + y, width: copyWidth, height: 22)
+        if let reconnectSize {
+            reconnectCapsule.frame = NSRect(x: contentOrigin.x + copyEnd, y: contentOrigin.y + y, width: reconnectWidth, height: 22)
+            reconnectLabel.frame = NSRect(x: 7, y: (22 - reconnectSize.height) / 2, width: ceil(reconnectSize.width), height: reconnectSize.height)
+        }
         let width = runtimePill.fittingWidth
         runtimePill.frame = NSRect(x: chrome.width - 8 - width, y: contentOrigin.y + 8, width: width, height: RuntimePill.height)
         runtimePill.isHidden = runtimeMark == nil || find != nil || toolbarShown
-            || (copyMode != nil && runtimePill.frame.minX < copyLabel.frame.maxX + 8)
+            || (!copyLabel.isHidden && runtimePill.frame.minX < copyLabel.frame.maxX + 8)
+            || (!reconnectCapsule.isHidden && runtimePill.frame.minX < reconnectCapsule.frame.maxX + 8)
+    }
+
+    private var visibleReconnectText: String? { reconnectCapsule.isHidden ? nil : reconnectLabel.stringValue }
+
+    func refreshReconnect() {
+        let text: String? = if case .terminal(let terminal) = paneContent, let capsule = terminal.reconnecting, !outageBannerVisible() { capsule } else { nil }
+        guard text != visibleReconnectText else { return }
+        reconnectCapsule.isHidden = text == nil
+        if let text { reconnectLabel.stringValue = text }
+        needsLayout = true
     }
 
     private func showRuntime() {
@@ -2449,6 +2547,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         surfaceScale = scale
         self.runtime = runtime
         copyLabel = Overlay(runtime: runtime, radius: 8)
+        reconnectCapsule = Overlay(runtime: runtime, radius: 8)
         runtimePill = RuntimePill(runtime: runtime)
         super.init(frame: Self.initialFrame)
         context.owner = self
@@ -2456,6 +2555,10 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         layer?.masksToBounds = true
         copyLabel.addSubview(NSTextField(labelWithString: ""))
         copyLabel.isHidden = true
+        reconnectLabel.font = .systemFont(ofSize: 11)
+        reconnectLabel.textColor = Chrome.inkSecondary
+        reconnectCapsule.addSubview(reconnectLabel)
+        reconnectCapsule.isHidden = true
         runtimePill.pane = self
         runtimePill.isHidden = true
         guard case .terminal(let content) = paneContent else { installInputMonitor(); updatePaper(); return }

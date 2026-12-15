@@ -764,6 +764,71 @@ import XCTest
         pane.layoutSubtreeIfNeeded()
     }
 
+    func testReconnectCapsuleLight() async throws { try await reconnectCapsule(dark: false) }
+    func testReconnectCapsuleDark() async throws { try await reconnectCapsule(dark: true) }
+
+    private func reconnectCapsule(dark: Bool, testName: String = #function) async throws {
+        let pane = try await rawPane(dark: dark)
+        let view = try XCTUnwrap(terminal)
+        pane.visualViewOpening()
+        try await wait("the connecting capsule appears") { pane.visualReconnectLabel == "connecting" }
+        try await presented()
+        try reconnectSnapshot(view, named: "connecting", testName: testName)
+        pane.visualViewLink(KO_OK)
+        try await emit(pane, "$ ssh build-host\r\nbuild-host:~$ ", until: "build-host:~$")
+        pane.visualViewLink(KO_ERR_CLOSED)
+        XCTAssertNil(pane.visualReconnectLabel)
+        try await wait("the reconnecting capsule appears") { pane.visualReconnectLabel == "reconnecting" }
+        try await presented()
+        try reconnectSnapshot(view, named: "reconnecting", testName: testName)
+        try await enter(pane)
+        try await presented()
+        try reconnectSnapshot(view, named: "reconnecting-copy", testName: testName)
+        pane.endCopy()
+        key(pane, "a")
+        try await wait("the capsule reports refused input") { pane.visualReconnectLabel == "reconnecting · input not sent" }
+        try await presented()
+        try reconnectSnapshot(view, named: "input-not-sent", testName: testName)
+        try await enter(pane)
+        try await presented()
+        try reconnectSnapshot(view, named: "input-not-sent-copy", testName: testName)
+        pane.visualViewLink(KO_OK)
+        XCTAssertNil(pane.visualReconnectLabel)
+    }
+
+    func testOutageBannerHidesReconnectCapsule() async throws {
+        let owner = try sidebarOwner()
+        owner.connection.testServerDir = directory.path
+        owner.window.appearance = NSAppearance(named: .aqua)
+        owner.window.setContentSize(NSSize(width: 900, height: 520))
+        _ = try await KoServer.launch(dir: directory.path)
+        try await koMain(directory.path, pane: koPane("exec cat"))
+        owner.start()
+        let id = PaneID(number: 1)
+        try await wait("the place and view are up") {
+            owner.testBanner.isHidden && owner.testSession?.pane(id)?.visualReady == true && owner.testSession?.pane(id)?.koView != nil
+        }
+        let pane = try XCTUnwrap(owner.testSession?.pane(id))
+        pane.visualViewLink(KO_ERR_CLOSED)
+        try await wait("the reconnecting capsule appears") { pane.visualReconnectLabel == "reconnecting" }
+        owner.down("Disconnected from Local", "Reconnecting…", button: "Start")
+        XCTAssertFalse(owner.testBanner.isHidden)
+        XCTAssertNil(pane.visualReconnectLabel)
+        owner.sidebar.content.layoutSubtreeIfNeeded()
+        try reconnectSnapshot(owner.sidebar.content, named: "outage-banner", testName: #function)
+        owner.testBanner.isHidden = true
+        XCTAssertEqual(pane.visualReconnectLabel, "reconnecting")
+    }
+
+    private func reconnectSnapshot(_ view: NSView, named name: String, testName: String, file: StaticString = #filePath) throws {
+        let image = try croppedImage(view, to: view.bounds)
+        checkSnapshot { record in
+            withSnapshotTesting(record: record ? .all : .never) {
+                verifySnapshot(of: image, as: .pixels, named: name, file: file, testName: testName)
+            }
+        }
+    }
+
     func testPaneChromeSnapshots() async throws {
         let fade = WindowView.toolbarFadeDuration
         WindowView.toolbarFadeDuration = 0

@@ -813,6 +813,53 @@ actions are the only pane commands. In linefeed mode (LNM), Ghostty's
 termio write path turns each typed `\r` into `\r\n` once, with the same
 routine for the manual and pty backends; the app and the server do not
 convert again.
+
+### Kept input
+
+While a view's link is not up, `ko_view_input` returns `KO_ERR_CLOSED`
+and sends nothing (`ko_client/include/ko_client.h`). The app, not the
+core, decides what happens to that input, because only the app's side
+knows the kind of an input, and the beep and the capsule are the app's.
+`KeptInput` (`app/App/Ko/KeptInput.swift`) is the one owner of the rule;
+the pane's terminal holds one, with one 2 s timer. The rule is the design
+agent's (`app/design/pane/NOTES.md` of the design checkout, "Input to a
+pane whose view has no link"): keep for 2 s, then refuse visibly.
+
+- The link is not up from the view's open until its first
+  `KO_EVENT_VIEW_LINK` with `KO_OK`, and from each link event with a
+  failure code, or from a `KO_ERR_CLOSED` answer of a send that comes
+  before that event, until the next link up. The input of that send is
+  the first kept input.
+- Ghostty's write callback gives bytes with no kind, so `KeptInput`
+  classifies each write by its bytes. A write that is exactly one focus
+  report or one mouse report (X10 and its UTF-8 form, SGR and SGR
+  pixels, urxvt) is
+  dropped; no key encoding has these forms. The writes from one that
+  starts with `ESC [ 200 ~` to one that ends with `ESC [ 201 ~` are one
+  bracketed paste: Ghostty writes its prefix, body and suffix
+  separately. Each other write is one unit. A paste without brackets in
+  linefeed mode arrives in chunks and can be kept in part.
+- Units are kept in order, up to 4096 bytes. A unit that does not fit is
+  refused whole with the beep, and the rest of a refused paste is
+  swallowed to its end mark. After the first refusal of an outage,
+  nothing more is kept, so what goes out at a link up is always a prefix
+  of what the user typed.
+- A link up within 2 s sends the kept input before any new input, and
+  the outage leaves no mark. The app's sends and the link events are on
+  the main queue, so this order needs no lock.
+- At 2 s the kept input is discarded and never sent late: keys that
+  arrive seconds late can answer another prompt. From then, each key or
+  paste is refused. The beep sounds at most once a second.
+- From 2 s until the frame of the link up, the pane shows a capsule of
+  the pane's capsule family at its top left, right of COPY when COPY
+  shows: "connecting" for a view that has had no link yet, else
+  "reconnecting", with " · input not sent" when input was discarded or
+  refused. It does not show while the window's outage banner shows,
+  which the pane reads from its owner.
+
+A send that the core accepted while the link was up, and that the
+engine takes after the link dropped, is lost with no beep. The window is
+at most the commands of one engine turn; the app has no way to see it.
 The app's terminal settings are the `app:` key of ko's configuration
 file, `$XDG_CONFIG_HOME/ko/config.yaml`, else `~/.config/ko/config.yaml`
 (design-ko.md, 4.14). The app reads the Mac's file, also for a remote
@@ -1093,7 +1140,8 @@ is ready for a visual test only when every shown surface grid is its
 pane's size in the layout. A view closes only when its pane is gone or
 the server restarted, and the pane then detaches. A lost view link
 (`KO_EVENT_VIEW_LINK`, `ko_client/include/ko_client.h`) keeps the view
-and its surface, and the core opens the link again by itself.
+and its surface, and the core opens the link again by itself; input to
+it follows [Kept input](#kept-input).
 `PaneView.detach` runs `ko_view_close`
 on a utility queue, because the close waits for a running restore or feed;
 the pane, and its surface, stay alive until the close returns.

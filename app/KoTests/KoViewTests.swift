@@ -1,7 +1,9 @@
+import AppKit
 import GhosttyKit
 import KoClient
 import KoClientKit
 import KoModel
+import Network
 import XCTest
 @testable import Kido
 
@@ -74,6 +76,41 @@ final class Decoded: @unchecked Sendable {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         }
         throw XCTSkip("the pane did not print \(minOffset) bytes")
+    }
+
+    func testKeysTypedDuringAViewUpgradeReachThePaneOnceInOrder() throws {
+        let dir = try stateDir()
+        let typed = URL(fileURLWithPath: dir + "/typed")
+        _ = try serverWithPane("stty raw -echo; exec cat > '\(typed.path)'", at: dir)
+        wait("the pane is taking raw input") { FileManager.default.fileExists(atPath: typed.path) }
+        let path = dir + "/gated"
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        let gate = try ViewUpgradeGate(path: path + "/socket", upstream: dir + "/socket")
+        addTeardownBlock { gate.stop() }
+        let connection = try connect(path) { _ in }
+        let id = try leaf(connection).pane
+        let board = NSPasteboard(name: .init("ko-view-input-" + UUID().uuidString))
+        addTeardownBlock { @MainActor in board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: id, font: 13))
+        addTeardownBlock { @MainActor in pane.dispose() }
+        pane.attach(connection)
+        wait("the server's view upgrade gate") { gate.isHolding }
+        func type(_ character: String, keyCode: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: 0, context: nil, characters: character,
+                                                      charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode))
+            pane.keyDown(with: event)
+        }
+        try type("a", keyCode: 0)
+        try type("b", keyCode: 11)
+        wait("both writes reached the app with no upgrade") { pane.visualSent == [Data("a".utf8), Data("b".utf8)] }
+        XCTAssertEqual(try Data(contentsOf: typed), Data())
+        gate.release()
+        wait("the view restored") { !pane.restoring }
+        try type("c", keyCode: 8)
+        wait("the later key reached the program") { (try? Data(contentsOf: typed))?.contains(0x63) == true }
+        XCTAssertEqual(try Data(contentsOf: typed), Data("abc".utf8))
     }
 
     func testARealSnapshotRestoresOnTheViewsDecoderThreadAndTheSurfaceGoesOnLikeALiveOne() throws {
@@ -202,6 +239,76 @@ final class Decoded: @unchecked Sendable {
         XCTAssertThrowsError(try connection.prompt(from: pane, to: .init(pane: pane, record: ""), "hello")) { error in
             XCTAssertEqual((error as? KoError)?.code, KO_ERR_INVALID)
             XCTAssertFalse((error as? KoError)?.detail.isEmpty ?? true, "the server's refusal text")
+        }
+    }
+}
+
+private final class ViewUpgradeGate: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "ko-view-upgrade-test")
+    private let listener: NWListener
+    private var connections: [NWConnection] = []
+    private var held: (() -> Void)?
+    var isHolding: Bool { queue.sync { held != nil } }
+
+    init(path: String, upstream: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .unix(path: path)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        let started = Latch()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: started.set()
+            case .failed: break
+            default: return
+            }
+            ready.signal()
+        }
+        listener.newConnectionHandler = { [weak self] client in
+            guard let self else { client.cancel(); return }
+            let server = NWConnection(to: .unix(path: upstream), using: .tcp)
+            connections += [client, server]
+            client.start(queue: queue)
+            server.start(queue: queue)
+            relay(from: server, to: client)
+            relay(from: client, to: server, request: Data())
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success, started.isSet else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+    }
+
+    private func relay(from source: NWConnection, to target: NWConnection, request: Data? = nil) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self else { return }
+            guard let data, error == nil else { source.cancel(); target.cancel(); return }
+            let bytes = (request ?? Data()) + data
+            if request != nil, bytes.range(of: Data("\r\n\r\n".utf8)) == nil, !done, bytes.count < 8192 {
+                relay(from: source, to: target, request: bytes)
+                return
+            }
+            let forward = { [weak self] in
+                target.send(content: bytes, completion: .contentProcessed { [weak self] error in
+                    if done || error != nil { source.cancel(); target.cancel() }
+                    else { self?.relay(from: source, to: target) }
+                })
+            }
+            if request != nil, bytes.starts(with: "GET /panes/".utf8), bytes.range(of: Data("/view?".utf8)) != nil {
+                held = forward
+            } else { forward() }
+        }
+    }
+
+    func release() { queue.sync { let forward = held; held = nil; forward?() } }
+
+    func stop() {
+        queue.sync {
+            listener.cancel()
+            connections.forEach { $0.cancel() }
+            connections = []
+            held = nil
         }
     }
 }

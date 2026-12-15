@@ -626,7 +626,7 @@ private class AlertEscape: NSView {
         banner = Banner(background: runtime.background, target: self, action: #selector(WindowOwner.start))
         banner.frame = sidebar.content.bounds
         sidebar.content.addSubview(banner)
-        banner.changed = { [weak self] in self?.session?.syncHosts() }
+        banner.changed = { [weak self] in self?.session?.outageBannerChanged() }
         notices.attach(column: sidebar.content)
         NotificationCenter.default.addObserver(self, selector: #selector(showConfigError), name: GhosttyRuntime.configErrorChanged, object: runtime)
         showConfigError()
@@ -1230,7 +1230,7 @@ private class AlertEscape: NSView {
             guard let self else { return false }
             return floatOwner === self
         }
-        view.floatsAllowed = { [weak self] in self?.banner.isHidden != false }
+        view.outageBannerVisible = { [weak self] in self?.banner.isHidden == false }
         view.floatDropView = { [weak self] point, pane in self?.floatDropView(at: point, pane: pane) }
         view.dockFloat = { [weak self] edit, destination in
             guard let self else { return }
