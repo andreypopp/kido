@@ -1916,8 +1916,11 @@ else stores a topic. The rules that a change can break:
 - A merge resolves its source to its target, and a chain to its end;
   the target keeps its name, colour and archived state. A merge of a
   source that is already merged is ignored. An archived topic can be
-  read and sent to; a user's send does not restore it, the agent's
-  post does.
+  read and sent to. A new message into it restores it with the
+  `archive` edit and no notice: the user's prompt when pi delivers
+  it (a queued prompt at its delivery, not at its queueing) and the
+  agent's post. A report, a notice and a `!` row are not messages
+  and do not restore it.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
   and its activity is the newest time of its messages and rows. The

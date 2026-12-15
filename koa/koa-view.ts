@@ -316,6 +316,8 @@ export function createView(options: ViewOptions) {
         if (event.message.role === "user") {
           const sent = pendingPrompts.start(event.message, wasQueued(event.message));
           if (options.root && sent?.topic) {
+            const row = lookupTopic(sent.topic);
+            if (row?.archived) editTopic({ topic: row.id, change: { type: 'archive', archived: false } });
             const index = feed.userIndex(event.message.timestamp);
             appendTopic(MESSAGE, { type: 'user', topic: sent.topic, at: event.message.timestamp, index });
             named(sent.topic, sent.text);
