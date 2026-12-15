@@ -113,6 +113,20 @@ Under `KO_TS_TEST_REQUIRED=1`, which CI sets, a missing Node is a
 failure. Fixture children get private home and agent directories. A
 gate waits for a test action, not elapsed time.
 
+The typecheck is `tsc --build` of both projects, with its incremental
+state in `build/koa-typecheck/`. The test run keeps Node's compile
+cache in `build/koa-test-cache/`. The full suite runs up to 12 files
+at once, never more than the CPUs; `KOA_TEST_CONCURRENCY` sets another
+number. `koa/scripts/test.sh` starts the slow program files first, so
+they do not finish last. A test that fails only at a higher
+concurrency has a race: fix its wait, do not lower the number.
+
+The check targets keep their tests fast: `make -C koa check` and
+`make -C koa visual` each take under 60 s on a developer Mac. A
+program test starts a real koa and pi, which costs about 0.7 s; put
+cases that share a setup into one test, with a count cursor before
+each action, instead of a new start for each case.
+
 ## Choose the test boundary
 
 Write the narrowest test that observes the rule:
@@ -146,7 +160,12 @@ steps (`koa/testdata/scenario.ts`): records to send and page requests
 to expect. An unexpected request or an unused step fails the run.
 
 `make -C koa visual` runs each fixture of `koa/visual/cases.ts`
-against its replay in headless WebKit and opens no window. For a new
+against its replay in headless WebKit and opens no window. Up to 8
+workers, never more than the CPUs, each with one browser, run the
+fixtures at once; `KOA_VISUAL_WORKERS` sets another number. Each
+fixture has its own browser context and its own replay, if it has
+one, and its log prints as
+one block when it ends, in the order of completion. For a new
 state, add the scenario steps, the capture and its policy in
 `cases.ts`, and the actions in `koa/visual/driver.ts`. A capture is
 compared with its reference in `koa/visual/__Snapshots__/`; the actual
@@ -158,7 +177,9 @@ make -C koa visual ONLY=Fixture/capture RECORD=1
 ```
 
 Record only the captures that you changed, after the last code change,
-then open the images.
+then open the images. Two states that show the same pixels share one
+reference: the second compares with the first's PNG and never writes
+it under `RECORD=1`.
 
 ## Topics in tests
 

@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { format, isDeepStrictEqual } from "node:util";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { js, snapshot, type Insets } from "./capture.ts";
 import type { Pixels, References } from "./pixels.ts";
 import { deadline } from "./deadline.ts";
+import { fixtures } from "./cases.ts";
 
 export const koaIdle = "!document.querySelector('#field').inert&&document.querySelector('#work').hidden";
 export const koaWorking = "!document.querySelector('#work').hidden";
@@ -18,6 +19,7 @@ export class Context {
   readonly fixture: string;
   readonly selection: Set<string> | undefined;
   readonly pixels: References;
+  private readonly lines: string[];
   readonly captured = new Set<string>();
   readonly cleanup: (() => Promise<void>)[] = [];
   browserContext?: BrowserContext;
@@ -27,9 +29,10 @@ export class Context {
   private replay?: ChildProcess;
   private replayExited?: Promise<void>;
   private assets?: string;
-  constructor(root: string, fixture: string, selection: Set<string> | undefined, pixels: References) {
-    this.root = root; this.fixture = fixture; this.selection = selection; this.pixels = pixels;
+  constructor(root: string, fixture: string, selection: Set<string> | undefined, pixels: References, lines: string[]) {
+    this.root = root; this.fixture = fixture; this.selection = selection; this.pixels = pixels; this.lines = lines;
   }
+  log(...args: unknown[]): void { this.lines.push(format(...args)); }
   get name(): string { return `testKoaWebview${this.fixture}`; }
   themeScript(theme: "light" | "dark"): string {
     const json = readFileSync(join(this.root, `koa/testdata/theme-${theme}.json`), "utf8");
@@ -120,7 +123,7 @@ export class Context {
     if (failures.length) throw new AggregateError(failures, "Fixture cleanup failed");
   }
   async until(page: Page, condition: string, seconds = 10): Promise<void> {
-    try { await page.waitForFunction(condition, undefined, { polling: 100, timeout: seconds * 1000 }); }
+    try { await page.waitForFunction(condition, undefined, { polling: "raf", timeout: seconds * 1000 }); }
     catch (error) {
       const details = await js(page, "({alert:document.querySelector('[role=alert]')?.textContent,latest:document.querySelector('#latest')?.textContent,field:document.querySelector('#prompt .cm-placeholder')?.textContent,items:(document.querySelector('#items')?.textContent||'').slice(-400)})").catch(() => undefined);
       throw Error(`Webview condition deadline: ${condition} | ${JSON.stringify(details)}`, { cause: error });
@@ -129,11 +132,15 @@ export class Context {
   async measured(page: Page, selector: string, seconds = 5): Promise<void> {
     await js(page, `new Promise((resolve,reject)=>{const targets=[...document.querySelectorAll(${JSON.stringify(selector)})];if(!targets.length){reject(Error('Koa measurement target missing: '+${JSON.stringify(selector)}));return}const timer=setTimeout(()=>{observer.disconnect();reject(Error('Koa measurement deadline: '+${JSON.stringify(selector)}))},${seconds * 1000});const observer=new ResizeObserver(()=>{clearTimeout(timer);observer.disconnect();resolve(true)});targets.forEach(target=>observer.observe(target))})`, seconds);
   }
-  async pageSnapshot(capture: string, owner: string, selector?: string, padding?: Insets): Promise<Pixels> {
+  async pageSnapshot(capture: string, owner: string, selector?: string, padding?: Insets): Promise<void> {
+    if (!this.selection || this.selection.has(capture)) await this.readSnapshot(capture, owner, selector, padding);
+  }
+  async readSnapshot(capture: string, owner: string, selector?: string, padding?: Insets): Promise<Pixels> {
     require(this.browser);
     const image = await snapshot(this.browser, selector, padding, this.paintRetry);
     if (this.selection && !this.selection.has(capture)) return image;
-    this.pixels.verify(image, capture, owner, this.fixture);
+    const policy = fixtures.find(fixture => fixture.name === this.fixture)?.captures[capture];
+    this.pixels.verify(image, capture, owner, this.fixture, typeof policy === "object" ? policy.reference : undefined);
     this.captured.add(capture);
     return image;
   }

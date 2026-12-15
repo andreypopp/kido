@@ -1,0 +1,46 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { posted, realFixture } from './koa-program-fixture.ts';
+import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
+import { TOPIC } from './koa-topics.ts';
+import { A, B, send, state, branch, finished } from './testdata/topic-program.ts';
+
+test('the small model names new topics with one tool-free low-reasoning request each', async t=>{
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted('cccccccc', 'C'), {model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}, {model:'small',when:'First turn after command',text:'Model subject'}]});
+  await finished(app,'Initial subject',A);await finished(app,'Another subject',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Short subject')},5000,'model topic name');
+  const small=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(small.length,2);assert.equal(small[0].body.tools,undefined);assert.equal(small[0].body.reasoning_effort,'low');assert.match(JSON.stringify(small[1].body.messages),/Another subject/);
+  const C = 'cccccccc', cursor = app.count();
+  assert.equal((await send(app, '!printf command-subject', C)).status, 200);
+  const before = await app.until(ofType('state', record => record.bash.some(card => card.phase === 'completed')), cursor);
+  assert.ok('topics' in before);
+  assert.match(before.topics.find(row => row.id === C)?.name ?? '', /printf/);
+  assert.equal(app.provider.requests.filter(request => request.body.model === 'small').length, 2);
+  await finished(app, 'First turn after command', C);
+  await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === C && row.name === 'Model subject')), cursor);
+});
+
+for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`, async t=>{
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted(B, 'B again'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
+  await finished(app,'Alpha context',A);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===A&&row.name==='Alpha named')},5000,'Alpha name');await finished(app,'Beta context',B);await finished(app,'Beta again',B);
+  const calls=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(calls.length,2);const pending=calls.find(request=>JSON.stringify(request.body.messages).includes('Beta context'));assert.ok(pending);
+  try{if(action==='rename'){const cursor=app.count();assert.equal((await app.post('topics/name',{topic:B,name:'User name'})).status,200);await app.until(ofType('state',record=>'topics'in record&&record.topics.some(row=>row.id===B&&row.name==='User name')),cursor);}else if(action==='merge')assert.equal((await app.post('topics/merge',{from:B,into:A})).status,200);else{const cursor=app.count();await send(app,'/back',A);await app.until(ofType('reset'),cursor)}await pollUntil(()=>pending.aborted,5000,'name cancelled');}finally{app.provider.release('name')}
+  assert.equal(branch(app).some(entry=>entry.type==='custom'&&entry.customType===TOPIC&&JSON.stringify(entry.data).includes('Late name')),false);
+  if(action==='rename'){const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,'User name')}
+});
+
+
+for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`, async t=>{
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
+});
+
+for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`, async t=>{
+  const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [...posted(A, 'One answer'), ...posted(B, 'Two answers')] });
+  await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
+  await pollUntil(() => app.records().some(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')));
+  assert.equal(app.records().filter(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')).length, 1);
+  assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
+});
+
+test('off makes no small-model call or warning for names and peer messages', async t=>{
+  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
+});

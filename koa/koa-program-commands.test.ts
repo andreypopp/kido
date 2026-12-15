@@ -49,16 +49,6 @@ test('a listener startup failure closes pi', async t => {
   await assert.rejects(readFile(await readFile(marker, 'utf8')), { code: 'ENOENT' });
 });
 
-test('mutations refuse simple content types and path attachments', async t => {
-  const app = await realFixture(t, { replies: [] });
-  const before = app.provider.requests.length;
-  for (const path of ['abort', 'complete', 'attachments', 'attachments/absent/delete']) {
-    assert.equal((await fetch(app.base + path, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 415);
-  }
-  assert.equal((await app.post('attachments', { path: '/etc/passwd' })).status, 400);
-  assert.equal(app.provider.requests.length, before);
-});
-
 test("attachments stream chunks into prompts", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-attachments-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -66,6 +56,12 @@ test("attachments stream chunks into prompts", async t => {
   const file = join(dir, "original.txt");
   await writeFile(file, "original");
   const app = await realFixture(t, { replies: [...posted("aaaaaaaa", "ok"), ...posted("aaaaaaaa", "ok")] });
+  const before = app.provider.requests.length;
+  for (const path of ['abort', 'complete', 'attachments', 'attachments/absent/delete']) {
+    assert.equal((await fetch(app.base + path, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 415);
+  }
+  assert.equal((await app.post('attachments', { path: '/etc/passwd' })).status, 400);
+  assert.equal(app.provider.requests.length, before);
   const created = await app.post("attachments", { name: "pixel.png", type: "text/html", size: image.length });
   assert.equal(created.status, 200);
   const uploaded = await created.json();
@@ -81,8 +77,10 @@ test("attachments stream chunks into prompts", async t => {
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), image);
   assert.equal((await app.post("attachments", { path: file })).status, 400);
   assert.equal((await app.post("attachments", { name: "large", size: 64 * 1024 * 1024 + 1, type: "" })).status, 413);
-  const copy = await (await app.post("attachments", { name: "copied.txt", type: "text/plain", size: 4 })).json();
-  await fetch(app.url(`attachments/${copy.id}/0`), { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from("copy")) });
+  const copyResponse = await fetch(app.base + "attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "copied.txt", type: "text/plain", size: 4 }) });
+  assert.equal(copyResponse.status, 200);
+  const copy = await copyResponse.json();
+  assert.equal((await fetch(app.base + `attachments/${copy.id}/0`, { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from("copy")) })).status, 200);
   const compare = app.count();
   assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "first prompt");
@@ -123,13 +121,4 @@ test("attachments stream chunks into prompts", async t => {
   assert.equal(download.headers.get('content-security-policy'), "sandbox; default-src 'none'");
   await app.post('quit'); await app.close;
   await assert.rejects(readFile(lines.at(-1) ?? ""), { code: 'ENOENT' });
-});
-
-test("the attachment store is the host's: an upload without a session is taken", async t => {
-  const app = await realFixture(t, { replies: [] });
-  const created = await fetch(app.base + "attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "drop.txt", type: "text/plain", size: 4 }) });
-  assert.equal(created.status, 200);
-  const { id } = await created.json();
-  const chunk = await fetch(app.base + `attachments/${id}/0`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(Buffer.from("drop")) });
-  assert.equal(chunk.status, 200);
 });

@@ -161,7 +161,7 @@ export async function paths(context: Context, page: Page): Promise<void> {
           require(line.scroll > line.height, 'The fixture really has more than three lines');
         }
       }
-      console.log('PASS Catalogue/path-' + scenario);
+      context.log('PASS Catalogue/path-' + scenario);
     } catch (error) { failures.push(new Error(scenario + ': ' + (error instanceof Error ? error.message : String(error)))); }
   }
   await web.close();

@@ -1,9 +1,38 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pathEditorCommand, resolvePath } from './koa-editor.ts';
+import { openPathEditor, pathEditorCommand, resolvePath } from './koa-editor.ts';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { makeFixture, withEnv } from './koa-agent-fixture.ts';
 import { floatRect } from "./koa-float.ts";
 import { parsePanes, placesOf, runningRows } from './agents.ts';
 import type { components } from "../webview/ko-api.d.ts";
+
+const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
+
+test('a routed path uses the runtime editor, home and cwd and opens a runtime pane', async t => {
+  const f = makeFixture(), { dir } = f;
+  t.after(() => f.restore());
+  await writeFile(join(dir, 'review.ts'), 'runtime');
+  const context = { type: 'runtime', name: 'dev', cwd: dir } as const;
+  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', () => true, () => '/path-previews/test'));
+  f.setRuntimes({ dev: { cwd: dir, env: { HOME: dir, EDITOR: '/bin/nvim -u NONE' } } });
+  const result = await open('~/review.ts:12:3');
+  const execs = f.execLog();
+  assert.equal(result.type, 'opened', JSON.stringify({ result, calls: f.apiCalls(), execs }));
+  const row = f.row(result.pane);
+  assert.equal(row?.runtime, 'dev');
+  assert.equal(row?.cwd, undefined);
+  assert.deepEqual(row?.command, ['sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, dir, '+12', join(dir, 'review.ts')]);
+  assert.equal(row?.fixed_title, '~/review.ts:12:3');
+  assert.equal(execs.filter(({ request: { argv } }) => Array.isArray(argv) && argv.includes('~/review.ts')).length, 1);
+  await writeFile(join(dir, 'binary.pdf'), Buffer.from([0, 1, 2]));
+  assert.deepEqual(await open('binary.pdf'), { type: 'preview', url: '/path-previews/test' });
+  f.setRuntimes({ dev: { cwd: dir, state: { type: 'failed', message: 'offline' } } });
+  const failed = await open('~/review.ts');
+  assert.deepEqual(failed, { type: 'warning', text: '~/review.ts: the runtime is not up' });
+  assert.equal(f.panes().filter(row => row.float).length, 1);
+});
 
 test('path resolution uses the view cwd and home', () => {
   assert.equal(resolvePath('src/a.ts', '/project', '/home/me'), '/project/src/a.ts');

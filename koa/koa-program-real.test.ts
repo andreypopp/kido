@@ -7,6 +7,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Readable } from "node:stream";
 import { execFileSync } from "node:child_process";
 import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
+import { userParts } from "./koa-fake-provider.ts";
 import { realFixture } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -27,14 +28,6 @@ const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = 
   return ["--session", file];
 };
 
-test("history comes from the whole transcript and omits consecutive duplicates", async t => {
-  const app = await realFixture(t, { replies: [], setup: seeded(110, manager => { manager.appendMessage({ role: "user", content: " prompt 109 ", timestamp: 500 }); manager.appendMessage(assistantEntry("x", 501)); }) });
-  const result: { entries: string[] } = await (await fetch(app.url("history"))).json();
-  assert.equal(result.entries.length, 100);
-  assert.equal(result.entries[0], "prompt 109");
-  assert.equal(result.entries.at(-1), "prompt 10");
-});
-
 test("root slash commands need no topic but prompts and bash do", async t => {
   const app = await realFixture(t, {
     replies: [],
@@ -53,11 +46,6 @@ test("root slash commands need no topic but prompts and bash do", async t => {
   assert.equal(extension.status, 200, await extension.clone().text());
   assert.deepEqual(await extension.json(), { disposition: 'handled', row: false, action: { type: 'none' } });
   await app.until(note('topicless'));
-  assert.deepEqual(app.provider.requests, []);
-});
-
-test("built-in commands never become prompts", async t => {
-  const app = await realFixture(t, { replies: [] });
   for (const text of ["/tree args", "/resume", "/new", "/copy", "/model", "/thinking"]) {
     const response = await send(app, text);
     assert.equal(response.status, 200);
@@ -119,9 +107,10 @@ test("streamed reasoning, text and fragmented tool arguments reach the transcrip
   const app = await realFixture(t, {
     replies: [{ reasoning: "thinking hard", tools: [{ name: "write", args: { path: "out.txt", content: "héllo ✓ wörld" }, pieces: 7 }] }, { text: "wrote it" }],
   });
-  await send(app, "write a file");
+  const text = "write a file: héllo ✓ 😀 " + "ü".repeat(100000);
+  assert.equal((await send(app, text)).status, 200);
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("wrote it")));
-  assert.match(JSON.stringify(app.provider.requests[0]?.body.messages.at(-1)), /write a file/);
+  assert.equal(userParts(app.provider.requests[0])[0]?.text, text);
   const rpcChildren = execFileSync("ps", ["-ax", "-o", "ppid=,command="], { encoding: "utf8" }).split("\n").filter(line => line.trim().startsWith(`${app.pid} `) && /\bpi\b|--mode rpc/.test(line.replace(/\/open\b.*/, "")));
   assert.deepEqual(rpcChildren, []);
   const shown = JSON.stringify(app.records());
@@ -144,19 +133,28 @@ test("a bang command streams once, is replayed once and stays out of the provide
   const replay = await fresh.until(ofType("reset"));
   assert.equal(JSON.stringify(replay.items).split("bang-output\\n").length, 2);
   assert.equal(app.provider.requests.length, 0);
-});
-
-test("a queued prompt is cleared and the turn aborted", async t => {
-  const app = await realFixture(t, { replies: [{ gate: "turn", text: "late" }] });
-  await send(app, "first");
-  await app.until(ofType("state", record => !!record.turn));
-  assert.equal((await app.post("prompt", { text: "second", mode: "steer", attachments: [] })).status, 200);
-  await app.until(ofType("state", record => record.queue.steering.length === 1));
-  assert.equal((await app.post("queue/clear")).status, 200);
-  await app.until(ofType("state", record => record.queue.steering.length === 0));
-  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
-  await app.until(ofType("state", record => !record.turn));
-  app.provider.release("turn");
+  let cursor = app.count();
+  await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
+  await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))), cursor);
+  cursor = app.count();
+  assert.equal((await app.post("abort", { target: "command" })).status, 200);
+  await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)), cursor);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const afterCancel = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset", record => record.items.some(item => item.kind === "bash" && item.result.cancelled)));
+  const stored = afterCancel.items.find(item => item.kind === "bash" && item.result.cancelled);
+  assert.ok(stored && stored.kind === "bash");
+  assert.equal(stored.result.cancelled, true);
+  assert.match(stored.result.output.text, /one\ntwo/);
+  cursor = app.count();
+  const cappedId = crypto.randomUUID();
+  await send(app, "!head -c 3000000 /dev/zero | tr '\\0' 'x'", cappedId);
+  const done = await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.sendId === cappedId)), cursor);
+  const bash = done.bash.find(item => item.phase === "completed" && item.sendId === cappedId);
+  assert.ok(bash && bash.phase === "completed");
+  assert.ok(bash.result.truncated || bash.result.output.cut > 0);
+  assert.ok(bash.result.output.text.length < 3000000);
+  assert.deepEqual(app.provider.requests, []);
 });
 
 test("/reload reloads the extensions of the running agent in place", async t => {
@@ -205,27 +203,19 @@ test("a tool call in flight shows a running step before its result", async t => 
   await app.until(ofType("item", record => record.item.kind === "assistant" && record.item.blocks.some(block => block.type === "tool" && block.state.type === "done")));
 });
 
-test("a cancelled bang command keeps the output it wrote before the cancel in the stored item", async t => {
-  const app = await realFixture(t, { replies: [] });
-  await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
-  await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))));
-  assert.equal((await app.post("abort", { target: "command" })).status, 200);
-  await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)));
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const replay = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset", record => record.items.some(item => item.kind === "bash")));
-  const stored = replay.items.find(item => item.kind === "bash");
-  assert.ok(stored && stored.kind === "bash");
-  assert.equal(stored.result.cancelled, true);
-  assert.match(stored.result.output.text, /one\ntwo/);
-});
-
 test("a turn aborted while the model streams ends as aborted, not as an error", async t => {
   const app = await realFixture(t, { replies: [{ reasoning: "thinking it over", text: "partial answer", midGate: "hold", tools: [{ name: "read", args: { path: "x" } }] }] });
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));
+  let cursor = app.count();
+  assert.equal((await app.post("prompt", { text: "second", mode: "steer", attachments: [] })).status, 200);
+  await app.until(ofType("state", record => record.queue.steering.length === 1), cursor);
+  cursor = app.count();
+  assert.equal((await app.post("queue/clear")).status, 200);
+  await app.until(ofType("state", record => record.queue.steering.length === 0), cursor);
+  cursor = app.count();
   assert.equal((await app.post("abort", { target: "turn" })).status, 200);
-  await app.until(ofType("state", record => record.aborted === true && !record.turn));
+  await app.until(ofType("state", record => record.aborted === true && !record.turn), cursor);
   const controller = new AbortController();
   t.after(() => controller.abort());
   const replay = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset"));

@@ -27,19 +27,6 @@ test("a pi that cannot start offers Start again", async t => {
   assert.equal((await app.post("agent/start")).status, 200);
 });
 
-test("an uncaught exception in a page pane prints its stack and exits without close keep", async t => {
-  const app = await realFixture(t, {
-    page: true, replies: [],
-    extensions: { "boom.ts": "export default function (pi) { pi.registerCommand('boom', { description: 'boom', handler: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }); }\n" },
-  });
-  await prompt(app, "/boom").catch(() => undefined);
-  const code = await Promise.race([app.close.then(([c]) => c), new Promise(resolve => setTimeout(resolve, 8000, "alive").unref())]);
-  assert.equal(code, 1, app.stderr());
-  assert.match(app.stderr(), /boom-uncaught/);
-  const patch = (await app.apiCalls()).find(call => call.method === "PATCH" && call.path === "/panes/pane_1");
-  assert.equal(patch, undefined);
-});
-
 test("an extension hook error becomes a page notice", async t => {
   const app = await realFixture(t, {
     replies: [{ text: "fine" }],

@@ -7,10 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pollUntil } from "./koa-agent-fixture.ts";
 import { realFixture, realPi } from "./koa-program-fixture.ts";
-import { userParts } from "./koa-fake-provider.ts";
 
 const koa = resolve("../build/koa/share/koa/koa/koa.ts");
-const send = (app: { post(path: string, body?: object): Promise<Response> }, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
 
 test("--help prints usage without starting pi or a webview", async () => {
   const child = spawn(process.execPath, [koa, "--help", "--pi", "/does-not-exist"], { env: { PATH: "" }, stdio: "pipe" });
@@ -39,14 +37,6 @@ test("startup messages run separately after readiness without a page connection"
   const users = app.provider.requests.map(request => JSON.stringify(request.body.messages.filter(message => message.role === "user").at(-1)?.content));
   assert.match(users[0] ?? "", /first/);
   assert.match(users[1] ?? "", /--help/);
-});
-
-test("UTF-8 prompt text reaches the provider without replacement characters", async t => {
-  const app = await realFixture(t, { replies: [{ text: "ok" }] });
-  const text = "héllo ✓ 😀 " + "ü".repeat(100000);
-  assert.equal((await send(app, text)).status, 200);
-  await pollUntil(() => app.provider.requests.length === 1, 10000, "the prompt");
-  assert.equal(userParts(app.provider.requests[0])[0]?.text, text);
 });
 
 test("quit emits the session shutdown once and exits 0", async t => {

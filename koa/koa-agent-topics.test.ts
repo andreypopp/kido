@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, savedSession, getRecord, assistant } from './koa-agent-fixture.ts';
+import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, savedSession, assistant } from './koa-agent-fixture.ts';
 import { isRecord } from './text.ts';
 import { MESSAGE, TOPIC, stepTopics } from './koa-topics.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
@@ -16,9 +16,6 @@ test('root context drops old turn messages instead of sending their text to the 
     const [result] = await s.emit('context', { messages: [{ role: 'custom', customType: 'koa.turn', content: 'Old topic marker', display: false, timestamp: 0 }, user] });
     assert.ok(isRecord(result));
     assert.deepEqual(result.messages, [user]);
-    assert.ok(s.tools.has('post_message'));
-    assert.ok(s.tools.has('list_topics'));
-    assert.deepEqual(Object.keys(getRecord(s.tool('post_message'), 'parameters', 'properties')), ['topic', 'message']);
   } finally { await fx.restore(); }
 });
 
@@ -105,19 +102,6 @@ test('root work tools refuse missing topics before they start anything', async (
       assert.match(JSON.stringify(result), /topic is required/);
     }
     assert.deepEqual(entriesOf(s, 'koa.agent'), []);
-  } finally { await fx.restore(); }
-});
-test('subagent work schemas have no topic argument', async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: 'parent', children: [] }) });
-    const s = await startSession(fx, { channel });
-    assert.equal(s.tools.has('post_message') || s.tools.has('list_topics'), false);
-    for (const name of ['spawn_agent', 'async_bash']) {
-      assert.equal('topic' in getRecord(s.tool(name), 'parameters', 'properties'), false);
-    }
   } finally { await fx.restore(); }
 });
 test('a job records topic A for streams and labels its end notice once in a B run', async () => {

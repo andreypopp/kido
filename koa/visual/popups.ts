@@ -103,7 +103,7 @@ export async function popups(context: Context, page: Page): Promise<void> {
           for (let render = 0; render < 4; render++) { await web.getByRole('button', { name: 'Change state' }).click(); await frames(); equal(await geometry(), stable, 'No oscillation near exact equality'); }
         }
       }
-      console.log('PASS Catalogue/popup-' + scenario);
+      context.log('PASS Catalogue/popup-' + scenario);
     } catch (error) { failures.push(new Error(scenario + ': ' + (error instanceof Error ? error.message : String(error)))); }
   }
   await web.close();

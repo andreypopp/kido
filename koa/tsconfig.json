@@ -3,6 +3,8 @@
     "strict": true,
     "noUnusedLocals": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../build/koa-typecheck/node.tsbuildinfo",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "target": "ES2024",

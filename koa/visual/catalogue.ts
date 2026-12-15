@@ -200,8 +200,10 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   for (const theme of ['light', 'dark']) {
     await page.evaluate(value => document.documentElement.toggleAttribute('data-browser-dark', value === 'dark'), theme);
     await page.waitForFunction(theme => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === (theme === 'dark' ? 'Dark' : 'Light'), theme);
-    const captured = await context.pageSnapshot(theme, 'Catalogue');
-    writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-' + theme + '.png'), encode(captured));
+    if (!context.selection || context.selection.has(theme)) {
+      const captured = await context.readSnapshot(theme, 'Catalogue');
+      writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-' + theme + '.png'), encode(captured));
+    }
   }
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
@@ -212,8 +214,10 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   equal(await overlay.evaluate(node => node.getBoundingClientRect().height), 160, 'Catalogue Overlay fills its shortened pane');
   require(await overlay.evaluate(node => node === node.ownerDocument.activeElement && node.matches(':focus-visible')), 'The open Overlay holds keyboard focus');
   equal(await overlay.evaluate(node => getComputedStyle(node).outlineWidth), '0px', 'Overlay focus holder has no browser ring');
-  const openOverlay = await context.pageSnapshot('overlay-light', 'Catalogue');
-  writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-overlay-light.png'), encode(openOverlay));
+  if (!context.selection || context.selection.has('overlay-light')) {
+    const openOverlay = await context.readSnapshot('overlay-light', 'Catalogue');
+    writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-overlay-light.png'), encode(openOverlay));
+  }
   await overlay.evaluate(node => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
   await overlay.waitFor({ state: 'detached' });
   await components(context, page);

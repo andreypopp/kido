@@ -173,7 +173,7 @@ export async function collections(context: Context, page: Page): Promise<void> {
           equal(await web.locator('.ko-path-divider, .ko-path-back').evaluateAll(nodes => nodes.map(node => getComputedStyle(node).flexShrink)), ['0', '0', '0'], 'Marks never shrink');
         }
       }
-      console.log('PASS Catalogue/' + scenario);
+      context.log('PASS Catalogue/' + scenario);
     } catch (error) {
       failures.push(new Error(scenario + ': ' + (error instanceof Error ? error.message : String(error))));
     }

@@ -8,10 +8,9 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { sse, ofType, selfPane, agentPane, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
+import { sse, ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
-import { postTool, realFixture } from "./koa-program-fixture.ts";
-import { topicKids } from './page/topics.ts';
+import { fresh, postTool, realFixture } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -35,7 +34,6 @@ const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { w
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
 
 const inheritedChild = `export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.appendEntry('koa.agent', {owner:ctx.sessionManager.getSessionId(),role:'subagent',name:'kid',session:'child-session',model:'fake/fake-model',cwd:ctx.cwd,fork:false}); }); }`;
-
 
 test('two custom deliveries waiting for one settled event both send exactly once', async t => {
   const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
@@ -98,7 +96,6 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
   const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id.includes('/a/')) ?? [];
   assert.deepEqual(current.children?.map(row => [row.id, row.state]).sort(), published.map(record => [record.id, record.state]).sort());
-  assert.deepEqual(topicKids(current.children ?? [], id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [[parent.view, '@parent', 0, 'ended', undefined], [kid, '@kid', 1, 'works', child.started]]);
   assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic } })).status, 200);
   await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic));
   const departure = app.count();
@@ -128,7 +125,11 @@ test("a peer name from the client feed updates the page's agent links", async t 
   const peer = agentPane({ pane: "pane_2", session: "0123456789abcdef0123456789abcdef" });
   delete peer.vars?.["koa.name"];
   const app = await realFixture(t, {
-    panes: [selfPane(), peer, agentPane({ pane: "pane_3", session: "fedcba9876543210fedcba9876543210", name: "existing" })], replies: [],
+    panes: [
+      selfPane(), peer, agentPane({ pane: "pane_3", session: "fedcba9876543210fedcba9876543210", name: "existing" }),
+      agentPane({ pane: "pane_4", session: "beta-session", name: "beta", koSession: "session_2" }),
+      agentPane({ pane: "pane_5", session: "gone-session", name: "gone", dead: exited(0) }),
+    ], replies: [],
     env,
     setup: async ({ dir }) => {
       feed = env.KO_FAKE_CLIENT_FEED = join(dir, "client-feed");
@@ -137,6 +138,12 @@ test("a peer name from the client feed updates the page's agent links", async t 
     },
   });
   await app.until(listed("existing"));
+  const labels = async () => {
+    const body: { options: { kind: string; label: string }[] } = await (await app.post("complete", { text: "@", pos: 1 })).json();
+    return body.options.filter(option => option.kind === "agent").map(option => option.label);
+  };
+  await pollUntil(async () => (await labels()).length > 0, 5000, "agent discovery");
+  assert.deepEqual(await labels(), ["@existing"]);
   assert.deepEqual(state(app).agents, [{ name: "existing", target: { type: "pane", pane: "pane_3" } }]);
   await pollUntil(async () => (await app.apiCalls()).some(call => call.path === "/client"), 5000, "the client stream to open");
   const panes = JSON.parse(await readFile(join(app.dir, "panes.json"), "utf8"));
@@ -201,6 +208,8 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
   await app.until(ofType('reset'), again);
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done")), 5000, "the child's first done record");
+  const posts = await statusPosts(app);
+  assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
   await send(app, "more kid work");
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "working") ?? false, 5000, "the same child's next working record");
   app.provider.release("next-turn");
@@ -212,36 +221,6 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   await app.until(ofType("resume"), back);
   assert.deepEqual(app.records().slice(back).filter(record => record.type === "reset"), []);
   assert.deepEqual(app.provider.violations, []);
-});
-
-test("a request of the old view is refused after a switch, and a fresh page follows the selection", async t => {
-  const app = await realFixture(t, { replies: kidScript });
-  await send(app, "spawn one");
-  const kid = viewOf(await app.until(listed("kid")), "kid");
-  await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
-  const rootSession = state(app).sessionId;
-  assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  await app.until(ofType("state", record => record.view.id === kid));
-  const late = await fetch(app.base + "abort", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: rootSession }) });
-  assert.equal(late.status, 409);
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const fresh = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("state"));
-  assert.equal(fresh.view.id, kid);
-  assert.equal((await fetch(app.base + "history?sessionId=" + rootSession)).status, 409);
-  assert.equal((await fetch(app.base + "history?sessionId=" + fresh.sessionId)).status, 200);
-});
-
-test("root-only commands are refused in a subagent's view with a warning line", async t => {
-  const app = await realFixture(t, { replies: kidScript });
-  await send(app, "spawn one");
-  const kid = viewOf(await app.until(listed("kid")), "kid");
-  await app.post("view", { type: 'record', id: kid });
-  await app.until(ofType("state", record => record.view.id === kid));
-  assert.equal((await send(app, "/new")).status, 200);
-  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "/new: only in @koa's view"));
-  assert.equal((await app.post("sessions/new")).status, 409);
-  assert.equal((await app.post("quit")).status, 409);
 });
 
 const acked = (app: App, id: string) => app.acks().then(list => list.filter(entry => entry.id === id).map(entry => entry.type));
@@ -287,7 +266,16 @@ test("a close of a record stops that subagent for the user only, with a notice t
   const replies = [...kidScript, { when: "the user stopped subagent @kid", text: "close noted" }];
   const app = await realFixture(t, { panes: [selfPane()], replies });
   await send(app, "spawn one");
-  await app.until(listed("kid"));
+  const kid = viewOf(await app.until(listed("kid")), "kid");
+  const rootId = state(app).view.id;
+  const kidView = await app.subscribe(kid);
+  await kidView.until(ofType("state"));
+  for (const [path, body] of [["sessions/new", {}], ["sessions/list", { scope: "current" }], ["sessions/switch", { path: "/x" }], ["quit", {}]] as const) {
+    const refused = await kidView.post(path, body);
+    assert.equal(refused.status, 409, path);
+    assert.match((await refused.json()).error, /only in @/);
+  }
+  assert.equal((await kidView.get("models")).status, 200);
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
   await app.feed({ id: "close-pane-1", kind: "close", text: sidebarId(app, 'kid'), from: { type: "pane", pane: "pane_2", session: "other", name: "other" } });
   await app.feed({ id: "close-none-2", kind: "close", text: "agents/nobody" });
@@ -306,15 +294,15 @@ test("a close of a record stops that subagent for the user only, with a notice t
   await app.feed({ id: "user-stopped-5", kind: "user", text: "lost", record: sidebarId(app, 'kid') });
   await pollUntil(async () => (await acked(app, "user-stopped-5")).length > 0, 5000, "the stopped record refusal");
   assert.deepEqual(await acked(app, "user-stopped-5"), ["refuse"]);
-});
-
-test("koa replaces both owned subtrees in its first publication", async t => {
-  const app = await realFixture(t, { panes: [selfPane()], replies: kidScript });
-  await send(app, "spawn one");
-  await app.until(listed("kid"));
-  await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.id !== ""), 10000, "the record of the kid");
-  const posts = await statusPosts(app);
-  assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
+  const gone = await kidView.until(ofType("view_gone"));
+  assert.deepEqual([gone.view, gone.parent], [kid, rootId]);
+  await pollUntil(() => kidView.ended(), 5000, "the end of the stream");
+  const reopened = await app.subscribe(kid);
+  assert.deepEqual([reopened.status, reopened.error?.kind, reopened.error?.view], [404, "view_gone", kid]);
+  const late = await kidView.post("prompt", { text: "late", mode: "prompt", attachments: [] });
+  assert.equal(late.status, 404);
+  assert.equal((await late.json()).kind, "view_gone");
+  assert.equal((await kidView.get("history")).status, 404);
 });
 
 test("a submitted prompt warns about each @name that is no agent and no path, and goes to the model unchanged", async t => {
@@ -439,11 +427,23 @@ test("a request whose body arrives after a view switch is refused", async t => {
   let answer = "";
   socket.on("data", bytes => { answer += bytes; });
   socket.write(`POST /abort HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
+  const cursor = app.count();
   assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  await app.until(ofType("state", record => record.view.id === kid));
+  await app.until(ofType("state", record => record.view.id === kid), cursor);
   socket.write(body);
   await pollUntil(() => answer.includes("\r\n\r\n"), 5000, "the answer");
   assert.match(answer, /^HTTP\/1\.1 409/);
+  const late = await fetch(app.base + "abort", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: rootSession }) });
+  assert.equal(late.status, 409);
+  const selected = await (await fresh(app, t)).until(ofType("state"));
+  assert.equal(selected.view.id, kid);
+  assert.equal((await fetch(app.base + "history?sessionId=" + rootSession)).status, 409);
+  assert.equal((await fetch(app.base + "history?sessionId=" + selected.sessionId)).status, 200);
+  const command = app.count();
+  assert.equal((await send(app, "/new")).status, 200);
+  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "/new: only in @koa's view"), command);
+  assert.equal((await app.post("sessions/new")).status, 409);
+  assert.equal((await app.post("quit")).status, 409);
 });
 
 // Children discover extensions as any pi does, from the agent directory; the root of these tests loads none.
@@ -540,32 +540,6 @@ test("a named view streams and serves its own agent, and no request of it moves 
   assert.deepEqual(rootView.records().slice(mark).filter(record => record.type === "reset"), []);
   assert.equal(kidView.records().filter(ofType("state")).at(-1)?.view.id, kid);
   assert.equal(kidView.records().filter(record => record.type === "state" && "edit" in record).length, 0);
-});
-
-test("a named subagent view refuses root-only routes, and a stopped subtree ends its streams and its requests with view_gone", async t => {
-  const app = await realFixture(t, { panes: [selfPane()], replies: kidScript });
-  await send(app, "spawn one");
-  const kid = viewOf(await app.until(listed("kid")), "kid");
-  const rootId = state(app).view.id;
-  const kidView = await app.subscribe(kid);
-  await kidView.until(ofType("state"));
-  for (const [path, body] of [["sessions/new", {}], ["sessions/list", { scope: "current" }], ["sessions/switch", { path: "/x" }], ["quit", {}]] as const) {
-    const refused = await kidView.post(path, body);
-    assert.equal(refused.status, 409, path);
-    assert.match((await refused.json()).error, /only in @/);
-  }
-  assert.equal((await kidView.get("models")).status, 200);
-  await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
-  await app.feed({ id: "close-user-1", kind: "close", text: sidebarId(app, 'kid') });
-  const gone = await kidView.until(ofType("view_gone"));
-  assert.deepEqual([gone.view, gone.parent], [kid, rootId]);
-  await pollUntil(() => kidView.ended(), 5000, "the end of the stream");
-  const reopened = await app.subscribe(kid);
-  assert.deepEqual([reopened.status, reopened.error?.kind, reopened.error?.view], [404, "view_gone", kid]);
-  const late = await kidView.post("prompt", { text: "late", mode: "prompt", attachments: [] });
-  assert.equal(late.status, 404);
-  assert.equal((await late.json()).kind, "view_gone");
-  assert.equal((await kidView.get("history")).status, 404);
 });
 
 const jobIdIn = (records: PageRecord[]): string | undefined => {

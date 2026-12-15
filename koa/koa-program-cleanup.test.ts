@@ -24,7 +24,10 @@ test("fixture cleanup stays complete when a status helper logs after koa closes"
   });
   await pollUntil(() => sockets.length > 0, 8000, "status helper gate");
   await app.post("prompt", { text: "/boom", mode: "prompt", attachments: [] }).catch(() => {});
-  assert.equal((await app.close)[0], 1);
+  const code = await Promise.race([app.close.then(([c]) => c), new Promise(resolve => setTimeout(resolve, 8000, "alive").unref())]);
+  assert.equal(code, 1, app.stderr());
+  assert.match(app.stderr(), /boom-uncaught/);
+  assert.equal((await app.apiCalls()).find(call => call.method === "PATCH" && call.path === "/panes/pane_1"), undefined);
   await cleanup?.();
   cleanup = undefined;
   await assert.rejects(access(app.dir), { code: "ENOENT" });

@@ -62,16 +62,18 @@ export function decode(png: Buffer): Pixels {
   if (rows.length !== size) throw Error("Invalid PNG scanline length");
   const raw = Buffer.alloc(height * stride);
   for (let y = 0; y < height; y++) {
-    const filter = rows[y * (stride + 1)];
+    const start = y * (stride + 1), filter = rows[start];
+    if (filter === 0) { rows.copy(raw, y * stride, start + 1, start + stride + 1); continue; }
     if (filter > 4) throw Error("Unsupported PNG filter");
     for (let x = 0; x < stride; x++) {
       const index = y * stride + x, left = x >= channels ? raw[index - channels] : 0;
       const up = y ? raw[index - stride] : 0, corner = y && x >= channels ? raw[index - stride - channels] : 0;
       const p = left + up - corner, a = Math.abs(p - left), b = Math.abs(p - up), c = Math.abs(p - corner);
-      const predictor = filter === 0 ? 0 : filter === 1 ? left : filter === 2 ? up : filter === 3 ? Math.floor((left + up) / 2) : a <= b && a <= c ? left : b <= c ? up : corner;
-      raw[index] = (rows[y * (stride + 1) + x + 1] + predictor) & 255;
+      const predictor = filter === 1 ? left : filter === 2 ? up : filter === 3 ? (left + up) >> 1 : a <= b && a <= c ? left : b <= c ? up : corner;
+      raw[index] = (rows[start + x + 1] + predictor) & 255;
     }
   }
+  if (channels === 4) return { width, height, rgba: raw };
   const rgba = Buffer.alloc(width * height * 4);
   for (let pixel = 0; pixel < width * height; pixel++) {
     const source = pixel * channels, target = pixel * 4, gray = channels <= 2;
@@ -95,18 +97,21 @@ export class References {
   missing = 0;
   readonly references: string;
   readonly output: string;
+  private readonly lines: string[];
   readonly record: boolean;
-  constructor(references: string, output: string, record: boolean) {
-    this.references = references; this.output = output; this.record = record;
+  constructor(references: string, output: string, record: boolean, lines: string[] = []) {
+    this.references = references; this.output = output; this.record = record; this.lines = lines;
     mkdirSync(output, { recursive: true });
   }
-  verify(actual: Pixels, capture: string, owner: string, fixture: string): void {
-    const name = `${owner.split("(")[0]}.${capture}.png`, reference = join(this.references, name), label = `${fixture}/${capture}`;
-    if (this.record) { writeFileSync(reference, encode(actual)); console.log(`RECORD ${label}`); return; }
+  verify(actual: Pixels, capture: string, owner: string, fixture: string, shared?: string): void {
+    const prefix = owner.split("(")[0];
+    const name = `${prefix}.${capture}.png`, reference = join(this.references, `${prefix}.${shared ?? capture}.png`), label = `${fixture}/${capture}`;
+    if (this.record && !shared) { writeFileSync(reference, encode(actual)); this.lines.push(`RECORD ${label}`); return; }
     if (!existsSync(reference)) {
-      this.missing++; writeFileSync(join(this.output, name), encode(actual)); console.log(`MISSING ${label}`); return;
+      this.missing++; writeFileSync(join(this.output, name), encode(actual)); this.lines.push(`MISSING ${label}`); return;
     }
     const old = decode(readFileSync(reference)), sameSize = old.width === actual.width && old.height === actual.height;
+    if (sameSize && actual.rgba.equals(old.rgba)) { this.equal++; return; }
     let delta = 0;
     if (sameSize) for (let index = 0; index < actual.rgba.length; index++) delta = Math.max(delta, Math.abs(premultiplied(actual, index) - premultiplied(old, index)));
     if (sameSize && delta <= 1) { this.equal++; return; }
@@ -119,6 +124,6 @@ export class References {
       rgba[(y * width + x) * 4 + channel] = channel === 3 ? 255 : Math.abs(before - after);
     }
     writeFileSync(join(this.output, name.replace(/\.png$/, ".diff.png")), encode({ width, height, rgba }));
-    console.log(`DIFF ${label} max_delta=${sameSize ? delta : "dimension-change"} actual=${actual.width}x${actual.height} reference=${old.width}x${old.height}`);
+    this.lines.push(`DIFF ${label} max_delta=${sameSize ? delta : "dimension-change"} actual=${actual.width}x${actual.height} reference=${old.width}x${old.height}`);
   }
 }

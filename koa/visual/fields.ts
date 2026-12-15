@@ -117,7 +117,7 @@ export async function fields(context: Context, page: Page): Promise<void> {
         await web.locator('#fixture').evaluate(node => Reflect.get(node, 'cleanup')());
         equal(await web.evaluate(() => Reflect.get(document, 'fieldObservers')), 0, 'Unmount disconnects the observer');
       }
-      console.log('PASS Catalogue/field-' + scenario);
+      context.log('PASS Catalogue/field-' + scenario);
     } catch (error) { failures.push(new Error(scenario + ': ' + (error instanceof Error ? error.message : String(error)))); }
   }
   await web.close();

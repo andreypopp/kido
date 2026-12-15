@@ -242,7 +242,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal((await events()).slice(11), ['drag:c', 'drag:undefined'], 'A drag ends when the list goes away');
         }
       }
-      console.log('PASS Catalogue/b4-' + scenario);
+      context.log('PASS Catalogue/b4-' + scenario);
     } catch (error) { failures.push(new Error(scenario + ': ' + (error instanceof Error ? error.message : String(error)))); }
   }
   await web.close();

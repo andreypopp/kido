@@ -19,7 +19,7 @@ export async function linkFakeKo(dir: string, fake = process.env.KO_FAKE_KO) {
   await stat(fake);
   await symlink(fake, join(dir, "ko"));
 }
-const hostEnv = Object.fromEntries(["PATH", "LANG", "LC_ALL", "TERM"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
+const hostEnv = Object.fromEntries(["PATH", "LANG", "LC_ALL", "TERM", "NODE_COMPILE_CACHE"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
 export async function stopChild(child: ChildProcess, closed: Promise<unknown>, ms = 5000) {
   for (const stream of child.stdio) stream?.destroy();
   const exited = () => child.exitCode !== null || child.signalCode !== null;
@@ -123,6 +123,12 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   };
   return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
+export async function fresh(app: { base: string }, t: After) {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  return sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? []));
+}
+
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";

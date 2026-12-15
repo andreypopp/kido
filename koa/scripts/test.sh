@@ -16,10 +16,10 @@ else
 	exit "$failed"
 fi
 make --no-print-directory node_modules/.package-lock.json
+export NODE_COMPILE_CACHE="$repo/build/koa-test-cache"
 case "$mode" in
 typecheck)
-	./node_modules/.bin/tsc -p page
-	exec ./node_modules/.bin/tsc -p .
+	exec ./node_modules/.bin/tsc --build page .
 	;;
 lint|prompts)
 	scratch=$(mktemp)
@@ -51,7 +51,7 @@ make --no-print-directory build
 if [ "$#" -gt 0 ]; then
 	exec ../scripts/quiet-limit 180 -- node --test --test-timeout=60000 --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./testdata/start-reporter.mjs --test-reporter-destination=stdout "$@"
 fi
-set -- koa-program-lifecycle.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-webview-sdk.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-real.test.ts visual/pixels.test.ts
+set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts visual/pixels.test.ts
 for file in koa-*.test.ts agents.test.ts; do
 	case " $* " in *" $file "*) ;; *) set -- "$@" "$file" ;; esac
 done

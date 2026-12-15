@@ -122,6 +122,8 @@ interface PaneRow {
   dead?: unknown;
   cwd?: string;
   title?: string;
+  command?: string[];
+  fixed_title?: string;
   vars?: Record<string, unknown>;
   program_status?: unknown;
   runtime?: string;

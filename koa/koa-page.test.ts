@@ -19,8 +19,9 @@ import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic,
 import { exportParts, findSegments } from './page/find.ts';
 import { work } from './koa-run-feed.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
-import type { Block, Digest, FullItem, WireItem, Work } from "./koa-records.ts";
-import { createTopics } from './page/topics.ts';
+import type { Block, Digest, FullItem, TopicChild, WireItem, Work } from "./koa-records.ts";
+import { createTopics, topicKids } from './page/topics.ts';
+import { topicMark } from '../webview/ui/topic-row.ts';
 import { createTranscriptHistory, historyCoverage } from './page/transcript-history.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -405,13 +406,24 @@ test('a post call is hidden only where its message stands, not when it failed or
     assert.equal(row.blocks[0].type, state.type === 'not_run' || state.type === 'done' && state.error ? 'tool' : 'text');
   }
 });
+test('topic child rows show depth, names, status and the working child clock', () => {
+  const topic = topicId('aaaaaaaa');
+  const children: TopicChild[] = [
+    { id: 'parent-record', view: 'parent-view', kind: 'agent', name: 'parent', topic, state: 'done', started: 100 },
+    { id: 'kid-record', view: 'kid-view', kind: 'agent', name: 'kid', parent: 'parent-record', topic, state: 'working', started: 200 },
+  ];
+  assert.deepEqual(topicKids(children, id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [['parent-view', '@parent', 0, 'ended', undefined], ['kid-view', '@kid', 1, 'works', 200]]);
+});
+
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });
   const rows = [A, B].map((id, at) => ({ id, colour: 0 as const, archived: false, at }));
   topics.state('one', rows, [], undefined);
   assert.deepEqual(topics.shown(), { type: 'all' });
-  assert.deepEqual(topics.ordered(rows).map(row => row.id), [B, A]);
+  const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
+  assert.equal(topicMark({ ...undated, working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
+  assert.deepEqual(topics.ordered([undated, ...rows]).map(row => row.id), [B, A, undated.id]);
   topics.show({ type: 'topic', topic: A });
   topics.state('two', rows, [], undefined);
   assert.deepEqual(topics.shown(), { type: 'all' });

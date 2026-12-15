@@ -161,6 +161,20 @@ function request(view: ReturnType<typeof transcript>, path: string, address: Par
   return lines;
 }
 
+test('history comes from the whole transcript and omits consecutive duplicates', t => {
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
+  t.after(() => view.close());
+  const messages = Array.from({ length: 111 }, (_, i) => [
+    { role: 'user' as const, content: i === 110 ? ' prompt 109 ' : `prompt ${i}`, timestamp: 2 * i + 1 },
+    { ...assistant(`answer ${i}`), timestamp: 2 * i + 2 },
+  ]).flat();
+  view.rebuild(...linked(messages, 'session'));
+  const { entries } = JSON.parse(request(view, '/history').join(''));
+  assert.equal(entries.length, 100);
+  assert.equal(entries[0], 'prompt 109');
+  assert.equal(entries.at(-1), 'prompt 10');
+});
+
 function expand(view: ReturnType<typeof transcript>, rows: readonly WireItem[]): FullItem[] {
   const refs = rows.flatMap<Ref>(item => item.kind === 'digest' || item.kind === 'work' && item.role !== 'mixed' ? [{ seq: item.seq, revision: item.revision }] : []);
   const data = view.readRuns(view.epoch, refs); assert.equal(data.type, 'details');

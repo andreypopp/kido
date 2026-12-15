@@ -3858,18 +3858,6 @@ test('the draft is locked from the first C-g until the editor request answers', 
   assert.equal(app.prompt()?.readOnly, false);
 });
 
-test('the end of an edit returns focus to the composer', async () => {
-  const app = await page();
-  const end = app.run(`
-    state={...state,life:{type:'ready'},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
-    refreshComposer();document.activeElement=undefined;
-    () => { apply({type:'state',...state,edit:undefined}); };
-  `);
-  assert.notEqual(app.context.document.activeElement, app.prompt());
-  end();
-  assert.equal(app.context.document.activeElement, app.prompt());
-});
-
 test('while an editor is open the composer is dimmed, a click focuses the editor pane and Enter does nothing', async () => {
   const app = await page(), requests: string[] = [], focused: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
@@ -3886,27 +3874,24 @@ test('while an editor is open the composer is dimmed, a click focuses the editor
   app.context.document.getElementById('composer').append(target);
   Reflect.get(app.context.window, 'dockActions').editorPane();
   assert.deepEqual(focused, ['pane_10']);
-  app.listeners.get('keydown')?.({ key: 'Enter', target: app.prompt(), preventDefault() {} });
-  assert.deepEqual(requests, []);
-  assert.equal(app.text(), 'draft');
-  end();
-  assert.equal(Reflect.get(app.context.window, 'dockShown').editing, undefined);
-  app.listeners.get('click')?.({ target, preventDefault() {} });
-  assert.deepEqual(focused, ['pane_10']);
-});
-
-test('while an editor is open a drop attaches nothing and shows no drop target', async () => {
-  const app = await page(), requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
-  app.run("state={...state,life:{type:'ready'},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};refreshComposer()");
   let prevented = false;
   app.listeners.get('dragenter')?.({ dataTransfer: { types: ['Files'] } });
-  assert.equal(app.elements.get('field')?.classList.contains('drop'), false);
+  assert.equal(field.classList.contains('drop'), false);
   app.listeners.get('drop')?.({ dataTransfer: { files: [new File(['x'], 'a.txt')], items: [] }, preventDefault() { prevented = true; } });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(prevented, true);
   assert.deepEqual(requests, []);
   assert.equal(app.run('draft.count'), 0);
+  app.listeners.get('keydown')?.({ key: 'Enter', target: app.prompt(), preventDefault() {} });
+  assert.deepEqual(requests, []);
+  assert.equal(app.text(), 'draft');
+  app.run('document.activeElement=undefined');
+  assert.notEqual(app.context.document.activeElement, app.prompt());
+  end();
+  assert.equal(app.context.document.activeElement, app.prompt());
+  assert.equal(Reflect.get(app.context.window, 'dockShown').editing, undefined);
+  app.listeners.get('click')?.({ target, preventDefault() {} });
+  assert.deepEqual(focused, ['pane_10']);
 });
 
 async function latestPage(tracked = false) {

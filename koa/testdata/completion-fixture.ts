@@ -6,6 +6,7 @@ import { EditorState, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, showTooltip, tooltips } from '@codemirror/view';
 import { acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, currentCompletions } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
+import { markdown } from '@codemirror/lang-markdown';
 import { fileToken, slashToken } from '../token.ts';
 import { bashCommand } from '../prompt.ts';
 
@@ -42,7 +43,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
   const body = new Fake(), replies: ((value: unknown) => void)[] = [], popup = { open: false }, capture: { config?: Parameters<typeof autocompletion>[0] } = {};
   const context = {
     StateEffect, StateField, EditorState, Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, capture, currentCompletions: menus ? currentCompletions : () => popup.open ? [{}] : [], autocompletion: (config: Parameters<typeof autocompletion>[0]) => { capture.config = config; return autocompletion(config); }, acceptCompletion, closeCompletion, completionStatus, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, syntaxTree, fileToken, slashToken, bashCommand,
-    menus,
+    menus, markdown,
     withDocument: (run: () => unknown) => {
       const before = Object.getOwnPropertyDescriptor(globalThis, 'document');
       Object.defineProperty(globalThis, 'document', { configurable: true, value: context.document });
@@ -89,6 +90,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
         return found;
       }),
       prompt: () => { const aborts = []; capture.config.override[0]({ state: view.state, pos: view.state.doc.length, explicit: false, aborted: false, addEventListener: (type, listener) => aborts.push(listener) }); return () => aborts.forEach(listener => listener()); },
+      markdownPrompt: (doc, pos) => capture.config.override[0]({ state: EditorState.create({ doc, selection: { anchor: pos }, extensions: [mode, markdown()] }), pos, explicit: false, aborted: false, addEventListener() {} }),
       tooltips: () => view.state.facet(showTooltip).flatMap(tooltip => { if (!tooltip) return []; const { dom } = tooltip.create(view); return [{ className: dom.className, text: dom.textContent }]; }),
     })
   `, context);
@@ -100,6 +102,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
     widgets: () => plain(fixture.widgets()),
     tooltips: () => plain(fixture.tooltips()),
     dispatch: (spec: object) => fixture.view.dispatch(spec),
+    markdownPrompt: (doc: string, pos: number): Promise<unknown> => fixture.markdownPrompt(doc, pos),
     prompt: (): (() => void) => fixture.prompt(), open: (value: boolean) => { popup.open = value; },
     layer, replies,
     start: () => startCompletion(fixture.view),
