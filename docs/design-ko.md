@@ -1509,7 +1509,7 @@ that does not migrate (a unix endpoint, an SSH forward included, and
 TCP whose route did not move) sends a WebSocket Ping on the `/client`
 link and on every open view link whose reads are not paused. Any
 byte that arrives on a link ends its probe; no byte within `PROBE`
-(`ko_client/src/wire.rs`, 3 s) loses that link with `KO_ERR_SILENT`,
+(`ko_client/src/ffi/engine.rs`, 3 s) loses that link with `KO_ERR_SILENT`,
 the code of the watchdog also: the `/client` link takes the normal
 reconnect (the selection and the views resume), a view link opens
 again alone. The probe shortens the link's existing idle deadline and

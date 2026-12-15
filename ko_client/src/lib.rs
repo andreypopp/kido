@@ -12,6 +12,8 @@ mod handles;
 #[cfg(not(target_os = "ios"))]
 pub mod launch;
 pub mod layout;
+#[cfg(any(all(target_vendor = "apple", feature = "tls"), test, verus_keep_ghost))]
+mod links;
 pub mod model;
 pub mod prompt;
 pub mod remote;

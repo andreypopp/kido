@@ -3,6 +3,7 @@ use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use vstd::prelude::*;
 
 pub const PATIENCE: Patience = Patience {
     deadline: Duration::from_secs(5),
@@ -40,11 +41,41 @@ pub(crate) fn connect(
     }
 }
 
-pub const BACKOFF_FIRST: Duration = Duration::from_millis(100);
-const BACKOFF_LAST: Duration = Duration::from_secs(2);
+verus! {
 
-pub fn backoff_after(backoff: Duration) -> Duration {
-    (backoff * 2).min(BACKOFF_LAST)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backoff {
+    ms: u64,
+}
+
+impl Backoff {
+    pub closed spec fn value(self) -> u64 { self.ms }
+
+    pub open spec fn wf(self) -> bool { 100 <= self.value() <= 2000 }
+
+    pub fn first() -> (backoff: Self)
+        ensures backoff.value() == 100, backoff.wf(),
+    {
+        Self { ms: 100 }
+    }
+
+    pub fn after(self) -> (backoff: Self)
+        requires self.wf(),
+        ensures backoff.wf(), backoff.value() == if 2 * self.value() <= 2000 {
+            2 * self.value()
+        } else { 2000 },
+    {
+        let doubled = self.ms * 2;
+        Self { ms: if doubled <= 2000 { doubled } else { 2000 } }
+    }
+}
+
+}
+
+impl Backoff {
+    pub fn duration(self) -> Duration {
+        Duration::from_millis(self.ms)
+    }
 }
 
 pub(crate) fn absent(error: &io::Error) -> bool {
@@ -60,11 +91,11 @@ mod tests {
 
     #[test]
     fn the_backoff_doubles_up_to_its_last_value() {
-        let mut backoff = BACKOFF_FIRST;
+        let mut backoff = Backoff::first();
         let mut seen = Vec::new();
         for _ in 0..7 {
-            seen.push(backoff.as_millis());
-            backoff = backoff_after(backoff);
+            seen.push(backoff.duration().as_millis());
+            backoff = backoff.after();
         }
         assert_eq!(seen, [100, 200, 400, 800, 1600, 2000, 2000]);
     }

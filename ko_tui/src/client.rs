@@ -8,7 +8,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use crate::clipboard;
-use ko_client::connect::{BACKOFF_FIRST, PATIENCE, backoff_after};
+use ko_client::connect::{Backoff, PATIENCE};
 use ko_client::edit::{Edge, Edit};
 use ko_client::launch;
 use ko_client::layout::{EditError, Edited};
@@ -345,7 +345,7 @@ enum Restore {
 #[derive(Debug)]
 struct Reconnecting {
     since: Instant,
-    backoff: Duration,
+    backoff: Backoff,
     cause: String,
     restore: Restore,
 }
@@ -1995,7 +1995,7 @@ impl Client {
         self.watchdog.set(&mut self.poll, None)?;
         self.reconnecting = Some(Reconnecting {
             since: Instant::now(),
-            backoff: BACKOFF_FIRST,
+            backoff: Backoff::first(),
             cause,
             restore: Restore::Reopen,
         });
@@ -2039,8 +2039,8 @@ impl Client {
         let Some(outage) = self.reconnecting.as_mut() else {
             return Ok(());
         };
-        let wait = outage.backoff;
-        outage.backoff = backoff_after(wait);
+        let wait = outage.backoff.duration();
+        outage.backoff = outage.backoff.after();
         outage.cause = failure;
         self.retry
             .set(&mut self.poll, Some((Instant::now() + wait).min(deadline)))

@@ -7102,7 +7102,7 @@ mod tests {
         ];
         links.sort();
         assert_eq!(links, ["client", "view"]);
-        let events = fixture.quiet_for(crate::wire::PROBE + QUIET);
+        let events = fixture.quiet_for(engine::PROBE + QUIET);
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(
             server

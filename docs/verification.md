@@ -337,8 +337,9 @@ the server's forward machine (`state/forward/machine.rs`), its
 exec admission (`runtime/exec/admission.rs`), pane authority
 (`ko_server::authority`), removal (`ko_server::removal`) and sweep
 (`panes.rs`'s `sweep`), `ko_client::forward`, `ko_client::bounded`,
-`ko_client::resume` and
-`ko_client::handles` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
+`ko_client::resume`,
+`ko_client::handles`, `ko_client::links` and `connect.rs`'s
+`Backoff` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
 because `verus!` erases the ghost code. Specs and proofs are in
@@ -483,6 +484,23 @@ the thread-local identity of the running callback, for
 of the I/O and decoder threads, and for the C caller's promises in the
 header of `ko_client.h`: no call on a handle during its close, and no
 close from a restore or a feed callback. Liveness is not proved.
+
+**The client's links.** `ko_client::links` holds the lifecycle of the
+Apple FFI's links as data, with no I/O and no clock: its time `At` is
+nanoseconds since the engine started, which the engine computes from
+its `Instant`s, so no deadline moves by a rounding. `Watch` is the
+liveness of one link that reads: the time of its last byte and its
+probe. Verus proves that a later byte ends the probe and an earlier or
+equal time keeps it, that a hint gives a probe of at most `now +
+probe` and never extends a running one, and that a link that is not
+silent is before `heard + watchdog` and before its probe; each sum
+saturates. The engine keeps one `Watch` for the `/client` link and one
+for each open view link whose reads are not paused; a pause drops it
+and a resume makes a new one. The engine is trusted to give each
+`Watch` the link's receive time after each turn and write of the link,
+before the next check. `connect.rs`'s `Backoff` is the one backoff of
+the Apple FFI and of the terminal client: Verus proves that it starts
+at 100 ms and doubles to 2 s and never leaves that range.
 
 **The server's forward.** `ko_server/src/state/forward/machine.rs`
 holds the state machine of one forward on the server (`Machine`):

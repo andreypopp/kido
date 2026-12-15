@@ -238,8 +238,9 @@ Conventions:
   exec admission (`runtime/exec/admission.rs`), pane authority
   (`ko_server::authority`), removal (`ko_server::removal`) and sweep
   (`panes.rs`'s `sweep`), `ko_client::forward`, `ko_client::bounded`,
-  `ko_client::resume` and
-  `ko_client::handles` are verified with Verus (`make verus`; docs/verification.md, "Verus").
+  `ko_client::resume`,
+  `ko_client::handles`, `ko_client::links` and `connect.rs`'s
+  `Backoff` are verified with Verus (`make verus`; docs/verification.md, "Verus").
   Specs and proofs are in `verus!{}` beside the code.
   `#[verifier::external_body]` and `external_fn_specification` occur
   only in `ring/backend.rs`, `delivery.rs`, `view.rs` and `conn.rs`,

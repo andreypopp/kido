@@ -20,14 +20,16 @@ use tungstenite::Bytes;
 
 use super::view::{Feed, Slice, View};
 use super::{Code, Command, Lifecycle, Posted, Shared, ViewEvent, layout_of, locked, post, string};
-use crate::connect::{self, BACKOFF_FIRST, backoff_after};
+use crate::connect::{self, Backoff};
 use crate::endpoint::{Dial, Endpoint, Resolving};
+use crate::links::{At, Limits as WatchLimits, Watch};
 use crate::model::{Applied, Greeting, JoinError, Model, Rejoin};
 use crate::wire::quic::Migration;
 use crate::wire::quic::h3::{Connection as Quic, StreamFailure};
 use crate::wire::{self, Connecting, Link, Next, READ_TIMEOUT, UpgradeStep, buffered, text};
 
 const WATCH: Duration = Duration::from_secs(2);
+pub(super) const PROBE: Duration = Duration::from_secs(3);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const QUIC_HANDSHAKE_LIMIT: Duration = Duration::from_secs(2);
 
@@ -64,6 +66,7 @@ enum QuicEvent {
 #[derive(Debug)]
 struct Session {
     link: Link,
+    watch: Watch,
     token: Token,
     client: ClientId,
     limits: Limits,
@@ -132,8 +135,13 @@ struct Conn {
 
 #[derive(Debug)]
 enum ViewLink {
-    Connecting { link: Connecting },
-    Open { link: Box<Link>, paused: bool },
+    Connecting {
+        link: Connecting,
+    },
+    Open {
+        link: Box<Link>,
+        watch: Option<Watch>,
+    },
 }
 
 struct Open {
@@ -151,7 +159,9 @@ struct Engine<'a> {
     watch: Timer,
     webview_deadline: Timer,
     webview_due: Option<Instant>,
-    backoff: Duration,
+    backoff: Backoff,
+    started: Instant,
+    watch_limits: WatchLimits,
     reported: Option<Code>,
     connection: Connection,
     transport: Transport,
@@ -204,7 +214,31 @@ fn protocol_error(message: String) -> Failed {
     (Code::Protocol, message)
 }
 
+fn nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn at(started: Instant, instant: Instant) -> At {
+    At::new(nanos(instant.saturating_duration_since(started)))
+}
+
+fn probe(
+    link: &mut Link,
+    watch: &mut Watch,
+    poll: &mut Poll,
+    started: Instant,
+    limits: WatchLimits,
+) -> io::Result<()> {
+    if watch.probe_deadline().is_none() {
+        let queued = link.ping(poll)?;
+        watch.probe(at(started, queued), limits);
+        watch.heard(at(started, link.received()));
+    }
+    Ok(())
+}
+
 pub(super) fn run(shared: &Arc<Shared>) {
+    let started = Instant::now();
     let mut poll = Poll::new();
     let wake = poll.watch(shared.wake.fd(), Interest::Read);
     poll.watch(shared.cancel.fd(), Interest::Read);
@@ -217,7 +251,12 @@ pub(super) fn run(shared: &Arc<Shared>) {
         watch,
         webview_deadline,
         webview_due: None,
-        backoff: BACKOFF_FIRST,
+        backoff: Backoff::first(),
+        started,
+        watch_limits: WatchLimits {
+            watchdog: nanos(shared.watchdog),
+            probe: nanos(PROBE),
+        },
         reported: None,
         connection: Connection::Idle,
         transport: Transport::Direct,
@@ -787,6 +826,7 @@ impl Engine<'_> {
             Rejoin::Fresh(model) => (model, true),
         };
         let session = Session {
+            watch: Watch::new(at(self.started, link.received())),
             link: *link,
             token,
             client: model.client,
@@ -807,7 +847,7 @@ impl Engine<'_> {
         if matches!(&applied, Applied::Selected(_, Some(_))) {
             self.announce(&applied);
         }
-        self.backoff = BACKOFF_FIRST;
+        self.backoff = Backoff::first();
         self.reported = None;
         let watch = WATCH.min(shared.watchdog);
         let _ = self.poll.start(self.watch, watch, Some(watch));
@@ -863,8 +903,8 @@ impl Engine<'_> {
             }
             open.drop_conn(&mut self.poll);
         }
-        let _ = self.poll.start(self.retry, self.backoff, None);
-        self.backoff = backoff_after(self.backoff);
+        let _ = self.poll.start(self.retry, self.backoff.duration(), None);
+        self.backoff = self.backoff.after();
     }
 
     fn release(&mut self, message: &str) {
@@ -898,32 +938,27 @@ impl Engine<'_> {
         let Some(session) = self.connection.session() else {
             return;
         };
-        let now = Instant::now();
-        let deadlines =
-            session
-                .link
-                .probe_deadline()
-                .into_iter()
-                .chain(self.views.iter().filter_map(|open| {
-                    let (link, paused) = open.unpaused()?;
-                    if paused {
-                        return None;
-                    }
-                    link.probe_deadline()
-                }));
+        let now = at(self.started, Instant::now());
+        let deadlines = session.watch.probe_deadline().into_iter().chain(
+            self.views
+                .iter()
+                .filter_map(|open| open.unpaused()?.as_ref()?.probe_deadline()),
+        );
         let within = deadlines.fold(WATCH.min(self.shared.watchdog), |within, deadline| {
-            within.min(deadline.saturating_duration_since(now))
+            within.min(Duration::from_nanos(
+                deadline.nanos().saturating_sub(now.nanos()),
+            ))
         });
         let _ = self.poll.start(self.watch, within, None);
     }
 
     fn watchdog(&mut self) {
-        let now = Instant::now();
+        let now = at(self.started, Instant::now());
 
         let silent_client = self
             .connection
             .session()
-            .is_some_and(|session| session.link.silent(now, self.shared.watchdog));
+            .is_some_and(|session| session.watch.silent(now, self.watch_limits));
         if silent_client {
             self.lose(Code::Silent, "the server went silent");
             return;
@@ -933,7 +968,8 @@ impl Engine<'_> {
             .iter()
             .filter(|open| {
                 open.unpaused()
-                    .is_some_and(|(link, paused)| !paused && link.silent(now, self.shared.watchdog))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|watch| watch.silent(now, self.watch_limits))
             })
             .map(|open| open.view.id)
             .collect();
@@ -997,7 +1033,12 @@ impl Engine<'_> {
                 .next(&mut self.poll, now)
                 .map_err(|error| failure(&error))?
             {
-                Next::Wait => return Ok(()),
+                Next::Wait => {
+                    session
+                        .watch
+                        .heard(at(self.started, session.link.received()));
+                    return Ok(());
+                }
                 Next::Shutdown | Next::Closed | Next::Gone => {
                     return Err((Code::Closed, "server closed".to_owned()));
                 }
@@ -1109,7 +1150,13 @@ impl Engine<'_> {
             }
             (Transport::Direct, Connection::Established(_)) => {
                 if let Some(session) = self.connection.session_mut()
-                    && let Err(error) = session.link.probe(&mut self.poll)
+                    && let Err(error) = probe(
+                        &mut session.link,
+                        &mut session.watch,
+                        &mut self.poll,
+                        self.started,
+                        self.watch_limits,
+                    )
                 {
                     let (code, message) = failure(&error);
                     self.lose(code, &message);
@@ -1120,14 +1167,18 @@ impl Engine<'_> {
                     .iter_mut()
                     .filter_map(|open| {
                         let conn = open.conn.as_mut()?;
-                        let ViewLink::Open { link, paused } = &mut conn.state else {
+                        let ViewLink::Open {
+                            link,
+                            watch: Some(watch),
+                        } = &mut conn.state
+                        else {
                             return None;
                         };
-                        if *paused || open.view.paused() {
-                            link.stop_probe();
+                        if open.view.paused() {
+                            watch.clear_probe();
                             return None;
                         }
-                        link.probe(&mut self.poll)
+                        probe(link, watch, &mut self.poll, self.started, self.watch_limits)
                             .err()
                             .map(|error| (open.view.id, error))
                     })
@@ -1163,6 +1214,10 @@ impl Engine<'_> {
         if let Err(error) = sent {
             let (code, message) = failure(&error);
             self.lose(code, &message);
+        } else {
+            session
+                .watch
+                .heard(at(self.started, session.link.received()));
         }
     }
 
@@ -1173,7 +1228,7 @@ impl Engine<'_> {
         let Some(conn) = open.conn.as_mut() else {
             return;
         };
-        let ViewLink::Open { link, paused } = &mut conn.state else {
+        let ViewLink::Open { link, watch } = &mut conn.state else {
             return;
         };
         let sent = link
@@ -1184,11 +1239,10 @@ impl Engine<'_> {
                 let (code, message) = failure(&error);
                 self.reopen_view(id, code, &message);
             }
-            Ok(()) if *paused => {
-                link.stop_probe();
-                link.interest(&mut self.poll, false);
-            }
-            Ok(()) => {}
+            Ok(()) => match watch {
+                Some(watch) => watch.heard(at(self.started, link.received())),
+                None => link.interest(&mut self.poll, false),
+            },
         }
     }
 
@@ -1286,24 +1340,27 @@ impl Engine<'_> {
         let ids: Vec<u64> = self
             .views
             .iter()
-            .filter(|open| open.unpaused().is_some_and(|(_, paused)| paused))
+            .filter(|open| open.unpaused().is_some_and(Option::is_none))
             .map(|open| open.view.id)
             .collect();
         for id in ids {
-            let Some(at) = self.views.iter().position(|open| open.view.id == id) else {
+            let Some(index) = self.views.iter().position(|open| open.view.id == id) else {
                 continue;
             };
-            let Some(conn) = self.views.get_mut(at).and_then(|open| open.conn.as_mut()) else {
+            let Some(conn) = self
+                .views
+                .get_mut(index)
+                .and_then(|open| open.conn.as_mut())
+            else {
                 continue;
             };
-            let ViewLink::Open { link, paused } = &mut conn.state else {
+            let ViewLink::Open { link, watch } = &mut conn.state else {
                 continue;
             };
-            *paused = false;
-            link.reset_received(Instant::now());
+            *watch = Some(Watch::new(at(self.started, Instant::now())));
             let token = conn.token;
             match link.settle(&mut self.poll) {
-                Ok(()) => self.view_ready(at, buffered(token)),
+                Ok(()) => self.view_ready(index, buffered(token)),
                 Err(error) => {
                     let (code, message) = failure(&error);
                     self.reopen_view(id, code, &message);
@@ -1312,12 +1369,12 @@ impl Engine<'_> {
         }
     }
 
-    fn view_ready(&mut self, at: usize, mut ready: Ready) {
+    fn view_ready(&mut self, index: usize, mut ready: Ready) {
         let continuation = self
             .connection
             .session()
             .map_or(0, |session| session.limits.continuation_max_bytes);
-        let Some(open) = self.views.get_mut(at) else {
+        let Some(open) = self.views.get_mut(index) else {
             return;
         };
         let id = open.view.id;
@@ -1343,8 +1400,8 @@ impl Engine<'_> {
                     open.conn = Some(Conn {
                         token: conn.token,
                         state: ViewLink::Open {
+                            watch: Some(Watch::new(at(self.started, link.received()))),
                             link,
-                            paused: false,
                         },
                     });
                     open.view.up.store(true, Ordering::SeqCst);
@@ -1370,7 +1427,7 @@ impl Engine<'_> {
         let Some(conn) = open.conn.as_mut() else {
             return;
         };
-        let ViewLink::Open { link, paused } = &mut conn.state else {
+        let ViewLink::Open { link, watch } = &mut conn.state else {
             return;
         };
         #[derive(Debug)]
@@ -1390,8 +1447,7 @@ impl Engine<'_> {
             let now = Instant::now();
             loop {
                 if open.view.paused() {
-                    *paused = true;
-                    link.stop_probe();
+                    *watch = None;
                     link.interest(&mut self.poll, false);
                     break;
                 }
@@ -1426,7 +1482,11 @@ impl Engine<'_> {
             Err(End::Gone) => self.end_view(id, Code::Closed, "pane view closed"),
             Err(End::Outage((code, message))) if code.terminal() => self.lose(code, &message),
             Err(End::Outage((code, message))) => self.reopen_view(id, code, &message),
-            Ok(()) => {}
+            Ok(()) => {
+                if let Some(watch) = watch {
+                    watch.heard(at(self.started, link.received()));
+                }
+            }
         }
     }
 }
@@ -1439,12 +1499,12 @@ fn post_link(shared: &Arc<Shared>, view: &Arc<View>, code: Code, message: &str) 
 }
 
 impl Open {
-    fn unpaused(&self) -> Option<(&Link, bool)> {
+    fn unpaused(&self) -> Option<&Option<Watch>> {
         if self.view.paused() {
             return None;
         }
         match &self.conn.as_ref()?.state {
-            ViewLink::Open { link, paused } => Some((link, *paused)),
+            ViewLink::Open { watch, .. } => Some(watch),
             ViewLink::Connecting { .. } => None,
         }
     }
