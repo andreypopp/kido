@@ -75,8 +75,12 @@ import XCTest
         XCTAssertTrue(owner.alive)
         XCTAssertTrue(other.alive)
         XCTAssertEqual(other.testBanner.testText.title, "The local server is stopped.")
+        connection.testEndpoint = nil
         XCTAssertTrue(app.open(.local) === owner)
-        wait("explicit reopen") { connection.canStop && owner.testBanner.isHidden && other.testBanner.isHidden }
+        wait("explicit reopen: connection up") { connection.canStop }
+        wait("explicit reopen: first window attached") { owner.testBanner.isHidden }
+        wait("explicit reopen: second window attached") { other.testBanner.isHidden }
+        XCTAssertTrue(connection.canStop && owner.testBanner.isHidden && other.testBanner.isHidden)
     }
 
     func testStopCompletionAfterCloseIsIgnored() throws {
