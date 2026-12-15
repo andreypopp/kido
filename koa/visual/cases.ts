@@ -1,5 +1,6 @@
 type Policy = "geometry" | "light" | "dark" | "both";
 export const fixtures: { name: string; setup?: "dots"; captures: Record<string, Policy> }[] = [
+  { name: 'ReplyDuringRun', captures: {} },
   { name: 'LazyRunsShort', captures: {} },
   { name: 'LazyRunsScrolled', captures: {} },
   {"name":"ReaderAnchorLive","captures":{"anchor":"geometry"}},

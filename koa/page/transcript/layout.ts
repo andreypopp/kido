@@ -32,7 +32,7 @@ export function gap(view: View, at: number, spacing: Spacing, open: (row: Row) =
   const after = above && Math.max(bottom(up), edges(above).trail), before = below && Math.max(top(at), edges(below).lead);
   if (after === undefined) return before ?? 0;
   if (before === undefined || !below) return after;
-  if (above.kind === 'waiting' && below.kind === 'reply' || above.seq !== undefined && above.seq === below.seq) return Math.max(after, before);
+  if (below.kind === 'reply' || above.seq !== undefined && above.seq === below.seq) return Math.max(after, before);
   return after + (above.kind === 'reply' && below.seq !== undefined && view.shared.has(below.seq) ? spacing.title : 0) + before;
 }
 

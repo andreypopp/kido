@@ -26,6 +26,95 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === 'ReplyDuringRun') {
+  const web = await context.start(browser, 'topics', 'replyDuringRun', context.replayRoot(), { width: 1080, height: 700 }, [`
+    const Source = EventSource;
+    window.koaFocused = true;
+    window.replyRecords = 0;
+    window.EventSource = class extends Source {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', () => window.replyRecords++);
+      }
+    };
+  `]);
+  const reply = web.locator('#items [data-key="f0"] .ko-reply');
+  const editor = reply.locator('.cm-content');
+  const faults: string[] = [];
+  for (const focused of [true, false]) {
+    await reply.click({ timeout: 5000 });
+    await editor.fill('only the last', { timeout: 5000 });
+    await editor.press('End', { timeout: 5000 });
+    await editor.press('Shift+ArrowLeft', { timeout: 5000 });
+    if (!focused) await editor.evaluate(el => { if (el instanceof HTMLElement) el.blur(); });
+    await js(web, `(()=>{
+      const scroller = document.querySelector('#scroll');
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
+      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - 28;
+      scroller.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`);
+    await ready(web);
+    await js(web, `(()=>{
+      const samples = window.replyFrames = [];
+      const row = key => document.querySelector('#items>[data-key="'+key+'"]');
+      const box = el => el ? [el.getBoundingClientRect().top, el.getBoundingClientRect().height] : null;
+      window.replyPhase = 'draft';
+      function sample() {
+        const field = row('f0')?.querySelector('.ko-reply'), run = document.querySelector('#items .ko-run-line');
+        const selection = getSelection(), focused = !!field?.contains(document.activeElement);
+        samples.push({ phase: replyPhase, field: box(field), prompt: box(row('u20')), notice: box(row('n21')),
+          run: run?.textContent ?? '', expanded: run?.getAttribute('aria-expanded') ?? null,
+          steps: document.querySelectorAll('#items .step').length, post: box(row('${focused ? 't23.0' : 't22.0'}')),
+          scroll: document.querySelector('#scroll').scrollTop, focused,
+          selection: focused ? [selection.anchorOffset, selection.focusOffset, selection.toString()] : null,
+          draft: field?.querySelector('.cm-content,.ko-reply-rest')?.textContent ?? null });
+        window.replyFrame = requestAnimationFrame(sample);
+      }
+      window.replyFrame = requestAnimationFrame(sample);
+      return true;
+    })()`);
+    const painted = () => js(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
+    await painted();
+    for (const [phase, records] of [['start', 1], ['steps', 1], ['duration', 1], ['post', 1], ['seal', 2]] as const) {
+      const received = await js<number>(web, `window.replyPhase=${JSON.stringify(phase)},replyRecords`);
+      await advanceReplay(web);
+      await context.until(web, `replyRecords>=${received + records}`);
+      await painted();
+    }
+    type Sample = { phase: string; field: [number, number] | null; prompt: [number, number] | null; post: [number, number] | null;
+      notice: [number, number] | null; run: string; draft: string | null; focused: boolean; selection: [number, number, string] | null };
+    const samples = await js<Sample[]>(web, '(cancelAnimationFrame(replyFrame),replyFrames)');
+    const changes = samples.filter((sample, i) => i === 0 || JSON.stringify(sample) !== JSON.stringify(samples[i - 1]));
+    const log = JSON.stringify(changes);
+    console.log(`ReplyDuringRun ${focused ? 'focused' : 'blurred'} frames: ${log}`);
+    const first = requireValue(samples[0]);
+    const fieldTop = requireValue(first.field)[0], promptTop = requireValue(first.prompt)[0];
+    const posted = samples.findLast(sample => sample.phase === 'post' && sample.post && sample.run.includes('Worked for 16s'));
+    const postTop = posted?.field?.[0];
+    if (postTop === undefined || focused && !first.selection?.[2]) faults.push('The run needs a post and, when focused, a draft selection: ' + log);
+    if (samples.some(sample => sample.draft !== 'only the last' || sample.focused !== focused
+      || JSON.stringify(sample.selection) !== JSON.stringify(first.selection))) faults.push('The draft, focus or selection changed: ' + log);
+    const holds = (box: [number, number] | null, top: number) => box && Math.abs(box[0] - top) <= 1;
+    if (focused) {
+      if (samples.some(sample => !holds(sample.field, fieldTop))) faults.push('The focused draft moved: ' + log);
+      if (!first.notice || first.notice[0] <= fieldTop || !samples.some(sample => sample.phase === 'steps' && sample.notice && sample.notice[0] < fieldTop)) {
+        faults.push('The existing notice moves from below the field into the group before a post arrives: ' + log);
+      }
+      const received = await js<number>(web, 'replyRecords');
+      await advanceReplay(web);
+      await context.until(web, `replyRecords>${received}&&!document.querySelector('#items>[data-key="t23.0"]')`);
+    } else {
+      let postSeen = false;
+      if (postTop === undefined || postTop <= fieldTop || samples.some(sample => {
+        postSeen ||= sample.post !== null;
+        return !holds(sample.prompt, promptTop) || !holds(sample.field, postSeen ? postTop : fieldTop) || postSeen && !sample.post;
+      })) faults.push('The blurred draft moves once as the post appears and the reader anchor holds: ' + log);
+    }
+  }
+  require(faults.length === 0, faults.join('\n'));
+  return;
+}
 if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled') {
   const short = context.fixture === 'LazyRunsShort', seq = short ? 1 : 73;
   const epoch = `window.lazyEpoch='';const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);this.addEventListener('message',event=>{const row=JSON.parse(event.data);if(row.type==='reset')window.lazyEpoch=row.epoch})}}`;

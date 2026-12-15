@@ -3,7 +3,7 @@ import { through, type FullItem, type PageRecord, type Patch, type Ref, type Roo
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
-import { groupAt, indexedProse, project, runFold, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
+import { decoration, groupAt, indexedProse, project, runFold, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
@@ -369,7 +369,12 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const reduced = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor: anchorAt(view, layout,
       top - origin) });
     scroll = reduced.scroll;
-    const docked = env.dock();
+    const docked = env.dock(), focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
+    const replyKey = !acted && !reduced.moved && attentiveBefore && scroll.mode.kind === 'reader' ? focusedReply : undefined;
+    const oldReply = replyKey !== undefined && mounted.get(replyKey)?.view.el.contains(document.activeElement) ? view.index.get(replyKey) : undefined;
+    const replyOffset = oldReply === undefined ? undefined : origin + layout.tops[oldReply] - top;
+    const holdReply = oldReply !== undefined && replyOffset !== undefined && replyOffset < viewport - docked
+      && replyOffset + layout.heights[oldReply] > 0;
     allowance = !allowance || acted || reduced.moved ? { base: docked, held: docked } : { base: allowance.base, held: Math.max(allowance.held, docked) };
     const width = element('items').clientWidth, lh = parseFloat(getComputedStyle(element('items')).lineHeight);
     const gauge = getComputedStyle(element('gauge')), inset = parseFloat(gauge.top) || 0, title = parseFloat(gauge.maxWidth) || 0;
@@ -382,7 +387,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     }
     const prior = view;
     if (reproject()) relaid();
-    const focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
     if (ledger.type === 'child' && (!attentiveBefore || !following(scroll))) {
       for (const item of shownPosts(arrivals)) if ((item.kind === 'assistant' || item.kind === 'work') && countedMessage(item)) ledger.unread.add(item.seq);
       if (arrivals.size && ledger.unread.size && scroll.mode.kind === 'following') scroll = reduce(scroll,
@@ -413,13 +417,24 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const padding = allowance.held + 'px', box = element('transcript');
       if (box.style.paddingBottom !== padding) box.style.paddingBottom = padding;
     };
+    const at = holdReply && replyKey !== undefined && view !== prior ? view.index.get(replyKey) : undefined;
+    const replyGroup = at === undefined ? undefined : groupAt(view, at);
+    const priorGroup = oldReply === undefined ? undefined : groupAt(prior, oldReply);
+    const reply = replyGroup && replyGroup.reply === at && priorGroup && replyOffset !== undefined
+      && view.rows.slice(replyGroup.title + 1, at).some(row => {
+        if (decoration(row)) return false;
+        const was = prior.index.get(row.key);
+        return was === undefined || was <= priorGroup.title || was >= priorGroup.reply;
+      })
+      ? { at: replyGroup.reply, offset: replyOffset } : undefined;
+    const position = () => place(scroll, { ...geometry(top, viewport, origin, extent, stickyInset, prior), reply });
     pad();
-    let placement = place(scroll, geometry(top, viewport, origin, extent, stickyInset, prior)), complete = true;
+    let placement = position(), complete = true;
     for (let pass = 0; pass < 3; pass++) {
       complete = mountWindow(placement.top, viewport, origin, stickyInset) && complete;
       const changed = measure();
       pad();
-      placement = place(scroll, geometry(top, viewport, origin, extent, stickyInset, prior));
+      placement = position();
       if (!changed) break;
     }
     store.changed.clear(); relayout = false; stale = false;

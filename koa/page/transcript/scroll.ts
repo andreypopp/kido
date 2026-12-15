@@ -31,7 +31,7 @@ export type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
   top: number; viewport: number; lead: number; stickyInset?: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
   view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: Anchor & { height?: number };
-  sent?: { at: number; lead: number; exact: boolean }; unloaded(seq: number): boolean;
+  sent?: { at: number; lead: number; exact: boolean }; reply?: { at: number; offset: number }; unloaded(seq: number): boolean;
 };
 export type Placement = { scroll: Scroll; top: number; write: boolean; max: number; room: number; load?: number };
 
@@ -214,7 +214,10 @@ export function place(scroll: Scroll, g: Geometry): Placement {
         if (sent.exact) mode = { kind: 'reader', anchor: { key: row.key, seq: row.seq ?? destination.after, offset: y - top } };
       }
     } else if (mode.kind === 'landing' && mode.target.at === 'end') { top = max; if (g.settled) mode = { kind: 'following' }; }
-    else {
+    else if (mode.kind === 'reader' && g.reply) {
+      top = Math.max(0, Math.min(max, rowTop(g.reply.at) - g.reply.offset));
+      mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, top - g.origin) };
+    } else {
       const target = mode.kind === 'landing' && mode.target.at === 'row' ? mode.target : undefined, anchor = target?.anchor ?? anchorOf(mode);
       const at = anchor && locateAnchor(g, anchor, !!target);
       if (anchor && typeof at === 'number') {

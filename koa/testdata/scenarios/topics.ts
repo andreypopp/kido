@@ -10,6 +10,30 @@ export const session = 'topics-session';
 const since = 1700000010000;
 export const now = since + 2000;
 export const scenarios: Scenarios = {
+  replyDuringRun: dir => {
+    const epoch = 'reply-during-run';
+    const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
+      { id: A, name: 'Check the transcript', colour: 0 as const, archived: false, at: since },
+    ] };
+    const base = { revision: 1, at: since, final: true as const };
+    const prompt: WireItem = { ...base, seq: 20, kind: 'user', topic: A, text: 'Check only the last change.', images: [], attachments: [] };
+    const earlier: WireItem[] = Array.from({ length: prompt.seq }, (_, seq) => ({ ...prompt, seq, text: 'Earlier message ' + seq }));
+    const item = (item: WireItem): PageRecord => ({ type: 'item', item });
+    const run = (seq: number) => {
+      const active = { ...state, turn: { since, from: seq } };
+      const work = (elapsed: number): WireItem => ({ ...base, seq, kind: 'assistant', revision: elapsed,
+        final: false, stop: 'pending', error: '', blocks: [{ type: 'thinking', text: 'Check the change.', started: since, ended: since + elapsed }] });
+      const post: WireItem = { ...base, seq: seq + 1, at: since + 16000, kind: 'assistant', topic: A, post: { call: 'check' },
+        blocks: [{ type: 'text', text: 'The checks passed.' }], stop: 'stop', error: '' };
+      return [next([active]), next([item(work(2000))]), next([item(work(16000))]), next([item(post)]),
+        next([item({ ...base, seq, revision: 16001, kind: 'work', role: 'terminal', id: 1, through: seq,
+          summary: { span: { start: since, end: since + 16000 }, failed: false, aborted: false } }), state])];
+    };
+    const reset: PageRecord = { type: 'reset', epoch, more: false, items: [...earlier, prompt] };
+    const notice: WireItem = { ...base, seq: prompt.seq + 1, kind: 'notify', level: 'info', text: { text: 'reloaded', cut: 0 } };
+    return { open: [state, { ...reset, items: [...reset.items, notice] }],
+      steps: [...run(notice.seq + 1), next([{ ...reset, epoch: epoch + '-blurred' }]), ...run(notice.seq)], files: {} };
+  },
   allTopics: dir => {
     const base = { revision: 1, at: since, final: true };
     const topics = [

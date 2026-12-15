@@ -1242,7 +1242,13 @@ changes above the anchor (older history, a remeasured row, a reveal,
 a fold, a resize) keep the anchor's offset. A reader's own scroll
 only captures the anchor again; koa never writes the position in
 answer to a scroll, so a slow trackpad scroll of less than a pixel
-is never undone. koa writes a reader's position only for a layout
+is never undone. When rows enter a group above its reply field
+while that field has the focus and is in view, the layout change
+holds the field's screen top instead, within the scroll range: the
+rows above go up and the place where the user types stays (design
+decision); then the anchor is captured again from the content. With
+no focus, or with the field out of view, the rows above stay and the
+field goes down. koa writes a reader's position only for a layout
 change and for an instant placement (a restore, a navigation, a
 fold toggle). A fold toggle holds its header at the same screen
 position. A scrollbar jump into unmounted
