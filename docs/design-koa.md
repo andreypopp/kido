@@ -863,9 +863,9 @@ their animation frames. A visibility change transfers pending work between
 these mechanisms; pagehide cancels it.
 
 Every transcript view but a job's ends in one ending slot, an empty
-row of the projection (`end`) with the work line's height (30 design
+row of the projection (`end`) with the work line's height (22 design
 px), always, also on all topics after the last group's reply field.
-At the chat's end the work line covers only the slot. So a turn's
+At the chat's end the work line covers exactly the slot. So a turn's
 start, its steps and its end never change the transcript's height.
 No dots stand in the chat.
 
@@ -1306,8 +1306,10 @@ history. Completion and IME keep their arrow keys. Editing leaves
 history browsing; moving past its newest entry restores the draft.
 
 The dock is one band of the component library (`koa/page/dock.tsx`).
-Above it, out of flow, stand the Latest row, the work line's opened
-list and the work line ("The work line"). In the band, from the top:
+Above it, out of flow and on the chat's paper, stand the Latest row,
+the work line's opened list and the work line ("The work line"). The
+band is the composer only, so it has the same height idle and
+working. In the band, from the top:
 a question or the exit, the alert line, the "Drop to attach" row, the attachments,
 the draft and the foot (or a job's foot in its view). The page
 computes one model of it from its state and renders it with a
@@ -1428,6 +1430,23 @@ renders again when the projection, the dock or the state changes;
 the page's clock ticks only its time. Its dots take their phase from
 the source's start (`phase` in `koa/page/working.ts`); reduced
 motion makes them static.
+
+The line reads as a row of the chat, not as a part of the composer:
+the user found the band's line too high and hard to tell from the
+draft. It is 22 design px, on the paper's opaque fill, without the
+band's bar, flush on the band's top. Its fold mark is the chat's run
+mark, the same glyph in the same box, turned when the list is open.
+The dots, the mark's ink and the middle of the capital height of
+the headline stand on the row's centre: the line box alone draws
+them too high, so the content moves down. Its opened list and Latest
+have the same fill; the list has a line at its top and one between
+it and the work line, and no padding, so Latest, each step and the
+line form one grid of 22 px rows with centred text. The stack shares
+the chat's edges: its text starts at the chat text's left edge, and
+its times and live dots end at the chat times' right edge. When the
+reader is not at the end, the line covers chat text, so the top row
+of the stack (Latest, else the line) has a line at its top; at the
+end it has none.
 
 ### Completion and editors
 

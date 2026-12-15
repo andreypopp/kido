@@ -6,7 +6,7 @@ import { parseTopicId, type TopicId } from '../records.ts';
 
 type Info = ReturnType<typeof stepInfo>;
 export type WorkStep = { key: string; start: number; name: string; summary: string; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
-export type WorkLine = { label: 'Working' | 'Running' | 'Compacting'; since: number; topic?: { name: string; colour: string }; steps: readonly WorkStep[]; open: boolean; bar: string };
+export type WorkLine = { label: 'Working' | 'Running' | 'Compacting'; since: number; topic?: { name: string; colour: string }; steps: readonly WorkStep[]; open: boolean };
 
 export function workStep(step: Step, info: Info, topicLabel: (id: TopicId) => string | undefined): WorkStep {
   const live = liveSource(step.item, step.kind === 'block' ? { kind: 'block', seq: step.item.seq, index: step.index } : { kind: 'item', seq: step.item.seq });
@@ -40,6 +40,12 @@ export function mountWork(host: HTMLElement, toggle: () => void) {
   host.className = 'koa-work';
   host.hidden = true;
   const list = document.createElement('div'), line = document.createElement('div'), time = cell('', 'koa-work-time');
+  list.className = 'koa-work-steps';
+  line.className = 'koa-work-line';
+  const mark = cell('', 'ko-run-mark koa-work-mark');
+  const glyph = document.createElement('span');
+  glyph.textContent = '›';
+  mark.append(glyph);
   line.setAttribute('role', 'button'); line.tabIndex = -1;
   line.addEventListener('mousedown', event => event.preventDefault());
   line.addEventListener('click', toggle);
@@ -50,19 +56,18 @@ export function mountWork(host: HTMLElement, toggle: () => void) {
     shown = next;
     host.hidden = !next;
     if (!next) { list.replaceChildren(); line.replaceChildren(); return; }
-    line.className = 'ko-band ko-band-bar-' + next.bar + ' koa-work-line';
-    list.className = 'ko-band ko-band-bar-' + next.bar + ' koa-work-steps';
-    line.setAttribute('aria-expanded', String(next.open));
+    const expanded = next.open && next.steps.length > 0;
+    line.setAttribute('aria-expanded', String(expanded));
     const live = next.steps.filter(step => step.state.type === 'live'), current = next.label === 'Compacting' ? undefined : live.at(-1);
-    const cells: HTMLElement[] = [cell(next.open ? '⌄' : '›', 'koa-work-mark'), dots(), cell(next.label, 'koa-work-label'), time];
+    const cells: HTMLElement[] = [mark, dots(), cell(next.label, 'koa-work-label'), time];
     if (next.topic) { const topic = cell(next.topic.name, 'koa-work-topic'); topic.dataset.topicColour = next.topic.colour; cells.push(topic); }
     if (current) cells.push(cell(current.name, 'koa-work-name'), cell(current.summary, 'koa-work-summary'));
     else cells.push(cell('', 'koa-work-summary'));
     if (live.length > 1) cells.push(cell('+' + (live.length - 1), 'koa-work-more'));
     line.replaceChildren(...cells);
     tick();
-    list.hidden = !next.open || !next.steps.length;
-    list.replaceChildren(...(next.open ? next.steps.toReversed().map(step => {
+    list.hidden = !expanded;
+    list.replaceChildren(...(expanded ? next.steps.toReversed().map(step => {
       const row = document.createElement('div');
       row.className = 'koa-work-step' + (step.state.type === 'ended' && step.state.failed ? ' failed' : '');
       row.append(cell(step.name, 'koa-work-name'), cell(step.summary, 'koa-work-summary'), step.state.type === 'live' ? dots()

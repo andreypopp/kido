@@ -3,22 +3,24 @@
 .ko-chip-icon img{width:round(calc(var(--px) * 20),1px);height:round(calc(var(--px) * 20),1px);object-fit:cover;border-radius:var(--s-1)}
 .chips{display:flex;flex-wrap:wrap;gap:var(--s-3);padding-bottom:var(--s-3);align-items:center}
 .attach-notice{font:var(--fs-small)/var(--lh-ui) var(--prose);color:var(--secondary)}
-.koa-dock { width: 100%; max-width: var(--measure); font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.ko-ui { --work-row: round(calc(var(--px) * 22), 1px); }
+.koa-dock { position: relative; width: 100%; max-width: var(--measure); font: var(--fs-ui)/var(--lh-ui) var(--prose); }
 .koa-dock > .ko-band { width: 100%; container-type: inline-size; font-size: var(--ko-font-size); }
 .koa-dock #composer { padding: 0; width: 100%; max-width: none; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
 .koa-dock #field { padding: var(--s-3) 0; }
+.koa-dock .ko-draft-code .cm-content:has(.cm-placeholder) { line-height: var(--lh-ui); }
 .koa-dock .ko-band-off #field .cm-cursor { visibility: hidden; }
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
 .koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
 .koa-dock .koa-drop { color: var(--ko-fg); }
 .koa-over { position: absolute; bottom: 100%; left: 0; right: 0; display: flex; flex-direction: column; pointer-events: none; }
 .koa-over > * { pointer-events: auto; }
-.koa-latest { position: relative; display: block; box-sizing: border-box; width: 100%; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; border: 0; outline: none; text-align: start; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; text-decoration: none; opacity: 0; pointer-events: none; }
-.koa-latest > span { display: block; }
+.koa-latest { display: flex; align-items: center; box-sizing: border-box; width: 100%; height: var(--work-row); padding: 0 var(--side); border: 0; outline: none; text-align: start; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: var(--ko-bg); cursor: pointer; text-decoration: none; opacity: 0; pointer-events: none; }
 .koa-latest:hover { color: var(--ko-fg); }
 .koa-latest:active { color: var(--ko-fg); }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
-.koa-session-controls ~ .koa-over .koa-latest { opacity: 0; pointer-events: none; }
+.koa-latest.show,
+.koa-latest.show[hidden] + * .koa-work-steps[hidden] + .koa-work-line { box-shadow: inset 0 1px 0 var(--line-color); }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
 .koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }
 .koa-dock .ko-foot-cell:last-child { min-width: 0; max-width: 40cqw; }
@@ -44,17 +46,18 @@
 @container (width < calc(540em / 13)) { .koa-dock #thinking, .koa-dock .koa-cwd .lead, .koa-dock .koa-tokens { display: none; } }
 @container (width < calc(340em / 13)) { .koa-dock .ko-foot-cell:has(.koa-model-cell), .koa-dock .ko-foot-cell:has(.koa-cwd) { display: none; } .koa-dock .ko-foot-cell:has(.koa-context) { margin-left: auto; } }
 @container (width < calc(200em / 13)) { .koa-dock .ko-foot-cell:has(.koa-context) { display: none; } }
-.koa-dock .koa-work-line { display: flex; align-items: baseline; gap: var(--s-3); box-sizing: border-box; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; white-space: nowrap; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; user-select: none; }
-.koa-work-line > .ko-dots { align-self: center; }
-.koa-work-mark { position: absolute; left: round(calc(var(--px) * 9), 1px); color: var(--faint-text); }
+.koa-work-line { position: relative; display: flex; align-items: center; gap: var(--s-4); box-sizing: border-box; height: var(--work-row); padding: 0 var(--side); white-space: nowrap; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: var(--ko-bg); cursor: pointer; }
+.koa-work-line > .koa-work-mark { inset-inline-start: round(calc(var(--px) * 9), 1px); }
+.koa-work-mark > span { display: block; transform: translateY(calc(var(--px) * -.5)); }
+.koa-work-line[aria-expanded=true] .koa-work-mark > span { transform: rotate(90deg); }
 .koa-work-time, .koa-work-name, .koa-work-summary, .koa-work-more, .koa-work-topic { font: var(--fs-small)/var(--lh-ui) var(--code); }
 .koa-work-time { color: var(--secondary); font-variant-numeric: tabular-nums; }
 .koa-work-topic { color: var(--ko-topic-ink); font-family: var(--prose); overflow: hidden; text-overflow: ellipsis; max-width: 30%; flex: none; }
 .koa-work-name { color: var(--ko-fg); flex: none; }
 .koa-work-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint-text); }
 .koa-work-more { flex: none; color: var(--faint-text); font-size: var(--fs-mini); }
-.koa-dock .koa-work-steps { display: flex; flex-direction: column-reverse; box-sizing: border-box; max-height: min(calc(round(calc(var(--px) * 22), 1px) * 8 + var(--s-3)), 40vh); overflow: auto; padding: var(--s-3) var(--side) 0; background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); box-shadow: inset 0 -1px 0 var(--line-color); scrollbar-width: none; }
-.koa-work-step { flex: none; display: flex; align-items: center; gap: var(--s-4); height: round(calc(var(--px) * 22), 1px); white-space: nowrap; color: var(--secondary); }
+.koa-work-steps { display: flex; flex-direction: column-reverse; box-sizing: border-box; max-height: min(calc(var(--work-row) * 8), 40vh); overflow: auto; padding: 0 var(--side); background: var(--ko-bg); box-shadow: inset 0 1px 0 var(--line-color), inset 0 -1px 0 var(--line-color); scrollbar-width: none; }
+.koa-work-step { flex: none; display: flex; align-items: center; gap: var(--s-4); height: var(--work-row); white-space: nowrap; color: var(--secondary); }
 .koa-work-step .koa-work-time { flex: none; color: var(--faint-text); font-size: var(--fs-mini); }
 .koa-work-step.failed .koa-work-name, .koa-work-step.failed .koa-work-summary { color: var(--error); }
 .koa-work { user-select: none; -webkit-user-select: none; }

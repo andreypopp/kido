@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Browser, Page } from "playwright";
 import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } from "./context.ts";
-import { js, ready, type Insets } from "./capture.ts";
+import { js, ready, snapshot, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
@@ -658,7 +658,7 @@ async function scrollPage(module: string, key: string, condition = "", follow = 
     return shared;
   }
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
-  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(key === 'SendFollows' ? [] : [hideLatest])]);
+  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(['SendFollows', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
   await webviewUntil(web, `window.composer&&${condition}${koaIdle}&&document.querySelector('#items').childElementCount>0`);
   return web;
 }
@@ -1240,32 +1240,181 @@ async function testKoaWebviewWorkLine() {
   await push(`${state()};push({type:'reset',epoch:'work-line',more:false,items:${JSON.stringify(items)}})`);
   await webviewUntil(web, "!!document.querySelector('#work:not([hidden]) .koa-work-line')&&!document.querySelector('#presentation')&&!document.querySelector('#items [data-key=\"r4.0\"]')");
   await webviewUntil(web, "document.querySelector('.koa-work-line').textContent==='›Working1m 2sbashmake verify+2'");
-  const line = await webviewJS<{ height: number; dock: number; slot: number; bottom: number }>(web, "(()=>{const line=document.querySelector('.koa-work-line').getBoundingClientRect(),dock=document.querySelector('#dock .ko-band').getBoundingClientRect(),slot=document.querySelector('#tail-slot').getBoundingClientRect();return {height:line.height,dock:dock.top,slot:slot.height,bottom:slot.bottom}})()");
-  near(line.height, 30, .5, 'The work line is 30 px');
-  near(line.slot, 30, .5, 'The ending slot is 30 px');
+  await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')");
+  const line = await webviewJS<{ height: number; dock: number; slot: number; bottom: number; slotBottom: number; inset: number }>(web, "(()=>{const line=document.querySelector('.koa-work-line').getBoundingClientRect(),dock=document.querySelector('.koa-dock > .ko-band').getBoundingClientRect(),slot=document.querySelector('#tail-slot').getBoundingClientRect();return {height:line.height,dock:dock.top,slot:slot.height,bottom:line.bottom,slotBottom:slot.bottom,inset:line.top-slot.top}})()");
+  near(line.height, 22, .5, 'The work line is 22 px');
+  near(line.slot, 22, .5, 'The ending slot is 22 px');
   equal(await webviewJS(web, "getComputedStyle(document.querySelector('#work')).webkitUserSelect||getComputedStyle(document.querySelector('#work')).userSelect"), 'none', 'A native selection cannot copy the work line');
-  near(line.bottom, line.dock, .5, 'At the end the line covers only the slot');
-  const dotsCentre = async () => { const m = await webviewJS<{ line: number; dots: number; steps: number[] }>(web, "(()=>{const line=document.querySelector('.koa-work-line'),box=line.getBoundingClientRect(),dots=line.querySelector('.ko-dots').getBoundingClientRect();return {line:box.top,dots:(dots.top+dots.bottom)/2-box.top,steps:[...document.querySelectorAll('.koa-work-step')].filter(row=>row.querySelector('.ko-dots')).map(row=>{const r=row.getBoundingClientRect(),d=row.querySelector('.ko-dots').getBoundingClientRect();return (d.top+d.bottom)/2-(r.top+r.bottom)/2})}})()");
-    near(m.dots, 21, 1, 'The headline dots are centred in the 18 px line box'); for (const step of m.steps) near(step, 0, 1, 'A list row centres its dots'); };
+  near(line.bottom, line.dock, .5, 'The work line ends at the top of the band');
+  near(line.slotBottom, line.dock, .5, 'The ending slot ends at the top of the band');
+  const chrome = async (selector: string, rules: number[]) => {
+    const styles = await web.locator(selector).evaluate((row, rules) => {
+      const style = getComputedStyle(row), probe = document.createElement('span');
+      probe.style.cssText = 'position:fixed;box-shadow:' + (rules.map(y => `inset 0 ${y}px 0 var(--line-color)`).join(',') || 'none');
+      row.append(probe);
+      const expected = getComputedStyle(probe).boxShadow;
+      probe.remove();
+      return { paper: style.backgroundColor === getComputedStyle(document.body).backgroundColor, shadow: style.boxShadow, expected, bar: getComputedStyle(row, '::before').content };
+    }, rules);
+    equal(styles.paper, true, `${selector} stands on the paper`);
+    equal(styles.shadow, styles.expected, `${selector} rules`);
+    equal(styles.bar, 'none', `${selector} has no accent bar`);
+  };
+  const capture = async (name: string, ready: string) => {
+    for (const appearance of ['light', 'dark'] as const) {
+      await setTheme(appearance);
+      await webviewUntil(web, ready + "&&!document.querySelector('#presentation')");
+      await frames(2);
+      await pinComposerCaret(web, false);
+      await context.pageSnapshot(name + '-' + appearance, 'testKoaWebviewWorkLine()');
+    }
+  };
+  const measures = () => web.evaluate(() => {
+    const rect = (selector: string) => {
+      const node = document.querySelector(selector);
+      if (!node) throw Error(`Missing ${selector}`);
+      return node.getBoundingClientRect();
+    };
+    const row = rect('.koa-work-line'), mark = document.querySelector('.koa-work-mark');
+    if (!mark?.parentElement) throw Error('Missing work mark');
+    const centre = (box: DOMRect) => box.y + box.height / 2;
+    const cells = Array.from(mark.parentElement.children).slice(1).map(cell => cell.getBoundingClientRect());
+    const list = rect('.koa-work-steps'), latest = rect('#latest');
+    return {
+      left: cells[0].left, draft: rect('#prompt .cm-line').left,
+      right: rect('.koa-dock .ko-foot-cell:last-child').right, mark: mark.getBoundingClientRect().left,
+      markFont: getComputedStyle(mark).fontSize, markFamily: getComputedStyle(mark).fontFamily,
+      markWidth: mark.getBoundingClientRect().width,
+      gaps: cells.slice(1).map((box, i) => box.left - cells[i].right),
+      listHeight: list.height, listBottomGap: row.top - list.bottom, centre: centre(row),
+      steps: Array.from(document.querySelectorAll('.koa-work-step'), step => {
+        const box = step.getBoundingClientRect(), children = Array.from(step.children, cell => cell.getBoundingClientRect());
+        return { y: box.y - list.y, height: box.height, left: children[0].left, right: children[2].right,
+          centres: children.map(child => centre(child) - centre(box)), gap: children[1].left - children[0].right };
+      }).reverse(),
+      latest: { height: latest.height, centre: centre(rect('#latest > span')) - centre(latest), left: rect('#latest > span').left, gap: row.top - latest.bottom },
+    };
+  });
+  const assertHeadline = (m: Awaited<ReturnType<typeof measures>>) => {
+    near(m.left, 24, .5, 'Headline dots start at the text edge');
+    near(m.draft, m.left, .5, 'Draft and headline dots align');
+    near(m.right, 656, .5, 'The foot ends at the right text edge');
+    near(m.mark, 9, .5, 'Fold mark starts at the gutter edge');
+    near(m.markWidth, 9, .5, 'The fold mark box is 9 px wide');
+    for (const gap of m.gaps) near(gap, 8, .5, 'Headline gap is 8 px');
+  };
   const endGap = () => webviewJS<number>(web, "(()=>{const rows=[...document.querySelectorAll('#items>.row')].filter(row=>row.id!=='tail-slot'&&row.getBoundingClientRect().height>0),last=rows.reduce((a,b)=>a.getBoundingClientRect().bottom>b.getBoundingClientRect().bottom?a:b);return document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().top-last.getBoundingClientRect().bottom})()");
-  await dotsCentre();
-  near(await endGap(), 30, 1, 'Closed: the last row ends 30 px above the band');
+  near(line.inset, 0, .5, 'The work line starts at the top of the ending slot');
+  const closed = await measures();
+  const captureInk = async (name: string, state: 'end' | 'latest' | 'reader') => {
+    const boxes = await web.evaluate(() => {
+      const row = document.querySelector('.koa-work-line'), label = row?.querySelector('.koa-work-label')?.firstChild;
+      const mark = row?.querySelector('.koa-work-mark'), dots = row?.querySelector('.ko-dots');
+      if (!row || !label || !mark || !dots) throw Error('Missing work line ink sample');
+      const cap = document.createRange(); cap.setStart(label, 0); cap.setEnd(label, 1);
+      const { top, bottom, right } = row.getBoundingClientRect();
+      return { top, bottom, right, samples: [mark.getBoundingClientRect(), dots.getBoundingClientRect(), cap.getBoundingClientRect()].map(({ left, right }) => ({ left, right })) };
+    });
+    const image = state === 'reader' ? await snapshot(web) : await context.pageSnapshot(name, 'testKoaWebviewWorkLine()');
+    const scale = image.width / viewport().width, top = Math.round(boxes.top * scale), bottom = Math.round(boxes.bottom * scale);
+    const colourIndex = (x: number, y: number) => (y * image.width + x) * 4;
+    const paper = colourIndex(Math.round(boxes.right * scale) - 2, top + 2);
+    const centres = boxes.samples.map(({ left, right }) => {
+      let first = bottom, last = top - 1;
+      for (let y = top + scale; y < bottom; y++) for (let x = Math.floor(left * scale); x < Math.ceil(right * scale); x++) {
+        const pixel = colourIndex(x, y);
+        if ([0, 1, 2].some(channel => Math.abs(image.rgba[pixel + channel] - image.rgba[paper + channel]) >= 18)) {
+          first = Math.min(first, y); last = Math.max(last, y);
+        }
+      }
+      require(first <= last, `${name}: ink is visible`);
+      return ((first + last + 1) / 2 - top) / scale;
+    });
+    const above = state === 'end' ? await endGap() - line.height : state === 'latest' ? (await measures()).latest.gap : undefined;
+    if (above !== undefined) near(above, 0, .5, `${name}: the work line is flush with the row above`);
+    const below = await webviewJS<number>(web, "document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().top-document.querySelector('.koa-work-line').getBoundingClientRect().bottom");
+    near(below, 0, .5, `${name}: the work line ends at the top of the band`);
+    console.log(`WorkLine ${name}: mark/dots/W ink=${centres.join('/')}, row=${(bottom - top) / scale}, gaps above/below=${above}/${below}`);
+    for (const [i, centre] of centres.entries()) near(centre, 11, i === 0 ? .25 : .5, `${name}: ${['mark', 'dots', 'W'][i]} ink centre`);
+  };
   for (const appearance of ['light', 'dark'] as const) {
     await setTheme(appearance);
     await pinComposerCaret(web, false);
-    await context.pageSnapshot('closed-' + appearance, 'testKoaWebviewWorkLine()');
+    await chrome('.koa-work-line', []);
+    assertHeadline(await measures());
+    await captureInk('closed-' + appearance, 'end');
     await web.locator('.koa-work-line').click();
     await webviewUntil(web, "document.querySelectorAll('.koa-work-step').length===8");
-    await dotsCentre();
-    await context.pageSnapshot('open-' + appearance, 'testKoaWebviewWorkLine()');
+    await chrome('.koa-work-steps', [1, -1]);
+    await chrome('.koa-work-line', []);
+    const open = await measures();
+    assertHeadline(open);
+    near(open.centre, closed.centre, .5, 'Opening the list does not move the headline');
+    near(open.listHeight, 176, .5, 'Eight 22 px steps fill the list');
+    near(open.listBottomGap, 0, .5, 'The list is flush with the headline');
+    for (const [i, step] of open.steps.entries()) {
+      near(step.y, i * 22, .5, 'Steps make an even grid with no inset');
+      near(step.height, 22, .5, 'Each step is 22 px');
+      near(step.left, open.left, .5, 'Step names start at the text edge');
+      near(step.right, open.right, .5, 'Step times and live dots end at the right text edge');
+      near(step.gap, 8, .5, 'Step gap matches the headline');
+      for (const offset of step.centres) near(offset, 0, .5, 'Step cells centre vertically');
+    }
+    const rotation = await web.locator('.koa-work-mark > span').evaluate(mark => getComputedStyle(mark).transform);
+    equal(rotation, 'matrix(0, 1, -1, 0, 0, 0)', 'The open mark turns the same glyph by 90 degrees');
+    equal(await web.locator('.koa-work-mark').textContent(), '›', 'The open mark keeps the same glyph');
+    await captureInk('open-' + appearance, 'end');
     await web.locator('.koa-work-line').click();
     await webviewUntil(web, "!document.querySelector('.koa-work-step')");
   }
+  await push('moveTo(0)');
+  const latestShown = "document.querySelector('#latest').matches('.show:not([hidden])')";
+  await webviewUntil(web, latestShown);
+  for (const appearance of ['light', 'dark'] as const) {
+    await setTheme(appearance);
+    await webviewUntil(web, latestShown);
+    await chrome('#latest', [1]);
+    await chrome('.koa-work-line', []);
+    const { latest } = await measures();
+    near(latest.left, closed.left, .5, 'Latest starts at the text edge');
+    near(latest.height, 22, .5, 'Latest is 22 px');
+    near(latest.centre, 0, .5, 'Latest text is centred');
+    await captureInk('latest-' + appearance, 'latest');
+    await web.locator('#latest').evaluate(button => button.setAttribute('hidden', ''));
+    await chrome('.koa-work-line', [1]);
+    await captureInk('reader-without-latest-' + appearance, 'reader');
+    await web.locator('#latest').evaluate(button => button.removeAttribute('hidden'));
+  }
+  await web.locator('#latest').click();
+  await webviewUntil(web, '!' + latestShown);
   await setTheme('light');
+  await push(state({ edit: { pane: 'editor', editor: 'nvim' } }));
+  await webviewUntil(web, "!!document.querySelector('.koa-dock > .ko-band-off')");
+  await chrome('.koa-work-line', []);
+  equal(await web.locator('.koa-work-line').evaluate(line => {
+    for (let node: Element | null = line; node; node = node.parentElement) if (getComputedStyle(node).opacity !== '1') return false;
+    return true;
+  }), true, 'The work line stays opaque while the external editor owns the draft');
+  await push(state());
+  await webviewUntil(web, "!document.querySelector('.koa-dock > .ko-band-off')");
   const ended = items.map(value => value.seq === 6 ? item(6, [done('b3', 'bash', { command: 'make e2e E2E=stop_ --nocapture' }, 58000, 60000), done('b4', 'bash', { command: 'make lint' }, 58000, 60000), done('b5', 'bash', { command: 'make verify' }, 58000, 61000)], { stop: 'stop' }) : value);
   await push(`push({type:'item',item:${JSON.stringify(ended[6])}});push(view(root,[root]))`);
   await webviewUntil(web, "!!document.querySelector('#items [data-key=\"r4.0\"]')&&document.querySelector('#work').hidden");
   await frames();
+  const chat = await web.evaluate(() => {
+    const run = document.querySelector('#items [data-key="r4.0"] .transcript-run > .ko-run-line');
+    const mark = run?.querySelector('.ko-run-mark'), worked = run?.querySelector('.worked'), user = document.querySelector('#items [data-key="u3"]');
+    const text = user?.querySelector('.ko-prose p'), time = user?.querySelector('.ko-time');
+    if (!mark || !worked || !text || !time) throw Error('Missing transcript alignment sample');
+    return { mark: mark.getBoundingClientRect().left, markFont: getComputedStyle(mark).fontSize, markFamily: getComputedStyle(mark).fontFamily,
+      worked: worked.getBoundingClientRect().left, text: text.getBoundingClientRect().left, time: time.getBoundingClientRect().right };
+  });
+  near(chat.mark, closed.mark, .5, 'The transcript and work fold marks align');
+  equal([chat.markFont, chat.markFamily], [closed.markFont, closed.markFamily], 'The transcript and work fold marks use the same font');
+  near(chat.worked, closed.left, .5, 'Worked for starts at the text edge');
+  near(chat.text, closed.left, .5, 'Chat text starts at the text edge');
+  near(chat.time, closed.right, .5, 'Chat times end at the right text edge');
+  console.log(`WorkLine transcript: ${JSON.stringify(chat)}`);
   const collapsed = await height('r4.0');
   await push(`push({type:'item',item:{seq:7,revision:0,at:${at(62000)},final:true,kind:'agent',direction:'in',from:{name:'reviewer'},text:{text:'No findings',cut:0},inbound:{form:'report'}}})`);
   await webviewUntil(web, "document.querySelectorAll('#items [data-key=\"r4.0\"] .step').length===9");
@@ -1315,27 +1464,23 @@ async function testKoaWebviewWorkLine() {
   await webviewUntil(web, "!document.querySelector('#items [data-key=\"t11.0\"] .reveal')");
   near(await topInItems(), endRevised, .5, 'The completed block keeps its natural size');
   const card = { id: 'bang', command: 'git status --short\nmore', excludeFromContext: false, started: now - 4000, phase: 'running', output: { text: '', cut: 0 } };
-  const capture = async (name: string, ready: string) => {
-    for (const appearance of ['light', 'dark'] as const) {
-      await setTheme(appearance);
-      await webviewUntil(web, ready + "&&!document.querySelector('#presentation')");
-      await frames(2);
-      await pinComposerCaret(web, false);
-      await context.pageSnapshot(name + '-' + appearance, 'testKoaWebviewWorkLine()');
-    }
-  };
   const base = items.slice(0, 4);
   await push(`push(view(root,[root],${JSON.stringify({ bash: [card] })}));push({type:'reset',epoch:'work-running',more:false,items:${JSON.stringify(base.slice(0, 3))}})`);
   const runningReady = `(()=>{const row=document.querySelector('#items>[data-key="t2.0"]'),line=document.querySelector('.koa-work-line');
     return line?.textContent==='›Running4s!git status --short'&&row?.textContent.includes('The stop now waits for the clients.')
       &&Math.abs(row.getBoundingClientRect().bottom-line.getBoundingClientRect().top)<1})()`;
   await capture('running', runningReady);
-  await dotsCentre();
-  near(await endGap(), 30, 1, 'Running: the last row ends 30 px above the band');
+  assertHeadline(await measures());
+  near(await endGap(), 22, .5, 'Running: the last row ends 22 px above the band');
+  const dockExtent = () => webviewJS(web, "[document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().height,document.querySelector('#scroll').clientHeight]");
+  const workingExtent = await dockExtent();
   await push(`push(view(root,[root]))`);
   await webviewUntil(web, "document.querySelector('#work').hidden");
   await frames(3);
-  near(await endGap(), 30, 1, 'Line hidden: the last row still ends 30 px above the band');
+  near(await endGap(), 22, .5, 'Idle: the last row still ends 22 px above the band');
+  equal(await dockExtent(), workingExtent, 'Hiding the work line does not resize the band or the scroller');
+  await capture('idle', "document.querySelector('#work').hidden");
+  await setTheme('light');
   const compacting = { seq: 6, revision: 0, at: at(59000), final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } };
   await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]), compacting])}})`);
   await web.locator('.koa-work-line').click();
@@ -2063,12 +2208,12 @@ echo release
             await webviewUntil(web, "document.querySelectorAll('.assistant').length===9")
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 3 new'")
             latestText = "↓ 3 new"
-            const latestSpacing = await webviewJS<{ top: number; line: number; gap: number; x: number; bar: boolean }>(web, "(()=>{const latest=document.querySelector('#latest'),band=latest.closest('section.ko-band'),row=latest.getBoundingClientRect(),label=latest.firstElementChild.getBoundingClientRect(),draft=document.querySelector('#prompt .cm-line').getBoundingClientRect(),box=band.getBoundingClientRect(),bar=getComputedStyle(band,'::before'),extension=getComputedStyle(latest,'::before');return {top:label.top-row.top,line:label.height,gap:draft.top-label.bottom,x:label.left-draft.left,bar:Math.abs(row.bottom-box.top)<1&&row.left===box.left&&bar.width==='2px'&&extension.width===bar.width&&extension.backgroundColor===bar.backgroundColor&&parseFloat(extension.top)===0&&parseFloat(extension.bottom)===0}})()");
-            near(latestSpacing.top, 12, 1, 'Latest top inset');
-            near(latestSpacing.line, 18, 1, 'Latest line height');
-            near(latestSpacing.gap, 12, 1, 'Latest to draft line gap');
+            const latestSpacing = await webviewJS<{ height: number; centre: number; gap: number; x: number; joins: boolean }>(web, "(()=>{const latest=document.querySelector('#latest'),band=latest.closest('.koa-dock').querySelector(':scope > .ko-band'),row=latest.getBoundingClientRect(),label=latest.firstElementChild.getBoundingClientRect(),draft=document.querySelector('#prompt .cm-line').getBoundingClientRect(),box=band.getBoundingClientRect();return {height:row.height,centre:(label.top+label.bottom-row.top-row.bottom)/2,gap:draft.top-label.bottom,x:label.left-draft.left,joins:Math.abs(row.bottom-box.top)<1&&row.left===box.left}})()");
+            near(latestSpacing.height, 22, .5, 'Latest row height');
+            near(latestSpacing.centre, 0, .5, 'Latest text is centred');
+            near(latestSpacing.gap, 14, 1, 'Latest to draft line gap');
             near(latestSpacing.x, 0, 1, 'Latest and draft first glyphs align');
-            equal(latestSpacing.bar, true, 'The same 2 px bar joins Latest to the band');
+            equal(latestSpacing.joins, true, 'Latest sits flush against the band');
             await capture(prefix + "new")
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');const second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');scroll.scrollTop+=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2-document.querySelector('#dock').getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
             await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")

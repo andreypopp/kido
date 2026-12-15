@@ -28,7 +28,7 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 #items{position:relative}
 #items>.row{position:absolute;left:0;right:0;display:flow-root}
 #items>.row>*{margin-block:0}
-#tail-slot{height:round(calc(var(--px) * 30),1px)}
+#tail-slot{height:var(--work-row)}
 #gauge{min-width:var(--reply-height);position:absolute;visibility:hidden;height:0;padding:var(--s-1) 0 round(calc(var(--px) * 14),1px);margin:var(--s-6) 0 var(--s-4);border-top:round(calc(var(--px) * 14),1px) solid transparent}
 .ko-run:not(.step)>.ko-run-line{height:var(--lh-ui)}
 .ko-run-line{cursor:pointer;user-select:none}

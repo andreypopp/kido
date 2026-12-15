@@ -214,7 +214,7 @@ let workOpen = false;
 const work = mountWork(workHost, () => { workOpen = !workOpen; renderWork(); });
 let workKey: unknown[] = [];
 function renderWork() {
-  const open = state.turn ? transcript.view.work : undefined, key = [open, state, workOpen, dockBar(), sessionPicker, topics.shown()];
+  const open = state.turn ? transcript.view.work : undefined, key = [open, state, workOpen, sessionPicker, topics.shown()];
   if (key.every((value, index) => value === workKey[index])) return;
   workKey = key;
   const running = state.bash.filter(card => card.phase !== 'completed');
@@ -226,7 +226,7 @@ function renderWork() {
   const topic = open ? open.topic : running[0]?.topic, shown = topics.shown();
   work.render({
     label: !state.turn ? 'Running' : compacting && state.turn?.from === compacting.seq ? 'Compacting' : 'Working',
-    since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps, open: workOpen, bar: dockBar(),
+    since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps, open: workOpen,
     ...(state.view.type === 'root' && topic && (shown.type === 'all' || shown.topic !== topic) ? { topic: { name: topicName(topic), colour: topicColour(topic) } } : {}),
   });
 }

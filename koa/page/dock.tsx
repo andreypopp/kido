@@ -41,9 +41,9 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   const workSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.work); };
   return Object.assign((dock: Dock) => { flushSync(() => root.render(
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
+      <div className="koa-over"><button key={dock.view} type="button" tabIndex={-1} id="latest" hidden={!!dock.sessions || dock.job !== undefined} inert={!dock.latest} className={`koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()} onClick={actions.latest}><span>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</span></button><div ref={workSlot} /></div>
       <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
         {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
-        <div className="koa-over"><button key={dock.view} type="button" tabIndex={-1} id="latest" hidden={!!dock.sessions || dock.job !== undefined} inert={!dock.latest} className={`ko-band ko-band-bar-${dock.bar} koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()} onClick={actions.latest}><span>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</span></button><div ref={workSlot} /></div>
         <div ref={questionSlot} />
         <div ref={exitSlot} />
         <div ref={jobSlot} />
