@@ -125,7 +125,7 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, completedBash, activityChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, completedBash, activityChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
   let bashIndex = 0, bound = topics?.();
   const userIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
@@ -200,7 +200,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const transient = item.kind === 'assistant' && !!item.post && !postMessage(bound, item.post.call);
     return historyFacts(item, itemTopic(item), bound, transient);
   };
-  let unreadDirty = true, unreadLine = '';
+  let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
+  const unreadFrame = () => unreadRecord ? frame(JSON.stringify(unreadRecord)) : '';
   const foldChanged = (changes: readonly TopicChange[]) => {
     if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
     history?.foldChanged(changes, key => key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
@@ -250,12 +251,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       else topics.set(topic, { topic, at: seen, count: 1, first: item.seq });
     }
     const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
-    const line = frame(JSON.stringify(record));
-    if (line === unreadLine) return;
-    unreadLine = line;
-    if (notify) for (const req of subscribers) body(req, line, 'live');
+    if (unreadRecord?.epoch === epoch && unreadRecord.topics.length === topics.size && unreadRecord.topics.every(row => {
+      const current = topics.get(row.topic);
+      return current?.at === row.at && current.count === row.count && current.first === row.first;
+    })) return;
+    unreadRecord = record;
+    if (notify) {
+      const line = unreadFrame();
+      for (const req of subscribers) body(req, line, 'live');
+    }
+    unreadChanged?.();
   };
-  const reset = (): string => { const { items: rows, more } = window(items.length); return unreadLine + frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
+  const reset = (): string => { const { items: rows, more } = window(items.length); return unreadFrame() + frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
@@ -644,7 +651,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (counters) counters.cursors++;
         const after = Number(url.searchParams.get("after") ?? -1);
         if (!Number.isSafeInteger(after) || after < -1) { body(req, ""); return true; }
-        let replay = unreadLine;
+        let replay = unreadFrame();
         for (const item of items.slice(after + 1)) replay += frame(JSON.stringify({ type: "item", item: wireItem(item) }));
         body(req, replay, "reset");
       } else { if (counters) counters.resets++; body(req, reset(), "reset"); }
@@ -687,6 +694,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       for (const { item, topic, at } of storedPosts()) if (topic === target && at > seen && countedMessage(item)) return true;
       return false;
     },
+    unreadTopics: () => unreadRecord?.topics ?? [],
     seenChanged() { unreadDirty = true; flush(); },
     topicActivity,
     hasTopicActivity: (id: TopicId) => history?.maxima.has(id) ?? false,

@@ -36,7 +36,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[Math.floor(seq/4)%3],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
   await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
   await frames(4);
-  await push(`for(const item of ${history(44, 48)})push({type:'item',item})`);
+  await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000043,count:2,first:45}]})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Reply 47.')&&!!document.querySelector('.ko-unread')");
   await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));return true})()");
   await frames(4);
@@ -70,16 +70,7 @@ if (context.fixture === 'AllTopics') {
     };
     window.koaFocused = false;
     history.replaceState({
-      scroll: {
-        positions: [],
-        ledger: {
-          view: '00000000-0000-7000-8000-000000000001',
-          sessionId: 'topics-session',
-          epoch: 'all-topics',
-          last: 5,
-          status: []
-        }
-      },
+      scroll: { positions: [] },
       drafts: [],
       topics: []
     }, '');
@@ -98,6 +89,8 @@ if (context.fixture === 'AllTopics') {
   `;
   const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, [initial]);
   await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
+  const showLatest = !context.selection || context.selection.has('latest-new-light') || context.selection.has('latest-new-dark');
+  if (showLatest) await js(web, "window.latestExample={state:topicsState,reset:topicsReset}");
   const capture = async (name: string) => {
     for (const theme of ['light', 'dark'] as const) {
       await context.setTheme(theme);
@@ -164,6 +157,7 @@ if (context.fixture === 'AllTopics') {
   await content.fill('Yes, show the count in the example');
   await ready(web);
   await context.until(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),gap=Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom);return gap>=0&&gap<Math.round(parseFloat(getComputedStyle(document.querySelector('#gauge')).marginTop)||0)})()");
+  await push("push({type:'unread',epoch:topicsReset.epoch,topics:[]})");
   await capture('reply-focus');
   const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
   await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
@@ -171,7 +165,7 @@ if (context.fixture === 'AllTopics') {
   context.captured.add('focused-resize'); await capture('reply-resize');
   await web.setViewportSize({ width: 1080, height: 700 });
   await web.locator('#topics .ko-topic[data-topic-colour="2"]').click();
-  await push("push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'cccccccc',post:{call:'release-unread'},blocks:[{type:'text',text:'The release notes include the refusal.'}],stop:'stop',error:''}})");
+  await push("push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'cccccccc',post:{call:'release-unread'},blocks:[{type:'text',text:'The release notes include the refusal.'}],stop:'stop',error:''}});push({type:'unread',epoch:'all-topics',topics:[{topic:'cccccccc',at:1700000011999,count:1,first:11}]})");
   await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-unread')!==null");
   await capture('topic');
   const topicLine = await js(web, "[!!document.querySelector('#items>[data-key^=\"r10\"]'),document.querySelector('.koa-work-name')?.textContent,!!document.querySelector('.koa-work-topic')]");
@@ -240,7 +234,18 @@ if (context.fixture === 'AllTopics') {
   await js(web, "document.querySelector('#latest').click()"); await ready(web);
   equal(await js(web, "document.querySelector('.ko-topics-line')===null"), true, 'An empty session has no pinned title');
   require(await js(web, "document.activeElement?.closest('#prompt')!==null"), 'Removing the focused reply returns focus to the bottom composer');
-  await capture('empty'); return;
+  await capture('empty');
+  if (showLatest) {
+    await web.setViewportSize({ width: 1080, height: 700 });
+    await push(`window.koaFocused=false;window.dispatchEvent(new Event('blur'));push({...latestExample.state,turn:undefined});push({...latestExample.reset,epoch:'all-latest'})`);
+    await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
+    await js(web, `(()=>{const scroll=document.querySelector('#scroll');scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));scroll.scrollTop=0;scroll.dispatchEvent(new Event('scroll'));return true})()`);
+    await push(`push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'aaaaaaaa',post:{call:'latest-unread'},blocks:[{type:'text',text:'The refusal also covers attached clients.'}],stop:'stop',error:''}});
+      push({type:'unread',epoch:'all-latest',topics:[{topic:'aaaaaaaa',at:1700000011999,count:1,first:11}]})`);
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&document.querySelector('#latest.show')?.textContent==='↓ 1 new'");
+    await capture('latest-new');
+  }
+  return;
 }
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
 if (context.fixture === 'ChildWidget') {
@@ -1201,7 +1206,7 @@ async function testKoaWebviewPending() {
   const otherText = '> Update the changelog wording.';
   const other = await submit(otherText, '#items .ko-reply .cm-content', true), otherKey = 's' + other;
   await web.locator('#prompt .cm-content').focus();
-  await push(`const send=${raw};${allState([prompt(other, otherText, a)])};send({type:'item',item:${JSON.stringify(note(2, 'The protocol is ready.', b))}})`);
+  await push(`const send=${raw};${allState([prompt(other, otherText, a)])};send({type:'item',item:${JSON.stringify({ ...note(2, 'The protocol is ready.', b), post: { call: 'protocol-ready' } })}});send({type:'unread',epoch:'pending-all',topics:[{topic:${JSON.stringify(b)},at:${at - 1},count:1,first:2}]})`);
   await box('t2.0').waitFor();
   await stable();
   const otherTitle = 'pending:s' + other;
@@ -1497,7 +1502,7 @@ async function testKoaWebviewWorkLine() {
   await webviewJS(web, "(()=>{window.koaFocused=false;window.dispatchEvent(new Event('blur'));return true})()");
   await push(`push(view(root,[root]));push({type:'reset',epoch:'work-unread',more:false,items:[]})`);
   await frames(3);
-  await push(`push({type:'item',item:${JSON.stringify(item(0, [{ type: 'text', text: 'A reply that arrived while the pane was away.' }], { stop: 'stop' }))}})`);
+  await push(`push({type:'item',item:${JSON.stringify(item(0, [{ type: 'text', text: 'A reply that arrived while the pane was away.' }], { stop: 'stop', post: { call: 'unread-first' } }))}});push({type:'unread',epoch:'work-unread',topics:[{topic:${fixtureTopicJSON},at:${at(-1)},count:1,first:0}]})`);
   await capture('unread-first', "!!document.querySelector('#items .ko-unread')");
   const first = await webviewJS<{ height: number; middle: number; top: number; row: number }>(web, "(()=>{const unread=document.querySelector('#items>[data-key=\"new\"]'),line=unread.firstElementChild.getBoundingClientRect(),items=document.querySelector('#items').getBoundingClientRect(),row=document.querySelector('#items>[data-key=\"t0.0\"]').getBoundingClientRect();return {height:unread.getBoundingClientRect().height,middle:(line.top+line.bottom)/2,top:items.top,row:row.top}})()");
   equal(first.height, 0, 'The first-row new-messages line has no height');

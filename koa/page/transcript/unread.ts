@@ -1,180 +1,56 @@
 import type { TopicId } from '../../records.ts';
-import type { PageRecord, PromptResult, WireItem } from '../../koa-records.ts';
+import type { PageRecord, WireItem } from '../../koa-records.ts';
 import { countedMessage } from '../../runs.ts';
-import { installStore, patchStore, putItem, retopic, type Store } from './store.ts';
 
-export type Status = { kind: 'user' | 'assistant'; topic?: TopicId; state: 'read' | 'unread' | 'own' };
-type Pending = { id: number; sendId?: string; placed?: boolean; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
-export type Line = { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
-export type Ledger = { view: string; sessionId?: string; epoch?: string; last: number; status: ReadonlyMap<number, Status>; pending: readonly Pending[];
-  line: Line };
-export type SavedLedger = { view: string; sessionId?: string; epoch: string; last: number; status: [number, Status][] };
-export type Arrival = { seq: number; sendId?: string; kind: 'user' | 'assistant' | 'other'; topic?: TopicId; appended: boolean; attentive: boolean };
+export type Unread = Extract<PageRecord, { type: 'unread' }>;
+export type RootLedger = {
+  type: 'root'; view: string; sessionId: string | undefined;
+  record?: { epoch: string; topics: ReadonlyMap<TopicId, Unread['topics'][number]> };
+  pending: Map<TopicId, number>;
+  line: { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
+};
+export type Ledger = RootLedger | { type: 'child'; unread: Set<number> };
 
-export function arrival(seq: number, item: WireItem | undefined, root: boolean, appended: boolean, attentive: boolean): Arrival {
-  const topic = root && item && 'topic' in item ? item.topic : undefined;
-  const counted = item && countedMessage(item) && (!root || topic !== undefined);
-  return { seq, kind: counted ? item.kind === 'user' ? 'user' : 'assistant' : 'other', topic, appended, attentive,
-    ...(item?.kind === 'user' && item.sendId ? { sendId: item.sendId } : {}) };
+export const rootLedger = (view: string, sessionId: string | undefined): RootLedger => ({
+  type: 'root', view, sessionId, pending: new Map(), line: { type: 'waiting' },
+});
+
+export function postTopic(item: WireItem): TopicId | undefined {
+  return item.kind === 'assistant' && item.post && countedMessage(item) ? item.topic : undefined;
 }
 
-type RowArrival = { seq: number; appended: boolean };
-const newText = (item: WireItem, previous: WireItem | undefined) => !previous || !countedMessage(previous) && countedMessage(item);
-
-export function resetRows(store: Store, ledger: Ledger, epoch: string, rows: readonly WireItem[], previous: ReadonlyMap<number, WireItem> | undefined):
-  { ledger: Ledger; arrivals: RowArrival[] } {
-  installStore(store, epoch, rows);
-  ledger = resetLedger(ledger, epoch);
-  const arrivals = rows.map(item => {
-    if (item.kind === 'retopic') ledger = retopicLedger(ledger, item.ranges, item.topic);
-    const prior = previous?.get(item.seq);
-    return { seq: item.seq, appended: !!prior && newText(item, prior) };
-  });
-  return { ledger, arrivals };
+export function isUnread(ledger: Ledger, epoch: string, item: WireItem): boolean {
+  if (ledger.type === 'child') return item.kind === 'assistant' && ledger.unread.has(item.seq) && countedMessage(item);
+  const topic = postTopic(item), row = topic && ledger.record?.epoch === epoch ? ledger.record.topics.get(topic) : undefined;
+  return !!row && item.at > Math.max(row.at, ledger.pending.get(row.topic) ?? row.at);
 }
 
-export function itemRow(store: Store, ledger: Ledger, item: WireItem) {
-  const previous = putItem(store, item);
-  if (item.kind === 'retopic') { retopic(store, item); ledger = retopicLedger(ledger, item.ranges, item.topic); }
-  return { ledger, previous, arrival: { seq: item.seq, appended: newText(item, previous) } };
-}
-
-export function patchRow(store: Store, record: Extract<PageRecord, { type: 'patch' }>) {
-  const result = patchStore(store, record);
-  return result.type === 'applied' ? { type: result.type, arrival: { seq: record.seq, appended: newText(result.item, result.previous) } } : result;
-}
-
-export function offscreen(store: Store, ledger: Ledger, record: Extract<PageRecord, { type: 'reset' | 'item' | 'patch' }>): Ledger | undefined {
-  let arrivals: RowArrival[];
-  switch (record.type) {
-    case 'reset': ({ ledger, arrivals } = resetRows(store, ledger, record.epoch, record.items, store.epoch === record.epoch ? store.items : undefined)); break;
-    case 'item': {
-      const prior = store.items.get(record.item.seq);
-      if (prior && prior.revision >= record.item.revision) return ledger;
-      const next = itemRow(store, ledger, record.item); ledger = next.ledger; arrivals = [next.arrival]; break;
+export function readPosts(ledger: Ledger, epoch: string, items: Iterable<WireItem>, topic?: TopicId): boolean {
+  let changed = false;
+  for (const item of items) {
+    if (!isUnread(ledger, epoch, item)) continue;
+    if (ledger.type === 'child') ledger.unread.delete(item.seq);
+    else {
+      const id = postTopic(item);
+      if (!id || topic !== undefined && topic !== id) continue;
+      ledger.pending.set(id, item.at);
     }
-    case 'patch': {
-      const result = patchRow(store, record);
-      if (result.type !== 'applied') {
-        return result.type === 'stale' || result.type === 'missing' && store.floor !== undefined && record.seq < store.floor ? ledger : undefined;
-      }
-      arrivals = [result.arrival]; break;
-    }
+    changed = true;
   }
-  return arrive(ledger, arrivals.map(row => arrival(row.seq, store.items.get(row.seq), true, row.appended, false)));
+  return changed;
 }
 
-export const createLedger = (view: string, sessionId: string | undefined, saved?: SavedLedger): Ledger =>
-  saved && saved.view === view && saved.sessionId === sessionId
-    ? { view, sessionId, epoch: saved.epoch, last: saved.last, status: new Map(saved.status), pending: [], line: { type: 'waiting' } }
-    : { view, sessionId, last: -1, status: new Map(), pending: [], line: { type: 'waiting' } };
-export const saveLedger = (ledger: Ledger): SavedLedger | undefined =>
-  ledger.epoch === undefined ? undefined : { view: ledger.view, sessionId: ledger.sessionId, epoch: ledger.epoch, last: ledger.last,
-    status: [...ledger.status] };
+export function seenReport(ledger: RootLedger) {
+  return [...ledger.pending].map(([topic, at]) => ({ topic, at }));
+}
 
-function change(ledger: Ledger, entries: Iterable<[number, Status]>): Ledger {
-  let status: Map<number, Status> | undefined;
-  for (const [seq, next] of entries) {
-    const prior = ledger.status.get(seq);
-    if (prior && prior.kind === next.kind && prior.topic === next.topic && prior.state === next.state) continue;
-    status ??= new Map(ledger.status);
-    status.set(seq, next);
+export function settleSeen(ledger: RootLedger, topics: ReturnType<typeof seenReport>, result: 'accepted' | 'stale') {
+  if (result === 'stale') ledger.pending.clear();
+  else for (const { topic, at } of topics) {
+    const pending = ledger.pending.get(topic);
+    if (pending !== undefined && pending <= at) ledger.pending.delete(topic);
   }
-  return status ? { ...ledger, status } : ledger;
-}
-
-export function resetLedger(ledger: Ledger, epoch: string): Ledger {
-  if (ledger.epoch === undefined || ledger.epoch === epoch) return { ...ledger, epoch };
-  return { ...ledger, epoch, last: -1, status: new Map(), pending: [], line: { type: 'waiting' } };
-}
-
-export function arrive(ledger: Ledger, arrivals: readonly Arrival[]): Ledger {
-  let status: Map<number, Status> | undefined;
-  let pending = ledger.pending, last = ledger.last;
-  for (const event of arrivals) {
-    const known = (status ?? ledger.status).get(event.seq);
-    const send = !known && event.kind === 'user' && event.appended ? pending.find(send => send.state !== 'shown' && (send.sendId !== undefined
-      ? send.sendId === event.sendId : event.sendId === undefined && send.topic === (event.topic ?? ''))) : undefined;
-    if (event.kind !== 'other') {
-      const arriving = event.appended || ledger.last >= 0 && event.seq > ledger.last;
-      const state = send ? 'own' : known?.state ?? (arriving && !event.attentive ? 'unread' : 'read');
-      if (!known || known.kind !== event.kind || known.topic !== event.topic || known.state !== state) {
-        status ??= new Map(ledger.status);
-        status.set(event.seq, { kind: event.kind, ...(event.topic ? { topic: event.topic } : {}), state });
-      }
-    }
-    if (send) pending = pending.flatMap(other => other.id !== send.id ? [other] : send.state === 'sent' ? [{ ...other, state: 'shown' as const }] : []);
-    last = Math.max(last, event.seq);
-  }
-  return status || pending !== ledger.pending || last > ledger.last ? { ...ledger, status: status ?? ledger.status, pending,
-    last: Math.max(last, ledger.last) } : ledger;
-}
-
-const statusEntry = (seq: number, status: Status): [number, Status] => [seq, status];
-
-export function markSeen(ledger: Ledger, seqs: Iterable<number>): Ledger {
-  return change(ledger, [...seqs].flatMap(seq => { const status = ledger.status.get(seq); return status?.state === 'unread' ? [statusEntry(seq, { ...status,
-    state: 'read' })] : []; }));
-}
-
-export function readShown(ledger: Ledger, shown: (seq: number) => boolean, topic?: string): Ledger {
-  return change(ledger, [...ledger.status].flatMap(([seq, status]) => status.state === 'unread' && shown(seq) && (topic === undefined
-    || status.topic === undefined || status.topic === topic) ? [statusEntry(seq, { ...status, state: 'read' })] : []));
-}
-
-export function submitLedger(ledger: Ledger, send: { id: number; sendId?: string; placed?: boolean; topic?: TopicId; newTopic: boolean },
-  shown: (seq: number) => boolean): Ledger {
-  const pending = [...ledger.pending.filter(other => other.sendId !== undefined || other.topic !== (send.topic ?? '')),
-    { id: send.id, sendId: send.sendId, placed: send.placed, topic: send.topic ?? '', state: 'sent' as const }];
-  if (send.newTopic || send.placed) return { ...ledger, pending };
-  return { ...readShown(ledger, shown, send.topic ?? ''), pending, line: { type: 'cleared' } };
-}
-
-export function sendResult(ledger: Ledger, id: number, result: PromptResult['disposition'] | 'row' | 'failed',
-  shown: (seq: number) => boolean): Ledger {
-  const send = ledger.pending.find(pending => pending.id === id);
-  const pending = ledger.pending.flatMap(pending => pending.id !== id ? [pending] : result === 'handled' || result === 'failed' || result === 'row'
-    || pending.state === 'shown' ? [] : result === 'queued' || result === 'started' ? [{ ...pending, state: result }] : [pending]);
-  const next = { ...ledger, pending };
-  return send && !send.placed && (result === 'started' || result === 'row') ? readShown(next, shown, send.topic) : next;
-}
-
-export function mergeLedger(ledger: Ledger, aliases: ReadonlyMap<string, TopicId>): Ledger {
-  if (!aliases.size) return ledger;
-  const next = change(ledger, [...ledger.status].flatMap(([seq, status]) => { const topic = status.topic && aliases.get(status.topic); return topic
-    ? [statusEntry(seq, { ...status, topic })] : []; }));
-  return { ...next, pending: ledger.pending.map(send => ({ ...send, topic: aliases.get(send.topic) ?? send.topic })) };
-}
-
-export function retopicLedger(ledger: Ledger, ranges: readonly (readonly [number, number])[], topic: TopicId): Ledger {
-  return change(ledger, [...ledger.status].flatMap(([seq, status]) => status.topic !== undefined && status.topic !== topic && ranges.some(([first, last]) =>
-    seq >= first
-    && seq <= last) ? [statusEntry(seq, { ...status, topic })] : []));
-}
-
-export function placeLine(ledger: Ledger, order: Iterable<number>, arrived: boolean): Ledger {
-  if (ledger.line.type === 'cleared') return ledger;
-  const target = ledger.line.type === 'at' ? ledger.line.seq : undefined;
-  const shown = [...order];
-  if (target !== undefined && !(arrived && !shown.includes(target))) return ledger;
-  const first = firstUnread(ledger, shown);
-  const line: Line = first === undefined ? { type: 'waiting' } : { type: 'at', seq: first };
-  return line.type === ledger.line.type && (line.type !== 'at' || ledger.line.type === 'at' && line.seq === ledger.line.seq) ? ledger : { ...ledger, line };
 }
 
 export const readable = (box: readonly [number, number], from: number, to: number) => Math.min(box[1], to) - Math.max(box[0], from) >= Math.min(100,
   box[1] - box[0]);
-
-export function firstUnread(ledger: Ledger, order: Iterable<number>): number | undefined {
-  for (const seq of order) if (ledger.status.get(seq)?.state === 'unread') return seq;
-  return undefined;
-}
-
-export function unreadCounts(ledger: Ledger, resolve: (topic: TopicId) => TopicId | undefined, live: ReadonlySet<TopicId>): Map<TopicId, number> {
-  const result = new Map<TopicId, number>();
-  for (const status of ledger.status.values()) {
-    const topic = status.topic && resolve(status.topic);
-    if (topic && live.has(topic) && status.kind === 'assistant' && status.state === 'unread') result.set(topic, (result.get(topic) ?? 0) + 1);
-  }
-  return result;
-}

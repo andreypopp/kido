@@ -57,7 +57,27 @@ function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }
 
 export function createView(options: ViewOptions) {
   let topics = noTopics(), seen = foldSeen([]);
-  let unread: { epoch: string; counts: Map<TopicId, number> } | undefined;
+  let published = new Map<TopicId, number>(), actual = new Map<TopicId, number>(), unreadTimer: ReturnType<typeof later> | undefined;
+  const clearUnread = () => { clearTimeout(unreadTimer); unreadTimer = undefined; published.clear(); actual.clear(); };
+  const syncUnread = () => {
+    const next = new Map(feed.unreadTopics().flatMap(({ topic, count }) => {
+      const row = topicRow(topics, topic);
+      return row && !row.archived ? [[topic, count] as const] : [];
+    }));
+    const rise = [...next].some(([topic, count]) => count > (actual.get(topic) ?? 0));
+    actual = next;
+    let fell = false;
+    for (const [topic, count] of published) {
+      const current = actual.get(topic) ?? 0;
+      if (current >= count) continue;
+      if (current) published.set(topic, current); else published.delete(topic);
+      fell = true;
+    }
+    const waiting = [...actual].some(([topic, count]) => count > (published.get(topic) ?? 0));
+    if (rise || !waiting) { clearTimeout(unreadTimer); unreadTimer = undefined; }
+    if (waiting) unreadTimer ??= later(() => { unreadTimer = undefined; published = new Map(actual); options.changed(); }, 300);
+    return fell;
+  };
   const listedTopics = (keep: ReadonlySet<TopicId> = new Set()) => {
     const activity = pendingPrompts.topics();
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
@@ -66,7 +86,7 @@ export function createView(options: ViewOptions) {
   const completedTopics: { topic?: TopicId; sendId?: string }[] = [];
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish() } : {}) });
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish(), unreadChanged: () => { if (syncUnread()) options.changed(); } } : {}) });
   const syncTopics = (id: string | null) => {
     const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
     if (entry) { stepTopics(topics, entry); }
@@ -107,6 +127,7 @@ export function createView(options: ViewOptions) {
   };
   let lastText = "";
   const publish = (dialogsChanged = false) => {
+    if (options.root) syncUnread();
     options.changed();
     if (life.type === 'starting' && !dialogsChanged) return;
     const next = options.compose(own());
@@ -127,7 +148,7 @@ export function createView(options: ViewOptions) {
       else waiters.push(waiter);
     }
   };
-  const newSessionScope = () => { unread = undefined; cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
+  const newSessionScope = () => { cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
@@ -297,7 +318,7 @@ export function createView(options: ViewOptions) {
     }
   };
   const resetSession = () => {
-    unread = undefined; seen = foldSeen([]);
+    clearUnread(); seen = foldSeen([]);
     cancelNames(); wake('stopped');
     topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
     state.aborted = false; delete state.turn; delete state.editor; delete state.context;
@@ -383,12 +404,7 @@ export function createView(options: ViewOptions) {
   };
   return {
     feed, attached, prompts: pendingPrompts, state, hooks, own, editTopic, ensureTopic,
-    unreadCounts: (): ReadonlyMap<TopicId, number> => unread?.epoch === feed.epoch ? unread.counts : new Map(),
-    acceptUnread(epoch: string, counts: Map<TopicId, number>): 'stale' | 'changed' | 'unchanged' {
-      if (epoch !== feed.epoch) return 'stale';
-      if (unread?.epoch === epoch && counts.size === unread.counts.size && [...counts].every(([topic, count]) => unread?.counts.get(topic) === count)) return 'unchanged';
-      unread = { epoch, counts }; return 'changed';
-    },
+    unreadCounts: (): ReadonlyMap<TopicId, number> => published,
     acceptSeen(report: SeenTime[]) {
       if (seen.floor === undefined || !report.length) return;
       const newest = feed.newestPosts(), accepted = new Map<TopicId, number>();
@@ -514,7 +530,7 @@ export function createView(options: ViewOptions) {
     replaySwitching, setModel, announce, serial, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
-    close: () => { closed = true; cancelNames(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
+    close: () => { closed = true; clearUnread(); cancelNames(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }
 

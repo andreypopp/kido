@@ -3,12 +3,12 @@ import { test } from "node:test";
 import { project, type View } from "./page/transcript/rows.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
 import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
-import { arrive, createLedger, firstUnread, markSeen, mergeLedger, placeLine, readShown, readable, resetLedger, saveLedger, sendResult, submitLedger, unreadCounts } from "./page/transcript/unread.ts";
+import { readable } from "./page/transcript/unread.ts";
 import { parseTopicId, type TopicId } from "./records.ts";
 import type { WireItem } from "./koa-records.ts";
 
 const topic = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
-const A = topic('aaaaaaaa'), B = topic('bbbbbbbb');
+const A = topic('aaaaaaaa');
 const spacing = { block: 10, compact: 2, title: 16, reply: 8, lead: 14 };
 const user = (seq: number): WireItem => ({ kind: 'user', seq, revision: 0, at: 0, final: true, text: 'question ' + seq, images: [], attachments: [] });
 const reply = (seq: number, text = 'answer ' + seq): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: 'stop', error: '', blocks: [{ type: 'text', text }] });
@@ -145,16 +145,6 @@ test('a reader whose row is gone takes the next row of a later item in place, wi
 });
 
 
-test('two queued sends to the same topic are own by send id, not topic', () => {
-  let ledger = resetLedger(createLedger('root', 'r'), 'e');
-  for (const [id, sendId] of [[1, 'first'], [2, 'second']] as const) {
-    const submitted = { id, sendId, newTopic: false };
-    ledger = sendResult(submitLedger(ledger, submitted, () => false), id, 'queued', () => false);
-  }
-  const client = { seq: 1, sendId: 'other', kind: 'user' as const, appended: true, attentive: false };
-  ledger = arrive(ledger, [client, { ...client, seq: 2, sendId: 'second' }, { ...client, seq: 3, sendId: 'first' }]);
-  assert.deepEqual([...ledger.status.values()].map(status => status.state), ['unread', 'own', 'own']);
-});
 test('a removed anchor skips a delivered message moved ahead of its old position', () => {
   const w = world([user(1), user(9), user(4)]);
   const rows = ['u1', 'u9', 'u4', 'end'].map(key => w.view.rows[w.view.index.get(key) ?? -1]);
@@ -183,7 +173,7 @@ test('the unread landing takes the line row at the lead and otherwise its fallba
   const w = world(items(10));
   const root: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } } };
   const at = w.view.index.get('u6') ?? 0;
-  const placed = place(root, geometry(w, 0, { unread: 'u6', settled: false }));
+  const placed = place(root, geometry(w, 0, { unread: { key: 'u6', seq: 6, offset: 0 }, settled: false }));
   assert.equal(placed.top, w.layout.tops[at] - lead);
   assert.equal(placed.scroll.mode.kind, 'landing');
   assert.equal(place(root, geometry(w, 0)).scroll.mode.kind, 'following');
@@ -204,56 +194,6 @@ test('a message is read when at least min(100 px, its height) of it is in the vi
   assert.equal(readable([0, 1000], 850, 1300), true, '150 of a tall message');
   assert.equal(readable([0, 1000], 950, 1300), false, '50 of a tall message');
   assert.equal(readable([0, 1000], 900, 1300), true, 'exactly 100');
-});
-
-test('arrivals are unread unless attentive, a snapshot is the baseline, and own sends are own', () => {
-  let ledger = resetLedger(createLedger('v', 's'), 'e');
-  ledger = arrive(ledger, [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: false }]);
-  assert.equal(ledger.status.get(0)?.state, 'read', 'a snapshot row is the baseline');
-  ledger = arrive(ledger, [{ seq: 1, kind: 'assistant', topic: A, appended: true, attentive: false }, { seq: 2, kind: 'assistant', topic: A, appended: true, attentive: true }]);
-  assert.equal(ledger.status.get(1)?.state, 'unread');
-  assert.equal(ledger.status.get(2)?.state, 'read');
-  ledger = submitLedger(ledger, { id: 1, topic: B, newTopic: false }, () => true);
-  ledger = arrive(ledger, [{ seq: 3, kind: 'user', topic: B, appended: true, attentive: false }]);
-  assert.equal(ledger.status.get(3)?.state, 'own');
-  assert.equal(ledger.status.get(1)?.state, 'unread', 'a send reads only its own topic');
-  ledger = arrive(ledger, [{ seq: 1, kind: 'assistant', topic: A, appended: false, attentive: true }]);
-  assert.equal(ledger.status.get(1)?.state, 'unread', 'a known message keeps its state');
-  assert.equal(markSeen(ledger, [1]).status.get(1)?.state, 'read');
-});
-
-test('the line marks the first unread shown message, holds after reading and clears on a send', () => {
-  let ledger = arrive(resetLedger(createLedger('v', 's'), 'e'), [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: false }]);
-  ledger = arrive(ledger, [{ seq: 1, kind: 'assistant', topic: A, appended: true, attentive: false }, { seq: 2, kind: 'assistant', topic: B, appended: true, attentive: false }]);
-  const shown = [2];
-  ledger = placeLine(ledger, shown, true);
-  assert.deepEqual(ledger.line, { type: 'at', seq: 2 }, 'a hidden message is not under the line');
-  assert.equal(firstUnread(ledger, [2, 1]), 2);
-  ledger = markSeen(ledger, [2]);
-  assert.deepEqual(placeLine(ledger, shown, false).line, { type: 'at', seq: 2 }, 'the line holds after reading');
-  ledger = submitLedger(ledger, { id: 1, topic: A, newTopic: false }, () => true);
-  assert.deepEqual(ledger.line, { type: 'cleared' });
-  assert.equal(ledger.status.get(1)?.state, 'read', 'a send reads its shown topic');
-});
-
-
-
-test('merged topics carry statuses, pending sends and counts, and another epoch starts over', () => {
-  let ledger = arrive(resetLedger(createLedger('v', 's'), 'e'), [{ seq: 0, kind: 'user', topic: A, appended: false, attentive: false }]);
-  ledger = arrive(ledger, [{ seq: 1, kind: 'assistant', topic: A, appended: true, attentive: false }, { seq: 2, kind: 'assistant', topic: B, appended: true, attentive: false }]);
-  ledger = submitLedger(ledger, { id: 1, topic: A, newTopic: false }, () => false);
-  const merged = mergeLedger(ledger, new Map([[A, B]]));
-  assert.equal(merged.status.get(1)?.topic, B);
-  assert.equal(merged.pending[0].topic, B);
-  assert.deepEqual([...unreadCounts(merged, value => value, new Set([B]))], [[B, 2]]);
-  assert.deepEqual([...unreadCounts(ledger, value => value, new Set([A]))], [[A, 1]], 'a topic that is not live has no count');
-  assert.equal(resetLedger(ledger, 'other').status.size, 0);
-  assert.equal(resetLedger(ledger, 'e').status.size, ledger.status.size);
-  const saved = saveLedger(ledger);
-  assert.ok(saved);
-  assert.equal(createLedger('v', 's', saved).status.get(1)?.state, 'unread');
-  assert.equal(createLedger('w', 's', saved).status.size, 0, 'another view starts empty');
-  assert.equal(readShown(ledger, seq => seq === 1).status.get(2)?.state, 'unread');
 });
 
 const zero = { top: 0, max: 0 };
@@ -299,15 +239,6 @@ test('switching away and back retains a pending send landing', () => {
   assert.deepEqual({ room: scroll.pending?.get(scopeKey(agent))?.room, mode: scroll.mode }, { room, mode: { kind: 'landing', target: { at: 'sent' } } });
 });
 
-test('an unchanged ledger is reused, so its consumers see the same object', () => {
-  const ledger = arrive(resetLedger(createLedger('v', 's'), 'e'), [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: false }]);
-  assert.equal(arrive(ledger, [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: true }]), ledger);
-  assert.equal(markSeen(ledger, [0]), ledger);
-  assert.equal(readShown(ledger, () => true), ledger);
-  assert.equal(placeLine(ledger, [], false), placeLine(placeLine(ledger, [], false), [], false));
-  assert.equal(resetLedger(ledger, 'e').status, ledger.status);
-});
-
 test('an anchor never names the unread line, live or saved', () => {
   const list = items(10);
   const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, turn: undefined, job: false });
@@ -324,46 +255,9 @@ test('a hidden unread message wins over the saved anchor of a topic', () => {
   const w = world(items(10)), all: Scope = { view: 'v', sessionId: 's', type: 'root', selection: { type: 'all' } };
   const saved = { scope: all, anchor: { key: 'u2', seq: 2, offset: 0 }, epoch: 'e' };
   const scroll = reduce({ ...scrollInitial({ ...all, selection: { type: 'topic', topic: A } }, { positions: [saved] }), epoch: 'e' }, [{ type: 'scope', scope: all }], zero).scroll;
-  const placed = place(scroll, geometry(w, 0, { unread: 'u6', settled: false }));
+  const placed = place(scroll, geometry(w, 0, { unread: { key: 'u6', seq: 6, offset: 0 }, settled: false }));
   assert.equal(placed.top, w.layout.tops[w.view.index.get('u6') ?? 0] - lead);
   assert.equal(place(scroll, geometry(w, 0, { settled: false })).top, w.layout.tops[w.view.index.get('u2') ?? 0], 'without unread rows the saved anchor lands');
-});
-
-test('send results: delayed into another scope, routed by id through a merge, and one pending send consumes one row', () => {
-  let ledger = submitLedger(resetLedger(createLedger('v', 's'), 'e'), { id: 7, topic: A, newTopic: false }, () => true);
-  ledger = mergeLedger(ledger, new Map([[A, B]]));
-  assert.deepEqual(sendResult(ledger, 7, 'started', () => true).pending.map(send => [send.id, send.topic]), [[7, B]]);
-  ledger = arrive(ledger, [{ seq: 4, kind: 'user', topic: B, appended: true, attentive: false }, { seq: 5, kind: 'user', topic: B, appended: true, attentive: false }]);
-  assert.deepEqual([ledger.status.get(4)?.state, ledger.status.get(5)?.state], ['own', 'unread']);
-});
-
-test('a send ends the same way whether its result or its user row comes first', () => {
-  const start = submitLedger(resetLedger(createLedger('v', 's'), 'e'), { id: 1, topic: A, newTopic: false }, () => true);
-  const row = (ledger: ReturnType<typeof createLedger>) => arrive(ledger, [{ seq: 4, kind: 'user', topic: A, appended: true, attentive: false }]);
-  const resultFirst = row(sendResult(start, 1, 'started', () => true));
-  const rowFirst = sendResult(row(start), 1, 'started', () => true);
-  assert.deepEqual([resultFirst.status.get(4)?.state, rowFirst.status.get(4)?.state], ['own', 'own']);
-  assert.deepEqual([resultFirst.pending, rowFirst.pending], [[], []]);
-  const command = sendResult(start, 1, 'row', () => true);
-  assert.deepEqual(command.pending, [], 'a handled row command ends the pending send');
-  const queued = row(sendResult(start, 1, 'queued', () => true));
-  assert.equal(queued.status.get(4)?.state, 'own', 'a queued delivery before its answer is own');
-});
-
-
-
-
-
-test('a same-epoch snapshot is the baseline and keeps statuses; arrivals while away are unread on return and older history is read', () => {
-  let ledger = arrive(resetLedger(createLedger('v', 's'), 'e'), [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: false }, { seq: 5, kind: 'assistant', topic: A, appended: true, attentive: false }]);
-  ledger = resetLedger(ledger, 'e');
-  ledger = arrive(ledger, [{ seq: 0, kind: 'assistant', topic: A, appended: false, attentive: false }, { seq: 5, kind: 'assistant', topic: A, appended: false, attentive: true }]);
-  assert.deepEqual([ledger.status.get(0)?.state, ledger.status.get(5)?.state], ['read', 'unread']);
-  const saved = saveLedger(ledger);
-  assert.ok(saved);
-  const back = arrive(createLedger('v', 's', saved), [{ seq: 6, kind: 'assistant', topic: B, appended: false, attentive: false }, { seq: 2, kind: 'assistant', topic: B, appended: false, attentive: false }]);
-  assert.equal(back.status.get(6)?.state, 'unread', 'an arrival while away counts on return');
-  assert.equal(back.status.get(2)?.state, 'read', 'history of another topic after a reload is the baseline');
 });
 
 test('input cancels the initial landing, rounded writes echo without a mode change, and a fractional clamp keeps following', () => {

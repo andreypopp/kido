@@ -1,6 +1,5 @@
 import { rowAt, type Layout } from './layout.ts';
 import { decoration, type RowKey, type View } from './rows.ts';
-import type { SavedLedger } from './unread.ts';
 import type { RootSelection } from '../../records.ts';
 
 export type Anchor = { key: RowKey; seq: number; offset: number };
@@ -10,7 +9,7 @@ type Pending = { scope: Scope; room: Room; previous: Mode };
 type Target = { at: 'end' } | { at: 'row'; anchor: Anchor; lead: boolean } | { at: 'sent' } | { at: 'unread'; otherwise: Target };
 type Mode = { kind: 'following' } | { kind: 'reader'; anchor?: Anchor } | { kind: 'landing'; target: Target };
 export type Saved = { scope: Scope; anchor?: Anchor; room?: Room; epoch?: string };
-export type ScrollMemory = { positions: Saved[]; ledger?: SavedLedger };
+export type ScrollMemory = { positions: Saved[] };
 export type Scroll = { mode: Mode; seen?: { top: number; max: number }; scope: Scope; room?: Room; saved: ReadonlyMap<string, Saved>; generation: number;
   epoch?: string; pending?: ReadonlyMap<string, Pending> };
 export type ScrollInput =
@@ -29,7 +28,7 @@ export type ScrollInput =
 export type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
   top: number; viewport: number; lead: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
-  view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: RowKey;
+  view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: Anchor;
   sent?: { at: number; lead: number; exact: boolean }; unloaded(seq: number): boolean;
 };
 export type Placement = { scroll: Scroll; top: number; write: boolean; max: number; room: number; load?: number };
@@ -190,8 +189,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
   const elastic = g.top < -1 || g.top > (g.extent ?? max) + 1;
   let mode = scroll.mode, top: number | undefined, load: number | undefined;
   const awaiting = mode.kind === 'landing' && mode.target.at === 'unread' ? mode.target : undefined;
-  if (awaiting) mode = { kind: 'landing', target: g.unread !== undefined && g.view.index.has(g.unread) ? { at: 'row', anchor: { key: g.unread,
-    seq: g.view.rows[g.view.index.get(g.unread) ?? 0].seq ?? 0, offset: 0 }, lead: true } : awaiting.otherwise };
+  if (awaiting) mode = { kind: 'landing', target: g.unread ? { at: 'row', anchor: g.unread, lead: true } : awaiting.otherwise };
   if (!elastic) {
     if (mode.kind === 'reader' && !mode.anchor) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top - g.origin) };
     if (mode.kind === 'following' && !g.focused && max - g.hold - g.top > 1) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top

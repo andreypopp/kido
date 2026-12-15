@@ -16,7 +16,8 @@ const widget: Scenarios[string] = dir => {
     items.push({ ...base, seq: 4, kind: 'user', topic: ids[1], text: 'Check the protocol wording.', images: [], attachments: [] }, { ...base, seq: 5, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'The documentation follows the wire contract.' }], stop: 'stop', error: '' });
     const waiting = { ...state };
     return { files: {}, open: [state, { type: 'reset', epoch: 'widget', items, more: false }], steps: [
-      next([{ type: 'item', item: { ...base, seq: 6, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'Check the documentation update from another client.' }], stop: 'stop', error: '' } }]),
+      next([{ type: 'item', item: { ...base, seq: 6, at: base.at + 1, kind: 'assistant', topic: ids[1], post: { call: 'docs-next' }, blocks: [{ type: 'text', text: 'Check the documentation update from another client.' }], stop: 'stop', error: '' } },
+        { type: 'unread', epoch: 'widget', topics: [{ topic: ids[1], at: base.at, count: 1, first: 6 }] }]),
       expect({ on: { method: 'POST', path: '/prompt', body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
         sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [], sendId: value.sendId,
       }) }, before: ({ body }) => [{ ...state, dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5],

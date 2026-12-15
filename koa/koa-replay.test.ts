@@ -45,10 +45,10 @@ async function start(t: TestContext, name: string) {
 test('topic side channels validate their scope without consuming replay steps', async t => {
   const app = await start(t, 'hold'), feed = await app.events();
   await feed.until(ofType('state'));
-  const counts = { sessionId: 's1', epoch: 'e1', counts: [{ topic: fixtureTopic, count: 3 }] };
-  assert.equal((await app.json('topics/unread', counts)).status, 200);
-  assert.equal((await app.json('topics/unread', { ...counts, epoch: 'stale' })).status, 409);
-  assert.equal((await app.json('topics/unread', { ...counts, counts: [{ topic: fixtureTopic, count: 0 }] })).status, 400);
+  const seen = { sessionId: 's1', topics: [{ topic: fixtureTopic, at: 3 }] };
+  assert.equal((await app.json('seen', seen)).status, 200);
+  assert.equal((await app.json('seen', { ...seen, sessionId: 'stale' })).status, 409);
+  assert.equal((await app.json('seen', { ...seen, topics: [{ topic: fixtureTopic, at: -1 }] })).status, 400);
   assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: 'deadbeef' } })).status, 409);
   assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: fixtureTopic } })).status, 200);
   await feed.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic'));

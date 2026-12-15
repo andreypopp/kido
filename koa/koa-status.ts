@@ -86,11 +86,7 @@ export function liveRecords(root: Agent, selection: Selection) {
   const selectedTopic = selection.type === "root" && selection.root.type === "topic" ? selection.root.topic : undefined;
   const keep = new Set(children.flatMap(child => child.topic ? [child.topic] : []));
   if (selectedTopic) keep.add(selectedTopic);
-  const snapshot = root.view.topicsState(keep), counts = new Map<TopicId, number>();
-  for (const [id, count] of root.view.unreadCounts()) {
-    const topic = resolveTopic(root.view.topics, id);
-    counts.set(topic, (counts.get(topic) ?? 0) + count);
-  }
+  const snapshot = root.view.topicsState(keep), counts = root.view.unreadCounts();
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
     const address = addresses.get(topic.id);

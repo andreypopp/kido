@@ -10,7 +10,7 @@ import { listKey } from '../webview/ui/list-key.ts';
 import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
 import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
-import type { WireItem } from './koa-records.ts';
+import type { PageRecord, WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRequire, stripTypeScriptTypes } from "node:module";
@@ -29,6 +29,7 @@ import { jobEndText, sameRootSelection, parseTopicId, parseRootSelection, relati
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
+import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, topicKids } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { trailingRows, trailingDemo } from './testdata/trailing.ts';
@@ -192,8 +193,7 @@ for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`
   Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
   evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:mintedTopic,sendId:mintedSendId,text:'Queued new question',images:[],attachments:[]}});renderDirty()");
   assert.equal(evaluate('activeTopic()'), undefined);
-  assert.equal(evaluate('transcript.ledger.status.get(9).state'), 'own');
-  assert.equal(evaluate('transcript.ledger.pending.some(send=>send.topic===mintedTopic)'), false);
+  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(9))"), false);
 });
 for (const working of [false, true]) test(`an unknown slash prompt from all topics retries once (${working ? 'working' : 'idle'})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -302,14 +302,14 @@ for (const text of ['Check the result', '/tmp/log contains the error']) test(`a 
     ? { ok: true, json: async () => ({ disposition: 'queued' }) }
     : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
   evaluate(`for(const record of records)apply(record);apply({...state,builtinCommands:['model'],turn:{since:1,from:0}});renderDirty();
-    window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});renderDirty()`);
-  assert.equal(evaluate("transcript.ledger.status.get(8)?.state"), 'unread');
+    window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
+  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
   await evaluate('send(activeBinding())');
   evaluate('renderDirty();renderDirty()');
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.text"), text);
   assert.equal(evaluate("transcript.scroll.mode.anchor?.key.startsWith('pending:s')"), true, 'a new group lands its title');
-  assert.equal(evaluate('transcript.ledger.status.get(8)?.state'), 'unread');
+  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), true);
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -638,7 +638,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   Object.assign(context, { EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; } close() { this.closed = true; } } });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -838,11 +838,11 @@ test('a cold child and rapid child switches share the named root feed without re
   assert.equal(evaluate('element("dock").dataset.topicColour'), undefined);
   evaluate(`const {child,send,stream}=window;apply(child('job','job'));apply({type:'job-reset',view:'job',epoch:'job',start:0,end:0,data:''});
     const patch={type:'patch',seq:0,revision:1,baseRevision:0,final:true,stop:'stop',error:'',blocks:[{index:0,block:{type:'text',text:'Root reply'}}]};
-    window.patch=patch;send(stream,patch);send(stream,patch);renderDirty();`);
+    window.patch=patch;window.unreadRecord={type:'unread',epoch:'background',topics:[{topic:'bbbbbbbb',at:0,count:1,first:0}]};send(stream,patch);send(stream,patch);send(stream,window.unreadRecord);renderDirty();`);
   assert.equal(evaluate('rootFeed.source===window.stream'), true);
   assert.equal(evaluate('JSON.stringify(window.topicsShown.current)'), JSON.stringify({ child: 'job', owner: A }));
   assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
-  assert.equal(evaluate('JSON.stringify(unreadProjection.report.body)'), JSON.stringify({ sessionId: session, epoch: 'background', counts: [{ topic: B, count: 1 }] }));
+  assert.equal(evaluate('seenReport(transcript.rootLedger).length'), 0);
   assert.equal(evaluate('store.items.size'), 0);
   const retries: (() => void)[] = [], timeout = app.context.setTimeout;
   app.context.setTimeout = (callback, delay) => { if (delay === 200) { retries.push(callback); return; } return timeout(callback, delay); };
@@ -863,7 +863,7 @@ test('a cold child and rapid child switches share the named root feed without re
     ['/topics/merge', { view: '00000000-0000-7000-8000-000000000001', sessionId: session, from: A, into: B }],
     ['/view', { type: 'root', sessionId: 'agent-session', selection: { type: 'topic', topic: B } }],
   ]);
-  evaluate(`const {root,reset,patch,send,resumed}=window;apply({...root,view:{...root.view,selection:{type:'topic',topic:'aaaaaaaa'}}});apply({...reset,items:[{...reset.items[0],revision:1,blocks:[patch.blocks[0].block]}]});send(resumed,{...root,topics:[]});`);
+  evaluate(`const {root,reset,patch,send,resumed}=window;apply({...root,view:{...root.view,selection:{type:'topic',topic:'aaaaaaaa'}}});apply(window.unreadRecord);apply({...reset,items:[{...reset.items[0],revision:1,blocks:[patch.blocks[0].block]}]});send(resumed,{...root,topics:[]});`);
   assert.equal(evaluate('window.resumed.closed'), true);
   assert.equal(evaluate('window.topicsShown.rows.length'), evaluate('window.root.topics.length'));
   assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
@@ -885,7 +885,7 @@ test('the named root feed buffers records until the child commits and drops a su
   assert.equal(evaluate('window.first.closed'), true);
   assert.equal(evaluate('window.topicsShown.rows[0].name'), 'Alpha');
   evaluate(`const {start,send,changed,reset}=window;const stream=start();send(stream,changed);send(stream,reset);
-    send(stream,{type:'item',item:{...reset.items[4],seq:100,topic:'bbbbbbbb'}});
+    send(stream,{type:'item',item:{...reset.items[4],seq:100,topic:'bbbbbbbb'}});send(stream,{type:'unread',epoch:reset.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:100}]});
     apply({type:'reset',epoch:'child',items:[],more:false});`);
   assert.equal(evaluate('state.view.type'), 'subagent');
   assert.equal(evaluate('window.topicsShown.rows[0].name'), 'Background');
@@ -923,7 +923,7 @@ test('a named reconnect requests every root row after the last complete row', as
   const query = new URL(String(evaluate('rootFeed.source.url')), 'http://ko').searchParams;
   assert.equal(query.get('epoch'), 'topics');
   assert.equal(query.get('after'), '6');
-  evaluate(`const stream=rootFeed.source;for(let seq=7;seq<160;seq++)stream.onmessage({data:JSON.stringify({type:'item',item:{...records[1].items[4],seq,revision:2,topic:'bbbbbbbb'}})});renderDirty();`);
+  evaluate(`const stream=rootFeed.source;for(let seq=7;seq<160;seq++)stream.onmessage({data:JSON.stringify({type:'item',item:{...records[1].items[4],seq,revision:2,topic:'bbbbbbbb'}})});stream.onmessage({data:JSON.stringify({type:'unread',epoch:'topics',topics:[{topic:'bbbbbbbb',at:0,count:153,first:7}]})});renderDirty();`);
   assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 153);
 });
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
@@ -955,7 +955,6 @@ test('a pending Alpha send cannot move Beta after a widget switch and another se
   assert.deepEqual(calls,[A,B]);evaluate('renderDirty();window.betaMode=JSON.stringify(transcript.scroll.mode)');
   answers[0]({ok:true,json:async()=>({disposition:'started'})});await alpha;
   assert.equal(evaluate('activeTopic()'),B);assert.equal(evaluate('editor.text()'),'Beta pending');evaluate('renderDirty()');assert.equal(evaluate('JSON.stringify(transcript.scroll.mode)===window.betaMode'),true);
-  assert.equal(evaluate('transcript.ledger.pending.find(send=>send.topic==="aaaaaaaa").state'),'started');
   answers[1]({ok:true,json:async()=>({disposition:'queued'})});await beta;
 });
 test('Control Tab cycles live topics and new topic without opening or focusing the widget',async()=>{
@@ -1648,7 +1647,7 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   const error = { textContent: 'Reloading…' };
   let source: EventSource | undefined;
   class EventSource { onerror?: () => void; onopen?: () => void; constructor() { source = this; } close() {} }
-  runInNewContext(connect + ';connect()', { switching: undefined, reloading: true, koaInstance: 'i1', EventSource, epoch: '', after: -1, delay: 200, element: () => error, setTimeout() {}, window: { addEventListener() {} } });
+  runInNewContext(connect + ';connect()', { switching: undefined, reloading: true, koaInstance: 'i1', EventSource, epoch: '', after: -1, delay: 200, element: () => error, schedule() {}, setTimeout() {}, window: { addEventListener() {} } });
   source?.onopen?.(); source?.onerror?.();
   assert.equal(error.textContent, 'Reloading…');
 });
@@ -3474,7 +3473,7 @@ test('while an editor is open a drop attaches nothing and shows no drop target',
   assert.equal(app.run('draft.count'), 0);
 });
 
-async function latestPage() {
+async function latestPage(tracked = false) {
   const fixture = await revealPage();
   const { app, evaluate } = fixture, doc = app.context.document;
   Object.assign(app.context, { matchMedia: () => ({ matches: false }) });
@@ -3492,7 +3491,15 @@ async function latestPage() {
   };
   const text = (seq: number) => ({ seq, revision: 0, kind: 'assistant', final: true, blocks: [{ type: 'text', text: 'reply ' + seq }] });
   const own = (seq: number) => ({ seq, revision: 0, at: 1, kind: 'user', text: 'mine', images: [], attachments: [] });
-  const add = (item: object) => { evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`); fixture.step(0); };
+  const add = (item: object) => {
+    let source = `apply({type:'item',item:${JSON.stringify(item)}})`;
+    if (tracked && 'kind' in item && item.kind === 'assistant' && 'seq' in item && typeof item.seq === 'number') {
+      const row = { ...item, at: item.seq + 1, post: { call: 'p' + item.seq }, topic: fixtureTopic };
+      source = `apply({type:'item',item:${JSON.stringify(row)}});const seqs=sorted(store).filter(post=>postTopic(post)===fixtureTopic).map(post=>post.seq);
+        apply({type:'unread',epoch:store.epoch,topics:seqs.length?[{topic:fixtureTopic,at:0,count:seqs.length,first:seqs[0]}]:[]})`;
+    }
+    evaluate(source); fixture.step(0);
+  };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});transcript.input({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
   const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
@@ -3506,7 +3513,7 @@ async function latestPage() {
 const think = (seq: number, text = 'hmm') => ({ seq, revision: 0, kind: 'assistant', final: false, blocks: [{ type: 'thinking', text, redacted: false }] });
 
 test('an assistant item with nothing to show gets no count', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0)); page.add(page.own(1));
   page.scroll(0);
   page.add({ ...page.text(2), blocks: [] });
@@ -3515,7 +3522,7 @@ test('an assistant item with nothing to show gets no count', async () => {
 });
 
 test('steps that join a run do not count as new', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0)); page.add(page.own(1));
   page.scroll(0);
   page.add(think(2));
@@ -3524,7 +3531,7 @@ test('steps that join a run do not count as new', async () => {
 });
 
 test('mixed idle steps create no unread messages', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0)); page.scroll(0); page.add(think(1));
   const report = (seq: number) => ({seq,revision:0,at:seq,kind:'agent',final:true,direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
   page.add(report(2));
@@ -3537,7 +3544,7 @@ test('mixed idle steps create no unread messages', async () => {
 });
 
 test('a patch that empties an item removes it from the count', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.scroll(0);
   page.add(page.text(1)); page.add(page.text(2));
@@ -3548,7 +3555,7 @@ test('a patch that empties an item removes it from the count', async () => {
 });
 
 test('an item that gets its content later is new once, and streaming growth is not new', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.scroll(0);
   page.add({ ...page.text(1), blocks: [] });
@@ -3560,7 +3567,7 @@ test('an item that gets its content later is new once, and streaming growth is n
 });
 
 test('items that become visible later join the new message count', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.scroll(0);
   page.add({ ...page.text(1), blocks: [] });
@@ -3570,7 +3577,7 @@ test('items that become visible later join the new message count', async () => {
 });
 
 test('an empty item that arrived while following and gets its first content after the reader scrolled up is counted once', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.add({ ...page.text(1), blocks: [] });
   page.step(16);
@@ -3582,7 +3589,7 @@ test('an empty item that arrived while following and gets its first content afte
 const card = (seq: number) => ({ seq, revision: 0, kind: 'assistant', final: true, blocks: [{ type: 'tool', id: 'c' + seq, name: 'spawn_agent', args: { text: '{}' }, state: { type: 'done', error: false, result: { text: '', images: [] } }, agent: { direction: 'out', to: { name: 'worker', session: 'w' }, text: { text: 'Check the module', cut: 0 }, call: { tool: 'spawn', fork: false }, outcome: { ok: true } } }] });
 
 test('an agent run, error notice and blank text do not count', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.scroll(0);
   page.add(card(1));
@@ -3594,7 +3601,7 @@ test('an agent run, error notice and blank text do not count', async () => {
 });
 
 test('nonblank text counts as new while its reveal is still closed, and a card item that gains text arrives once', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0));
   page.scroll(0);
   page.add({ seq: 1, revision: 0, kind: 'assistant', final: false, blocks: [{ type: 'text', text: 'Intro.\n\nwaiting tail words' }] });
@@ -4473,24 +4480,25 @@ test('query restoration retains its anchor until the requested host selection ar
   assert.equal(evaluate("JSON.stringify(transcript.memory().positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='topic'&&saved.scope.selection.topic==='bbbbbbbb')?.anchor)"), JSON.stringify(anchor));
 });
 
-test('an unchanged unread snapshot retries after a transient report failure', { timeout: 1000 }, async () => {
+test('a failed seen report retries on the next frame', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
-  evaluate(`window.delivered=Promise.withResolvers();window.attempts=0;fetchJSON=async()=>{if(++window.attempts===1)throw Error('offline');window.delivered.resolve();return {}};
-    widgetRoot={...state,aliases:new Map(),sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}]};window.current={view:state.view.id,sessionId:'r',epoch:'e',last:1,status:new Map([[1,{topic:'aaaaaaaa',kind:'assistant',state:'unread'}]])};Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});reportUnread()`);
-  await evaluate('window.delivered.promise');
+  evaluate(`window.attempts=0;fetchJSON=async()=>{if(++window.attempts===1)throw Error('offline');return {}};
+    window.current=rootLedger('root','r');window.current.pending.set('aaaaaaaa',10);Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});afterFrame()`);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  evaluate('afterFrame()');
   assert.equal(evaluate('window.attempts'), 2);
 });
 
-test('unread reports serialize one request and coalesce the latest ledger snapshot', { timeout: 5000 }, async () => {
+test('seen reports serialize one request and coalesce the newest time', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
-  evaluate(`window.calls=[];window.second=Promise.withResolvers();let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
-    fetchJSON=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;else window.second.resolve();return {}};
-    widgetRoot={...state,aliases:new Map(),sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}]};
-    window.ledger=n=>{const status=new Map();for(let seq=1;seq<=n;seq++)status.set(seq,{topic:'aaaaaaaa',kind:'assistant',state:'unread'});window.current={view:state.view.id,sessionId:'r',epoch:'e',status}};Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});
-    window.ledger(1);reportUnread();window.ledger(2);reportUnread();window.ledger(3);reportUnread();`);
+  evaluate(`window.calls=[];let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
+    fetchJSON=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;return {}};
+    window.current=rootLedger('root','r');Object.defineProperty(transcript,'rootLedger',{get:()=>window.current});
+    for(const at of [1,2,3]){window.current.pending.set('aaaaaaaa',at);afterFrame()}`);
   assert.equal(evaluate('window.calls.length'), 1);
-  evaluate('window.release()'); await evaluate('window.second.promise');
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls.map(call=>call[1].counts[0].count))'))), [1, 3]);
+  evaluate('window.release()'); await new Promise<void>(resolve => setImmediate(resolve));
+  evaluate('afterFrame()');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls.map(call=>call[1].topics[0].at))'))), [1, 3]);
 });
 
 test('topic navigation requests a semantic selection and waits for the host state', async () => {
@@ -4834,7 +4842,7 @@ test('a new reveal tail is prepared in its rendering frame', async () => {
 });
 
 test('a fresh row that jumps from below the view to above it leaves the count', async () => {
-  const page = await latestPage();
+  const page = await latestPage(true);
   page.add(page.text(0)); page.add(page.own(1));
   page.scroll(0);
   page.add(page.text(2)); page.add(page.text(3));
@@ -5044,8 +5052,8 @@ test('new items below the dock are counted without DOM rows', async () => {
   page.settle(8);
   page.reader(0);
   page.settle(8);
-  for (let seq = 301; seq <= 305; seq += 2) page.deliver({ type: 'item', item: page.text(seq) });
-  page.deliver({ type: 'item', item: page.text(300) });
+  for (const seq of [300, 301, 303, 305]) page.deliver({ type: 'item', item: { ...unreadPost(fixtureTopic, seq), ...page.text(seq) } });
+  page.deliver({ type: 'unread', epoch: 'a', topics: [{ topic: fixtureTopic, at: 0, count: 4, first: 300 }] });
   page.settle(4);
   assert.equal(page.latest(), '↓ 4 new,true');
   assert.deepEqual([...page.seqs()].filter(seq => seq >= 300), [], 'no row for an item that nobody can see');
@@ -5054,7 +5062,7 @@ test('new items below the dock are counted without DOM rows', async () => {
   assert.equal(page.latest(), '↓ 4 new,true');
   const toward = (top: number) => { page.reader(top); page.settle(8); };
   toward(page.bottom() - 60);
-  const fresh: number[] = JSON.parse(String(page.evaluate("JSON.stringify([...transcript.ledger.status].flatMap(([seq,entry])=>entry.state==='unread'?[seq]:[]))"))), below = fresh.filter(seq => Number(page.evaluate(`shownTop(${seq})`)) >= Number(page.evaluate('transcript.last.viewport-dockHeight'))).length;
+  const fresh: number[] = JSON.parse(String(page.evaluate("JSON.stringify([...store.items.values()].filter(item=>isUnread(transcript.ledger,store.epoch,item)).map(item=>item.seq))"))), below = fresh.filter(seq => Number(page.evaluate(`shownTop(${seq})`)) >= Number(page.evaluate('transcript.last.viewport-dockHeight'))).length;
   assert.equal(page.latest().split(',')[0], below ? '↓ ' + below + ' new' : '↓ Latest', String(page.evaluate('JSON.stringify({last:transcript.last,fresh:' + JSON.stringify(fresh) + '.map(shownTop)})')));
   assert.ok(below < 4, 'scrolling toward the new items counted some of them as seen');
 });
@@ -5712,23 +5720,25 @@ for (const post of [false, true]) for (const focused of [true, false]) test(`a s
   }
   p.add(post ? { kind: 'assistant', seq: 8, revision: 0, at: 8, final: true, topic: B, post: { call: 'post' }, stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Post into Beta' }] } : { ...user(8), topic: B }); p.settle();
   assert.equal(p.evaluate("window.topicsShown.rows.find(row=>row.id==='aaaaaaaa').unread"), 0);
-  const status = () => p.evaluate("transcript.ledger.status.get(8)?.state");
+  if (post) p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
+  const status = () => p.evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))");
   const badge = () => p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread");
   assert.equal(badge(), post ? 1 : 0);
   p.evaluate("showTopic('bbbbbbbb')"); p.settle();
   assert.equal(p.evaluate('!!switching'), false, String(p.evaluate("JSON.stringify({mode:transcript.scroll.mode,divider:transcript.ledger.line})")));
-  assert.equal(p.evaluate("!!element('items').querySelector('.ko-unread')"), true);
+  assert.equal(p.evaluate("!!element('items').querySelector('.ko-unread')"), post);
   assert.equal(p.evaluate('shownTop(8)>=0&&shownTop(8)<transcript.last.viewport'), true);
   if (!focused) {
-    assert.equal(status(), 'unread'); assert.equal(badge(), post ? 1 : 0);
+    assert.equal(status(), post); assert.equal(badge(), post ? 1 : 0);
     p.focus(true); p.settle();
   }
-  assert.equal(status(), 'read');
+  assert.equal(status(), false);
   assert.equal(badge(), 0);
-  assert.equal(p.evaluate('transcript.scroll.mode.kind'), 'reader');
-  if (post) { p.reader(100); p.settle(); }
+  assert.equal(p.evaluate('transcript.scroll.mode.kind'), post ? 'reader' : 'following');
+  if (!post) return;
+  p.reader(100); p.settle();
   const contentTop = () => Number(p.evaluate("(()=>{const view=rowOf(8);return (view.querySelector('.msg')??view).getBoundingClientRect().top})()"));
-  if (post) assert.equal(p.evaluate('shownTop(8)'), contentTop(), 'Assistant no-row lookup names its own content');
+  assert.equal(p.evaluate('shownTop(8)'), contentTop(), 'Assistant no-row lookup names its own content');
   const before = contentTop();
   p.evaluate("showTopic('aaaaaaaa')"); p.settle();
   p.evaluate("showTopic('bbbbbbbb')"); p.settle();
@@ -5736,11 +5746,137 @@ for (const post of [false, true]) for (const focused of [true, false]) test(`a s
   assert.equal(contentTop(), before, 'The message content keeps its screen position after the divider ends');
 });
 
+const unreadPost = (topic: typeof A, seq: number): WireItem => ({ kind: 'assistant', seq, revision: 0, at: seq, final: true, topic, post: { call: 'reply-' + seq }, stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Post ' + seq }] });
+
+test('a server unread reply outside the window lands with a line and survives reload without a ledger', async () => {
+  const records = idleTopicRecords().flatMap<PageRecord>(record => record.type === 'reset' ? [
+    { type: 'unread', epoch: record.epoch, topics: [{ topic: B, at: 0, count: 1, first: 1 }] },
+    { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 20 })) },
+  ] : [record]);
+  const snapshot = records.find(record => record.type === 'reset'); assert.ok(snapshot);
+  const epoch = snapshot.epoch;
+  async function open(saved: unknown) {
+    const app = await page(saved, 'raw'), evaluate = app.repl(), requests: string[] = [];
+    app.context.document.hasFocus = () => false;
+    Object.assign(app.context, { records, fetch: async (path: string) => {
+      requests.push(path);
+      return { ok: true, json: async () => ({ epoch, from: 1, more: false, items: [unreadPost(B, 1)] }) };
+    } });
+    evaluate("element('scroll').clientHeight=120;for(const record of records){apply(record);if(record.type==='state')renderDirty()}renderDirty()");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    evaluate('renderDirty()');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    evaluate('renderDirty()');
+    const landing = () => String(evaluate("JSON.stringify({last:transcript.last,mode:transcript.scroll.mode,loading:transcriptHistory.pending,seqs:[...store.items.keys()],line:transcript.ledger.line})"));
+    assert.equal(evaluate('transcript.scroll.mode.kind'), 'reader', landing());
+    assert.equal(evaluate('transcript.scroll.mode.anchor.seq'), 1, landing());
+    assert.equal(evaluate('shownTop(1)>=0&&shownTop(1)<=transcript.last.lead'), true, landing());
+    assert.ok(requests.some(path => path.includes('before=20') && path.includes('topic=' + B)), requests.join());
+    assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='unread')?.seq"), 1, String(evaluate("JSON.stringify({seqs:[...store.items.keys()],line:transcript.ledger.line,mode:transcript.scroll.mode})")));
+    assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
+    assert.equal(evaluate("'ledger' in transcript.memory()"), false);
+    return JSON.parse(String(evaluate('JSON.stringify({scroll:transcript.memory(),drafts:[],since:[],topics:[[state.sessionId,topics.shown()]]})')));
+  }
+  await open(await open({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }));
+});
+
+test('reading the newest visible reply on All topics reports only that topic', async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  const records = idleTopicRecords().flatMap<PageRecord>(record => record.type === 'reset' ? [
+    { type: 'unread', epoch: record.epoch, topics: [{ topic: A, at: 0, count: 2, first: 1 }, { topic: B, at: 0, count: 1, first: 3 }] },
+    { ...record, items: [unreadPost(A, 1), unreadPost(A, 2), unreadPost(B, 3)] },
+  ] : [record]);
+  Object.assign(p.app.context, { records });
+  p.focus(false);
+  p.evaluate("window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};for(const record of records)apply(record)");
+  p.settle();
+  p.evaluate("element('scroll').clientHeight=dockHeight+100"); p.settle();
+  p.reader(Number(p.evaluate('shownTop(2)')) + p.top());
+  p.focus(true); p.settle();
+  assert.deepEqual(JSON.parse(String(p.evaluate('JSON.stringify(window.calls.filter(([path])=>path===\'/seen\'))'))), [['/seen', { sessionId: session, topics: [{ topic: A, at: 2 }] }]]);
+  assert.deepEqual(JSON.parse(String(p.evaluate("JSON.stringify(window.topicsShown.rows.filter(row=>['aaaaaaaa','bbbbbbbb'].includes(row.id)).map(row=>[row.id,row.unread]))"))), [[A, 0], [B, 1]]);
+});
+
+test('a second client clears the widget count and Latest number but not the line', async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  Object.assign(p.app.context, { records: idleTopicRecords() });
+  p.evaluate("for(const record of records)apply(record);showTopic('bbbbbbbb')"); p.settle();
+  p.focus(false);
+  p.evaluate("element('scroll').clientHeight=dockHeight+100");
+  p.pad.value = 1000; p.settle(); p.reader(0);
+  for (const seq of [90, 91]) p.add(unreadPost(B, seq));
+  p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:2,first:90}]})"); p.settle();
+  const count = () => p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread");
+  assert.equal(count(), 2);
+  assert.equal(p.latest(), '↓ 2 new,true');
+  assert.equal(p.evaluate("transcript.ledger.line.seq"), 90);
+  p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[]});renderDirty()");
+  assert.equal(count(), 0);
+  assert.equal(p.latest(), '↓ Latest,true');
+  assert.equal(p.evaluate("transcript.ledger.line.seq"), 90);
+});
+
+test('a held selection response prevents reads in the hidden transcript', async () => {
+  const app = await page(null, 'raw');
+  app.context.location.search = new URLSearchParams({ session: '/saved', topic: B }).toString();
+  const evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), post: unreadPost(A, 8) });
+  evaluate(`window.koaFocused=true;window.requests=[];window.selection=Promise.withResolvers();fetchJSON=async(path,body)=>{
+    window.requests.push([path,body]);return path==='/view'?window.selection.promise:{}};
+    for(const record of records)apply(record.type==='state'?{...record,sessionFile:'/saved'}:record);apply({type:'item',item:post});apply({type:'unread',epoch:store.epoch,topics:[{topic:'aaaaaaaa',at:0,count:1,first:8}]});
+    transcript.input({type:'latest'});renderDirty();renderDirty()`);
+  assert.equal(evaluate("element('transcript').style.visibility"), 'hidden');
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.requests.map(([path])=>path))'))), ['/view']);
+  evaluate("window.selection.resolve({});stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'bbbbbbbb'}}});renderDirty()");
+  assert.equal(evaluate("element('transcript').style.visibility"), '');
+  assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id==='aaaaaaaa').unread"), 1);
+});
+
+test('a read confirmed by the host does not mask unread posts after a merge', async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  Object.assign(p.app.context, { records: idleTopicRecords() });
+  p.evaluate("for(const record of records)apply(record);showTopic('bbbbbbbb');window.reports=[];fetchJSON=async(path,body)=>{if(path==='/seen')window.reports.push(body);return {}}");
+  p.add(unreadPost(B, 20)); p.settle();
+  p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:20}]});transcript.input({type:'latest'});renderDirty()");
+  await p.settled();
+  assert.deepEqual(JSON.parse(String(p.evaluate('JSON.stringify(window.reports)'))), [{ sessionId: session, topics: [{ topic: B, at: 20 }] }]);
+  p.focus(false);
+  p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[]});apply({...state,merged:[['aaaaaaaa','bbbbbbbb']],topics:state.topics.filter(row=>row.id!=='aaaaaaaa')});apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:10,count:1,first:20}]});renderDirty()");
+  assert.equal(p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
+});
+
+test('a move replaces a line that no longer marks a shown post', async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  Object.assign(p.app.context, { records: idleTopicRecords() });
+  p.focus(false);
+  p.evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa')"); p.settle();
+  p.add(unreadPost(A, 8)); p.add(unreadPost(A, 9));
+  const line = () => p.evaluate("transcript.view.rows.find(row=>row.kind==='unread')?.seq");
+  p.evaluate("apply({type:'unread',epoch:store.epoch,topics:[{topic:'aaaaaaaa',at:0,count:2,first:8}]});renderDirty()");
+  assert.equal(line(), 8);
+  p.evaluate("apply({type:'item',item:{kind:'retopic',seq:10,revision:0,at:10,final:true,ranges:[[8,8]],topic:'bbbbbbbb'}});renderDirty()");
+  assert.equal(line(), 9);
+  p.evaluate("apply({type:'item',item:{kind:'retopic',seq:11,revision:0,at:11,final:true,ranges:[[9,9]],topic:'bbbbbbbb'}});renderDirty()");
+  assert.equal(line(), undefined);
+});
+
+test('a send leaves a waiting line for an unread reply in another topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), reply: unreadPost(B, 8) });
+  evaluate("for(const record of records)apply(record);renderDirty();focusReply(0);fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};inline.setText('A new question')");
+  await evaluate('send(activeBinding())');
+  assert.equal(evaluate('window.sent.topic'), A);
+  evaluate("window.koaFocused=false;apply({type:'item',item:reply});apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
+  assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
+  assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='unread')?.seq"), 8);
+});
+
 test('a live post into a topic that is not shown counts as unread there', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record);renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:'{}',cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'An update for Beta'}]}});renderDirty();renderDirty();renderTopics()`);
-  const unreadOf = () => evaluate(`transcript.ledger.status.get(9)?.state==='unread'`);
+  evaluate(`for(const record of records)apply(record);renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:'{}',cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'An update for Beta'}]}});apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:9}]});renderDirty();renderDirty();renderTopics()`);
+  const unreadOf = () => evaluate(`isUnread(transcript.ledger,store.epoch,store.items.get(9))`);
   assert.equal(unreadOf(), true);
   evaluate("applyState({...state,topics:state.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,archived:true}:topic)});renderDirty();renderTopics()");
   assert.equal(evaluate("window.topicsShown.rows.find(topic=>topic.id==='bbbbbbbb').unread"), 0);
@@ -5778,12 +5914,12 @@ test('a report follows the listing of its topic live: with its segment while unl
   assert.equal(evaluate('transcript.view.items.has(21)'), true, 'unlisted again: back with its segment');
 });
 
-for (const resetFirst of [true, false]) test(`a reset that arrives ${resetFirst ? 'before' : 'after'} the first state binds its epoch to the view's ledger`, async () => {
+for (const resetFirst of [true, false]) test(`a reset that arrives ${resetFirst ? 'before' : 'after'} the first state binds its epoch to the store`, async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   const records = idleTopicRecords(), reset = records.find(record => record.type === 'reset'), first = records.find(record => record.type === 'state');
   Object.assign(app.context, { reset, first });
   evaluate(resetFirst ? 'apply(reset);apply(first);renderDirty()' : 'apply(first);apply(reset);renderDirty()');
-  assert.equal(evaluate('transcript.ledger.epoch'), reset?.type === 'reset' ? reset.epoch : undefined);
+  assert.equal(evaluate('store.epoch'), reset?.type === 'reset' ? reset.epoch : undefined);
   assert.equal(evaluate('transcript.scroll.epoch'), reset?.type === 'reset' ? reset.epoch : undefined);
 });
 
@@ -5797,16 +5933,17 @@ test('a reply that arrives in the frame that leaves the end is unread', async ()
   page.deliver({ type: 'item', item: { ...page.own(20), sendId: page.evaluate('window.sent.sendId') } }); page.settle();
   page.evaluate(`transcript.input({type:'input',direction:'up'});element('scroll').scrollTop=0;element('scroll').onscroll();apply({type:'item',item:${JSON.stringify(page.text(21))}});renderDirty()`);
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
-  assert.equal(page.evaluate('transcript.ledger.status.get(21)?.state'), 'unread');
+  assert.equal(page.evaluate('transcript.ledger.unread.has(21)'), true);
 });
 
-test('a retopic moves the unread status of its messages to the destination and keeps their read state', async () => {
+test('a retopic takes the read state of its destination', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`window.koaFocused=false;for(const record of records)apply(record);renderDirty();showTopic('all');renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',topic:'aaaaaaaa',post:{call:'post'},blocks:[{type:'text',text:'Update for Alpha'}]}});renderDirty()`);
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(transcript.ledger.status.get(8))'))), { kind: 'assistant', topic: A, state: 'unread' });
+  evaluate(`window.koaFocused=false;for(const record of records)apply(record);renderDirty();showTopic('all');renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',topic:'aaaaaaaa',post:{call:'post'},blocks:[{type:'text',text:'Update for Alpha'}]}});apply({type:'unread',epoch:store.epoch,topics:[{topic:'aaaaaaaa',at:0,count:1,first:8}]});renderDirty()`);
+  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), true);
   evaluate("apply({type:'item',item:{kind:'retopic',seq:9,revision:0,at:9,final:true,ranges:[[8,8]],topic:'bbbbbbbb'}});renderDirty();renderTopics()");
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(transcript.ledger.status.get(8))'))), { kind: 'assistant', topic: B, state: 'unread' });
+  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), false);
+  evaluate("apply({type:'unread',epoch:store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
   assert.deepEqual(JSON.parse(String(evaluate("JSON.stringify(window.topicsShown.rows.filter(row=>row.id==='aaaaaaaa'||row.id==='bbbbbbbb').map(row=>[row.id,row.unread]))"))), [[A, 0], [B, 1]]);
 });
 

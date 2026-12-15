@@ -29,7 +29,7 @@ import { mountWork, workStep } from './work.ts';
 import { liveSource } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
-import { unreadCounts, type Ledger } from './transcript/unread.ts';
+import { isUnread, postTopic, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
 import { sorted } from './transcript/store.ts';
 import type { Done, Row } from './transcript/rows.ts';
@@ -81,7 +81,7 @@ const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) &
   if (saved.room !== undefined && (!isRecord(saved.room) || typeof saved.room.sendId !== 'string'
     || !Number.isSafeInteger(saved.room.after))) return false;
   return !('anchor' in saved) || parseAnchor(saved.anchor) !== undefined;
-}) && (stored.scroll.ledger === undefined || isRecord(stored.scroll.ledger) && typeof stored.scroll.ledger.view === 'string' && (stored.scroll.ledger.sessionId === undefined || typeof stored.scroll.ledger.sessionId === 'string') && typeof stored.scroll.ledger.epoch === 'string' && Number.isInteger(stored.scroll.ledger.last) && Array.isArray(stored.scroll.ledger.status) && stored.scroll.ledger.status.every(entry => Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && isRecord(entry[1]) && (entry[1].kind === 'user' || entry[1].kind === 'assistant') && (entry[1].state === 'read' || entry[1].state === 'unread' || entry[1].state === 'own') && (entry[1].topic === undefined || parseTopicId(entry[1].topic) !== undefined))) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined)) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && decodeDraftKey(entry[0]) !== undefined && isRecord(entry[1]) && typeof entry[1].text === 'string' && Number.isInteger(entry[1].revision) && isRecord(entry[1].selection) && Number.isInteger(entry[1].selection.anchor) && Number.isInteger(entry[1].selection.head) && isAttachmentFiles(entry[1].attachments));
+}) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined)) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && decodeDraftKey(entry[0]) !== undefined && isRecord(entry[1]) && typeof entry[1].text === 'string' && Number.isInteger(entry[1].revision) && isRecord(entry[1].selection) && Number.isInteger(entry[1].selection.anchor) && Number.isInteger(entry[1].selection.head) && isAttachmentFiles(entry[1].attachments));
 const memory = pageMemory(stored) ? stored : undefined;
 const drafts = new Map<string, DraftRecord>((memory?.drafts ?? []).flatMap<[string, DraftRecord]>(([key, data]) => { const scope = decodeDraftKey(key); return scope ? [[key, { ...data, scope, attachments: attachmentState(data.attachments) }]] : []; }));
 function draftRecord(key: string): DraftRecord {
@@ -144,12 +144,12 @@ const transcript = createTranscript({
   }),
   history: { get more() { return transcriptHistory.more; }, get covered() { return transcriptHistory.covered; }, get pending() { return transcriptHistory.pending; }, fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: (seq, generation) => transcriptHistory.anchor(seq, generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
-  settled: () => !switching && state.life.type !== 'switching',
+  settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!store.epoch),
   focused: () => ({ focused: window.koaFocused ?? document.hasFocus(), visible: window.koaFocused ?? document.visibilityState === 'visible' }),
   dock: () => dockHeight,
   latest(show, count) { latestShown = show ? { unread: count } : undefined; renderDock(dockModel()); },
   moved() { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); locationPending = true; },
-  unread() { topicsDirty = true; },
+  unread() { unreadDirty = true; },
   prepare() { element('older').hidden = !transcriptHistory.more; renderTopics(); },
   presentationReady: () => state.view.type !== 'root' || restoration?.sessionId !== state.sessionId || !restoration,
   rendered: afterFrame,
@@ -159,8 +159,9 @@ function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
 function afterFrame() {
   if (locationPending && transcript.scroll.mode.kind !== 'landing' && !switching) { writeLocation(true); locationPending = false; }
+  if (unreadDirty) { topicsDirty = true; unreadDirty = false; }
   renderTopics();
-  reportUnread();
+  reportSeen();
   renderWork();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
 }
@@ -547,13 +548,13 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
     if (record.type === 'state') {
       if (record.view.id !== switching.state.view.id || record.sessionId !== switching.state.sessionId) switching = { state: record, records: [] };
       else switching.state = record;
-    } else if (record.type === 'reset' || record.type === 'job-reset') { switching.reset = record; switching.records = []; switching.prepared = undefined; }
+    } else if (record.type === 'reset' || record.type === 'job-reset') { switching.reset = record; switching.records = switching.records.filter(row => row.type === 'unread' && row.epoch === record.epoch); switching.prepared = undefined; }
     else switching.records.push(record);
     commitSwitch();
     return;
   }
   switch (record.type) {
-    case 'unread': break;
+    case 'unread': transcript.unread(record); break;
     case 'reset': resetTranscript(record); break;
     case 'item': {
       const current = store.items.get(record.item.seq);
@@ -777,7 +778,7 @@ function showJobView() {
 const pathRow = mountPath(element('path'));
 const topicsView = mountTopics(element('topics'), element('path-topics'));
 let topicWalking = false;
-let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
+let topicsDirty = true, unreadDirty = false, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
 function refuseTopicDrop(event: DragEvent): boolean {
   if (draggedTopic === undefined) return false;
   event.preventDefault();
@@ -821,44 +822,44 @@ function tickClocks() {
   for (const clock of clocks) setText(clock, runTime(Date.now() - Number(clock.dataset.clock)));
   kidTick = clocks.length ? setTimeout(tickClocks, 1000) : undefined;
 }
-type UnreadReport = { key: string; binding: string; body: { sessionId: string; epoch: string; counts: { topic: TopicId; count: number }[] } };
-let unreadProjection: { ledger: Ledger; rows: RootState['topics']; aliases: RootState['merged']; counts: Map<TopicId, number>; report?: UnreadReport } | undefined;
 function topicUnread(): Map<TopicId, number> {
-  const root = widgetRoot, ledger = transcript.rootLedger;
-  if (!root || !ledger || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId) { unreadProjection = undefined; return new Map(); }
-  const { epoch = '' } = ledger, { sessionId } = root;
-  if (unreadProjection && unreadProjection.ledger === ledger && unreadProjection.rows === root.topics && unreadProjection.aliases === root.merged) return unreadProjection.counts;
-  const counts = unreadCounts(ledger, topic => root.aliases.get(topic) ?? topic, liveTopics(root));
-  const body = sessionId && epoch ? { sessionId, epoch, counts: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([topic, count]) => ({ topic, count })) } : undefined;
-  unreadProjection = { ledger, rows: root.topics, aliases: root.merged, counts, ...(body ? { report: { body, key: JSON.stringify(body), binding: JSON.stringify([body.sessionId, body.epoch]) } } : {}) };
+  const root = widgetRoot, ledger = transcript.rootLedger, loaded = transcript.rootStore;
+  const counts = new Map<TopicId, number>();
+  if (!root || !ledger || !loaded || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId
+    || ledger.record?.epoch !== loaded.epoch) return counts;
+  const live = liveTopics(root), local = new Set<TopicId>();
+  for (const row of ledger.record.topics.values()) {
+    if (!live.has(row.topic)) continue;
+    if ((ledger.pending.get(row.topic) ?? row.at) > row.at) local.add(row.topic);
+    else counts.set(row.topic, row.count);
+  }
+  if (local.size) for (const item of loaded.items.values()) {
+    const topic = postTopic(item);
+    if (topic && local.has(topic) && isUnread(ledger, loaded.epoch, item)) counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  }
   return counts;
 }
-const unreadQueue: UnreadReport[] = [];
-let unreadAcknowledged: string | undefined, unreadExhausted: string | undefined, unreadRejectedBinding: string | undefined, unreadSending = false;
-function reportUnread() {
-  topicUnread();
-  const report = unreadProjection?.report;
-  if (!report || report.key === unreadAcknowledged || report.key === unreadExhausted || report.binding === unreadRejectedBinding) return;
-  unreadQueue.splice(0, unreadQueue.length, report);
-  if (unreadSending) return;
-  unreadSending = true;
+let seenSending = false;
+function reportSeen() {
+  const ledger = transcript.rootLedger, sessionId = ledger?.sessionId;
+  if (seenSending || !ledger || !sessionId) return;
+  const topics = seenReport(ledger);
+  if (!topics.length) return;
+  seenSending = true;
   void (async () => {
+    let retry = true;
     try {
-      while (unreadQueue.length) {
-        const current = unreadQueue.shift();
-        if (!current) break;
-        if (current.key === unreadAcknowledged || current.key === unreadExhausted || current.binding === unreadRejectedBinding) continue;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try { await fetchJSON('/topics/unread', current.body); unreadAcknowledged = current.key; break; }
-          catch (error) {
-            if (isRecord(error) && error.status === 409) { unreadRejectedBinding = current.binding; break; }
-            if (attempt === 2) { unreadExhausted = current.key; reportError(error); break; }
-            await new Promise<void>(resolve => setTimeout(resolve, 100 * (attempt + 1)));
-            if (unreadQueue.some(next => next.key !== current.key)) break;
-          }
-        }
-      }
-    } finally { unreadSending = false; }
+      await fetchJSON('/seen', { sessionId, topics });
+      settleSeen(ledger, topics, 'accepted');
+    } catch (error) {
+      if (isRecord(error) && error.status === 409) { settleSeen(ledger, topics, 'stale'); topicsDirty = true; renderTopics(); }
+      else retry = false;
+    } finally {
+      seenSending = false;
+      const current = transcript.rootLedger;
+      if (current && seenReport(current).some(row =>
+        retry || current !== ledger || !topics.some(sent => row.topic === sent.topic && row.at === sent.at))) schedule();
+    }
   })();
 }
 function renderTopics() {
@@ -938,7 +939,7 @@ if (metrics) window.koaMetrics = {
   get items() { return [...store.items.values()]; },
 };
 let source: EventSource, reconnect: number | undefined, closed = false, failed = false;
-type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' }>;
+type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' | 'unread' }>;
 type RootFeed = { id: string; source?: EventSource; retry?: number; pending: RootRecord[]; apply(record: RootRecord): void; restart?(reset?: boolean): void };
 let rootFeed: RootFeed | undefined;
 function stopRootFeed() {
@@ -955,9 +956,9 @@ function watchRoot(id?: string) {
       if (record.view.type !== 'root' || !('topics' in record) || record.view.id !== id) return;
       const changed = root && root.sessionId !== record.sessionId;
       root = setWidgetRoot(record);
-      transcript.rootRecord(root, record, root.aliases);
+      transcript.rootRecord(root, record);
       if (changed) feed.restart?.(true);
-    } else if (root && !transcript.rootRecord(root, record, root.aliases)) feed.restart?.(true);
+    } else if (root && !transcript.rootRecord(root, record)) feed.restart?.(true);
   } };
   rootFeed = feed;
   const connectFeed = (delay: number, reset: boolean) => {
@@ -976,7 +977,7 @@ function watchRoot(id?: string) {
     stream.onmessage = event => {
       if (!current()) return;
       const record: PageRecord = JSON.parse(event.data);
-      if (record.type !== 'state' && record.type !== 'reset' && record.type !== 'item' && record.type !== 'patch') return;
+      if (record.type !== 'state' && record.type !== 'reset' && record.type !== 'item' && record.type !== 'patch' && record.type !== 'unread') return;
       if (state.view.type === 'root' || state.view.path[0]?.id !== id) feed.pending.push(record);
       else feed.apply(record);
     };
@@ -992,7 +993,7 @@ function connect() {
     if (!reloading) setAlert('Connection lost. Reconnecting…');
     reconnect = setTimeout(connect, delay); delay = Math.min(delay * 2, 5000);
   };
-  source.onopen = () => { delay = 200; if (!reloading) setAlert(''); };
+  source.onopen = () => { delay = 200; if (!reloading) setAlert(''); schedule(); };
   source.onerror = lost;
   source.onmessage = event => {
     const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';

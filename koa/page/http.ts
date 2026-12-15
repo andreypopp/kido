@@ -22,7 +22,7 @@ export type Routes = {
   '/editor/path': { request: Session & ({ text: string } | { attachment: { seq: number; index: number } }); response: { type: 'opened'; pane: string } | { type: 'preview'; url: string } | { type: 'warning'; text: string } };
   '/editor/open': { request: Session & { text: string }; response: { pane: string } };
   '/editor/ack': { request: Session & { id: string }; response: Empty };
-  '/topics/unread': { request: Session & { epoch: string; counts: { topic: TopicId; count: number }[] }; response: Empty };
+  '/seen': { request: { sessionId: string; topics: { topic: TopicId; at: number }[] }; response: Empty };
   '/topics/name': { request: Session & { topic: TopicId; name: string }; response: Empty };
   '/topics/archive': { request: Session & { topic: TopicId; archived: boolean }; response: Empty };
   '/topics/merge': { request: Session & { from: TopicId; into: TopicId }; response: Empty };

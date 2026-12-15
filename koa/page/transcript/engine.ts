@@ -1,15 +1,13 @@
-import { shownInTopic, sourceKey, type Source } from '../../runs.ts';
+import { countedMessage, shownInTopic, sourceKey, type Source } from '../../runs.ts';
 import type { PageRecord, Patch, RootState, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
-import { createStore, installStore, putItem, sorted, type Store } from './store.ts';
+import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
 import { project, runFold, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
 import { arrange, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
-import { arrive, createLedger, mergeLedger, placeLine, readShown, resetLedger, saveLedger, markSeen, sendResult, submitLedger, firstUnread,
-  arrival, itemRow, patchRow, resetRows, offscreen, readable,
-  type Ledger } from './unread.ts';
+import { isUnread, postTopic, readPosts, readable, rootLedger, settleSeen, type Ledger, type RootLedger, type Unread } from './unread.ts';
 import { element, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
 import { textRow } from './row-text.ts';
@@ -62,16 +60,16 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const orders = new WeakMap<View, { seqs: number[]; at: Map<number, number> }>();
   const sends = new Map<string, { placement: SendPlacement; request: number; reported?: true; delivered?: true;
     pending?: { prompt: QueuedPrompt; mode: 'steer' | 'followUp' } }>();
-  const discarded = new Set<string>();
-  const inputs: ScrollInput[] = [], arrivals: { seq: number; appended: boolean }[] = [], waiters: (() => void)[] = [];
-  let bound = env.scope(), scroll: Scroll = scrollInitial(bound, memory), ledger = createLedger('', undefined);
-  let root: { ledger: Ledger; store: Store; aliases?: ReadonlyMap<TopicId, TopicId> } | undefined, savedChild: ReturnType<typeof saveLedger>;
+  const inputs: ScrollInput[] = [], arrivals = new Set<number>(), waiters: (() => void)[] = [];
+  let bound = env.scope(), scroll: Scroll = scrollInitial(bound, memory);
+  let ledger: Ledger = bound.type === 'root' ? rootLedger(bound.view, bound.sessionId) : { type: 'child', unread: new Set() };
+  let root: { ledger: RootLedger; store: Store } | undefined;
   let view: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(),
     live: new Set(), first: false, covered: 0, cards: [], line: undefined,
     warnings: new Set(), open: () => false, turn: undefined, job: false });
   let viewKey = '', layout: Layout = arrange(view, heights, () => 0, spacing(), () => false), opened = 0, pending: { kind: 'frame' | 'timer';
     id: number } | undefined;
-  let stale = false, reported: Ledger | undefined, itemsHeight = 0, roomHeight = 0, metrics = { width: 0, lh: 0 }, gaps: Spacing | undefined, relayout = false,
+  let stale = false, itemsHeight = 0, roomHeight = 0, metrics = { width: 0, lh: 0 }, gaps: Spacing | undefined, relayout = false,
     selected: [RowKey,
     RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
@@ -160,17 +158,23 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const queue = { steering: [...input.queue.steering], followUp: [...input.queue.followUp] };
     for (const { pending } of sends.values()) if (pending) (pending.mode === 'steer' ? queue.steering : queue.followUp).push(pending.prompt);
     const key = JSON.stringify([store.shape, input.scope, [...input.listed], [...input.live], input.first, input.covered, input.cards.map(card => card.id),
-      input.turn, input.job, queue, [...input.warnings], ledger.line, opened]);
+      input.turn, input.job, queue, [...input.warnings], line(), opened]);
     if (key === viewKey) return false;
     viewKey = key;
     const live = new Set(input.live);
     for (const send of sends.values()) if (send.pending?.prompt.topic) live.add(send.pending.prompt.topic);
     view = project({ ...input, live, queue, placements: new Map([...sends].map(([id, send]) => [id, send.placement])), items: sorted(store),
-      line: input.scope.type === 'root' && ledger.line.type === 'at' ? ledger.line.seq : undefined,
+      line: line(),
       open: fold => ctx.folds.get(fold) === true });
     return true;
   }
-  const visible = (seq: number) => view.messages.has(seq);
+  const line = () => ledger.type === 'root' && ledger.line.type === 'at' ? ledger.line.seq : undefined;
+  function* shownPosts(seqs: Iterable<number> = view.messages.keys()) {
+    for (const seq of seqs) { const item = store.items.get(seq); if (item) yield item; }
+  }
+  function read(seqs?: Iterable<number>, topic?: TopicId) {
+    if (readPosts(ledger, store.epoch, shownPosts(seqs), topic)) env.unread();
+  }
 
   function mount(at: number): Mounted {
     const row = view.rows[at];
@@ -269,9 +273,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const title = view.rows[at - 1], lead = title?.kind === 'title' ? at - 1 : at;
       return { at, lead, exact: heights.get(view.rows[lead].key)?.exact === true && heights.get(view.rows[at].key)?.exact === true };
     })();
-    const unread = env.projection().scope.type === 'root' ? view.index.has('new') ? 'new' : undefined : (() => {
-      const seq = firstUnread(ledger, view.messages.keys());
-      return seq === undefined ? undefined : view.messages.get(seq)?.[0]; })();
+    const seq = line(), unread = seq === undefined ? undefined : { key: 'new', seq, offset: 0 };
     const { focused, visible: shownPage } = env.focused();
     const exact = (from: number, to: number) => { if (!view.rows.length) return true; const [first, end] = span(layout, from, to - from, 0);
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
@@ -283,7 +285,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
 
   function finishFrame() {
     env.moved();
-    if (ledger !== reported) { reported = ledger; env.unread(); }
     env.rendered();
     for (const resolve of waiters.splice(0)) resolve();
   }
@@ -301,7 +302,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     scroll = reduced.scroll;
     const docked = env.dock();
     allowance = !allowance || acted || reduced.moved ? { base: docked, held: docked } : { base: allowance.base, held: Math.max(allowance.held, docked) };
-    if (reduced.follow) ledger = readShown(ledger, visible);
     const width = element('items').clientWidth, lh = parseFloat(getComputedStyle(element('items')).lineHeight);
     if (width !== metrics.width || lh !== metrics.lh) {
       if (metrics.width) { for (const [key, height] of heights) heights.set(key, { px: height.px, exact: false }); relayout = true;
@@ -309,20 +309,32 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       metrics = { width, lh }; gaps = spacing();
     }
     const prior = view;
-    let projected = reproject();
-    if (projected) relaid();
-    if (projected || arrivals.length) {
-      const arrived = arrivals.splice(0);
-      ledger = arrive(ledger, arrived.map(({ seq, appended }) => arrival(seq, store.items.get(seq), bound.type === 'root', appended,
-        env.focused().focused && env.focused().visible && visible(seq) && following(scroll))));
-      if (scroll.mode.kind === 'following' && arrived.some(({ seq }) => ledger.status.get(seq)?.state === 'unread' && visible(seq))) scroll = reduce(scroll,
+    if (reproject()) relaid();
+    const focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
+    if (ledger.type === 'child' && (!attentiveBefore || !following(scroll))) {
+      for (const item of shownPosts(arrivals)) if (item.kind === 'assistant' && countedMessage(item)) ledger.unread.add(item.seq);
+      if (arrivals.size && ledger.unread.size && scroll.mode.kind === 'following') scroll = reduce(scroll,
         [{ type: 'arrival' }], { top, max: last?.max ?? 0 }).scroll;
-      const lined = placeLine(ledger, view.messages.keys(), arrived.length > 0);
-      if (lined !== ledger) { ledger = lined; if (reproject()) relaid(); }
     }
-    if (discarded.size) {
-      ledger = { ...ledger, pending: ledger.pending.filter(send => !send.sendId || !discarded.has(send.sendId)) };
-      discarded.clear();
+    arrivals.clear();
+    if (ledger.type === 'root') {
+      const prior = line(), removed = prior !== undefined && store.items.has(prior) && !view.messages.has(prior);
+      if (removed) ledger.line = { type: 'waiting' };
+      if (ledger.line.type === 'waiting' && ledger.record?.epoch === store.epoch && !(attentiveBefore && scroll.mode.kind === 'following')) {
+        const { scope, live } = env.projection();
+        let first = Infinity;
+        for (const row of ledger.record.topics.values()) {
+          if (scope.type !== 'root' || (scope.selection.type === 'topic' ? scope.selection.topic !== row.topic : !live.has(row.topic))) continue;
+          const item = store.items.get(row.first);
+          if ((!item && !ledger.pending.has(row.topic)) || (item && view.messages.has(row.first) && postTopic(item) === row.topic
+            && isUnread(ledger, store.epoch, item))) first = Math.min(row.first, first);
+          else for (const shown of shownPosts()) if (postTopic(shown) === row.topic && isUnread(ledger, store.epoch, shown)) {
+            first = Math.min(shown.seq, first);
+          }
+        }
+        if (first < Infinity) ledger.line = { type: 'at', seq: first };
+      }
+      if (prior !== line() && reproject()) relaid();
     }
     const pad = () => {
       if (!allowance || layout.total !== itemsHeight && following(scroll)) allowance = { base: docked, held: docked };
@@ -352,25 +364,31 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     ctx.tails.clear();
     const g = geometry(stored, viewport, origin, placement.max), focus = env.focused(), dock = viewport - env.dock();
     last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead };
-    const attentive = focus.focused && focus.visible, reading = attentive && (reduced.moved || g.settled) && scroll.mode.kind !== 'landing'
-      && placement.load === undefined;
-    if (attentive && scroll.mode.kind === 'following') ledger = readShown(ledger, visible);
-    const read: number[] = [];
-    let below = 0;
-    for (const [seq, status] of ledger.status) {
-      const box = status.state === 'unread' ? boxOf(seq) : undefined;
-      if (!box) continue;
-      if (reading && scroll.mode.kind !== 'following' && readable(box, stored - origin, stored - origin + dock)) read.push(seq);
-      else if (box[0] >= stored - origin + dock) below++;
+    const attentive = focus.focused && focus.visible && env.presentationReady();
+    const reading = attentive && (reduced.moved || g.settled) && scroll.mode.kind !== 'landing' && placement.load === undefined;
+    if (attentive && scroll.mode.kind === 'following') read();
+    else if (reading) {
+      const seen: number[] = [];
+      for (const item of shownPosts()) {
+        if (!isUnread(ledger, store.epoch, item)) continue;
+        const box = boxOf(item.seq);
+        if (box && readable(box, stored - origin, stored - origin + dock)) seen.push(item.seq);
+      }
+      read(seen);
     }
-    if (read.length) ledger = markSeen(ledger, read);
+    let below = 0;
+    for (const item of shownPosts()) {
+      if (!isUnread(ledger, store.epoch, item)) continue;
+      const box = boxOf(item.seq);
+      if (box && box[0] >= stored - origin + dock) below++;
+    }
     const show = scroll.mode.kind === 'reader' && (below > 0 || g.end - stored > 2);
     if (latest !== show + ':' + below) { latest = show + ':' + below; env.latest(show, below); }
     element('transcript').style.visibility = placement.load !== undefined || !env.presentationReady() ? 'hidden' : '';
     if (placement.load !== undefined) env.history.anchor(placement.load, scroll.generation);
     else if (scroll.mode.kind !== 'landing' && env.presentationReady()) env.history.fill();
     finishFrame();
-    if (!complete || scroll.mode.kind === 'landing' && !g.settled) schedule();
+    if (!complete || store.epoch && scroll.mode.kind === 'landing' && !g.settled) schedule();
   }
   function boxOf(seq: number): [number, number] | undefined {
     const keys = view.messages.get(seq);
@@ -425,34 +443,49 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     viewKey = '';
   }
   const input = (event: ScrollInput) => { inputs.push(event); schedule(); };
+  const setUnread = (target: RootLedger, record: Unread) => {
+    target.record = { epoch: record.epoch, topics: new Map(record.topics.map(row => [row.topic, row])) };
+    settleSeen(target, record.topics, 'accepted');
+    env.unread(); schedule();
+  };
 
   return {
     store, ctx,
     get view() { return view; }, get layout() { return layout; }, get scroll() { return scroll; }, get ledger() { return ledger; },
-    get rootLedger() { return bound.type === 'root' ? ledger : root?.ledger; },
+    get rootLedger() { return ledger.type === 'root' ? ledger : root?.ledger; },
+    get rootStore() { return ledger.type === 'root' ? store : root?.store; },
+    unread(record: Unread) { if (ledger.type === 'root') setUnread(ledger, record); },
     rootCursor(id: string) {
-      const active = bound.type === 'root' && ledger.view === id;
-      const known = active ? store : root?.ledger.view === id ? root.store : undefined;
+      const known = ledger.type === 'root' && ledger.view === id ? store : root?.ledger.view === id ? root.store : undefined;
       if (!known?.epoch) return;
       let after = known.floor === undefined ? -1 : known.floor - 1;
       while (known.items.get(after + 1)?.final) after++;
       return { epoch: known.epoch, after };
     },
-    rootRecord(state: RootState, record: Extract<PageRecord, { type: 'state' | 'item' | 'patch' | 'reset' }>, aliases: ReadonlyMap<TopicId, TopicId>) {
+    rootRecord(state: RootState, record: Extract<PageRecord, { type: 'state' | 'item' | 'patch' | 'reset' | 'unread' }>) {
       if (root?.ledger.view !== state.view.id || root.ledger.sessionId !== state.sessionId)
-        root = { ledger: createLedger(state.view.id, state.sessionId, memory?.ledger), store: createStore() };
-      const before = root.ledger;
-      if (record.type === 'state') {
-        if (root.aliases?.size !== aliases.size || [...aliases].some(([from, into]) => root?.aliases?.get(from) !== into)) {
-          root.ledger = mergeLedger(before, aliases);
+        root = { ledger: rootLedger(state.view.id, state.sessionId), store: createStore() };
+      const target = root.store;
+      switch (record.type) {
+        case 'state': break;
+        case 'unread': setUnread(root.ledger, record); return true;
+        case 'reset': installStore(target, record.epoch, record.items); break;
+        case 'item': {
+          const prior = target.items.get(record.item.seq);
+          if (!prior || prior.revision < record.item.revision) {
+            putItem(target, record.item);
+            if (record.item.kind === 'retopic') retopic(target, record.item);
+          }
+          break;
         }
-        root.aliases = aliases;
-      } else {
-        const next = offscreen(root.store, before, record);
-        if (!next) return false;
-        root.ledger = next;
+        case 'patch': {
+          const result = patchStore(target, record);
+          if (result.type !== 'applied' && result.type !== 'stale'
+            && !(result.type === 'missing' && target.floor !== undefined && record.seq < target.floor)) return false;
+          break;
+        }
       }
-      if (record.type === 'state' || before !== root.ledger) { env.unread(); schedule(); }
+      env.unread(); schedule();
       return true;
     }, get mounted() { return mounted; }, get heights() { return heights; },
     get last() { return last; },
@@ -465,32 +498,42 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     reset(epoch: string, rows: readonly WireItem[]) {
       const sameEpoch = store.epoch === epoch;
-      const previous = bound.type === 'root' && root?.store.epoch === epoch ? root.store.items : sameEpoch ? store.items : undefined;
-      if (bound.type === 'root') root = undefined;
-      const next = resetRows(store, ledger, epoch, rows, previous);
-      if (!sameEpoch) { heights.clear(); ctx.folds.clear(); }
-      sends.clear(); clear();
-      ledger = next.ledger;
-      arrivals.length = 0;
-      for (const row of next.arrivals) arrivals.push(row);
+      arrivals.clear();
+      if (!sameEpoch) {
+        heights.clear(); ctx.folds.clear();
+        if (ledger.type === 'root') ledger.line = { type: 'waiting' };
+        else ledger.unread.clear();
+      } else if (ledger.type === 'child') {
+        let newest = -1;
+        for (const seq of store.items.keys()) newest = Math.max(newest, seq);
+        for (const item of rows) {
+          const previous = store.items.get(item.seq);
+          if (item.seq > newest || previous && !countedMessage(previous)) arrivals.add(item.seq);
+        }
+      }
+      installStore(store, epoch, rows);
+      sends.clear(); clear(); env.unread();
       input({ type: 'reset', epoch });
     },
     accept(rows: readonly WireItem[]) {
-      for (const item of rows) { putItem(store, item); arrivals.push({ seq: item.seq, appended: false }); }
+      for (const item of rows) putItem(store, item);
       schedule();
     },
     item(item: WireItem) {
       const send = item.kind === 'user' && item.sendId ? sends.get(item.sendId) : undefined;
       if (send) { send.delivered = true; delete send.pending; }
-      const next = itemRow(store, ledger, item);
-      ledger = next.ledger;
-      arrivals.push(next.arrival);
+      const previous = putItem(store, item);
+      if (item.kind === 'retopic') retopic(store, item);
+      if (ledger.type === 'child' && (!previous || !countedMessage(previous))) arrivals.add(item.seq);
       schedule();
-      return next.previous;
+      return previous;
     },
     patch(record: Patch) {
-      const result = patchRow(store, record);
-      if (result.type === 'applied') { arrivals.push(result.arrival); schedule(); }
+      const result = patchStore(store, record);
+      if (result.type === 'applied') {
+        if (ledger.type === 'child' && !countedMessage(result.previous)) arrivals.add(record.seq);
+        schedule();
+      }
       return result.type;
     },
     canonical(map: (item: WireItem) => WireItem) { for (const item of [...store.items.values()]) { const next = map(item); if (next !== item) putItem(store,
@@ -498,18 +541,19 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     scope(next: Scope) {
       if (bound.view !== next.view || bound.sessionId !== next.sessionId) {
         if (bound.view && (bound.view !== next.view || bound.sessionId !== undefined)) sends.clear();
-        if (bound.type === 'root' && ledger.view && next.type === 'view') {
-          ledger = arrive(ledger, arrivals.map(({ seq, appended }) => arrival(seq, store.items.get(seq), true, appended, false)));
+        if (ledger.type === 'root' && bound.view && next.type === 'view') {
           root = { ledger, store: { ...store } };
           installStore(store, '', []);
-        } else if (bound.type === 'view' && ledger.view) savedChild = saveLedger(ledger) ?? savedChild;
-        const received = !bound.view || bound.view === next.view && bound.sessionId === undefined ? ledger.epoch : undefined;
-        if (received === undefined) arrivals.length = 0;
-        ledger = next.type === 'root' && root?.ledger.view === next.view && root.ledger.sessionId === next.sessionId
-          ? { ...root.ledger, line: { type: 'waiting' } } : createLedger(next.view, next.sessionId, next.type === 'root' ? memory?.ledger : savedChild);
-        if (received !== undefined) ledger = resetLedger(ledger, received);
-        env.unread();
-      } else if (JSON.stringify(bound) !== JSON.stringify(next)) ledger = { ...ledger, line: { type: 'waiting' } };
+        }
+        if (next.type === 'root') {
+          ledger = root?.ledger.view === next.view && root.ledger.sessionId === next.sessionId ? root.ledger
+            : ledger.type === 'root' && !bound.view ? { ...ledger, view: next.view, sessionId: next.sessionId }
+            : rootLedger(next.view, next.sessionId);
+          root = undefined;
+          ledger.line = { type: 'waiting' };
+        } else ledger = { type: 'child', unread: new Set() };
+        arrivals.clear(); env.unread();
+      } else if (ledger.type === 'root' && scopeKey(bound) !== scopeKey(next)) ledger.line = { type: 'waiting' };
       bound = next;
       input({ type: 'scope', scope: next });
     },
@@ -518,10 +562,13 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         sends.set(pending.prompt.id, { placement: { after: room.after, work: view.work?.steps ?? [] }, request: send.id, pending });
       }
       inputs.push({ type: 'sent', room });
-      ledger = submitLedger(ledger, { ...send, sendId: room.sendId, placed: !!pending }, visible); viewKey = ''; schedule();
+      if (ledger.type === 'root') {
+        if (!send.newTopic && send.topic !== undefined) read(undefined, send.topic);
+        if (ledger.line.type === 'at') ledger.line = { type: 'cleared' };
+      } else read();
+      viewKey = ''; schedule();
     },
     sendResult(id: number, result: PromptResult['disposition'] | 'row' | 'failed', room: Room) {
-      ledger = sendResult(ledger, id, result, visible);
       const local = [...sends].find(([, send]) => send.request === id);
       if (local && (result === 'failed' || result === 'handled' || result === 'row')) {
         sends.delete(local[0]);
@@ -532,9 +579,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     queue(queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }) {
       const ids = new Set([...queue.steering, ...queue.followUp].map(prompt => prompt.id));
       for (const [id, send] of sends) {
-        if (ids.has(id)) { send.reported = true; delete send.pending; discarded.delete(id); }
+        if (ids.has(id)) { send.reported = true; delete send.pending; }
         else if (send.reported) {
-          discarded.add(id); delete send.reported;
+          delete send.reported;
           if (!send.delivered) inputs.push({ type: 'cancel-sent', sendId: id });
         }
       }
@@ -544,15 +591,15 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         const topic = pending?.prompt.topic && aliases.get(pending.prompt.topic);
         if (pending && topic) pending.prompt = { ...pending.prompt, topic };
       }
-      ledger = mergeLedger(ledger, aliases); schedule();
+      schedule();
     },
     navigate(anchor: Anchor, lead = false) { input({ type: 'navigate', anchor, lead }); },
     restore(saved: Parameters<typeof remember>[0]['saved'] extends ReadonlyMap<string, infer S> ? S : never) { input({ type: 'restore', saved }); },
     memory(): ScrollMemory {
-      const saved = bound.type === 'root' ? saveLedger(ledger) : root ? saveLedger(root.ledger) : memory?.ledger, seen = scroll.seen ?? { top: 0, max: 0 };
+      const seen = scroll.seen ?? { top: 0, max: 0 };
       const pending = reduce(scroll, inputs.filter(input => input.type === 'scope' || input.type === 'restore'), seen).scroll;
       const measured = pending.mode.kind === 'reader' && last ? anchorAt(view, layout, last.top - last.origin) : undefined;
-      return { positions: remember(measured ? { ...pending, mode: { kind: 'reader', anchor: measured } } : pending), ...(saved ? { ledger: saved } : {}) };
+      return { positions: remember(measured ? { ...pending, mode: { kind: 'reader', anchor: measured } } : pending) };
     },
     anchor(): Anchor | undefined {
       const mode = scroll.mode;

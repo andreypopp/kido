@@ -643,21 +643,6 @@ Everything after -- is message text.
         view.acceptSeen(times);
         respond(response, 200, '{}');
       } },
-      "/topics/unread": { method: "POST", scope: "root", handle: (value, response) => {
-        if (!isRecord(value) || typeof value.sessionId !== "string" || typeof value.epoch !== "string" || !Array.isArray(value.counts)) { respond(response, 400, "{}"); return; }
-        const counts = new Map<TopicId, number>();
-        for (const entry of value.counts) {
-          const topic = isRecord(entry) ? parseTopicId(entry.topic) : undefined;
-          if (!topic || !isRecord(entry) || typeof entry.count !== "number" || !Number.isSafeInteger(entry.count) || entry.count <= 0 || counts.has(topic)) { respond(response, 400, "{}"); return; }
-          counts.set(topic, entry.count);
-        }
-        const view = root().view;
-        if (value.sessionId !== view.state.sessionId) { respond(response, 409, "{}"); return; }
-        const accepted = view.acceptUnread(value.epoch, counts);
-        if (accepted === "stale") { respond(response, 409, "{}"); return; }
-        if (accepted === "changed") tree.records.changed();
-        respond(response, 200, "{}");
-      } },
       "/view": { method: "POST", access: "any", scope: "view", handle: (value, response) => {
         let next: Selection | undefined;
         if (isRecord(value) && value.type === "root" && isRecord(value.selection)) {

@@ -891,8 +891,8 @@ at the end (user decision). A topic that a bottom-composer send made
 exists from that send (its `made` edit), so its new group has its
 working reply field at once. A topic's
 chat shows only its own waiting rows, a subagent's view shows its
-own, and a job's view has none. A waiting row is never unread, never
-a reader's anchor and never part of the ledger.
+own, and a job's view has none. A waiting row is never unread and
+never a reader's anchor.
 
 The row is the user's message in grey: the neutral band, a faint
 bar, the secondary text and the media at 50%, with the word `steer`
@@ -1003,8 +1003,8 @@ one write of the scroller's position is in
 `koa/page/transcript/engine.ts`; `koa/scripts/lint.py` refuses any
 other scroll write in `koa/page/`, except the tail of a command's
 output. Browser scroll anchoring is disabled to avoid a second owner.
-The unread ledger and the "new messages" line are not scroll state:
-`koa/page/transcript/unread.ts` owns them. The
+The page's unread state and the "new messages" line are not scroll
+state: `koa/page/transcript/unread.ts` owns them. The
 rules below are the contract: what the user sees, and
 why.
 
@@ -1101,40 +1101,72 @@ more than 2 px under the view's bottom; with
 unread messages below the view it shows as "↓ N new". It needs no
 hysteresis, because it is a row of the dock.
 
-**Unread.** Only messages can be unread: a user item with content
-and the visible text blocks of an assistant item (`countedMessage`
-in `koa/runs.ts` is the one rule). Runs, agent reports and job
-events never are, and neither is a message with no topic in a root.
-Seen is one flag for each message, not for each block or screen:
-a message read on one screen of the root is read on every other
-screen, and a read message never becomes unread again because
-another projection shows it. The page's own send is never unread, and its row
-keeps that status through later restorations. The page knows its
-own sends by their ids, so a queued send is still its own when its
-row comes, on the screen or not. A
-message becomes unread when it arrives while the view is a reader,
-or without focus. The reply to the user's send is not new while the
-user reads the sent row. Unread state ends when a focused
-follower shows the bottom, when a focused, visible page shows at
+**Unread.** In a root, only a post can be unread: the visible text
+of an agent's post to a topic (`countedMessage` in `koa/runs.ts`).
+A user's message is never unread, on any client (user decision), and
+neither is a run, an agent report, a job event or a message with no
+topic. The host keeps the read state of the root's session, one for
+every client ("The read state"): a post is unread when its time is
+later than its topic's last-read time. So the unread posts of a topic
+are always its newest, and a read of a post also reads the older
+posts of its topic, also one that no screen showed: this is the cost
+of one time for each topic, which the user chose over a flag for
+each message. A read is a report of the page: when a focused
+follower shows the bottom, or when a focused, visible page shows at
 least min(100 px, the message's height) of the message in the view
 (user decision; the message is the box from its first row's top to
 its last row's bottom, from the table), after a scroll or once the
-layout settles, so a topic whose unread messages fit on the screen is read
-when it opens or when its page gets focus, on a view or session switch, a reload,
-a restart and a new session. A send reads only the shown messages
-of its destination topic and the shown session-wide ones, never the
-unread replies of another topic; a send that makes a new topic reads
-no topic's messages. A topic switch keeps it: a message of a
-topic that is not on the screen is unread until that topic shows it,
-and the topics list counts it. The topics list counts unread replies
-only: assistant messages, not another client's user messages. The
-ledger is the one store for both counts, the list's and Latest's.
+layout settles, the topic's time becomes the newest time that it
+shows. So a topic whose unread posts fit on the screen is read when
+it opens or when its page gets focus. "↓ Latest" needs no rule of
+its own: the follower at the bottom reads the newest post of each
+topic that it shows. A send reads only the shown posts of its
+destination topic, never the unread replies of another topic; a
+send that makes a new topic reads nothing. A post of a topic that
+is not on the screen is unread until that topic shows it, and the
+topics list counts it. The page applies its own report at once,
+before the host's answer, so its counts and Latest never flash;
+a report stays pending until the host accepts it, so a later
+merge that gives the topic an older time shows its replies again; a
+failed report goes again with the next, and a 409 drops it.
+
+A child's view has no host state, because a page-local count costs
+less code (user decision): an agent message that arrives while the
+view is a reader or without focus counts for its Latest only, until
+a reading rule shows it. The count is not shared and not saved, and
+a child's view has no topics, no line and no list row.
+
+**The read state** is the host's (`koa/koa-seen.ts`): `koa.seen`
+entries in the root's session file (user decision), with one floor
+and one time for each topic. The fold reads every branch, so a tree
+navigation never makes a read post unread again. A post's time is
+the one of its `koa.message` entry, so the state does not depend on
+the feed's epoch: a rebuild, a reload and a restart keep it. The
+page reports times on `POST /seen`; the host limits a time to the
+newest post of its topic, keeps only a later time, so between
+clients the newest wins and no report makes a post unread, and
+appends one entry only when a time moves. The feed sends the
+`unread` record (`koa/koa-records.ts`) on every root stream before
+the rows of each reset and catch-up, and again when it changes. It
+gives the count and the first unread seq of each topic with unread
+posts, so a client counts and lands also outside its window, and its
+size does not grow with the messages. A move keeps the post's time,
+so the target's time decides; a read post that moves into a topic
+with no unread post moves the target's time to its own, so it stays
+read. A merge gives the target the older of the two times (user
+decision). An old session starts read (user decision): the first
+post that the host records in a session with no floor writes a floor
+at the newest time of the stored posts on every branch; with no
+floor, nothing is unread. A fork has the entries of its path. A read
+changes the file's modification time, so a chat that was only read
+rises in the resume list.
 
 **The "new messages" line** stands above the first unread message
 that a root screen shows when the screen opens, or above the first
 unread message that arrives while it shows, when none was unread.
 It marks the place for the whole visit: it stays while the user
-reads, goes on a send, and the next visit chooses it again. When
+reads, also when another client reads the message, goes on a send,
+and the next visit chooses it again. When
 its message goes (a move, an archive), it moves to the next unread
 message or goes. It is a row of its own (key `new`) before its
 message, with no height and no gap of its own: `layout.ts` gives it
@@ -1166,21 +1198,15 @@ then rendered, measured and placed in one frame. Each agent view
 keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
 anchor's history when it is absent. A view left
-following opens at the end with no count. The
-receipt cursor decides only for rows that the page did not
-know: a known row keeps its unread state.
+following opens at the end with no count.
 
-**A reset keeps what the page knows of its transcript.** The unread
-ledger keeps the epoch that its messages belong to, and each view's
+**A reset keeps what the page knows of its transcript.** Each view's
 memory keeps the epoch of that view; the reset that comes before the
 page's first state gives the first view its epoch. A reset with
-that epoch (a reconnect, a revision gap, a history refetch) or the
-first reset in a view that has no known epoch keeps the read, unread
-and own status of every message, also of rows that are not
-loaded, and the reloaded rows show them again. A reset with another
-epoch is a rebuild,
-whose sequences can name other messages: it clears the ledger
-and the saved positions of the view's session. The current reader
+another epoch is a rebuild, whose sequences can name other
+messages: it clears the saved positions of the view's session. The
+unread state needs no rule: the host's record comes before the rows
+of each reset, and a pending report is a time, valid in every epoch. The current reader
 anchor stays, and a restoration in progress keeps its anchor without
 its saved last sequence.
 
@@ -1189,15 +1215,8 @@ view's mode and anchor is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. The memory also holds one ledger of the root's feed for its
-epoch, kept while a child's view is shown ("The widget in a child's
-view"): the read, unread and own flag of each known message and the
-receipt cursor, the last seq that the page received. It is one
-ledger for every screen of the root, never a copy for each topic.
-After a reload, a known message keeps its flag, and an unknown
-message past the cursor is unread, also in a topic that is not on
-the screen; one at or below the cursor is history and read. A
-reset with another epoch, or another session, drops the ledger.
+reader. The memory holds no unread state: after a reload, the host's
+record gives it again.
 
 **While following, nothing moves down and no blank space appears
 at the bottom.** A follower's position is the content's bottom in every
@@ -2216,8 +2235,8 @@ and a late answer never attaches to another target.
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
 koa derives the facts and stores none: queued is a prompt in pi's
-queue that has the topic, and the unread count comes from the unread
-ledger. The widget shows no working state of the turn:
+queue that has the topic, and the unread count comes from the host's
+record ("Unread"). The widget shows no working state of the turn:
 the session works in every chat.
 
 A topic's subagents and jobs stand under it in the widget; the
@@ -2310,7 +2329,7 @@ widget's data comes from a second stream: while a child's view is
 shown, the page opens one stream of the root's feed by its view id
 and keeps it across child switches; it closes when the root view
 commits or the page hides. That stream updates the widget's data and
-the root's unread ledger only, never the child's chat, its drafts or
+the root's unread record only, never the child's chat, its drafts or
 its state. The root's feed keeps its epoch when the view returns to
 it, so the return and a reconnect of that stream catch up by cursor;
 a rebuild still changes the epoch. Viewing a child marks nothing of
@@ -2629,13 +2648,12 @@ promptable or closeable; a select of it shows the topic, and a
 select of the empty record shows all topics. The shown topic is
 `selected`; on all topics or a child's view no topic is. The label is
 the topic's count of unread replies, `99+` above 99, absent at zero
-and on the shown topic. The page owns the read state ("Unread"), so
-the page reports the counts of the live topics to the host
-(`POST /topics/unread`, bound to the session and the feed epoch, a
-whole replacement, one request in flight). The host keeps the last
-report for that epoch, also while no page is open, so a label can be
-stale until a page shows the session again; a new session or epoch
-drops it.
+and on the shown topic. The counts come from the host's read state
+("Unread"), so a label is correct also while no page is open. A
+falling count is published at once; a rising count waits 300 ms,
+and each rise starts the wait again, so a reply that an attentive
+client reads in that time gives no label (user decision). The
+page's own counts have no wait.
 
 A subagent's record is `/a/<session key>` under its parent's record,
 or under its topic's record for a child of the root; a job's is

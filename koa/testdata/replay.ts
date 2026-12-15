@@ -70,7 +70,7 @@ const push = (records: PageRecord[]) => {
       }
     }
     const line = `data: ${JSON.stringify(record)}\n\n`;
-    for (const [response, view] of subscribers) if (view === null || topicHost.selectedRoot && view === topicHost.root?.view.id) response.write(line);
+    for (const [response, view] of subscribers) if (view === null || view === topicHost.root?.view.id && (topicHost.selectedRoot || record.type === 'unread')) response.write(line);
   }
 };
 const pathAt = (seq: number, block: number) => {
@@ -93,7 +93,7 @@ const events = (url: URL, response: ServerResponse) => {
       const state = topicHost.selectedRoot ? root : { ...root, view: { ...root.view, selection: { type: 'all' } } };
       const reset = topicHost.reset(), after = Number(url.searchParams.get('after') ?? -1);
       const records = url.searchParams.get('epoch') === reset.epoch ? reset.items.filter(item => item.seq > after).map(item => ({ type: 'item', item })) : [reset];
-      for (const record of [state, ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
+      for (const record of [state, ...topicHost.unread(), ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
     } else response.write(':\n\n');
   } else if (url.searchParams.get("epoch")) response.write(":\n\n");
   else for (const record of open) {

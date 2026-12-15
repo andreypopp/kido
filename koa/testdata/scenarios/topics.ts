@@ -24,13 +24,15 @@ export const scenarios: Scenarios = {
       { ...base, seq: 3, kind: 'assistant', topic: B, post: { call: 'docs' }, blocks: [{ type: 'text', text: 'Section 4 now describes the refusal and the --force flag.' }], stop: 'stop', error: '' },
       { ...base, seq: 4, kind: 'user', topic: A, text: 'Make ko kill-server refuse while clients are attached, with a --force flag.', images: [], attachments: [] },
       { ...base, seq: 5, kind: 'assistant', topic: A, post: { call: 'server' }, blocks: [{ type: 'text', text: 'The server refuses the stop while clients are attached.' }], stop: 'stop', error: '' },
-      { ...base, seq: 6, kind: 'assistant', topic: C, post: { call: 'release-next' }, blocks: [{ type: 'text', text: 'The release notes are ready. Should the example show the attached-client count?' }], stop: 'stop', error: '' },
-      { ...base, seq: 7, kind: 'assistant', topic: B, post: { call: 'docs-next' }, blocks: [{ type: 'text', text: 'The protocol example uses the same refusal as the command line.' }], stop: 'stop', error: '' },
+      { ...base, seq: 6, at: since + 1, kind: 'assistant', topic: C, post: { call: 'release-next' }, blocks: [{ type: 'text', text: 'The release notes are ready. Should the example show the attached-client count?' }], stop: 'stop', error: '' },
+      { ...base, seq: 7, at: since + 1, kind: 'assistant', topic: B, post: { call: 'docs-next' }, blocks: [{ type: 'text', text: 'The protocol example uses the same refusal as the command line.' }], stop: 'stop', error: '' },
       { ...base, seq: 8, kind: 'notify', level: 'info', text: { text: 'reloaded', cut: 0 } },
       { ...base, seq: 9, kind: 'user', topic: A, text: 'Show me that failure.', images: [], attachments: [] },
       { ...base, seq: 10, kind: 'assistant', final: false, blocks: [{ type: 'output', text: 'Check the attached clients before the stop.' }], stop: 'pending', error: '' },
     ];
-    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, turn: { since, from: 9 } }, { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
+    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, turn: { since, from: 9 } },
+      { type: 'unread', epoch: 'all-topics', topics: [{ topic: C, at: since, count: 1, first: 6 }, { topic: B, at: since, count: 1, first: 7 }] },
+      { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
   },
   ChildWidget: dir => {
     const base = stateIdle(dir), path = [{ id: base.view.id, name: 'kido-main', type: 'agent' as const }];
@@ -46,7 +48,7 @@ export const scenarios: Scenarios = {
     ] };
     const row = { seq: 0, revision: 1, at: since, final: true };
     const user = (text: string): WireItem => ({ ...row, kind: 'user', text, images: [], attachments: [] });
-    const reply = (text: string): WireItem => ({ ...row, seq: 1, kind: 'assistant', blocks: [{ type: 'text', text }], stop: 'stop', error: '' });
+    const reply = (text: string): Extract<WireItem, { kind: 'assistant' }> => ({ ...row, seq: 1, kind: 'assistant', blocks: [{ type: 'text', text }], stop: 'stop', error: '' });
     const reset = (epoch: string, items: WireItem[]): PageRecord => ({ type: 'reset', epoch, more: false, items });
     const choose = (from: string, id: string, after: PageRecord[]) => expect({ on: { method: 'POST', path: '/view', body: value => same(value, { type: 'record', sessionId: from, id }) }, reply: { status: 200, json: {} }, after });
     const { topics, merged, ...common } = base;
@@ -58,7 +60,11 @@ export const scenarios: Scenarios = {
     return {
       open: [root, reset('widget-root', [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A })))],
       steps: [
-        next(['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index) => ({ type: 'item', item: { ...reply(text), seq: index + 2, topic: B } }))),
+        next([
+          ...['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index): PageRecord =>
+            ({ type: 'item', item: { ...reply(text), seq: index + 2, topic: B, post: { call: 'docs' + index } } })),
+          { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2 }] },
+        ]),
         choose(session, 'planner', [planner]),
         next([plannerReset]),
         choose('planner-session', 'build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
