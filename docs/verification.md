@@ -332,8 +332,8 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 ## Verus
 
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
-`ko_server::delivery`, `ko_server::view` and `conn.rs`'s `Batch` are
-verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
+`ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch` and
+`ko_client::forward` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
 because `verus!` erases the ghost code. Specs and proofs are in
@@ -395,6 +395,27 @@ in `ring/spec.rs`. `delivery.rs` denies
 `clippy::arithmetic_side_effects` but not `indexing_slicing`: vstd
 specifies only `VecDeque::len` and its index, and Verus proves each
 index in bounds.
+
+**The forward stream.** `ko_client::forward` holds the state
+transitions of a forward on the client: the inbound stream (`Stream`)
+and the send queue with its admission (`Sending`). The Apple FFI
+(`ffi/webview.rs`, `ffi/engine/webview.rs`) calls them under its
+locks; the locks, the callbacks, the transport and the frame codec
+stay outside and are trusted, with no `external_body`. The module
+builds on every platform under Verus and in tests, so that Linux CI
+verifies it. Verus proves that data and the inbound EOF follow the
+open marker, that each direction has one EOF and no data after it,
+that no send is admitted after the shutdown, that reads stop for a
+pause only until the local close, and that a forward is clean only
+after a local close or abort, or after a normal close that follows
+the inbound EOF and the write of the whole outbound EOF frame. The
+queue keeps its byte and entry bounds as an invariant. A forward
+holds one of its entries for the shutdown EOF, so a full queue does
+not refuse the shutdown; only the end of the serials does. Each refused send gives one
+`drained` callback when the queue drops below half of both bounds.
+The queue is a `Vec`, not a `VecDeque`, because Verus reasons about
+its removals; its order has no meaning, because the order on the wire
+is the order of the engine's commands.
 
 **The script.** `scripts/verus.sh` cleans each verified crate first,
 so every run verifies, and it fails without a "verification results"

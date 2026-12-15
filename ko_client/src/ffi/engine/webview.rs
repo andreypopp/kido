@@ -1,5 +1,6 @@
 use super::*;
 use crate::ffi::webview::{ForwardEnd, Request, Task, TaskKind, WebviewEvent, Write, post_webview};
+use crate::forward::{self, Action, Frame, Stream};
 use crate::webview::{Event, Kind, Upstream};
 use ko_wire::protocol::{CloseCode, ForwardClose};
 
@@ -13,18 +14,7 @@ pub(super) struct Open {
 #[derive(Debug)]
 enum Receive {
     Webview,
-    Forward {
-        inbound: Inbound,
-        shutdown: Option<u64>,
-    },
-    ForwardClosing,
-}
-
-#[derive(Debug)]
-enum Inbound {
-    Marker,
-    Data,
-    Eof,
+    Forward(Stream),
 }
 
 pub(super) fn failed(shared: &Arc<Shared>, task: &Arc<Task>, code: Code, message: &str) {
@@ -32,7 +22,7 @@ pub(super) fn failed(shared: &Arc<Shared>, task: &Arc<Task>, code: Code, message
         shared,
         task,
         if task.socket() {
-            closed(task, code, CloseCode::INTERNAL, message, false)
+            closed(task, code, CloseCode::INTERNAL, message, None, 0)
         } else {
             task.ended();
             WebviewEvent::End(code, string(message))
@@ -45,7 +35,8 @@ fn closed(
     result: Code,
     code: CloseCode,
     reason: &str,
-    local_end: bool,
+    stream: Option<&Stream>,
+    written: u64,
 ) -> WebviewEvent {
     let aborted = task.ended();
     if !task.forward() {
@@ -55,10 +46,10 @@ fn closed(
             reason: string(reason),
         };
     }
+    let normal_ok = result == Code::Ok && code == CloseCode::NORMAL;
     let (result, end) = match result {
-        _ if aborted => (Code::Ok, ForwardEnd::Closed),
+        _ if forward::clean(stream, aborted, normal_ok, written) => (Code::Ok, ForwardEnd::Closed),
         Code::Protocol => (Code::Ok, ForwardEnd::Protocol),
-        Code::Ok if code == CloseCode::NORMAL && local_end => (Code::Ok, ForwardEnd::Closed),
         Code::Ok if code == CloseCode::AWAY => (Code::Closed, ForwardEnd::Io),
         Code::Ok => (
             Code::Ok,
@@ -142,16 +133,10 @@ impl Engine<'_> {
                 .route
                 .upgrade()
                 .map(|limit| (Kind::Upgrade(limit), Some(client), Receive::Webview)),
-            TaskKind::Forward => request.route.upgrade().map(|limit| {
-                (
-                    Kind::Upgrade(limit),
-                    None,
-                    Receive::Forward {
-                        inbound: Inbound::Marker,
-                        shutdown: None,
-                    },
-                )
-            }),
+            TaskKind::Forward => request
+                .route
+                .upgrade()
+                .map(|limit| (Kind::Upgrade(limit), None, Receive::Forward(Stream::new()))),
         };
         let Some((kind, client, receive)) = setup else {
             failed(
@@ -258,15 +243,20 @@ impl Open {
                 let eof =
                     matches!(&message, tungstenite::Message::Binary(bytes) if bytes.is_empty());
                 let range = self.upstream.send(message)?;
-                if eof && let Receive::Forward { shutdown, .. } = &mut self.receive {
-                    *shutdown = range.as_ref().map(|range| range.end);
+                if eof
+                    && let Receive::Forward(stream) = &mut self.receive
+                    && let Some(range) = &range
+                {
+                    stream.shutdown_sent(range.end);
                 }
-                self.task.writing(serial, range);
+                if !self.task.writing(serial, range) {
+                    return Err(io::Error::other("invalid send payload range"));
+                }
             }
             Write::Close { code, reason } => {
                 self.upstream.close(code, reason)?;
-                if self.task.forward() {
-                    self.receive = Receive::ForwardClosing;
+                if let Receive::Forward(stream) = &mut self.receive {
+                    stream.close_sent();
                 }
             }
         }
@@ -280,7 +270,11 @@ impl Open {
     }
 
     fn reads(&self) -> bool {
-        matches!(self.receive, Receive::ForwardClosing) || !self.task.backed_up()
+        let backed_up = self.task.backed_up();
+        match &self.receive {
+            Receive::Webview => !backed_up,
+            Receive::Forward(stream) => stream.reads(backed_up),
+        }
     }
 
     fn ready(
@@ -346,42 +340,43 @@ impl Open {
                     }
                     Event::Message { data, binary } => match &mut self.receive {
                         Receive::Webview => WebviewEvent::Message { data, binary },
-                        Receive::ForwardClosing => continue,
-                        _ if binary != protocol::webview::FrameKind::Binary => {
-                            return Err((Code::Protocol, "text on a forward".to_owned()));
-                        }
-                        Receive::Forward {
-                            inbound: inbound @ Inbound::Marker,
-                            ..
-                        } if data.as_ref() == protocol::FORWARD_OPEN => {
-                            if !self.task.opened() {
+                        Receive::Forward(stream) => {
+                            let frame = if binary != protocol::webview::FrameKind::Binary {
+                                Frame::Text
+                            } else if data.is_empty() {
+                                Frame::Empty
+                            } else if data.as_ref() == protocol::FORWARD_OPEN {
+                                Frame::OpenMarker
+                            } else {
+                                Frame::Bytes
+                            };
+                            let mut next = *stream;
+                            let action = next.frame(frame);
+                            if action == Action::Open && !self.task.opened() {
                                 return Ok(self.task.cancelled());
                             }
-                            *inbound = Inbound::Data;
-                            WebviewEvent::ForwardOpen
-                        }
-                        Receive::Forward {
-                            inbound: Inbound::Marker,
-                            ..
-                        } => {
-                            return Err((Code::Protocol, "forward open marker missing".to_owned()));
-                        }
-                        Receive::Forward {
-                            inbound: inbound @ Inbound::Data,
-                            ..
-                        } if data.is_empty() => {
-                            *inbound = Inbound::Eof;
-                            WebviewEvent::ForwardEof
-                        }
-                        Receive::Forward {
-                            inbound: Inbound::Data,
-                            ..
-                        } => WebviewEvent::Message { data, binary },
-                        Receive::Forward {
-                            inbound: Inbound::Eof,
-                            ..
-                        } => {
-                            return Err((Code::Protocol, "message after forward EOF".to_owned()));
+                            *stream = next;
+                            match action {
+                                Action::Ignore => continue,
+                                Action::Open => WebviewEvent::ForwardOpen,
+                                Action::Data => WebviewEvent::Message { data, binary },
+                                Action::Eof => WebviewEvent::ForwardEof,
+                                Action::TextError => {
+                                    return Err((Code::Protocol, "text on a forward".to_owned()));
+                                }
+                                Action::MissingMarker => {
+                                    return Err((
+                                        Code::Protocol,
+                                        "forward open marker missing".to_owned(),
+                                    ));
+                                }
+                                Action::AfterEof => {
+                                    return Err((
+                                        Code::Protocol,
+                                        "message after forward EOF".to_owned(),
+                                    ));
+                                }
+                            }
                         }
                     },
                     Event::Closed {
@@ -399,15 +394,18 @@ impl Open {
                             },
                             |()| Code::Ok,
                         );
-                        let local_end = match self.receive {
-                            Receive::ForwardClosing => true,
-                            Receive::Forward {
-                                inbound: Inbound::Eof,
-                                shutdown: Some(end),
-                            } => self.upstream.written() >= end,
-                            _ => false,
+                        let stream = match &self.receive {
+                            Receive::Webview => None,
+                            Receive::Forward(stream) => Some(stream),
                         };
-                        closed(&self.task, result, code, reason.as_str(), local_end)
+                        closed(
+                            &self.task,
+                            result,
+                            code,
+                            reason.as_str(),
+                            stream,
+                            self.upstream.written(),
+                        )
                     }
                 };
                 post_webview(shared, &self.task, event);

@@ -16,6 +16,7 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
+vstd.workspace = true
 boring = { version = "=5.5.0", optional = true }
 quiche = { version = "0.30.1", optional = true, default-features = false, features = ["boringssl-boring-crate"] }
 
@@ -29,6 +30,9 @@ proptest.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ko_server = { path = "../ko_server" }
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

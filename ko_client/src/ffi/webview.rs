@@ -1,6 +1,7 @@
 use ko_wire::protocol::webview::FrameKind;
 
 use super::*;
+use crate::forward::{SendError, Sending};
 use ko_wire::api::Route;
 use ko_wire::protocol::CloseCode;
 use ko_wire::protocol::webview::Headers;
@@ -9,8 +10,6 @@ use std::sync::Weak;
 
 const MAX_DELIVERIES: usize = 16;
 const MAX_DELIVERY_BYTES: usize = 1 << 20;
-const MAX_SENDS: usize = 1024;
-const MAX_SEND_BYTES: usize = 1 << 20;
 
 pub type WebviewResponseFn = unsafe extern "C" fn(*mut c_void, u16, *const WebviewHeader, usize);
 pub type WebviewBodyFn = unsafe extern "C" fn(*mut c_void, *const u8, usize);
@@ -91,6 +90,15 @@ pub(super) enum Callbacks {
         close: ForwardCloseFn,
     },
 }
+impl Callbacks {
+    fn kind(&self) -> TaskKind {
+        match self {
+            Self::Fetch { .. } => TaskKind::Fetch,
+            Self::Socket { .. } => TaskKind::Socket,
+            Self::Forward { .. } => TaskKind::Forward,
+        }
+    }
+}
 #[derive(Debug, Default)]
 struct Receiving {
     bytes: usize,
@@ -102,53 +110,13 @@ impl Receiving {
         self.count >= MAX_DELIVERIES || self.bytes >= MAX_DELIVERY_BYTES
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Admission {
-    #[default]
-    Waiting,
-    Open,
-    WriteEnded,
-    Aborting,
-    Closing,
-    Ended,
-}
-#[derive(Debug)]
-enum Payload {
-    Queued(usize),
-    Writing(Range<u64>),
-}
-#[derive(Debug)]
-struct Send {
-    serial: u64,
-    payload: Payload,
-}
-#[derive(Debug, Default)]
-struct Sending {
-    admission: Admission,
-    serial: u64,
-    pending: VecDeque<Send>,
-    refused: usize,
-}
-impl Sending {
-    fn reserve(&mut self, len: usize) -> Result<u64, Code> {
-        let serial = self.serial.checked_add(1).ok_or(Code::Io)?;
-        self.serial = serial;
-        self.pending.push_back(Send {
-            serial,
-            payload: Payload::Queued(len),
-        });
-        Ok(serial)
-    }
-
-    fn buffered(&self) -> usize {
-        self.pending.iter().fold(0usize, |sum, send| {
-            sum.saturating_add(match &send.payload {
-                Payload::Queued(bytes) => *bytes,
-                Payload::Writing(range) => {
-                    usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(usize::MAX)
-                }
-            })
-        })
+impl From<SendError> for Code {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Closed => Self::Closed,
+            SendError::Refused => Self::Refused,
+            SendError::Exhausted => Self::Io,
+        }
     }
 }
 #[derive(Debug)]
@@ -165,11 +133,7 @@ pub(super) struct Task {
 }
 impl Task {
     pub(super) fn kind(&self) -> TaskKind {
-        match self.callbacks {
-            Callbacks::Fetch { .. } => TaskKind::Fetch,
-            Callbacks::Socket { .. } => TaskKind::Socket,
-            Callbacks::Forward { .. } => TaskKind::Forward,
-        }
+        self.callbacks.kind()
     }
     pub(super) fn socket(&self) -> bool {
         self.kind() != TaskKind::Fetch
@@ -181,69 +145,19 @@ impl Task {
         self.closed.load(Ordering::SeqCst)
     }
     pub(super) fn aborting(&self) -> bool {
-        locked(&self.sending).admission == Admission::Aborting
+        locked(&self.sending).aborting()
     }
     pub(super) fn opened(&self) -> bool {
-        let mut sending = locked(&self.sending);
-        if sending.admission != Admission::Waiting || self.cancelled() {
-            return false;
-        }
-        sending.admission = Admission::Open;
-        true
+        locked(&self.sending).opened(self.cancelled())
     }
     pub(super) fn ended(&self) -> bool {
-        let mut sending = locked(&self.sending);
-        let aborted = sending.admission == Admission::Aborting;
-        sending.admission = Admission::Ended;
-        sending.pending.clear();
-        sending.refused = 0;
-        aborted
+        locked(&self.sending).ended()
     }
-    fn reserve(&self, sending: &mut Sending, len: usize) -> Result<u64, Code> {
-        if sending.admission != Admission::Open || self.cancelled() {
-            return Err(Code::Closed);
-        }
-        if sending.pending.len() >= MAX_SENDS
-            || sending.buffered().saturating_add(len) > MAX_SEND_BYTES
-        {
-            if self.forward() {
-                sending.refused = sending.refused.saturating_add(1);
-            }
-            return Err(Code::Refused);
-        }
-        sending.reserve(len)
-    }
-    pub(super) fn writing(&self, serial: u64, range: Option<Range<u64>>) {
-        let mut sending = locked(&self.sending);
-        if let Some(range) = range {
-            if let Some(send) = sending
-                .pending
-                .iter_mut()
-                .find(|send| send.serial == serial)
-            {
-                send.payload = Payload::Writing(range);
-            }
-        } else {
-            sending.pending.retain(|send| send.serial != serial);
-        }
+    pub(super) fn writing(&self, serial: u64, range: Option<Range<u64>>) -> bool {
+        locked(&self.sending).writing(serial, range.map(|range| (range.start, range.end)))
     }
     pub(super) fn progress(&self, written: u64) -> usize {
-        let mut sending = locked(&self.sending);
-        sending.pending.retain_mut(|send| match &mut send.payload {
-            Payload::Queued(_) => true,
-            Payload::Writing(range) => {
-                range.start = range.start.max(written).min(range.end);
-                range.end > written
-            }
-        });
-        if sending.refused != 0
-            && sending.pending.len() < MAX_SENDS / 2
-            && sending.buffered() < MAX_SEND_BYTES / 2
-        {
-            std::mem::take(&mut sending.refused)
-        } else {
-            0
-        }
+        locked(&self.sending).progress(written)
     }
     pub(super) fn buffered(&self) -> usize {
         locked(&self.sending).buffered()
@@ -429,9 +343,9 @@ impl WebviewHandle {
         if self.shared.cancel.is_set() {
             return Code::Closed;
         }
-        let serial = match self.task.reserve(&mut sending, len) {
+        let serial = match sending.reserve(len, self.task.cancelled()) {
             Ok(serial) => serial,
-            Err(code) => return code,
+            Err(error) => return error.into(),
         };
         self.shared.command(Command::WebviewWrite(
             self.task.id,
@@ -445,14 +359,9 @@ impl WebviewHandle {
 
     fn close(&self, code: CloseCode, reason: protocol::CloseReason) -> Code {
         let mut sending = locked(&self.task.sending);
-        if self.shared.cancel.is_set() || self.task.cancelled() {
+        if self.shared.cancel.is_set() || self.task.cancelled() || !sending.close() {
             return Code::Closed;
         }
-        sending.admission = match sending.admission {
-            Admission::Waiting if self.task.forward() => Admission::Aborting,
-            Admission::Open | Admission::WriteEnded => Admission::Closing,
-            _ => return Code::Closed,
-        };
         self.shared.command(Command::WebviewWrite(
             self.task.id,
             Write::Close { code, reason },
@@ -535,6 +444,7 @@ fn opened(
         return Code::Closed;
     }
     let id = shared.handles.fetch_add(1, Ordering::SeqCst);
+    let sending = Sending::new(callbacks.kind() == TaskKind::Forward);
     let task = Arc::new(Task {
         id,
         callbacks,
@@ -544,7 +454,7 @@ fn opened(
         joined: Mutex::new(false),
         idle: Condvar::new(),
         receiving: Mutex::new(Receiving::default()),
-        sending: Mutex::new(Sending::default()),
+        sending: Mutex::new(sending),
     });
     let handle = Arc::new(WebviewHandle {
         task: Arc::clone(&task),
@@ -834,14 +744,13 @@ pub unsafe extern "C" fn ko_forward_shutdown(handle: *const WebviewHandle) -> Co
         return Code::Argument;
     };
     let mut sending = locked(&handle.task.sending);
-    if handle.shared.cancel.is_set() || sending.admission != Admission::Open {
+    if handle.shared.cancel.is_set() {
         return Code::Closed;
     }
-    let serial = match sending.reserve(0) {
+    let serial = match sending.shutdown() {
         Ok(serial) => serial,
-        Err(code) => return code,
+        Err(error) => return error.into(),
     };
-    sending.admission = Admission::WriteEnded;
     handle.shared.command(Command::WebviewWrite(
         handle.task.id,
         Write::Send {
@@ -859,7 +768,7 @@ pub unsafe extern "C" fn ko_forward_pause(handle: *const WebviewHandle, pause: b
     let Some(handle) = webview_handle(handle, TaskKind::Forward) else {
         return Code::Argument;
     };
-    if handle.shared.cancel.is_set() || locked(&handle.task.sending).admission == Admission::Ended {
+    if handle.shared.cancel.is_set() || locked(&handle.task.sending).is_ended() {
         return Code::Closed;
     }
     let mut receiving = locked(&handle.task.receiving);
@@ -909,10 +818,10 @@ pub(super) mod tests {
             joined: Mutex::new(false),
             idle: Condvar::new(),
             receiving: Mutex::new(Receiving::default()),
-            sending: Mutex::new(Sending::default()),
+            sending: Mutex::new(Sending::new(false)),
         });
         assert!(task.opened());
-        let serial = task.reserve(&mut locked(&task.sending), bytes).unwrap();
+        let serial = locked(&task.sending).reserve(bytes, false).unwrap();
         (task, serial)
     }
     #[test]
@@ -920,8 +829,8 @@ pub(super) mod tests {
         let (task, _) = socket_task(3);
         task.finish();
         assert_eq!(
-            task.reserve(&mut locked(&task.sending), 3),
-            Err(Code::Closed)
+            locked(&task.sending).reserve(3, false),
+            Err(SendError::Closed)
         );
         assert_eq!(task.buffered(), 0);
     }

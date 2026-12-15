@@ -25,7 +25,7 @@ release=0.2026.10.26.d17fbd0
 # workspace Cargo.toml pins both with = (scripts/lint.sh compares). vstd pins the other Verus crates.
 crates_version=0.0.0-2026-10-25-0158
 cap_seconds=120
-crates=(ko_pane_wire ko_server)
+crates=(ko_pane_wire ko_server ko_client)
 
 if [ "${1:-}" = "--print-key" ]; then
 	echo "$release"

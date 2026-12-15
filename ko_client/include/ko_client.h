@@ -874,8 +874,9 @@ typedef struct ko_forward_callbacks {
  * KO_FORWARD_IO.
  *
  * write copies 1..64 KiB (else KO_ERR_INVALID) and needs open; KO_ERR_REFUSED
- * means the send queue (1 MiB or 1024 writes) is full. shutdown sends the end of
- * this side after the accepted writes; writes after it fail. pause(true) stops
+ * means the send queue (1 MiB or 1023 writes) is full. shutdown sends the end of
+ * this side after the accepted writes, in a place of the queue that is kept for
+ * it, so a full queue does not refuse it; writes after it fail. pause(true) stops
  * reading this forward's connection, so the host's sender waits; data callbacks
  * already queued still run, and writes continue. The server ends a link whose
  * output makes no progress for 10 s, as for views, so a pause that long while the
