@@ -1383,6 +1383,34 @@ test('an empty shown projection requests its older topic history before layout',
   assert.deepEqual(requests.length, 1); assert.deepEqual(evaluate('store.items.get(1).text'), 'Earlier Gamma'); assert.deepEqual(evaluate('transcriptHistory.covered'), 1);
   assert.deepEqual(evaluate('after'), 27);
 });
+for (const parked of [false, true]) test(`late bash ownership reopens ${parked ? 'parked' : 'visible'} topic history`, async () => {
+  const topic = 'cccccccc';
+  const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic }]] }, 'raw'), evaluate = app.repl();
+  const requests: string[] = [];
+  const item = { kind: 'bash', seq: 1, revision: 1, at: 1, final: true, topic, command: 'true', excludeFromContext: false, result: { output: { text: '', cut: 0 }, exit: 0, cancelled: false, truncated: false } };
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), fetch: async (path: string) => {
+    const url = new URL(path, 'http://koa');
+    assert.deepEqual([url.pathname, url.searchParams.get('topic'), url.searchParams.get('before')], ['/items', topic, '20']);
+    requests.push(path);
+    return { ok: true, json: async () => ({ epoch: 'topics', from: requests.length === 1 ? 20 : 1, more: false, items: requests.length === 1 ? [] : [item] }) };
+  } });
+  evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20}))}:record)`);
+  await evaluate('transcriptHistory.earlier()');
+  assert.equal(evaluate('transcriptHistory.more'), false);
+  if (parked) {
+    evaluate(`window.rootBefore={...state,type:'state'};
+      const {topics,merged,held,turn,...shared}=window.rootBefore;
+      apply({...shared,sessionId:'child-session',view:{id:'00000000-0000-7000-8000-000000000002',type:'subagent',path:[...shared.view.path,{id:'00000000-0000-7000-8000-000000000002',name:'Child',type:'agent'}]}});
+      apply({type:'reset',epoch:'child',items:[],more:false});rootFeed.apply(window.rootBefore)`);
+    evaluate(`rootFeed.apply({type:'item',item:${JSON.stringify(item)}})`);
+    assert.equal(evaluate(`coveredHistory(parkedHistory.coverage,{type:'topic',topic:'${topic}'}).more`), true);
+  } else {
+    evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`);
+    await evaluate('transcriptHistory.earlier()');
+    assert.equal(requests.length, 2);
+    assert.equal(evaluate('store.items.get(1)?.command'), 'true');
+  }
+});
 test('an upload in progress finishes in the merged draft', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record)');
@@ -4060,6 +4088,37 @@ test('a reset replaces a completed command card with its finished row in one ren
 });
 
 
+test('live bash rows hide completed cards in FIFO order until state acknowledges them', async () => {
+  const page = await revealPage();
+  const cards = "JSON.stringify(transcript.view.rows.filter(row=>row.kind==='card').map(row=>row.key))";
+  page.evaluate(`window.result={exit:0,cancelled:false,truncated:false,output:{text:'ok',cut:0}};
+    state={...state,bash:['A','B'].map((id,i)=>({id,phase:'completed',command:'true',excludeFromContext:false,started:i,ended:i+1,result:window.result}))};renderDirty()`);
+  page.step(0);
+  assert.equal(page.evaluate(cards), '["cA","cB"]');
+  const row = { seq: 0, at: 1, revision: 0, kind: 'bash', final: true, command: 'true', excludeFromContext: false, result: { exit: 0, cancelled: false, truncated: false, output: { text: 'ok', cut: 0 } } } as const;
+  page.deliver({ type: 'item', item: row }); page.step(0);
+  assert.equal(page.evaluate(cards), '["cB"]');
+  page.deliver({ type: 'item', item: { ...row, revision: 1 } }); page.step(0);
+  assert.equal(page.evaluate(cards), '["cB"]');
+  page.evaluate("apply({...state,type:'state',bash:state.bash.slice(1)})"); page.step(0);
+  assert.equal(page.evaluate(cards), '["cB"]');
+});
+
+test('bash catch-up does not consume a later completed card', async () => {
+  const page = await revealPage();
+  const cards = "JSON.stringify(transcript.view.rows.filter(row=>row.kind==='card').map(row=>row.key))";
+  page.deliver({ type: 'reset', epoch: 'reconnect', items: [], more: false });
+  page.evaluate(`connect();window.result={exit:0,cancelled:false,truncated:false,output:{text:'ok',cut:0}};
+    apply({...state,type:'state',bash:[{id:'B',phase:'completed',command:'true',excludeFromContext:false,started:2,ended:3,result:window.result}]})`);
+  page.step(0);
+  const row = { seq: 0, at: 1, revision: 1, kind: 'bash', final: true, command: 'true', excludeFromContext: false, result: { exit: 0, cancelled: false, truncated: false, output: { text: 'ok', cut: 0 } } } as const;
+  page.deliver({ type: 'item', item: row }); page.step(0);
+  assert.equal(page.evaluate(cards), '["cB"]');
+  page.deliver({ type: 'resume', epoch: 'reconnect', after: -1 });
+  page.deliver({ type: 'item', item: { ...row, seq: 1, at: 3 } }); page.step(0);
+  assert.equal(page.evaluate(cards), '[]');
+});
+
 test('a completed command lands and holds its row through the feed handoff', async () => {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
@@ -4072,8 +4131,10 @@ test('a completed command lands and holds its row through the feed handoff', asy
   const key = () => page.evaluate("transcript.scroll.mode.anchor?.key");
   assert.equal(key(), page.evaluate("'s'+window.sent.sendId"));
   assert.equal(page.evaluate('transcript.scroll.room?.sendId'), page.evaluate('window.sent.sendId'));
+  assert.equal(page.evaluate("transcript.view.rows.filter(row=>row.kind==='card').length"), 1);
   page.evaluate(`apply({type:'item',item:{kind:'bash',seq:10,at:99,revision:0,final:true,sendId:window.card.sendId,
     command:window.card.command,excludeFromContext:false,result:window.card.result}})`); page.settle();
+  assert.equal(page.evaluate("transcript.view.rows.filter(row=>row.kind==='card').length"), 0, 'the appended row replaces the card before the next state');
   assert.equal(page.offset(10), 14);
   assert.equal(key(), page.evaluate("'s'+window.sent.sendId"));
 });

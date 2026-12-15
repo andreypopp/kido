@@ -1279,13 +1279,29 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   const peers = () => agents().filter((agent): agent is PeerData => agent.role === 'peer');
   const childBySession = (id: string) => syncRegistry().child.get(id);
   const pendingPeers = new Map<string, string>();
+  const pendingByPane = (recorded: ReadonlyMap<string, PeerData>) => new Map([...pendingPeers].flatMap(([id, pane]) => {
+    const peer = recorded.get(id);
+    return peer ? [[pane, peer] as const] : [];
+  }));
+  const paneAgents = (panes: PaneInfo[], me: PaneInfo | undefined, pending: ReadonlyMap<string, PeerData>) =>
+    runningRows(panes, me).flatMap(({ pane: p, row: running }) => {
+      const peer = pending.get(p.pane), agent = koaAgent(p.kind);
+      if (p.pane === pane || !(agent || peer) || p.parent) return [];
+      const row: AgentRow = {
+        ...running, id: agent?.session || peer?.session || p.pane, name: p.name || peer?.name || p.title,
+        named: p.name !== '' || !!peer, parent: '', depth: 0, cwd: p.cwd,
+        ...(p.runtime ? { runtime: p.runtime } : {}), canMessage: p.inbox, kind: 'agent',
+        relationship: running.relationship === 'peer' ? (isRoot() ? 'peer' : 'relative') : running.relationship,
+      };
+      return [{ pane: p, row }];
+    });
   let recordsPeers = false;
 
   let peerClient: ChildProcess | undefined;
   let peerRetry: NodeJS.Timeout | undefined;
-  let peerStopped = true;
+  let peerStopped = true, paneScopeLive = false;
   const stopPeerClient = (): void => {
-    peerStopped = true;
+    peerStopped = true; paneScopeLive = false;
     clearTimeout(peerRetry);
     peerRetry = undefined;
     peerClient?.kill();
@@ -1299,49 +1315,61 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       if (peerStopped || !ko) return;
       let layout: Api["LayoutPanes"] | undefined;
       let welcomed = false;
-      let refused = false;
+      let refused = false, signature: string | undefined;
 
-      const recordPeers = (): void => {
+      const recordPeers = (checkLinks: boolean): void => {
         if (!layout) return;
         const panes = parsePanes(layout);
         const me = panes.find((p) => p.pane === pane);
-        if (!me) return;
-        const recorded = new Map(peers().map((peer) => [peer.session, peer]));
-        for (const p of peerPanes(panes, me)) {
-          const id = koaAgent(p.kind)?.session;
-          if (p.parent || p.dead || !id || id === ownSessionId) continue;
-          const facts: PeerData = { role: "peer", name: p.name || p.title, session: id, cwd: p.cwd, ...(p.kind?.type === "host" && p.runtime ? { runtime: { name: p.runtime } } : {}) };
-          const previous = recorded.get(id);
-          if (previous?.name === facts.name && previous.cwd === facts.cwd && previous.runtime?.name === facts.runtime?.name) continue;
-          append(ENTRY_AGENT, facts);
+        const recorded = new Map(peers().map(peer => [peer.session, peer]));
+        if (me) {
+          for (const p of peerPanes(panes, me)) {
+            const id = koaAgent(p.kind)?.session;
+            if (p.parent || p.dead || !id || id === ownSessionId) continue;
+            const facts: PeerData = { role: "peer", name: p.name || p.title, session: id, cwd: p.cwd, ...(p.kind?.type === "host" && p.runtime ? { runtime: { name: p.runtime } } : {}) };
+            const previous = recorded.get(id);
+            if (previous?.name === facts.name && previous.cwd === facts.cwd && previous.runtime?.name === facts.runtime?.name) continue;
+            append(ENTRY_AGENT, facts);
+          }
+        }
+        if (checkLinks) {
+          const next = JSON.stringify(paneAgents(panes, me, pendingByPane(recorded)).flatMap(({ pane: p, row }) =>
+            p.session === me?.session && row.named && row.relationship !== 'other' ? [[row.id, row.name, row.where, row.relationship]] : []));
+          paneScopeLive = true;
+          if (next !== signature) { signature = next; host.panesChanged(); }
         }
       };
       const receive = (event: Api["ClientEvent"]): void => {
         if (peerStopped) return;
-        if (event.type === "welcome") { welcomed = true; layout = undefined; delay = 0; }
+        if (event.type === "welcome") { welcomed = true; layout = signature = undefined; paneScopeLive = false; delay = 0; }
         else if (event.type === "refused") { refused = !welcomed; }
         else if (event.type === "layout" && welcomed) {
           const rows = new Map(layout?.panes.map((row) => [row.id, row]));
           for (const row of event.panes) rows.set(row.id, row);
           const placed = placesOf(event);
           layout = { ...event, panes: [...rows.values()].filter((row) => placed.has(row.id)) };
-          recordPeers();
-          host.panesChanged();
+          recordPeers(true);
         }
         else if (layout && "pane" in event) {
           const row = layout.panes.find((p) => p.id === event.pane);
           if (!row) return;
+          let checkLinks = event.type === 'dead' || (event.type === 'var' || event.type === 'var_deleted') && event.name === VAR_NAME;
           switch (event.type) {
-            case "status": row.status = event.status; break;
+            case "status": {
+              const before = row.status?.kind ?? null, after = event.status?.kind ?? null;
+              checkLinks = koaAgent(before)?.session !== koaAgent(after)?.session;
+              row.status = event.status;
+              if (!checkLinks && before?.type === after?.type) return;
+              break;
+            }
             case "pwd": row.cwd = event.pwd; break;
             case "title": row.title = event.title; break;
             case "dead": row.dead = event.dead; break;
-            case "var": row.vars[event.name] = event.value; break;
-            case "var_deleted": delete row.vars[event.name]; break;
+            case "var": row.vars[event.name] = event.value; if (event.name === VAR_ACTIVITY) return; break;
+            case "var_deleted": delete row.vars[event.name]; if (event.name === VAR_ACTIVITY) return; break;
             default: return;
           }
-          recordPeers();
-          if ((event.type !== "var" && event.type !== "var_deleted") || event.name !== VAR_ACTIVITY) host.panesChanged();
+          recordPeers(checkLinks);
         }
       };
       const child = openStream(ko, "/client");
@@ -1352,7 +1380,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         try { receive(JSON.parse(line)); } catch {}
       }));
       child.on("close", () => {
-        if (peerClient === child) peerClient = undefined;
+        if (peerClient === child) { peerClient = undefined; paneScopeLive = false; }
         if (peerStopped || refused) return;
         delay = reconnectBackoff(delay);
         peerRetry = setTimeout(connect, delay);
@@ -1396,7 +1424,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     if (!host.facts.insideKo) return { ok: true, panes: [] };
     if (layoutRead && Date.now() - layoutRead.at < maxAgeMs) return layoutRead.value;
     const value = await listPanesResult();
-    layoutRead = { at: Date.now(), value };
+    if (value.ok) layoutRead = { at: Date.now(), value };
     return value;
   };
 
@@ -1407,14 +1435,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     const marks = childMarks();
     const registry = children();
     const registryPeers = peers();
-    const pending = new Map<string, PeerData>();
-    for (const [id, paneId] of pendingPeers) {
+    if (ok) for (const [id, paneId] of pendingPeers) {
       const row = byPane.get(paneId);
       if (!row || row.dead || koaAgent(row.kind)?.session === id) pendingPeers.delete(id);
-      else {
-        const peer = registryPeers.find((peer) => peer.session === id);
-        if (peer) pending.set(paneId, peer);
-      }
     }
     const reportOf = (child: ChildData): string | undefined => marks.get(child.session)?.text;
     const all: AgentRow[] = [];
@@ -1456,23 +1479,8 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         ...(report === undefined ? {} : { report: utf8Prefix(report, MAX_REPORT_BYTES) }),
       });
     }
-    for (const { pane: p, row: running } of runningRows(panes, me)) {
-      if (p.pane === pane) continue;
-      const peer = pending.get(p.pane);
-      const agent = koaAgent(p.kind);
-      if (!(agent || peer) || p.parent) continue;
-      const row: AgentRow = {
-        ...running,
-        id: agent?.session || peer?.session || p.pane,
-        name: p.name || peer?.name || p.title,
-        named: p.name !== "" || !!peer,
-        parent: "", depth: 0, cwd: p.cwd,
-        ...(p.runtime ? { runtime: p.runtime } : {}),
-        canMessage: p.inbox, kind: "agent",
-        relationship: running.relationship === "peer" ? (isRoot() ? "peer" : "relative") : running.relationship,
-      };
-      (me && p.session === me.session ? all : elsewhere).push(row);
-    }
+    const pending = pendingPeers.size ? pendingByPane(new Map(registryPeers.map(peer => [peer.session, peer]))) : new Map();
+    for (const { pane: p, row } of paneAgents(panes, me, pending)) (me && p.session === me.session ? all : elsewhere).push(row);
     const liveSessions = new Set(all.concat(elsewhere).filter((row) => row.state === "running").map((row) => row.id));
     const savedSessions = new Set(registryPeers.length && !liveOnly ? sessionFiles(session?.sessionManager.getSessionDir()).map((file) => file.id) : []);
     for (const peer of registryPeers) {
@@ -1957,6 +1965,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     if (!recordsPeers) return;
     append(ENTRY_AGENT, { role: "peer", name: plan.name ?? "", session: plan.session, cwd: plan.cwd, ...(plan.runtime?.mode === "routed" ? { runtime: { name: plan.runtime.name } } : {}) });
     pendingPeers.set(plan.session, placement.pane);
+    host.panesChanged();
   };
 
   // The in-process child of this agent: its registry entry follows the child's creation, its task follows both.
@@ -2803,7 +2812,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
-    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
+    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => { const { ok, rows } = await discovery(maxAgeMs, !ended); return { ok, rows }; }, paneScopeLive: () => paneScopeLive, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
     chatMessage: text => {
       if (userReply !== 'none' || !/^[!/]/.test(text.trimStart())) userReply = 'needed';
     },

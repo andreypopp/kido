@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { posted, postTool, realFixture, writeSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.ts';
+import type { PageRecord } from './koa-records.ts';
 import type { Routes } from './page/http.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { contentText } from './text.ts';
@@ -16,6 +17,8 @@ const topicOf = (value: string): TopicId => { const id = parseTopicId(value); as
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type App = Awaited<ReturnType<typeof realFixture>>;
+const bashUpdate = (record: PageRecord): record is Extract<PageRecord, { type: 'item' | 'reset' }> =>
+  record.type === 'item' && record.item.kind === 'bash' || record.type === 'reset' && record.items.some(item => item.kind === 'bash');
 const reminder = 'You ended your turn without post_message';
 const noPost = { when: reminder, text: '' };
 const silent = (text: string) => [{ text }, noPost];
@@ -130,7 +133,7 @@ test('archive notices enter context without a turn or a page row', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     ...posted(A, 'initial'), ...silent('next'),
     { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
-  ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
+  ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'navigate to the current leaf',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
   await finished(app, 'Archive subject');
   await app.post('topics/name', { topic: A, name: 'Archive subject' });
   const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
@@ -154,10 +157,15 @@ test('archive notices enter context without a turn or a page row', async t => {
   await finished(app, 'New input');
   assert.equal(notices().length, 4);
   const current = state(app); assert.ok('topics' in current); assert.equal(current.topics.find(row => row.id === A)?.archived, false);
-  const rows = (await pageItems(app)).items;
-  const rebuild = app.count(); await send(app, '/back'); await app.until(ofType('reset'), rebuild);
-  assert.equal((await pageItems(app)).items.some(item => JSON.stringify(item).includes('The user archived this topic') || JSON.stringify(item).includes('The user restored this topic')), false);
-  assert.equal(rows.some(item => JSON.stringify(item).includes('The user archived this topic')), false);
+  const live = await pageItems(app), cursorBefore = app.count();
+  assert.equal((await send(app, '/back')).status, 200);
+  assert.deepEqual(await pageItems(app), live);
+  assert.deepEqual(app.records().slice(cursorBefore).filter(ofType('reset')), []);
+  const sessionFile = state(app).sessionFile; assert.ok(sessionFile);
+  const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
+  for (const { items } of [live, await pageItems(resumed)]) {
+    assert.equal(items.some(item => JSON.stringify(item).includes('The user archived this topic') || JSON.stringify(item).includes('The user restored this topic')), false);
+  }
   assert.deepEqual(app.provider.violations, []);
 });
 
@@ -525,9 +533,10 @@ test('topic prompts require an id and persist message ownership over resume', as
 test('a bang command names its topic and retains it after rebuild', async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await send(app, '! printf topics', B)).status, 200);
-  const reset = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'bash')));
-  const bash = reset.items.find(item => item.kind === 'bash');
-  assert.ok(bash?.kind === 'bash');
+  const result = await app.until(bashUpdate);
+  assert.equal(result.type, 'item');
+  const bash = result.item;
+  assert.ok(bash.kind === 'bash');
   assert.deepEqual(bash.topic, B);
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'printf topics')));
   assert.deepEqual((await send(app, '!printf\ttabs', 'cccccccc')).status, 200);
@@ -578,9 +587,10 @@ test('a command in B during A has B on its live card and rebuilt row', async t =
   assert.deepEqual(completed.bash.find(card => card.command === 'printf from-B')?.topic, B);
   assert.deepEqual(app.provider.requests.length, 1);
   app.provider.release('A');
-  const reset = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'bash')));
-  const command = reset.items.find(item => item.kind === 'bash');
-  assert.ok(command?.kind === 'bash');
+  const result = await app.until(bashUpdate);
+  assert.equal(result.type, 'item');
+  const command = result.item;
+  assert.ok(command.kind === 'bash');
   assert.deepEqual(command.topic, B);
   const file = state(app).sessionFile;
   assert.ok(file);

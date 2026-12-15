@@ -47,6 +47,31 @@ test("peers observed only on /client can end and resume as independent peers", a
   } finally { await fx.restore(); }
 });
 
+test('peer discovery ignores a cwd change but refreshes a renamed link', async () => {
+  const fx = makeFixture(), channel = createChannel();
+  const id = '0123456789abcdef';
+  const table = (name: string) => [selfPane(), agentPane({ pane: 'pane_2', session: id, name })];
+  const passes: ReturnType<NonNullable<typeof channel.host.extension>['scope']>[] = [];
+  channel.host.panesChanged = () => { if (channel.host.extension) passes.push(channel.host.extension.scope(0)); };
+  try {
+    fx.setPanes(table('Peer')); fx.setClientPanes(table('Peer'));
+    const s = await startSession(fx, { channel });
+    await pollUntil(() => passes.length > 0);
+    await Promise.all(passes);
+    const reads = () => fx.apiCalls().filter(call => call.method === 'GET' && call.path === '/layout').length;
+    const before = reads();
+    fx.setPanes(table('Renamed'));
+    fx.clientEvent({ type: 'pwd', pane: 'pane_2', pwd: fx.dir });
+    fx.clientEvent({ type: 'var', pane: 'pane_2', name: 'koa.name', value: 'Renamed' });
+    await pollUntil(() => entriesOf(s, 'koa.agent').some(entry => entry.session === id && entry.name === 'Renamed' && entry.cwd === fx.dir));
+    const rows = await Promise.all(passes);
+    assert.equal(reads() - before, 1);
+    const links = (result: Awaited<(typeof passes)[number]> | undefined) => result?.rows.map(row => ({ id: row.id, name: row.name, where: row.where }));
+    assert.deepEqual(links(rows.at(-1)), links(await channel.host.extension?.scope(0)));
+    assert.deepEqual(links(rows.at(-1)), [{ id, name: 'Renamed', where: { type: 'pane', pane: 'pane_2', window: 'window_2' } }]);
+  } finally { await fx.restore(); }
+});
+
 test("a restarted toplevel peer keeps its runtime", async () => {
   const fx = makeFixture();
   try {

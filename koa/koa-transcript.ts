@@ -125,8 +125,9 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, completedBash, activityChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; completedBash?: () => { topic?: TopicId; sendId?: string } | undefined; activityChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
-  let bashIndex = 0, bound = topics?.();
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+  const bashRows: number[] = [], bashCorrections = new Set<number>();
+  let bound = topics?.();
   const userIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
     if (!bound) return undefined;
@@ -207,6 +208,15 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const foldChanged = (changes: readonly TopicChange[]) => {
     if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
     history?.foldChanged(changes, key => key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
+    let corrected = false;
+    for (const change of changes) if (change.type === 'bash' && bound) {
+      const seq = bashRows[change.index], item = items[seq], owner = pairedBashTopic(bound, change.index);
+      if (item?.kind === 'bash' && owner) {
+        item.topic = owner.topic; item.sendId = owner.sendId;
+        bashCorrections.add(seq); publish(item); corrected = true;
+      }
+    }
+    if (corrected) flush();
   };
   if (bound) watchTopics(bound, foldChanged);
   let replayCalls: Set<string> | undefined;
@@ -440,7 +450,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (changed) activityChanged?.();
     }
   };
-  const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): void => {
+  const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): Item | undefined => {
     const branch = phase === "branch";
     if (message.role === "toolResult") {
       if (phase === "end" || branch) {
@@ -464,7 +474,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       } else pending.set(item.seq, { message, phase });
       if (phase === "end") { item.ended = ended; assistant = undefined; }
       if (!branch) { if (phase === "update") schedule(); else flush(); }
-      return;
+      return item;
     }
     if (phase !== "end" && !branch) return;
     if (!branch) flush();
@@ -491,8 +501,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         break;
       }
       case "bashExecution": {
-        const owner = branch ? bound && pairedBashTopic(bound, bashIndex) : completedBash?.();
-        bashIndex++;
+        const owner = bound ? pairedBashTopic(bound, bashRows.length) : send ? { sendId: send.id } : undefined;
+        bashRows.push(seq);
         item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...owner, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
       }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
@@ -502,6 +512,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (running) { item.seq = running.seq; item.revision = running.revision; if (running.sendId) item.sendId = running.sendId; items[running.seq] = item; }
     else items.push(item);
     if (!branch) { publish(item); flush(); }
+    return item;
   };
   const annotation = (entry: SessionEntry, notify = true): void => {
     const decoded = decodeAnnotation(entry);
@@ -540,7 +551,23 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (notify) publish(item);
     if (notify) flush();
   };
-  const rebuild = (entries: readonly SessionEntry[] = [], nextSession?: string, leafId: string | null = null): void => {
+  type Saved = { type: 'annotation'; at: number; entry: SessionEntry } | { type: 'message'; message: AgentMessage };
+  const saved = (entry: SessionEntry): Saved[] => {
+    if (entry.type === 'custom') {
+      const decoded = decodeAnnotation(entry);
+      return decoded ? [{ type: 'annotation', at: decoded.at, entry }] : [];
+    }
+    return sessionEntryToContextMessages(entry).map(message => ({ type: 'message', message }));
+  };
+  const appendEntry = (entry: SessionEntry, send?: { id: string; text: string }): Item[] => {
+    const start = items.length;
+    for (const value of saved(entry)) {
+      if (value.type === 'annotation') annotation(value.entry);
+      else applyMessage(value.message, 'end', undefined, [], send);
+    }
+    return items.slice(start);
+  };
+  const rebuild = (branch: readonly SessionEntry[], nextSession?: string): void => {
     const notices = session.type === 'unbound' || session.id === nextSession ? items.filter(item => item.kind === 'notify' || item.kind === 'command').sort((a, b) => a.at - b.at) : [];
     session = { type: 'bound', id: nextSession };
     images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
@@ -548,7 +575,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
-    users.clear(); userIndices.clear(); bashIndex = 0;
+    users.clear(); userIndices.clear(); bashRows.length = 0; bashCorrections.clear();
     assistant = undefined;
     sent.clear();
     dirty.clear();
@@ -556,21 +583,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     pendingTools.clear();
     tools.clear(); posts.clear(); postStarts.clear(); completedCalls.clear();
     try {
-      const byId = new Map(entries.map(entry => [entry.id, entry]));
-      const active: SessionEntry[] = [];
-      for (let entry = leafId === null ? undefined : byId.get(leafId); entry; entry = entry.parentId === null ? undefined : byId.get(entry.parentId)) { active.push(entry); byId.delete(entry.id); }
-      active.reverse();
-      const replayMessages = active.flatMap(sessionEntryToContextMessages);
-      replayCalls = new Set(replayMessages.flatMap(message => message.role === 'toolResult' && !message.isError ? [message.toolCallId] : []));
+      const events = branch.flatMap(saved);
+      const replayMessages = events.filter(event => event.type === 'message');
+      replayCalls = new Set(replayMessages.flatMap(({ message }) => message.role === 'toolResult' && !message.isError ? [message.toolCallId] : []));
       const extra = [
         ...notices.map(notice => ({ type: 'notice' as const, at: notice.at, notice })),
-        ...active.flatMap(entry => { const decoded = decodeAnnotation(entry); return decoded ? [{ type: 'annotation' as const, at: decoded.at, entry }] : []; }),
+        ...events.filter(event => event.type === 'annotation'),
       ].sort((a, b) => a.at - b.at);
       let next = 0;
-      const replay = replayMessages.flatMap(message => {
+      const replay = replayMessages.flatMap(event => {
         const start = next;
-        while (next < extra.length && extra[next].at < message.timestamp) next++;
-        return [...extra.slice(start, next), { type: 'message' as const, message }];
+        while (next < extra.length && extra[next].at < event.message.timestamp) next++;
+        return [...extra.slice(start, next), event];
       });
       replay.push(...extra.slice(next));
       for (const event of replay) {
@@ -601,11 +625,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const catchUp = (after: number, since?: Correction): string => {
     let replay = unreadFrame();
     const corrected = new Set<number>();
+    if (!since) for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
     for (let change = since?.next; change; change = change.tail.next) for (const seq of change.seqs) if (seq <= after) corrected.add(seq);
     const emit = (seq: number) => { replay += frame(JSON.stringify({ type: 'item', item: wireItem(items[seq]) } satisfies PageRecord)); };
     for (const seq of corrected) emit(seq);
     for (let seq = after + 1; seq < items.length; seq++) emit(seq);
-    return replay;
+    return replay + frame(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
   };
   const release = (): Set<ServerResponse> => {
     flush();
@@ -623,10 +648,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (state) body(req, state, 'live');
       const cursor = departures.get(req);
       departures.delete(req);
-      body(req, cursor?.epoch === epoch ? catchUp(cursor.after, cursor.corrections) + frame(JSON.stringify({ type: 'resume', epoch, after: cursor.after } satisfies PageRecord)) : cold ??= reset(), 'reset');
+      body(req, cursor?.epoch === epoch ? catchUp(cursor.after, cursor.corrections) : cold ??= reset(), 'reset');
     }
   };
-  const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => void = applyMessage;
+  const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => Item | undefined = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
   };
@@ -745,5 +770,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    command, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    command, attachmentPath, itemFile, release, show, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

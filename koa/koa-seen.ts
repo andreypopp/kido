@@ -1,12 +1,13 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { resolveTopic, type Topics } from './koa-topics.ts';
+import { messageTopicEntry, resolveTopic, type Topics } from './koa-topics.ts';
 import { isRecord } from './text.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 
 export const SEEN = 'koa.seen';
 export type SeenTime = { topic: TopicId; at: number };
 export type SeenEdit = { type: 'floor'; at: number } | { type: 'topics'; times: SeenTime[] };
-type Seen = { floor?: number; times: Map<TopicId, number> };
+type PostTime = { call: string; at: number };
+type Seen = { floor?: number; times: Map<TopicId, number>; latest: PostTime[] };
 const isTime = (at: unknown): at is number => typeof at === 'number' && Number.isSafeInteger(at) && at >= 0;
 
 export function decodeSeenTimes(value: unknown): SeenTime[] | undefined {
@@ -21,23 +22,32 @@ export function decodeSeenTimes(value: unknown): SeenTime[] | undefined {
   return times;
 }
 
-export function stepSeen(seen: Seen, edit: SeenEdit) {
-  if (edit.type === 'floor') seen.floor = edit.at;
-  else for (const { topic, at } of edit.times) seen.times.set(topic, at);
+export function stepSeen(seen: Seen, entry: SessionEntry) {
+  if (entry.type !== 'custom') return;
+  if (entry.customType === SEEN && isRecord(entry.data)) {
+    if (entry.data.type === 'floor' && isTime(entry.data.at)) {
+      seen.floor = entry.data.at; seen.latest.length = 0;
+    }
+    if (entry.data.type === 'topics') for (const { topic, at } of decodeSeenTimes(entry.data.times) ?? []) seen.times.set(topic, at);
+  } else if (seen.floor === undefined) {
+    const post = messageTopicEntry(entry);
+    if (post?.type !== 'post') return;
+    const old = seen.latest.find(row => row.call === post.call);
+    if (old) old.at = Math.max(old.at, post.at);
+    else seen.latest.push({ call: post.call, at: post.at });
+    seen.latest.sort((a, b) => b.at - a.at);
+    if (seen.latest.length > 2) seen.latest.pop();
+  }
 }
 
 export function foldSeen(entries: readonly SessionEntry[]): Seen {
-  const seen: Seen = { times: new Map() };
-  for (const entry of entries) {
-    if (entry.type !== 'custom' || entry.customType !== SEEN || !isRecord(entry.data)) continue;
-    const data = entry.data;
-    if (data.type === 'floor' && isTime(data.at)) stepSeen(seen, { type: 'floor', at: data.at });
-    if (data.type === 'topics') {
-      const times = decodeSeenTimes(data.times);
-      if (times) stepSeen(seen, { type: 'topics', times });
-    }
-  }
+  const seen: Seen = { times: new Map(), latest: [] };
+  for (const entry of entries) stepSeen(seen, entry);
   return seen;
+}
+
+export function newestPostAt(seen: Seen, except: string): number {
+  return Math.max(0, seen.latest.find(row => row.call !== except)?.at ?? 0);
 }
 
 export function seenAt(seen: Seen, topics: Topics, topic: TopicId): number | undefined {

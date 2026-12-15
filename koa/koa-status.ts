@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { allTopics, resolveTopic, topicAt, topicListing, topicPosition } from "./koa-topics.ts";
+import { resolveTopic, topicAt, topicListing, topicPosition, type Topics } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
 import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
@@ -21,14 +21,9 @@ function topicAddress(id: TopicId, index: number): string | undefined {
   const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(id)}` : id.length <= 23 ? id : undefined;
   if (key !== undefined) return `topic/${index.toString(16).padStart(8, "0")}-${key}`;
 }
-function topicAddresses(root: Agent) {
-  const addresses = new Map<TopicId, string>();
-  for (const topic of allTopics(root.view.topics)) {
-    const index = topicPosition(root.view.topics, topic.id);
-    const address = topic.archived || index === undefined ? undefined : topicAddress(topic.id, index);
-    if (address) addresses.set(topic.id, address);
-  }
-  return addresses;
+function addressOf(topics: Topics, topic: TopicId): string | undefined {
+  const position = topicPosition(topics, topic);
+  if (position !== undefined && topicAt(topics, position) === topic) return topicAddress(topic, position);
 }
 export function lookupTopicAddress(root: Agent, selection: Selection, address: string): { type: 'other' } | { type: 'topic'; id?: TopicId } {
   if (!/^topic\/[^/]*$/.test(address)) return { type: 'other' };
@@ -42,7 +37,6 @@ export function lookupTopicAddress(root: Agent, selection: Selection, address: s
   for (const job of root.host.jobs.registry.jobs.values()) if (job.mode.type === 'job' && job.state.type === 'running' && childTopic(root, { ...job, mode: job.mode }) === id) return { type: 'topic', id };
   return { type: 'topic' };
 }
-type Addresses = ReturnType<typeof topicAddresses>;
 function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   const root = rootOf(agent);
   let top = agent;
@@ -50,34 +44,34 @@ function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   const topic = top.parent ? root.extension?.childTopic(top.id) : job?.topic;
   return topic && resolveTopic(root.view.topics, topic);
 }
-function prefix(agent: Agent, addresses: Addresses, job?: BackgroundJob): string {
+function prefix(agent: Agent, job?: BackgroundJob): string {
   const topic = childTopic(agent, job);
-  return topic ? addresses.get(topic) ?? "z" : "z";
+  return topic ? addressOf(rootOf(agent).view.topics, topic) ?? "z" : "z";
 }
-export function agentPath(agent: Agent, addresses = topicAddresses(rootOf(agent))): string {
+export function agentPath(agent: Agent): string {
   if (!agent.parent) return "";
-  return `${agent.parent.parent ? agentPath(agent.parent, addresses) : prefix(agent, addresses)}/a/${statusKey(agent.id)}`;
+  return `${agent.parent.parent ? agentPath(agent.parent) : prefix(agent)}/a/${statusKey(agent.id)}`;
 }
-export const jobRecord = (agent: Agent, job: BackgroundJob, addresses = topicAddresses(rootOf(agent))): string => `${agent.parent ? agentPath(agent, addresses) : prefix(agent, addresses, job)}/j/${job.id}`;
+export const jobRecord = (agent: Agent, job: BackgroundJob): string => `${agent.parent ? agentPath(agent) : prefix(agent, job)}/j/${job.id}`;
 
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
 export function liveRecords(root: Agent, selection: Selection) {
-  const children: Exclude<Entry, { kind: "topic" }>[] = [], addresses = topicAddresses(root);
+  const children: Exclude<Entry, { kind: "topic" }>[] = [];
   const walk = (agent: Agent, group?: string): void => {
     if (agent.stopping) return;
-    const path = agentPath(agent, addresses), top = group ?? path;
+    const path = agentPath(agent), top = group ?? path;
     if (agent.parent) {
       const dialog = agent.view.state.dialogs[0]?.title;
       const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
       const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent, addresses) } : {}), topic: childTopic(agent), record: { id: path, title, selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
+      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent) } : {}), topic: childTopic(agent), record: { id: path, title, selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
     }
     for (const job of agent.host.jobs.registry.jobs.values()) {
       const mode = job.mode;
       if (mode.type !== "job" || job.state.type !== "running") continue;
-      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), running = { ...job, mode }, id = jobRecord(agent, running, addresses);
+      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), running = { ...job, mode }, id = jobRecord(agent, running);
       children.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) } });
     }
     for (const child of agent.children) walk(child, agent.parent ? top : undefined);
@@ -89,7 +83,7 @@ export function liveRecords(root: Agent, selection: Selection) {
   const snapshot = root.view.topicsState(keep), counts = root.view.unreadCounts();
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
-    const address = addresses.get(topic.id);
+    const address = addressOf(root.view.topics, topic.id);
     if (!address) continue;
     const selected = selectedTopic === topic.id, unread = counts.get(topic.id) ?? 0;
     topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, selection: selected ? "selected" : "offered", ...(!selected && unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });

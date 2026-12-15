@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTopicName } from './records.ts';
+const { foldTopics: referenceFold, topicList: referenceList, firstTopic: referenceFirst } = await import('./testdata/reference-topics.ts');
 import { MESSAGE, TOPIC, BASH, noTopics, foldTopics, stepTopics, topicList, allTopics, messageTopic, resolveTopicRef, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, pairedBashTopic, nameable } from './koa-topics.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
@@ -52,6 +53,23 @@ test('work topics stay empty and a name finds them without restoring their archi
   stepTopics(topics, made(C)); stepTopics(topics, named(C, 'Build work'));
   assert.deepEqual(resolveTopicRef(topics, 'Build work'), { type: 'known', topic: C });
 });
+test('named lookups and the kept-topic snapshot do not repeat row scans', t => {
+  const branch = [made(B), named(B, 'Source work'), made(A), named(A, 'Build work'), made(C), named(C, 'Other work'), entry(TOPIC, { topic: B, change: { type: 'merge', into: A } })];
+  const topics = foldTopics(branch);
+  const rows: unknown = Reflect.get(topics, Object.getOwnPropertySymbols(topics)[0]).rows;
+  assert.ok(rows instanceof Map);
+  const values = t.mock.method(rows, 'values'), keys = t.mock.method(rows, 'keys');
+  const lookups = [' build   WORK ', 'Source work', 'Other work', 'Missing work'].map(name => resolveTopicRef(topics, name));
+  assert.deepEqual(lookups, [{ type: 'known', topic: A }, { type: 'known', topic: A }, { type: 'known', topic: C }, { type: 'new', name: 'Missing work' }]);
+  assert.deepEqual([values.mock.callCount(), keys.mock.callCount()], [0, 0]);
+  const keep = new Set([A, C]);
+  const snapshot = topicSnapshot(topics, new Map(), keep);
+  const reference = referenceFold(branch);
+  assert.deepEqual(snapshot.topics, referenceList(reference, keep));
+  assert.equal(snapshot.first, referenceFirst(reference, keep));
+  assert.deepEqual(snapshot.merged, [[B, A]]);
+  assert.deepEqual([values.mock.callCount(), keys.mock.callCount()], [0, 1]);
+});
 test('bash pairs occupy topics but an unpaired command does not', () => {
   const topics = noTopics(); stepTopics(topics, made(A));
   stepTopics(topics, entry(BASH, { topic: A }));
@@ -74,9 +92,9 @@ const user = (text: string, at = 7): SessionEntry => ({ type: 'message', id: '12
 test('first topic follows making order through merges and drops with a keep set', () => {
   const keep = new Set([A, B]);
   assert.equal(firstTopic(noTopics()), undefined);
-  assert.equal(firstTopic(foldTopics([made(B), made(A)]), keep), B);
-  assert.equal(firstTopic(foldTopics([made(B), made(A), edit(B, { type: 'merge', into: A })]), keep), A);
-  assert.equal(firstTopic(foldTopics([made(B), made(A), edit(B, { type: 'dropped' })]), keep), A);
+  assert.equal(topicSnapshot(foldTopics([made(B), made(A)]), new Map(), keep).first, B);
+  assert.equal(topicSnapshot(foldTopics([made(B), made(A), edit(B, { type: 'merge', into: A })]), new Map(), keep).first, A);
+  assert.equal(topicSnapshot(foldTopics([made(B), made(A), edit(B, { type: 'dropped' })]), new Map(), keep).first, A);
 });
 test('primary uses merged positions and known contributors even when ownership precedes creation', () => {
   const topics = foldTopics([made(A), made(B), owned(C, 7), owned(B, 8)]);

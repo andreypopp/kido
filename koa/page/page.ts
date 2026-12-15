@@ -124,7 +124,8 @@ function topicLabel(id: TopicId) {
 function topicName(id: TopicId) { return topicLabel(id) ?? 'New topic'; }
 const topicColour = (id: TopicId | undefined) => String('topics' in state ? state.topics.find(topic => topic.id === id)?.colour ?? 0 : 0);
 let latestShown: { unread: number } | undefined, locationPending = true;
-let handedOff = false;
+let resetHandoff = false, catchingUp = false;
+const handedOff = new Set<string>();
 const transcript = createTranscript({
   state: () => state, editor(key) {
     if (composerBlocked() || sessionsOpen()) return;
@@ -166,7 +167,7 @@ const transcript = createTranscript({
   projection: () => ({
     scope: state.view.type === 'root' ? { type: 'root', selection: topics.shown() } : { type: 'agent' }, listed: listedTopics(state), live: liveTopics(state),
     first: 'topics' in state && state.first === activeTopic(), covered: state.view.type === 'root' ? transcriptHistory.covered : 0,
-    cards: bashHere().filter((card): card is Done => card.phase === 'completed' && (!handedOff || !!state.turn)),
+    cards: bashHere().filter((card): card is Done => card.phase === 'completed' && !handedOff.has(card.id) && (!resetHandoff || !!state.turn)),
     turn: state.turn?.from, queue: state.queue, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
   }),
   history: { get pending() { return transcriptHistory.pending; }, unloaded: seq => transcriptHistory.unloaded(seq), fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: (seq, generation) => transcriptHistory.anchor(seq, generation) },
@@ -550,7 +551,7 @@ function applyPatch(record: Patch, buffer: boolean) {
   advanceAfter();
 }
 function resetTranscript(record: Reset, coverage = historyCoverage(record)) {
-  pathWarnings.clear(); pathWarningEpoch++; handedOff = true;
+  pathWarnings.clear(); pathWarningEpoch++; resetHandoff = true; handedOff.clear();
   activeBinding().editor.resetCompletion();
   finder.reset(); selected = undefined;
   epoch = record.epoch; after = -1;
@@ -622,11 +623,11 @@ function commitSwitch() {
   if (snapshot.type === 'reset') resetTranscript(snapshot, coverage);
   else apply(snapshot);
   if (older.length) acceptHistory(older);
-  for (const record of pending.records) apply(record);
+  for (const record of pending.records) apply(record, 'live', false);
   if (snapshot.type === 'resume') transcript.queue(pending.state.queue);
   transcript.frame();
 }
-function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
+function apply(record: PageRecord, origin: 'live' | 'landing' = 'live', handoff = !catchingUp) {
   if (record.type === 'state') {
     if (record.view.type !== 'root') watchRoot(record.view.path[0]?.id);
     else stopRootFeed();
@@ -657,9 +658,20 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
       break;
     case 'item': {
       const current = store.items.get(record.item.seq);
-      if (!current && transcriptHistory.outside(record.item.seq)) { transcriptHistory.buffer(record); return; }
+      if (!current && transcriptHistory.outside(record.item.seq)) {
+        if (record.item.kind === 'bash' && record.item.topic) {
+          transcriptHistory.reopen(topics.resolveTopic(state.sessionId, record.item.topic));
+          schedule();
+        } else transcriptHistory.buffer(record);
+        return;
+      }
       if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
         if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
+        if (handoff && record.item.kind === 'bash' && origin === 'live' && !current && record.item.seq > after) {
+          const item = record.item;
+          const card = state.bash.find(card => card.phase === 'completed' && !handedOff.has(card.id) && (item.sendId === undefined || card.sendId === item.sendId));
+          if (card && card.sendId === item.sendId) handedOff.add(card.id);
+        }
         accept(record.item);
       }
       break;
@@ -737,7 +749,9 @@ function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: To
   writeLocation();
 }
 function applyState(record: State, preparedCoverage?: HistoryCoverage) {
-  handedOff = false;
+  resetHandoff = false;
+  if (state.sessionId !== record.sessionId || state.view.id !== record.view.id) handedOff.clear();
+  else for (const id of handedOff) if (!record.bash.some(card => card.id === id)) handedOff.delete(id);
   if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) activeBinding().editor.resetCompletion();
   if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
   const priorRoot = 'topics' in record ? widgetRoot : undefined;
@@ -1089,8 +1103,14 @@ function watchRoot(id?: string) {
       if (record.type === 'reset') parkedHistory = { view: id, sessionId: root.sessionId, coverage: historyCoverage(record) };
       const aliases = root.aliases;
       if (record.type === 'item') {
-        if (record.item.kind === 'retopic' && record.item.ranges.length && parkedHistory && (transcript.rootStore?.items.get(record.item.seq)?.revision ?? -1) < record.item.revision) reopenHistory(parkedHistory.coverage, record.item.topic);
-        record = { ...record, item: canonicalItem(record.item, aliases) };
+        const item = canonicalItem(record.item, aliases), prior = transcript.rootStore?.items.get(item.seq);
+        if (parkedHistory && (prior?.revision ?? -1) < item.revision) {
+          const coverage = parkedHistory.coverage;
+          if (item.kind === 'retopic' && item.ranges.length || item.kind === 'bash' && item.topic && !prior && item.seq < coveredHistory(coverage, { type: 'topic', topic: item.topic }).covered) {
+            reopenHistory(coverage, item.topic);
+          }
+        }
+        record = { ...record, item };
       }
       if (!transcript.rootRecord(root, record)) feed.restart?.(true);
     }
@@ -1121,6 +1141,7 @@ function watchRoot(id?: string) {
 }
 function connect() {
   if (closed || failed) return;
+  catchingUp = !switching && epoch !== '';
   source = new EventSource('/events?' + (switching ? '' : 'epoch=' + encodeURIComponent(epoch) + '&after=' + after + '&') + 'koa=' + encodeURIComponent(koaInstance ?? ''));
   const lost = () => {
     source.onmessage = source.onerror = source.onopen = null;
@@ -1134,6 +1155,8 @@ function connect() {
     const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';
     try {
       const record: PageRecord = JSON.parse(event.data);
+      if (catchingUp && record.type === 'resume') { catchingUp = false; return; }
+      if (record.type === 'reset' || record.type === 'job-reset') catchingUp = false;
       if (metrics && record.type === 'flush') { metrics.bytes = record.bytes; metrics.pending.push({ t: record.t, stages: { id: record.id, received, visibility } }); }
       else if (probe) probe.applying(record.type, () => apply(record));
       else apply(record);

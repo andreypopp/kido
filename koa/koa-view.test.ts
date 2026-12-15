@@ -5,18 +5,21 @@ import { mkdtempSync } from 'node:fs';
 import { test } from 'node:test';
 import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { attachments } from './koa-attach.ts';
-import { createView } from './koa-view.ts';
+import { createView, type Own } from './koa-view.ts';
 import { allTopics, foldTopics, topicSnapshot } from './koa-topics.ts';
 import { parseTopicId, parseTopicName } from './records.ts';
 
 
+const compose = (own: Own) => ({ ...own, jobs: [], topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' as const, selection: { type: 'all' as const } } });
+const entriesManager = (entries: SessionEntry[]) => ({ getEntries: () => entries, getBranch: () => entries, getLeafEntry: () => entries.at(-1), getEntry: (id: string) => entries.find(entry => entry.id === id), getEntryCount: () => entries.length });
+
 test('posts make named topics, restore archives, move alone and set the root sidebar', t => {
   const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager, async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [], async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   let line = '', publications = 0;
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() { publications++; } });
-  t.after(() => view.close());
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { publications++; } });
+  t.after(() => view.close()); view.refresh();
   const result = view.post('first', 'Work', 'Posted first\nMore');
   assert.match(result, /Posted to new topic .*: Work\./);
   const topic = view.topicsState().topics[0].id;
@@ -95,9 +98,9 @@ test('posts make named topics, restore archives, move alone and set the root sid
     assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
   }
   assert.equal(publications, published);
-  view.feed.rebuild(manager.getBranch(), 'session', manager.getBranch().at(-1)?.id);
+  view.feed.rebuild(manager.getBranch(), 'session');
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
-  view.feed.rebuild(manager.getBranch(), 'other-session', manager.getBranch().at(-1)?.id);
+  view.feed.rebuild(manager.getBranch(), 'other-session');
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
   assert.deepEqual(view.mergeTopic(other, topic), { type: 'changed' });
   const merged = manager.getBranch().filter(entry => entry.type === 'custom_message');
@@ -113,10 +116,10 @@ test('posts make named topics, restore archives, move alone and set the root sid
 
 for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {
   const dir = mkdtempSync('/tmp/koa-view-first-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager });
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
-  t.after(() => view.close());
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  t.after(() => view.close()); view.refresh();
   const A = parseTopicId('aaaaaaaa'); assert.ok(A);
   if (mode !== 'no-chat') view.ensureTopic(A);
   const deliver = (text: string, owned: boolean, at: number) => {
@@ -138,11 +141,41 @@ for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) 
   if (mode === 'old-made') assert.equal(view.topicsState().topics[0].name, 'First message');
 });
 
+test('the append cursor consumes persisted entries without replaying live messages', async t => {
+  const dir = mkdtempSync('/tmp/koa-view-cursor-'), manager = SessionManager.inMemory(dir);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  t.after(() => view.close()); view.refresh();
+  const epoch = view.feed.epoch, branch = t.mock.method(manager, 'getBranch'), entries = t.mock.method(manager, 'getEntries');
+  const message = { role: 'user' as const, content: 'Live', timestamp: 1 };
+  view.hooks.onEvent({ type: 'message_start', message }); view.hooks.onEvent({ type: 'message_end', message }); manager.appendMessage(message);
+  const custom = { role: 'custom' as const, customType: 'test', content: 'Live notice', display: true, timestamp: 2 };
+  manager.appendCustomMessageEntry('test', 'Silent notice', true);
+  manager.appendCustomMessageEntry(custom.customType, custom.content, custom.display);
+  view.hooks.onEvent({ type: 'message_start', message: custom }); view.hooks.onEvent({ type: 'message_end', message: custom });
+  const late = { ...custom, content: 'Late notice', timestamp: 3 };
+  view.hooks.onEvent({ type: 'message_start', message: late }); view.hooks.onEvent({ type: 'message_end', message: late });
+  const lateId = manager.appendCustomMessageEntry(late.customType, late.content, late.display);
+  await Promise.resolve();
+  const saved = manager.getEntry(lateId); assert.ok(saved);
+  assert.equal(view.feed.items().at(-1)?.at, Date.parse(saved.timestamp));
+  manager.appendSessionInfo('Renamed'); view.hooks.onEvent({ type: 'session_info_changed', name: 'Renamed' });
+  view.refresh();
+  const rows = () => view.feed.items().map(item => item.kind === 'user' || item.kind === 'notice' ? item.text : item.kind);
+  assert.deepEqual(rows(), ['Live', 'Silent notice', 'Live notice', 'Late notice']);
+  assert.deepEqual([branch.mock.callCount(), entries.mock.callCount(), view.feed.epoch], [0, 0, epoch]);
+  const rebuilt = manager.getBranch();
+  assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(rebuilt)));
+  const live = rows(); view.feed.rebuild(rebuilt, 'session');
+  assert.deepEqual(rows(), live);
+});
+
 test('view event waiters resolve together, cancel and stop with the session', async t => {
   const dir = mkdtempSync('/tmp/koa-view-');
-  const session: AgentSession = Object.assign(Object.create(null), { getSessionStats: () => ({ totalMessages: 0 }), sessionManager: { getBranch: () => [] } });
+  const session: AgentSession = Object.assign(Object.create(null), { getSessionStats: () => ({ totalMessages: 0 }), sessionManager: entriesManager([]) });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
   t.after(() => view.close());
   const first = view.wait('agent_settled'), second = view.wait('agent_settled'), started = view.wait('agent_start'), cancelled = view.wait('agent_settled');
   let startDone = false, cancelDone = false;
@@ -156,21 +189,37 @@ test('view event waiters resolve together, cancel and stop with the session', as
   const fresh = view.wait('agent_start'); view.hooks.onEvent({ type: 'agent_start' }); assert.deepEqual(await fresh.done, 'event');
   assert.deepEqual(cancelDone, false);
 });
+test('unchanged turn and settle share one session stats sample', t => {
+  const dir = mkdtempSync('/tmp/koa-view-stats-'), manager = SessionManager.inMemory(dir);
+  const getSessionStats = t.mock.fn(() => ({ totalMessages: manager.getEntryCount(), contextUsage: { tokens: manager.getEntryCount(), contextWindow: 100, percent: manager.getEntryCount() } }));
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats, getAvailableThinkingLevels: () => [] });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  t.after(() => view.close());
+  view.refresh();
+  manager.appendMessage({ role: 'user', content: 'next', timestamp: 1 });
+  view.hooks.onEvent({ type: 'turn_end', message: { role: 'user', content: 'next', timestamp: 1 }, toolResults: [] });
+  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+  assert.equal(getSessionStats.mock.callCount(), 2);
+  assert.deepEqual(view.state.context, { tokens: 1, window: 100, percent: 1 });
+});
+
 test('saved compaction adds one summary without resetting the live transcript', t => {
   const dir = mkdtempSync('/tmp/koa-view-');
   const entries: SessionEntry[] = [{ type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message: { role: 'user', content: 'before', timestamp: 1 } }];
   const session: AgentSession = Object.assign(Object.create(null), {
-    getSessionStats: () => ({ totalMessages: 1 }), sessionId: 'session',
-    sessionManager: { getEntries: () => entries, getBranch: () => entries, getLeafId: () => entries.at(-1)?.id ?? null },
+    getSessionStats: () => ({ totalMessages: 1 }), getAvailableThinkingLevels: () => [], sessionId: 'session', sessionName: 'test',
+    sessionManager: entriesManager(entries),
   });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   const view = createView({ sessionEntryToContextMessages,
     dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
-    agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); },
-    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
+    agent: () => ({ session, runtime }), compose,
+    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {},
   });
   t.after(() => view.close());
-  view.rebuild();
+  view.refresh();
+  const branch = t.mock.method(session.sessionManager, 'getBranch');
   const req = new IncomingMessage(new Socket()); req.method = 'GET'; req.url = '/events';
   const res = new ServerResponse(req), records: { type: string; epoch?: string; items?: { seq: number; revision: number }[]; item?: { kind: string; seq: number; revision: number; at: number } }[] = [];
   res.write = chunk => { records.push(JSON.parse(String(chunk).slice(6))); return true; };
@@ -192,34 +241,42 @@ test('saved compaction adds one summary without resetting the live transcript', 
   entries.push({ type: 'message', id: 'bash', parentId: 'compact', timestamp: new Date(5).toISOString(), message: { role: 'bashExecution', command: 'pwd', output: dir, exitCode: 0, cancelled: false, truncated: false, timestamp: 5 } });
   view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false });
   assert.deepEqual(view.state.bash, []);
-  assert.equal(records.filter(record => record.type === 'reset').length, 2);
+  assert.equal(records.filter(record => record.type === 'reset').length, 1);
+  assert.equal(branch.mock.callCount(), 0);
 });
 
-test('a completed command reset arrives before the state that removes its live card', t => {
+test('a persisted command appends before the state that removes its live card', t => {
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
-  const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:{getEntries:()=>entries,getBranch:()=>entries,getLeafId:()=>entries.at(-1)?.id??null}});
+  const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:entriesManager(entries)});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own, jobs: [], topics: [], merged: [], agents:[],pathEditor:false,view:{id:'root',path:[],type:'root',selection:{type:'all'}}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose,status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},changed(){}});
   t.after(()=>view.close());view.refresh();
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
   res.write=chunk=>{records.push(JSON.parse(String(chunk).slice(6)));return true};
   view.feed.handle(req,res,{type:'selected'});records.length=0;
   view.state.bash.push({id:'command',command:'pwd',excludeFromContext:false,started:4,phase:'completed',ended:5,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}});
+  const finished = view.state.bash[0];
+  view.state.bash[0] = { id: 'command', command: 'pwd', excludeFromContext: false, started: 4, phase: 'running', output: { text: dir, cut: 0 } };
   entries.push({type:'message',id:'command',parentId:null,timestamp:new Date(5).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:5}});
-  view.rebuild();
-  assert.deepEqual(records.map(record=>record.type),['reset','state']);
-  assert.equal(records[0].items?.some(item=>item.kind==='bash'),true);
-  assert.deepEqual(records[1].bash,[]);
+  const message = { role: 'custom' as const, customType: 'test', content: 'Arrived after bash', display: true, timestamp: 6 };
+  entries.push({type:'custom_message',id:'notice',parentId:'command',timestamp:new Date(6).toISOString(),customType:message.customType,content:message.content,display:true});
+  view.hooks.onEvent({type:'message_start',message}); view.hooks.onEvent({type:'message_end',message});
+  assert.deepEqual(view.feed.items(), [], 'the notice waits behind the persisted command');
+  view.state.bash[0] = finished;
+  view.settleBash();
+  assert.deepEqual(records.map(record=>record.type),['item','item','state']);
+  assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice']);
+  assert.deepEqual(records[2].bash,[]);
   view.hooks.onEvent({type:'agent_start'});
   view.state.bash.push({id:'A',command:'pwd',excludeFromContext:false,started:6,phase:'completed',ended:7,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}},{id:'B',command:'make',excludeFromContext:false,started:8,phase:'running',output:{text:'running',cut:0}});
-  entries.push({type:'message',id:'A',parentId:'command',timestamp:new Date(7).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:7}});
+  entries.push({type:'message',id:'A',parentId:'notice',timestamp:new Date(7).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:7}});
   records.length=0;view.hooks.onEvent({type:'agent_settled',aborted:false});
-  const reset=records.findIndex(record=>record.type==='reset');
-  assert.ok(reset>=0,'settling publishes a completed execution while another command runs');
-  assert.equal(records[reset].items?.filter(item=>item.kind==='bash').length,2);
+  const append=records.findIndex(record=>record.type==='item');
+  assert.ok(append>=0,'settling publishes a completed execution while another command runs');
+  assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice','bash']);
   assert.deepEqual(view.state.bash.map(card=>card.id),['B']);
-  assert.deepEqual(records.slice(reset).map(record=>record.type),['reset','state']);
+  assert.deepEqual(records.slice(append).map(record=>record.type),['item','state']);
 });
 
 test('root status keeps the latest visible message through work, errors and resume', t => {
@@ -227,16 +284,16 @@ test('root status keeps the latest visible message through work, errors and resu
   const entries: SessionEntry[] = [];
   const session: AgentSession = Object.assign(Object.create(null), {
     getSessionStats: () => ({ totalMessages: entries.length }), getAvailableThinkingLevels: () => [],
-    sessionManager: { getEntries: () => entries, getBranch: () => entries, getLeafId: () => entries.at(-1)?.id ?? null },
+    sessionManager: entriesManager(entries),
   });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   const statuses: [string, string][] = [];
   const view = createView({ sessionEntryToContextMessages,
     dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, jobs: [], topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' as const, selection: { type: 'all' as const } } }),
+    compose,
     status: (value, message) => { statuses.push([value, message]); },
-    title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
+    title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {},
   });
   t.after(() => view.close());
   const user = (content: string) => {
@@ -279,7 +336,47 @@ test('root status keeps the latest visible message through work, errors and resu
   view.resetSession();
   view.refresh();
   assert.deepEqual(statuses.at(-1), ['idle', 'Next request']);
+  const epoch = view.feed.epoch;
+  const items = view.feed.items().slice();
+  const branch = t.mock.method(session.sessionManager, 'getBranch');
+  const all = t.mock.method(session.sessionManager, 'getEntries');
+  view.refresh(); view.hooks.treeNavigated(undefined);
+  assert.deepEqual([branch.mock.callCount(), all.mock.callCount()], [0, 0]);
+  assert.equal(view.feed.epoch, epoch);
+  assert.deepEqual(view.feed.items(), items);
+  assert.deepEqual(statuses.at(-1), ['idle', 'Next request']);
+  const reply = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'First block' }, { type: 'text' as const, text: 'Last block' }], stopReason: 'stop' as const, api: 'anthropic-messages' as const, provider: 'test', model: 'test', timestamp: 100, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  view.hooks.onEvent({type:'message_end', message:reply});
+  entries.push({type:'message', id:'reply', parentId:entries.at(-1)?.id ?? null, timestamp:new Date(100).toISOString(), message:reply});
+  assert.deepEqual(statuses.at(-1), ['idle', 'Last block']);
+  view.resetSession(); view.refresh();
+  assert.deepEqual(statuses.at(-1), ['idle', 'Last block']);
   entries.splice(0, entries.length, { type: 'message', id: 'other', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Other **branch**\nDetails', timestamp: 0 } });
   view.hooks.treeNavigated(undefined);
   assert.deepEqual(statuses.at(-1), ['idle', 'Other branch']);
+});
+
+test('sibling navigation matches a fresh load, and the same leaf does not replay', t => {
+  const dir = mkdtempSync('/tmp/koa-view-siblings-'), manager = SessionManager.inMemory(dir);
+  const message = (content: string, timestamp: number) => manager.appendMessage({ role: 'user', content, timestamp });
+  const root = message('Common', 1), left = message('Left', 2);
+  manager.branch(root); const right = message('Right', 3); manager.branch(left);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const make = (name: string) => {
+    const path = `${dir}/${name}`;
+    return createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir: path, metrics: false, attached: attachments(path), name, cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  };
+  const live = make('live'), fresh = make('fresh');
+  t.after(() => { live.close(); fresh.close(); });
+  live.refresh(); const epoch = live.feed.epoch;
+  manager.branch(right); live.hooks.treeNavigated(undefined); fresh.refresh();
+  const text = (view: typeof live) => view.feed.items().flatMap(item => item.kind === 'user' ? [item.text] : []);
+  assert.notEqual(live.feed.epoch, epoch);
+  assert.deepEqual(text(live), ['Common', 'Right']);
+  assert.deepEqual(text(live), text(fresh));
+  assert.deepEqual(live.topicsState(), fresh.topicsState());
+  const branch = t.mock.method(manager, 'getBranch'), entries = t.mock.method(manager, 'getEntries');
+  const current = live.feed.epoch; live.hooks.treeNavigated(undefined);
+  assert.deepEqual([live.feed.epoch, branch.mock.callCount(), entries.mock.callCount()], [current, 0, 0]);
 });

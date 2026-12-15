@@ -153,7 +153,7 @@ async function files(query: string, cwd: string, fd: string | undefined, signal:
   });
 }
 
-export async function complete(text: string, pos: number, options: { cwd: string; commands(): Promise<readonly CompletionCommand[]>; fd: string | undefined; signal: AbortSignal; agents?: (token: string) => ReturnType<typeof agentCompletionItems> }): Promise<PromptCompletion> {
+export async function complete(text: string, pos: number, options: { cwd: string; commands(): Promise<readonly CompletionCommand[]>; fd: string | undefined; signal: AbortSignal; agents?: (token: string) => Promise<ReturnType<typeof agentCompletionItems>> }): Promise<PromptCompletion> {
   const result: PromptCompletion = { type: 'prompt', from: pos, to: pos, options: [] };
   if (options.signal.aborted) return result;
   const lineStart = text.lastIndexOf("\n", pos - 1) + 1, before = text.slice(lineStart, pos);
@@ -162,8 +162,8 @@ export async function complete(text: string, pos: number, options: { cwd: string
     result.from = pos - mention.text.length;
     const { quoted, agent: token } = mention;
     if (quoted && text[pos] === '"') result.to++;
-    const agents = token === undefined ? [] : options.agents?.(token) ?? [];
-    result.options = [...agents.map(item => ({ kind: "agent" as const, label: item.label, detail: item.description, insert: item.value + " ", matched: fuzzyMatch(token ?? "", item.label.slice(1)).positions.map(index => index + 1) })), ...(await files(mention.text.slice(quoted ? 2 : 1), options.cwd, options.fd, options.signal)).map((entry): CompletionOption => {
+    const [agents, paths] = await Promise.all([token === undefined ? [] : options.agents?.(token) ?? [], files(mention.text.slice(quoted ? 2 : 1), options.cwd, options.fd, options.signal)]);
+    result.options = [...agents.map(item => ({ kind: "agent" as const, label: item.label, detail: item.description, insert: item.value + " ", matched: fuzzyMatch(token ?? "", item.label.slice(1)).positions.map(index => index + 1) })), ...paths.map((entry): CompletionOption => {
       const needsQuotes = quoted || pathSeparator.test(entry.display), insert = '@' + (needsQuotes ? '"' + entry.display + '"' : entry.display) + (entry.directory ? '' : ' ');
       return { label: entry.display, insert, kind: entry.directory ? 'directory' : 'file', ...(entry.directory && needsQuotes ? { cursor: insert.length - 1 } : {}) };
     })];

@@ -14,8 +14,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
-export async function linkFakeKo(dir: string) {
-  const fake = process.env.KO_FAKE_KO;
+export async function linkFakeKo(dir: string, fake = process.env.KO_FAKE_KO) {
   if (!fake) throw new Error("KO_FAKE_KO is not set; run make -C koa test");
   await stat(fake);
   await symlink(fake, join(dir, "ko"));
@@ -131,7 +130,7 @@ export const postTool = (topic: string, message: string) => ({ name: 'post_messa
 export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
 
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { surfacePath?: () => string; page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -155,7 +154,7 @@ export async function realFixture(t: After, options: Real) {
   const extensions = await Promise.all(Object.entries(options.extensions ?? {}).map(async ([name, source]) => { const file = join(dir, name); await writeFile(file, source); return ["--extension", file]; }));
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
   if (options.panes || options.page) {
-    await linkFakeKo(dir);
+    await linkFakeKo(dir, options.ko);
     await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes ?? [{ ...selfPane(), surface: { type: "page", serving: true, page: { path: "/" } } }]));
     await writeFile(join(dir, "feed.jsonl"), "");
     await writeFile(join(dir, "acks.jsonl"), "");

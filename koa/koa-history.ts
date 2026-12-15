@@ -323,6 +323,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         break;
       }
       case 'archive': owners.add(change.topic); break;
+      case 'bash': break;
     }
     update(affected, classify, entries.length, before);
     for (const id of owners) archive(id);

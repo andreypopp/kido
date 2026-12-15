@@ -128,7 +128,7 @@ test("reply annotations reach events live and on a rebuild", async t => {
       const extensions = join(dir, 'agent', 'extensions'); await mkdir(extensions, { recursive: true });
       await writeFile(join(extensions, 'annotations.ts'), `export default function(pi) {
       pi.on('turn_end', event => { if(event.message.content.some(block => block.type === 'text' && block.text === 'Should I proceed?')) pi.appendEntry('reply-annotations', { reply: { at: event.message.timestamp, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }] }); });
-      pi.registerCommand('back', { description: 'rebuild annotated reply', handler: async (_args, ctx) => { const entry = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === 'reply-annotations'); await ctx.navigateTree(entry.id, { summarize: false }); } });
+      pi.registerCommand('back', { description: 'rebuild annotated reply', handler: async (_args, ctx) => { const entry = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === 'reply-annotations'); pi.appendEntry('test-after-annotation', {}); await ctx.navigateTree(entry.id, { summarize: false }); } });
     }`);
     },
   });

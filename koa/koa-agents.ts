@@ -61,7 +61,8 @@ export type SpawnPlan = {
 export type Extension = JobSink & {
   completionContext(signal: AbortSignal): Promise<CompletionContext>;
   receive(message: InProcessMessage): Promise<void>;
-  scope(maxAgeMs: number, ended?: boolean): Promise<AgentRow[]>;
+  scope(maxAgeMs: number, ended?: boolean): Promise<{ ok: boolean; rows: AgentRow[] }>;
+  paneScopeLive(): boolean;
   chatMessage(text: string): void;
   markWork(child: string): void;
   childState(child: string): { reported: boolean; text?: string };
@@ -453,7 +454,7 @@ export function createTree(options: TreeOptions): Tree {
           return { cancelled: result.cancelled };
         },
         switchSession: (file, opts) => agent.parent ? rootOnly("resume") : replace(agent, "resume", () => runtime.switchSession(file, opts)),
-        reload: () => session.reload(),
+        reload: async () => { await session.reload(); view.refresh(); },
       },
       shutdownHandler: () => { setImmediate(() => { if (agent.parent) void stop(agent, "stopped"); else view.hooks.shutdown(); }); },
       onError: error => view.hooks.notify(`extension ${error.extensionPath}: ${error.event}: ${error.error}`, "error"),
@@ -588,6 +589,7 @@ export function createTree(options: TreeOptions): Tree {
     const file = agent.runtime?.session.sessionFile;
     const old = agent.runtime;
     agent.runtime = undefined;
+    options.changed();
     agent.unsubscribe?.(); agent.unsubscribe = undefined;
     await old?.dispose().catch(() => {});
     const gone = () => agent.stopping || !agent.parent?.children.includes(agent);
@@ -602,6 +604,7 @@ export function createTree(options: TreeOptions): Tree {
         return;
       }
       await attach(agent);
+      options.changed();
     } catch (error) { view.fail(error); }
   };
 
@@ -618,7 +621,6 @@ export function createTree(options: TreeOptions): Tree {
       agent.parent.extension?.markEnded(agent.id, cause);
     }
     agent.view.close();
-    options.changed();
   };
   const stopOne = (agent: Agent, cause: AgentEnd): Promise<void> => {
     const running = stops.get(agent) ?? finishOne(agent, cause);

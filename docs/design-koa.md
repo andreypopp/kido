@@ -644,6 +644,39 @@ entry-to-message conversion. Compaction keeps earlier turns visible
 and adds a summary at its branch position. Other branches are not
 shown. Live and rebuilt messages use the same conversion.
 
+**The indices are built once and then kept** (user decision). The
+view (`koa/koa-view.ts`) folds the topics and the feed from the
+branch, and the read state from every entry of the session, when a
+session loads, and keeps a cursor: the
+session manager, its leaf entry and its entry count. At each pi
+event, after its own appends, at a command's settlement and at a
+refresh, it follows the leaf back to the cursor's entry and applies
+only that suffix, oldest first: the topic and read folds step each
+new entry, and the feed appends the entries that no live event
+showed (a `!` command's message, a displayed custom message, an
+annotation, a compaction summary). An equal leaf and count cost
+nothing, so a refresh or a tree navigation to the same leaf does not
+replay. Only these rebuild, with a new epoch: a session load, a
+switch or fork to another session manager, a reload that does not
+reach the cursor's entry from the leaf, and changed ancestry. A
+cursor that the leaf does not reach, or a count that the suffix does
+not explain, is replaced history. A tree navigation to another
+branch therefore rebuilds: a rollback to the fork point is not
+possible, because a merge combines contributions destructively and
+later entries (tool results, annotations, moves, notices placed by
+time) change rows of the shared prefix.
+
+pi emits an ordinary message's `message_end` before it appends its
+entry, so the feed shows that message live and the next sync only
+steps the folds with its entry. A custom message is not shown from
+its events: pi gives the saved one a new timestamp, so the feed shows
+it from its entry. The sidebar line is the last qualifying text block of
+the newest item, live and in a rebuild; a rebuild finds it by a
+backward walk, and each appended item replaces it. pi's `getSessionStats` projects the
+context and walks the branch, so the view keeps one sample for each
+manager, leaf, entry count, session file and context window, and
+publishes only when the usage changed.
+
 In a root session a text block of the model's message is an `output`
 block, a step, and a `post_message` call adds a post item after the
 model's item ("Topics", "The agent's posts").
@@ -1429,15 +1462,26 @@ it was typed ("Topics", "Rows").
 
 A running command is a step of the work line, with no output
 ("The work line"); the chat shows it only when it ended. The saved
-pi bash message becomes the transcript item. Completed commands can wait for pi to record
-them at turn settlement. When the view is not working, a completed
-command is already in pi's entries, so koa rebuilds the transcript
-at settlement, also while another command still runs, and the
-rebuild drops the completed cards. Every reset that the page gets
-while koa is not working therefore holds each completed command, and
-the page drops its completed cards in the frame that renders that
-reset: the card and its finished row never show together, and no
-frame shows neither.
+pi bash message becomes the transcript item. pi emits no event for
+that message: it appends it before `runBash` returns when idle, and
+during a turn it queues it and flushes the queue later, at the
+latest at settlement. The view's cursor finds the saved message
+("Transcript model") and appends it as an item in the order in which
+pi saved it, never from the card, with the
+owner that `pairedBashTopic` gives by ordinal, as a rebuild does.
+A saved message waits while the oldest card still runs, and later
+entries wait behind it. The host removes the card after it appends
+the item. The page hides one completed card for each new live bash
+item, until a state no longer lists that card: the card with the
+item's send id, or else the oldest completed card when it has no
+send id either. The rows of a catch-up (a reconnect or a return to a
+parked root, which end with the resume record) and the rows that a
+switch buffers hide no card, and a reset still hides every completed
+card while koa is not working. A late ownership entry corrects the
+bash row of its ordinal in place, and a catch-up includes such
+corrections also below the reconnect cursor. So the
+card and its finished row of a matched live handoff never show
+together, and no frame shows neither.
 
 A completed card and a finished row have one shape: open by default,
 with the output in a box of at most twelve lines that scrolls inside
@@ -1767,17 +1811,12 @@ else stores a topic. The rules that a change can break:
 
 The view (`koa/koa-view.ts`) owns one fold value and changes it in
 place: a copy for each live entry cost the size of the state each
-time. pi emits `message_end` BEFORE it appends that message's entry,
-and emits no `entry_appended` for an ordinary message, so the view
-never reads the branch for the message itself. At `message_end` of a
-user's, an assistant's or a `!` command's message it steps the fold
-with an entry that it makes from the message, through the same
-`stepTopics`, so the live value and a rebuild's are equal; when the
-branch is still empty there, it steps at the session's next event,
-so that the first entry's id is the real one. It steps the fold with
-each entry that koa itself appends, steps the newest session-info
-entry when the session's name changes (that step is idempotent), and
-folds the whole branch at a rebuild and a tree navigation.
+time. It steps the fold with each saved entry that its cursor finds
+("Transcript model"), so the live value and a rebuild's are equal
+and the first entry's id is the real one; it folds the whole branch
+only at a rebuild. The fold keeps an index of normalized names to
+topic ids, so a name lookup does not scan the rows; the resolution
+order (id, unique current name, ambiguous, alias) is unchanged.
 
 pi keeps a new session's entries in memory until its first user or
 assistant message, so the fold reads the session manager's branch,
@@ -2158,7 +2197,7 @@ none. A
 compaction can summarize it away; `list_topics` is the state.
 
 A move names its row by the feed's epoch and seq (a tree navigation
-rebuilds the feed and uses the seqs again). A user's message and a
+to another branch rebuilds the feed and uses the seqs again). A user's message and a
 post can move; the view derives the message's key from the item and
 appends a `koa.message` entry with
 the new topic. Each message moves alone: the steps are in every chat,
@@ -2622,12 +2661,22 @@ A root outside a runtime observes peers with a non-sizing, unfocused
 client stream. Changed peer facts append to its registry without
 notifying the model. The page's agent rows (the `agents` of its
 state, which make `@name` links) derive from the selected agent's
-scope. They are derived again, from a fresh pane list, when this
-stream applies a change of the panes, so a peer that writes its name
-after its spawn or resume ended still becomes a link. View switches,
-agent-tool ends and displayed custom messages also derive them. At
-most one derivation runs for each agent; changes during it cause one
-more. The state is published only when the rows changed. A refused initial connection stops retrying;
+scope. Each agent keeps its rows for one generation of the scope. The
+generation moves when this stream applies a change of the panes that
+can change a link (a placement, a death, a name, or the koa session
+of a pane's status), when a child starts, stops or is replaced, and
+when the root's session, name or extension changes; then the
+selected agent and the agents with a subscribed feed derive their
+rows again, from a fresh pane list. So a peer that writes its name
+after its spawn or resume ended still becomes a link. A view switch
+derives the rows of an agent whose generation is old; without a live
+stream of the panes it always derives them again. At most one
+derivation runs for each agent; a generation that moves during it
+causes one more. A failed pane query keeps the last rows and retries
+with a capped backoff. The state is published only when the rows
+changed.
+`@` completion of an agent name, the tools and a typed lookup query
+a fresh scope. A refused initial connection stops retrying;
 a transport disconnect reconnects. A peer that begins and ends while
 unobserved is not recorded. An inside-runtime root cannot open this
 client stream. A saved ended peer can restart as a new top-level pane

@@ -1,18 +1,17 @@
-import { SEEN, foldSeen, stepSeen, seenAt, type SeenEdit, type SeenTime } from './koa-seen.ts';
-import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, newestPostAt, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit, type SeenTime } from './koa-seen.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import type { AgentSession, AgentSessionEvent, AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import { attachments } from "./koa-attach.ts";
 import { prompts } from "./koa-queue.ts";
 import { later } from "./koa-timer.ts";
-import { errorText, contentText, replaceControlCharacters } from "./text.ts";
+import { errorText, replaceControlCharacters } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { decodePrompt } from './prompt.ts';
 import { wasQueued, type Agent, type Dialogs } from "./koa-agents.ts";
-import type { Life, AbortTarget, State, StateData, Dialog, Bash, CommandResult, Attachment } from "./koa-records.ts";
+import type { Life, AbortTarget, State, StateData, Dialog, CommandResult } from "./koa-records.ts";
 
 const FLUSH_MS = 50;
 
@@ -20,6 +19,9 @@ type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: stri
 type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Replaced = "new" | "resume" | "fork" | undefined;
+type Message = Extract<AgentSessionEvent, { type: 'message_end' }>['message'];
+type Cursor = { manager: AgentSession['sessionManager']; leaf: SessionEntry | null; count: number };
+type FeedWork = { type: 'entry'; entry: SessionEntry } | { type: 'event'; event: AgentSessionEvent };
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 
 export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number };
@@ -39,7 +41,6 @@ type ViewOptions = {
   closed(): boolean;
   cancelEditor(): void;
   shutdown(): void;
-  agentsChanged(): void;
   changed(): void;
 };
 
@@ -47,12 +48,8 @@ export type AgentView = ReturnType<typeof createView>;
 
 const sidebarLine = (text: string): string => markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
 
-function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }>['message'], attachments: readonly Attachment[]): string {
-  if (message.role !== 'user' && message.role !== 'assistant') return '';
-  const source = contentText(message.content);
-  const text = message.role === 'user' ? decodePrompt(source, attachments).text : source;
-  if (message.role === 'user' && text.startsWith('/')) return '';
-  return sidebarLine(text);
+function readCursor({ sessionManager: manager }: AgentSession): Cursor {
+  return { manager, leaf: manager.getLeafEntry() ?? null, count: manager.getEntryCount() };
 }
 
 export function createView(options: ViewOptions) {
@@ -83,19 +80,18 @@ export function createView(options: ViewOptions) {
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     return topicSnapshot(topics, activity, keep);
   };
-  const completedTopics: { topic?: TopicId; sendId?: string }[] = [];
+  let cursor: Cursor | undefined;
+  let delivered = new WeakSet<Message>();
+  const deferred: FeedWork[] = [];
+  let draining = false;
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, completedBash: () => completedTopics.shift(), ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish(), unreadChanged: () => { if (syncUnread()) options.changed(); } } : {}) });
-  const syncTopics = (id: string | null) => {
-    const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
-    if (entry) { stepTopics(topics, entry); }
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish(), unreadChanged: () => { if (syncUnread()) options.changed(); } } : {}) });
+  const appendTopic = (customType: string, data: unknown) => {
+    options.agent().session.sessionManager.appendCustomEntry(customType, data);
+    sync();
   };
-  const appendTopic = (customType: string, data: unknown) => syncTopics(options.agent().session.sessionManager.appendCustomEntry(customType, data));
-  const appendSeen = (edit: SeenEdit) => {
-    options.agent().session.sessionManager.appendCustomEntry(SEEN, edit);
-    stepSeen(seen, edit);
-  };
+  const appendSeen = (edit: SeenEdit) => appendTopic(SEEN, edit);
   const editTopic = (edit: TopicEdit) => {
     if (edit.change.type === 'merge' || edit.change.type === 'dropped' || edit.change.type === 'name' && edit.change.by === 'user') { naming.get(edit.topic)?.abort(); naming.delete(edit.topic); }
     appendTopic(TOPIC, edit);
@@ -121,9 +117,9 @@ export function createView(options: ViewOptions) {
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
   const own = (): Own => ({ ...state, queue: pendingPrompts.view(), life });
   let root: Root = { value: "idle", message: "" };
-  const nameSession = (session: AgentSession) => {
-    if (options.name === undefined && !session.sessionName) session.setSessionName("koa");
-    state.name = options.name ?? session.sessionName ?? "";
+  const nameSession = (name: string | undefined) => {
+    state.name = options.name ?? name ?? "";
+    if (options.name === undefined && !name) options.agent().session.setSessionName("koa");
   };
   let lastText = "";
   const publish = (dialogsChanged = false) => {
@@ -176,69 +172,137 @@ export function createView(options: ViewOptions) {
     process.stderr.write(`koa: ${life.message}\n`);
     status("clear", lastText); publish(true);
   };
+  let sampled: (Cursor & { file: string | undefined; window: number | undefined; result: ReturnType<AgentSession['getSessionStats']> }) | undefined;
+  const sessionStats = () => {
+    const { session } = options.agent(), next = readCursor(session);
+    const { manager, leaf, count } = next;
+    const file = session.sessionFile, window = (session.routedModel?.model ?? session.model)?.contextWindow;
+    if (sampled?.manager === manager && sampled.leaf === leaf && sampled.count === count && sampled.file === file && sampled.window === window) return sampled.result;
+    const result = session.getSessionStats();
+    sampled = { ...next, file, window, result };
+    return result;
+  };
   const stats = (notify = true) => {
-    const result = options.agent().session.getSessionStats();
-    const usage = result.contextUsage;
-    state.context = usage && { tokens: usage.tokens, window: usage.contextWindow, percent: usage.percent };
-    if (notify) publish();
+    const result = sessionStats(), usage = result.contextUsage, before = state.context;
+    if (before?.tokens !== usage?.tokens || before?.window !== usage?.contextWindow || before?.percent !== usage?.percent) {
+      state.context = usage && { tokens: usage.tokens, window: usage.contextWindow, percent: usage.percent };
+      if (notify) publish();
+    }
     return result.totalMessages;
   };
   const levels = (notify = true) => { state.levels = options.agent().session.getAvailableThinkingLevels(); if (notify) publish(); };
-  const rebuild = () => {
-    const { session } = options.agent();
-    const completed: Bash[] = state.turn ? [] : state.bash.filter(item => item.phase === "completed");
-    const previous = state.bash;
-    state.bash = previous.filter(item => !completed.includes(item));
-    try {
-      topics = foldTopics(session.sessionManager.getBranch());
-      const entries = session.sessionManager.getEntries();
-      if (options.root) seen = foldSeen(entries);
-      completedTopics.length = 0;
-      feed.rebuild(entries, state.sessionId, session.sessionManager.getLeafId());
+  const itemLine = (item: ReturnType<typeof feed.items>[number]): string => {
+    if (item.kind === 'user' && !item.text.startsWith('/')) return sidebarLine(item.text);
+    if (item.kind === 'assistant' && (!options.root || item.post)) {
+      for (let i = item.blocks.length - 1; i >= 0; i--) {
+        const block = item.blocks[i];
+        if (block.type === 'text') { const line = sidebarLine(block.text); if (line) return line; }
+      }
     }
-    catch (error) { state.bash = previous; throw error; }
-    if (state.bash.length !== previous.length) publish();
+    return '';
   };
   const restoreMessage = () => {
     lastText = '';
-    for (const item of feed.items()) {
-      if (item.kind === 'user' && !item.text.startsWith('/')) lastText = sidebarLine(item.text) || lastText;
-      if (item.kind === 'assistant' && (!options.root || item.post)) for (const block of item.blocks) if (block.type === 'text') lastText = sidebarLine(block.text) || lastText;
-    }
+    const items = feed.items();
+    for (let i = items.length - 1; i >= 0 && !lastText; i--) lastText = itemLine(items[i]);
     status(root.value, lastText);
+  };
+  const rebuild = (next: Cursor) => {
+    const branch = next.manager.getBranch();
+    sampled = undefined;
+    topics = options.root ? foldTopics(branch) : noTopics();
+    if (options.root) seen = foldSeen(next.manager.getEntries());
+    delivered = new WeakSet(); deferred.length = 0;
+    cursor = next;
+    try { feed.rebuild(branch, state.sessionId); }
+    catch (error) { cursor = undefined; throw error; }
+    nameSession(options.name ?? options.agent().session.sessionName);
+    restoreMessage();
+  };
+  const sync = (load = false, live?: Message, notify = true) => {
+    const prior = cursor;
+    if (!prior && !load) return;
+    const current = readCursor(options.agent().session), { manager, leaf, count } = current;
+    if (prior?.manager !== manager) { rebuild(current); return; }
+    if (leaf !== prior.leaf || count !== prior.count) {
+      const suffix: SessionEntry[] = [], delta = count - prior.count;
+      let entry = leaf;
+      while (entry && entry !== prior.leaf && suffix.length < delta) {
+        suffix.push(entry);
+        if (entry.parentId === null) entry = null;
+        else {
+          const parent = manager.getEntry(entry.parentId);
+          if (!parent) { rebuild(current); return; }
+          entry = parent;
+        }
+      }
+      if (entry !== prior.leaf || suffix.length !== delta) { rebuild(current); return; }
+      cursor = current;
+      for (const saved of suffix.reverse()) {
+        if (options.root) { stepTopics(topics, saved); stepSeen(seen, saved); }
+        if (saved.type === 'session_info') state.name = options.name ?? saved.name?.trim() ?? '';
+        if (saved.type === 'message' && (saved.message === live || delivered.delete(saved.message))) continue;
+        if (saved.type === 'custom_message' && !saved.display) continue;
+        deferred.push({ type: 'entry', entry: saved });
+      }
+    }
+    if (!deferred.length || draining) return;
+    draining = true;
+    let next = 0;
+    let changed = false;
+    try {
+      while (next < deferred.length) {
+        const work = deferred[next];
+        if (work.type === 'event') { next++; dispatch(work.event); continue; }
+        const { entry } = work;
+        if (entry.type === 'message' && entry.message.role === 'bashExecution') {
+          const card = state.bash[0];
+          if (card && card.phase !== 'completed') break;
+          feed.appendEntry(entry, card?.sendId ? { id: card.sendId, text: card.command } : undefined);
+          if (card) { state.bash.shift(); changed = true; }
+        } else for (const item of feed.appendEntry(entry)) {
+          const line = itemLine(item);
+          if (line) { lastText = line; status(root.value, line); }
+        }
+        next++;
+      }
+    } finally { deferred.splice(0, next); draining = false; }
+    if (changed && notify) publish();
   };
   const refresh = () => {
     if (life.type === "failed" || stopping()) return;
     if (life.type !== "switching" && life.type !== "reloading") life = { type: "starting" };
     const { session, runtime } = options.agent();
-    state.sessionId = session.sessionId; nameSession(session);
+    state.sessionId = session.sessionId;
     state.model = session.model; state.thinking = session.thinkingLevel; state.sessionFile = session.sessionFile;
     levels(false);
-    const count = stats(false);
     state.cwd = runtime.cwd;
+    publish(true); sync(true);
     options.title(own());
-    publish(true); rebuild(); restoreMessage();
+    const count = stats(false);
     if (life.type === "starting" || life.type === "switching" || life.type === "reloading") { life = { type: "ready" }; publish(); }
     return count;
   };
   let bashTimer: NodeJS.Timeout | undefined;
   const dropBash = () => { clearTimeout(bashTimer); bashTimer = undefined; state.bash = []; };
   let bashSerial = 0;
-  const settleBash = () => {
-    if (state.turn || !state.bash.some(item => item.phase === "completed")) return;
-    rebuild();
-  };
-  const unrecorded: Extract<AgentSessionEvent, { type: 'message_end' }>['message'][] = [];
-  const recordMessages = () => {
-    if (!options.root || !unrecorded.length) return;
-    const first = options.agent().session.sessionManager.getBranch()[0];
-    if (!first) return;
-    for (const message of unrecorded.splice(0)) stepTopics(topics, { type: 'message', id: first.id, parentId: null, timestamp: new Date(message.timestamp).toISOString(), message });
-  };
+  const settleBash = () => sync();
   let outcome: "done" | "error" = "done";
   const event = (event: AgentSessionEvent): void => {
     if (life.type === "failed" || stopping()) return;
-    recordMessages();
+    sync(false, event.type === 'message_start' || event.type === 'message_end' ? event.message : undefined, event.type !== 'agent_settled' && event.type !== 'compaction_end');
+    if ((event.type === 'message_end' || event.type === 'message_start') && event.message.role === 'custom') {
+      if (event.type === 'message_end') {
+        const signal = sessionStop.signal;
+        background(Promise.resolve().then(() => { if (!signal.aborted && life.type !== 'failed' && !stopping()) sync(); }));
+      }
+      return;
+    }
+    if (event.type === 'message_end') delivered.add(event.message);
+    if (deferred.length && event.type !== 'bash_execution_update') deferred.push({ type: 'event', event });
+    else dispatch(event);
+  };
+  const dispatch = (event: AgentSessionEvent) => {
     switch (event.type) {
       case "bash_execution_update": {
         const execution = state.bash.find(item => item.id === event.id);
@@ -248,7 +312,6 @@ export function createView(options: ViewOptions) {
         }
         break;
       }
-      case "entry_appended": feed.annotation(event.entry); break;
       case "message_start": {
         if (event.message.role === "user") {
           const sent = pendingPrompts.start(event.message, wasQueued(event.message));
@@ -272,13 +335,11 @@ export function createView(options: ViewOptions) {
         break;
       }
       case "message_end": {
-        if (options.root && (event.message.role === 'user' || event.message.role === 'assistant' || event.message.role === 'bashExecution')) { unrecorded.push(event.message); recordMessages(); }
         const sent = event.message.role === 'user' ? pendingPrompts.current() : undefined;
-        const line = options.root && event.message.role === 'assistant' ? '' : messageLine(event.message, sent?.attachments ?? []);
-        if (event.message.role === "custom" && event.message.display) options.agentsChanged();
         const user = event.message.role === "user";
-        feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, sent?.attachments,
+        const item = feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, sent?.attachments,
           sent?.sendId ? { id: sent.sendId, text: sent.text } : undefined);
+        const line = item && itemLine(item);
         if (event.message.role === "user") {
           pendingPrompts.end(event.message);
           if (sent?.warning) hooks.notify(sent.warning, "warning");
@@ -292,35 +353,28 @@ export function createView(options: ViewOptions) {
       }
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
-      case "tool_execution_end": if (["spawn_agent", "message_agent", "list_agents", "stop_agent"].includes(event.toolName)) options.agentsChanged(); feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
+      case "tool_execution_end": feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
       case "agent_start": state.turn = { since: Date.now(), from: feed.items().length }; state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
       case "compaction_start": compaction ??= { value: root.value, ...(state.turn ? { turn: state.turn } : {}) }; state.turn ??= { since: Date.now(), from: feed.items().length }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish(); break;
       case "agent_settled":
         delete state.turn; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
-        status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
+        stats(false); status(event.aborted ? "idle" : outcome, lastText); publish(); wake('agent_settled');
         break;
       case "thinking_level_changed": state.thinking = event.level; publish(); break;
-      case "session_info_changed": {
-        const entry = options.agent().session.sessionManager.getBranch().findLast(entry => entry.type === 'session_info');
-        if (entry) syncTopics(entry.id);
-        nameSession(options.agent().session); options.title(own()); publish(); break;
-      }
+      case "session_info_changed": nameSession(event.name); options.title(own()); publish(); break;
       case "compaction_end":
-        if (event.result) {
-          const entry = options.agent().session.sessionManager.getBranch().findLast(entry => entry.type === 'compaction');
-          if (entry) for (const message of options.sessionEntryToContextMessages(entry)) feed.message(message, 'end');
-          finishCompaction({ type: 'done' }, event.willRetry);
-        }
+        stats(false);
+        if (event.result) finishCompaction({ type: 'done' }, event.willRetry);
         else if (event.errorMessage) finishCompaction({ type: "failed", message: event.errorMessage }, event.willRetry);
         else finishCompaction({ type: "cancelled" }, event.willRetry);
-        stats(); settleBash(); break;
+        break;
       case "turn_end": stats(); break;
     }
   };
   const resetSession = () => {
     clearUnread(); seen = foldSeen([]);
     cancelNames(); wake('stopped');
-    topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
+    topics = noTopics(); cursor = sampled = undefined; deferred.length = 0; delivered = new WeakSet();
     state.aborted = false; delete state.turn; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); attached.reset();
     compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
@@ -387,12 +441,11 @@ export function createView(options: ViewOptions) {
     replacing: () => { cancelDialogs(); newSessionScope(); switchingUI = []; life = { type: "switching" }; publish(); },
     replaced,
     replaceFailed: (error: unknown, torn: boolean) => { replaySwitching(); if (torn) { resetSession(); fail(error); } else { life = { type: "ready" }; publish(); } },
-    treeNavigated: (editorText: string | undefined) => { cancelNames(); rebuild(); restoreMessage(); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
+    treeNavigated: (editorText: string | undefined) => { cancelNames(); sync(true); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
     notify: (message: string, level: "info" | "warning" | "error") => feed.notify(message, level),
     shutdown: () => options.shutdown(),
   };
-  const workTopic = (text: string): TopicId => {
-    const ref = resolveTopicRef(topics, text);
+  const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>): TopicId => {
     if (ref.type === 'known') return ref.topic;
     if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
     const topic = parseTopicId(randomUUID());
@@ -422,15 +475,15 @@ export function createView(options: ViewOptions) {
       }
     },
     dropEmptyTopic(topic: TopicId, keep: ReadonlySet<TopicId>) { if (!listedTopics(keep).topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
-    workTopic,
+    workTopic(text: string) { return workTopic(text, resolveTopicRef(topics, text)); },
     post(call: string, text: string, message: string): string {
       if (!message.trim()) throw Error('The message is empty');
-      const made = resolveTopicRef(topics, text).type === 'new';
-      const topic = workTopic(text), row = lookupTopic(topic);
+      const ref = resolveTopicRef(topics, text), made = ref.type === 'new';
+      const topic = workTopic(text, ref), row = lookupTopic(topic);
       const restored = row?.archived;
       if (restored) editTopic({ topic, change: { type: 'archive', archived: false } });
       const at = feed.postAt(call) ?? Date.now();
-      if (seen.floor === undefined) appendSeen({ type: 'floor', at: newestPostAt(options.agent().session.sessionManager.getEntries(), call) });
+      if (seen.floor === undefined) appendSeen({ type: 'floor', at: newestPostAt(seen, call) });
       appendTopic(MESSAGE, { type: 'post', call, topic, at });
       feed.post(call, topic, message, at);
       const line = sidebarLine(message);
@@ -446,9 +499,7 @@ export function createView(options: ViewOptions) {
       }
     },
     completeCommand(topic?: TopicId, sendId?: string) {
-      const owner = { ...(topic ? { topic } : {}), ...(sendId ? { sendId } : {}) };
-      if (topic) appendTopic(BASH, owner);
-      completedTopics.push(owner);
+      if (topic) appendTopic(BASH, { topic, ...(sendId ? { sendId } : {}) });
     },
     async abort(target: AbortTarget): Promise<'done' | 'missing'> {
       const { session } = options.agent();
@@ -526,7 +577,7 @@ export function createView(options: ViewOptions) {
     },
     nextBash: () => String(++bashSerial),
     title: () => options.title(own()),
-    publish, status, background, running, stopping, newSessionScope, cancelDialogs, removeDialog, finishCompaction, fail, stats, levels, rebuild, refresh, resetSession,
+    publish, status, background, running, stopping, newSessionScope, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, levels, refresh, resetSession,
     replaySwitching, setModel, announce, serial, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },

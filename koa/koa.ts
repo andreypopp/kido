@@ -36,7 +36,8 @@ import { sameRootSelection, parseTopicId, parseTopicName, type TopicId, type Job
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
-import { agentCompletionItems, type AgentRow } from "./agents.ts";
+import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
+import { setTimeout } from 'node:timers/promises';
 import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
@@ -283,29 +284,48 @@ Everything after -- is message text.
     const rootName = () => root().view.state.name;
     const nameOf = (agent: Agent) => agent.parent ? agent.name : rootName();
     const chain = (agent: Agent): Agent[] => agent.parent ? [...chain(agent.parent), agent] : [agent];
-    const rowsOf = new WeakMap<Agent, AgentRow[]>();
-    const selectable = (row: AgentRow) => row.state === "running" && !row.self && row.named && row.relationship !== "other";
-    const refreshing = new WeakMap<Agent, { dirty: boolean }>();
+    let scopeGeneration = 0;
+    const rowsOf = new WeakMap<Agent, { extension: NonNullable<Agent['extension']>; generation: number; rows: State['agents'] }>();
+    const refreshing = new WeakSet<Agent>();
+    const agentsFor = (agent: Agent): State['agents'] => {
+      const cached = rowsOf.get(agent);
+      return cached && cached.extension === agent.extension ? cached.rows : [];
+    };
     const refreshRows = (agent: Agent): void => {
-      const pending = refreshing.get(agent);
-      if (pending) { pending.dirty = true; return; }
-      const work = { dirty: false };
-      refreshing.set(agent, work);
+      if (refreshing.has(agent)) return;
+      refreshing.add(agent);
       background((async () => {
         try {
-          do {
-            work.dirty = false;
-            const next = (await agent.extension?.scope(0) ?? []).filter(selectable);
-            const previous = JSON.stringify(agentsFor(agent));
-            rowsOf.set(agent, next);
-            if (previous !== JSON.stringify(agentsFor(agent))) agent.view.publish();
-          } while (work.dirty);
-        } finally {
-          refreshing.delete(agent);
-        }
+          let delay = 0;
+          while (!agent.stopping && !stopping) {
+            const extension = agent.extension, cached = rowsOf.get(agent), generation = scopeGeneration;
+            if (!extension || cached?.extension === extension && cached.generation === generation) return;
+            const result = await extension.scope(0);
+            if (agent.extension !== extension || scopeGeneration !== generation) { delay = 0; continue; }
+            if (agent.stopping || stopping) return;
+            if (!result.ok) {
+              delay = reconnectBackoff(delay);
+              await setTimeout(delay, undefined, { ref: false, signal: lifetime.signal });
+              continue;
+            }
+            const rows: State['agents'] = result.rows.flatMap(row => row.state === 'running' && row.named ?
+              [{ name: row.name, target: row.where.type === 'process' ? { type: 'view', id: row.id } : { type: 'pane', pane: row.where.pane } }] : []);
+            const previous = agentsFor(agent);
+            rowsOf.set(agent, { extension, generation, rows });
+            if (JSON.stringify(previous) !== JSON.stringify(rows)) agent.view.publish();
+            return;
+          }
+        } finally { refreshing.delete(agent); }
       })());
     };
-    const agentsFor = (agent: Agent): State["agents"] => (rowsOf.get(agent) ?? []).map(row => ({ name: row.name, target: row.where.type === "process" ? { type: "view" as const, id: row.id } : { type: "pane" as const, pane: row.where.pane } }));
+    const invalidateRows = () => {
+      scopeGeneration++;
+      const active = new Set([tree.selected()]);
+      for (const agent of tree.all()) if (agent.view.feed.subscribed()) active.add(agent);
+      for (const open of feeds.values()) if (open.feed.subscribed()) active.add(open.selection.agent);
+      for (const agent of active) refreshRows(agent);
+    };
+    let rosterRoot: { id: string | undefined; name: string; extension: Agent['extension'] } | undefined;
     const agentViewOf = (agent: Agent) => ({ id: agent.id, path: chain(agent).map(member => ({ id: member.id, name: nameOf(member), type: "agent" as const })), type: agent.parent ? 'subagent' as const : 'root' as const });
     const jobViewOf = (current: Viewed, path: View["path"]): Extract<View, { type: 'job' }> => {
       const { agent } = current, id = viewedId(current);
@@ -354,6 +374,10 @@ Everything after -- is message text.
         },
         title: own => {
           if (!first) return;
+          const extension = agentRef().extension;
+          if (rosterRoot?.id !== own.sessionId || rosterRoot?.name !== own.name || rosterRoot?.extension !== extension) {
+            rosterRoot = { id: own.sessionId, name: own.name, extension }; invalidateRows();
+          }
           if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
             const args = restartArgs(parsed, own.sessionFile), end = args.indexOf('--');
             const argv = ['koa', ...args.slice(0, end === -1 ? undefined : end)], cwd = process.cwd();
@@ -369,7 +393,6 @@ Everything after -- is message text.
         closed: () => stopping,
         cancelEditor: () => { if (tree.selected() === agentRef()) void edits.cancel(); },
         shutdown: () => { if (first) background(quit()); },
-        agentsChanged: () => refreshRows(agentRef()),
         changed: () => tree?.changed(),
       });
     };
@@ -404,7 +427,10 @@ Everything after -- is message text.
       const incoming = feedOf(next);
       next.agent.view.publish(true);
       if (previous.agent !== next.agent) previous.agent.view.publish();
-      if (responses) { refreshRows(next.agent); incoming.show({ release: () => responses }); }
+      if (responses) {
+        if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
+        refreshRows(next.agent); incoming.show({ release: () => responses });
+      }
       if (previous.type === "job") retire(viewedId(previous));
     };
     const tree: Tree = koaAgents.createTree({
@@ -422,6 +448,7 @@ Everything after -- is message text.
         republishRoot();
       },
       beforeStop: agent => {
+        invalidateRows();
         const parent = root().id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
         for (const open of feeds.values()) if (inside(open.selection.agent)) open.feed.expire(parent);
@@ -429,7 +456,7 @@ Everything after -- is message text.
         for (const [id, open] of [...feeds]) if (inside(open.selection.agent)) retire(id);
         root().view.publish();
       },
-      changed: () => refreshRows(tree.selected()),
+      changed: invalidateRows,
       select: switchView,
       shutdown: () => background(quit('shutdown')),
       closeRoot: () => {
@@ -539,7 +566,7 @@ Everything after -- is message text.
       validate();
       const message = [text, ...files.paths].filter(Boolean).join("\n");
       const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(v.state.cwd, path)));
-      const discovered = typed.length ? (await agent.extension?.scope(0, true) ?? []).map(row => row.name) : [];
+      const discovered = typed.length ? (await agent.extension?.scope(0, true))?.rows.map(row => row.name) ?? [] : [];
       const unknown = typed.filter(name => !discovered.includes(name));
       validate();
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
@@ -555,7 +582,11 @@ Everything after -- is message text.
           });
           if (disposition === 'handled' && topic) v.dropEmptyTopic(topic, topicProjection(root()).keep);
           return disposition;
-        } catch (error) { if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); throw error; }
+        } catch (error) {
+          if (agent.runtime?.session === session && !agent.stopping) v.settleBash();
+          if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep);
+          throw error;
+        }
       };
     };
     const changeQueue = (value: unknown, response: ServerResponse, req: Req, action: 'clear' | 'remove') => {
@@ -684,7 +715,10 @@ Everything after -- is message text.
         await withRequestSignal(response, lifetime.signal, async requestSignal => {
           const bang = bashCommand(query.text), owner = agent.session, ownerSession = v.state.sessionId;
           const signal = AbortSignal.any([requestSignal, v.sessionStop, ...(bang ? [AbortSignal.timeout(2000)] : [])]);
-          const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), 'ko', signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, signal, agents: token => agentCompletionItems(rowsOf.get(agent) ?? [], rowsOf.get(agent) ?? [], token), commands: async () => {
+          const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), 'ko', signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, signal, agents: async token => {
+            const rows = (await agent.extension?.scope(0))?.rows ?? [];
+            return agentCompletionItems(rows, rows, token);
+          }, commands: async () => {
             if (v.life.type !== "ready") return [];
             return [...completion, ...koaAgents.commandList(agent.session).filter(value => !catalog.some(builtin => builtin.name === value.name))];
           } });
@@ -741,7 +775,7 @@ Everything after -- is message text.
               v.clearBashTimer(); v.publish();
               v.settleBash();
             } catch (error) {
-              if (running && v.state.bash.includes(running)) { v.state.bash = v.state.bash.filter(item => item !== running); v.publish(); v.feed.notify(errorText(error), 'error', topic, prompt.sendId); }
+              if (running && v.state.bash.includes(running)) { v.state.bash = v.state.bash.filter(item => item !== running); v.settleBash(); v.publish(); v.feed.notify(errorText(error), 'error', topic, prompt.sendId); }
               else if (owner === agent.session && ownerSession === v.state.sessionId) throw error;
             }
           })());
@@ -756,7 +790,7 @@ Everything after -- is message text.
             lastAssistantText: () => v.feed.lastAssistantText(topic),
             notify: (text, level) => { row = true; v.feed.notify(text, level, topic, prompt.sendId); },
             outcome: result => { row = true; v.feed.command(result, topic, prompt.sendId); },
-            stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic, prompt.sendId); },
+            stats: () => { row = true; v.feed.command({ type: 'session', stats: v.sessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic, prompt.sendId); },
             thinking: async level => {
               const parsed = thinkingBody({ level: level.toLowerCase() }, v.state.levels);
               if ('error' in parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic, prompt.sendId); return; }
@@ -945,6 +979,7 @@ Everything after -- is message text.
         if (await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
         if (request.method === "GET" && ["/images/", "/history", "/items"].some(path => url.pathname.startsWith(path))) access(agent, "any", url.searchParams.get("sessionId") ?? undefined);
         if (selection.type !== "job" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {
+          if (request.method === "GET" && url.pathname === "/events") refreshRows(agent);
           return;
         }
         if (request.method === "GET" && url.pathname === "/") {

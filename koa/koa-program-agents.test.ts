@@ -103,9 +103,9 @@ test('a settled parent and its working child keep their topic rows until the par
   await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic));
   const departure = app.count();
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
-  await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
-  const first = app.records().slice(departure).find(ofType('state'));
-  assert.equal(first?.view.id, kid, 'the selected stream must not render an outgoing all-topics state before the child');
+  const arrived = await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
+  const outgoing = app.records().slice(departure, app.records().indexOf(arrived)).filter(ofType('state'));
+  assert.ok(outgoing.every(record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic), 'the selected stream must not render an outgoing all-topics state before the child');
   const cursor = app.count(), revisions = (await app.statusRevisions()).length;
   await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
   const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.view === kid || child.view === parent.view)), cursor);
@@ -145,6 +145,31 @@ test("a peer name from the client feed updates the page's agent links", async t 
   await appendFile(feed, JSON.stringify({ type: "var", pane: "pane_2", name: "koa.name", value: "late-peer" }) + "\n");
   await pollUntil(() => state(app).agents.some(agent => agent.name === "late-peer"), 5000, "the named peer in page state.agents");
   assert.deepEqual(state(app).agents.find(agent => agent.name === "late-peer"), { name: "late-peer", target: { type: "pane", pane: "pane_2" } });
+});
+
+test('a failed pane query keeps agent links and retries without another peer change', async t => {
+  const rows = (name: string) => [selfPane(), agentPane({ pane: 'pane_2', session: '0123456789abcdef0123456789abcdef', name })];
+  const env = { KO_FAKE_CLIENT_PANES: '' }, fake = process.env.KO_FAKE_KO;
+  assert.ok(fake);
+  let wrapper = '';
+  const app = await realFixture(t, { panes: rows('Before'), replies: [], env, get ko() { return wrapper; }, setup: async ({ dir }) => {
+    wrapper = join(dir, 'ko-wrapper');
+    env.KO_FAKE_CLIENT_PANES = join(dir, 'client-panes');
+    await writeFile(env.KO_FAKE_CLIENT_PANES, JSON.stringify(rows('Before')));
+    await writeFile(wrapper, `#!/bin/sh
+if [ "$*" = "api /layout" ] && mv "${dir}/fail-query" "${dir}/failed-query" 2>/dev/null; then exit 1; fi
+exec "${fake}" "$@"
+`, { mode: 0o700 });
+  } });
+  await app.until(listed('Before'));
+  await pollUntil(async () => (await app.apiCalls()).some(call => call.path === '/client'));
+  const cursor = app.count();
+  await writeFile(join(app.dir, 'panes.json'), JSON.stringify(rows('After')));
+  await writeFile(join(app.dir, 'fail-query'), '');
+  await send(app, '/name Discovery retry');
+  await pollUntil(() => existsSync(join(app.dir, 'failed-query')), 2000, 'the rejected layout request');
+  await pollUntil(() => state(app).agents.some(row => row.name === 'After'), 2000, 'the successful retry');
+  assert.ok(app.records().slice(cursor).filter(ofType('state')).every(record => record.agents.some(row => row.name === 'Before' || row.name === 'After')));
 });
 
 test("an ordinary spawn is an agent of koa's own process: no pane, a view of its own, a report to the parent", async t => {

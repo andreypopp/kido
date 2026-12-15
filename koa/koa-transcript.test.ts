@@ -12,7 +12,7 @@ import { ToolCallArgumentsStream } from '@earendil-works/pi-ai/utils/streaming-j
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
 import { projectRows, shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
-import { topicList, MESSAGE, TOPIC } from './koa-topics.ts';
+import { topicList, BASH, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { referenceWindow } from './testdata/reference-window.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
@@ -113,7 +113,7 @@ test('scoped windows agree with the batch projection after seeded topic edits', 
     }
     edit(ids[0], { type: 'merge', into: ids[1] }); compareWindows(view, topics, ids);
     edit(ids[1], { type: 'merge', into: ids[2] }); compareWindows(view, topics, ids);
-    view.rebuild(entries, 'session', entries.at(-1)?.id); compareWindows(view, topics, ids);
+    view.rebuild(entries, 'session'); compareWindows(view, topics, ids);
   }
 });
 
@@ -216,7 +216,7 @@ test('a failed replay does not disable history maintenance', t => {
   const user = (id: string, parentId: string | null, timestamp: number, content: Extract<AgentMessage, { role: 'user' }>['content']): SessionEntry => ({ type: 'message', id, parentId, timestamp: new Date(timestamp).toISOString(), message: { role: 'user', content, timestamp } });
   entry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
   const first = user('first', null, 1, 'Initial row'), image = user('image', 'first', 2, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]);
-  assert.throws(() => view.rebuild([first, image], 'session', 'image'), /EISDIR/);
+  assert.throws(() => view.rebuild([first, image], 'session'), /EISDIR/);
   entry(MESSAGE, { type: 'user', topic: A, at: 3, index: 0 });
   view.message({ role: 'user', content: 'After failure', timestamp: 3 }, 'end');
   const page = () => JSON.parse(request(view, '/items?topic=all&before=999').join('')).items;
@@ -235,11 +235,11 @@ test('a rebuild switches the epoch, fold and history together', t => {
   const oldBranch = entries(A, 'Old session'), newBranch = entries(B, 'New session'), oldFold = foldTopics(oldBranch);
   let topics = oldFold;
   const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
-  view.rebuild(oldBranch, 'old', oldBranch.at(-1)?.id); compareWindows(view, topics, [A, B]);
+  view.rebuild(oldBranch, 'old'); compareWindows(view, topics, [A, B]);
   const before = view.epoch;
   topics = foldTopics(newBranch);
   compareWindows(view, oldFold, [A, B]);
-  view.rebuild(newBranch, 'new', newBranch.at(-1)?.id);
+  view.rebuild(newBranch, 'new');
   assert.notEqual(view.epoch, before);
   const archive = (topic: TopicId): SessionEntry => ({ type: 'custom', id: '00000004', parentId: '00000003', timestamp: '', customType: TOPIC, data: { topic, change: { type: 'archive', archived: true } } });
   stepTopics(oldFold, archive(A)); compareWindows(view, topics, [A, B]);
@@ -362,7 +362,7 @@ for (const partial of ['', 'Work', 'Old']) test(`unfinished post destination ${J
   entries.push({ type: 'message', id: 'result', parentId: 'posted', timestamp: new Date(5).toISOString(), message: { role: 'toolResult', toolCallId: 'post', toolName: 'post_message', content: [{ type: 'text', text: 'Posted' }], isError: false, timestamp: 5 } });
   for (const entry of entries.slice(3)) stepTopics(topics, entry);
   const live = posted();
-  view.rebuild(entries, 'session', 'result');
+  view.rebuild(entries, 'session');
   assert.deepEqual(posted(), live);
   compareWindows(view, topics, [A]);
 });
@@ -387,7 +387,7 @@ test('posts to a new name and a known topic have equal placement live and after 
   const live = order().sort(); assert.deepEqual(live, ['known', 'new']);
   const projection = () => { const rows: WireItem[] = JSON.parse(request(view, '/items?topic=all&before=999').join('')).items; const projected = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B])); return { topics: projected.groups.map(group => group.topic).sort(), rows: projected.rows.map(row => ({ kind: row.kind, call: row.kind === 'assistant' ? row.post?.call : undefined, topic: 'topic' in row ? row.topic : undefined })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) }; };
   const before = projection();
-  view.rebuild(entries, 'session', entries.at(-1)?.id);
+  view.rebuild(entries, 'session');
   assert.deepEqual(order().sort(), live);
   assert.deepEqual(projection(), before);
   compareWindows(view, topics, [A, B]);
@@ -472,7 +472,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   const page = JSON.parse(request(view, '/items?topic=' + A + '&before=99').join(''));
   assert.ok(page.items.some((item: WireItem) => item.seq === 1));
   entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000004', parentId: '00000003', timestamp: new Date(5).toISOString(), message: result });
-  view.rebuild(entries, 'session', '00000004');
+  view.rebuild(entries, 'session');
   const rebuilt = request(view, '/events').map(record).find(row => row.type === 'reset').items;
   const semantic = (item: WireItem) => item.kind === 'assistant' ? { post: item.post, blocks: item.blocks.map(block => block.type === 'tool' ? { type: block.type, post: block.post } : { type: block.type, text: block.text }), topic: item.topic, final: item.final } : item;
   assert.deepEqual(rebuilt.map(semantic), live.map(semantic));
@@ -485,12 +485,12 @@ test('root output and streamed posts update with their topic and rebuild from su
   assert.deepEqual(movedBlock.post, { type: 'topic', topic: B });
   assert.ok(movedLines.map(record).some(row => row.type === 'patch' && row.seq === 0 && row.blocks.some((change: { block?: { post?: { topic: string } } }) => change.block?.post?.topic === B)));
   assert.deepEqual(view.messageAt(1), { type: 'post', call: 'post', at: 2 });
-  view.rebuild(entries, 'session', '00000005');
+  view.rebuild(entries, 'session');
   const movedReset = request(view, '/events').map(record).find(row => row.type === 'reset');
   assert.equal(movedReset.items[1].topic, B);
   assert.equal(movedReset.items[0].blocks[1].post.topic, B);
   const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => child.close());
-  child.rebuild(entries, 'child', '00000004');
+  child.rebuild(entries.slice(0, -1), 'child');
   const childItems = child.items(); assert.equal(childItems.length, 1);
   assert.ok(childItems[0].kind === 'assistant'); assert.equal(childItems[0].blocks[0].type, 'text');
 });
@@ -520,7 +520,7 @@ test('each streamed post starts its own activity after earlier thinking and user
   }
   const times = () => view.items().flatMap(item => item.kind === 'assistant' && item.post ? [[item.post.call, item.at]] : []);
   const live = times(); assert.deepEqual(live, [['first', 300], ['second', 400]]);
-  view.rebuild(entries, 'session', entries.at(-1)?.id); assert.deepEqual(times(), live);
+  view.rebuild(entries, 'session'); assert.deepEqual(times(), live);
 });
 
 test('text timing edges keep assistant updates in their scheduled batch', t => {
@@ -557,7 +557,7 @@ test('an unresolved failed post keeps its plain name live and rebuilt', t => {
   view.message(message, 'start'); view.message(message, 'end'); view.message(result, 'end');
   const check = () => { const block = request(view, '/events').map(record).find(row => row.type === 'reset').items[0].blocks[0]; assert.deepEqual(block.post, { type: 'name', name: 'ffffffff' }); assert.equal(block.state.error, true); };
   check();
-  view.rebuild([{ type: 'message', id: '00000001', parentId: null, timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000002', parentId: '00000001', timestamp: new Date(3).toISOString(), message: result }], 'session', '00000002');
+  view.rebuild([{ type: 'message', id: '00000001', parentId: null, timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000002', parentId: '00000001', timestamp: new Date(3).toISOString(), message: result }], 'session');
   check();
 });
 
@@ -578,7 +578,7 @@ test('failed and aborted posts empty their streamed text and are absent after re
     const stored = { ...message, stopReason: aborted ? 'aborted' as const : 'toolUse' as const, ...(aborted ? { content: [{ type: 'toolCall' as const, id: 'bad', name: 'post_message', arguments: {} }] } : {}) };
     const entries: SessionEntry[] = [{ type: 'message', id: '00000002', parentId: null, timestamp: new Date(2).toISOString(), message: stored }];
     if (!aborted) entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(3).toISOString(), message: { role: 'toolResult', toolCallId: 'bad', toolName: 'post_message', content: [{ type: 'text', text: 'Failed' }], isError: true, timestamp: 3 } });
-    view.rebuild(entries, 'session', entries.at(-1)?.id);
+    view.rebuild(entries, 'session');
     assert.equal(view.items().some(row => row.kind === 'assistant' && row.post), false);
     assert.equal(view.items().some(countedMessage), false);
   }
@@ -593,7 +593,7 @@ test('a message move changes one user row and rebuild keeps the same projection'
     { type: 'message', id: '00000006', parentId: null, timestamp: new Date(7).toISOString(), message: { role: 'user', content: 'second', timestamp: 7 } }];
   entries.forEach((entry, index) => { entry.parentId = entries[index - 1]?.id ?? null; });
   const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
-  view.rebuild(entries, 'session', '00000006');
+  view.rebuild(entries, 'session');
   const execution: SessionEntry = { type: 'message', id: '00000007', parentId: '00000006', timestamp: new Date(8).toISOString(), message: { role: 'bashExecution', timestamp: 8, command: 'unpaired', output: '', exitCode: 0, cancelled: false, truncated: false } };
   entries.push(execution); stepTopics(topics, execution); view.message(execution.message, 'end');
   const lines = request(view, '/events'), epoch = view.epoch;
@@ -607,8 +607,32 @@ test('a message move changes one user row and rebuild keeps the same projection'
   assert.equal(live.find((row: WireItem) => row.kind === 'bash').topic, undefined);
   const replay = request(view, `/events?epoch=${epoch}&after=-1`).map(record).find(row => row.type === 'item' && row.item.kind === 'bash');
   assert.equal(replay.item.topic, undefined);
-  view.rebuild(entries, 'session', '00000008');
+  view.rebuild(entries, 'session');
   assert.deepEqual(JSON.parse(request(view, '/items?topic=' + B + '&before=99').join('')).items, live.map((row: WireItem) => ({ ...row, revision: 0 })));
+});
+test('late bash ownership corrects the persisted row at its ordinal', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  const execution = { role: 'bashExecution' as const, timestamp: 1, command: 'old', output: '', exitCode: 0, cancelled: false, truncated: false };
+  const first = { type: 'message' as const, id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), message: execution };
+  const made: SessionEntry = { type: 'custom', id: '00000002', parentId: first.id, timestamp: new Date(2).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } };
+  const next = { ...first, id: '00000003', parentId: made.id, message: { ...execution, command: 'new', timestamp: 3 } };
+  const owner: SessionEntry = { type: 'custom', id: '00000004', parentId: next.id, timestamp: new Date(4).toISOString(), customType: BASH, data: { topic, sendId: 'sent' } };
+  const topics = foldTopics([first]);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.rebuild([first], 'session');
+  const epoch = view.epoch, lines = request(view, '/events');
+  for (const entry of [made, next, owner]) stepTopics(topics, entry);
+  view.message(next.message, 'end', undefined, [], { id: 'sent', text: 'new' });
+  const rows = () => JSON.parse(request(view, '/items?topic=all&before=99').join('')).items;
+  const live = rows();
+  assert.deepEqual(live.flatMap((row: WireItem) => row.kind === 'bash' ? [[row.seq, row.topic, row.sendId]] : []), [[0, topic, 'sent'], [1, undefined, undefined]]);
+  assert.deepEqual(lines.map(record).filter(row => row.type === 'item').map(row => row.item.seq), [0, 1]);
+  const caughtUp = request(view, `/events?epoch=${epoch}&after=0`).map(record);
+  assert.deepEqual(caughtUp.filter(row => row.type === 'item').map(row => row.item), live);
+  assert.deepEqual(caughtUp.at(-1), { type: 'resume', epoch, after: 0 });
+  assert.equal(view.epoch, epoch);
+  view.rebuild([first, made, next, owner], 'session');
+  assert.deepEqual(rows(), fresh(live));
 });
 test('a topic window files work steps by the posts after them, as the live projection does', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
@@ -723,7 +747,7 @@ test('rebuild replays the whole active branch across compactions', t => {
     { type: 'message', id: 'last', parentId: 'compact2', timestamp: new Date(130).toISOString(), message: { ...assistant('after'), timestamp: 130 } },
     { type: 'message', id: 'sibling', parentId: 'user', timestamp: new Date(131).toISOString(), message: { role: 'user', content: 'excluded', timestamp: 131 } },
   ];
-  view.rebuild(entries, 'session', 'last');
+  view.rebuild(entries.slice(0, -1), 'session');
   const items = JSON.parse(request(view, '/items?before=100').join('')).items;
   assert.deepEqual(items.map((item: WireItem) => item.kind), ['user', 'assistant', 'annotations', 'summary', 'notice', 'summary', 'user', 'summary', 'assistant']);
   assert.deepEqual(items.filter((item: WireItem) => item.kind === 'summary').map((item: { source: string; text: string }) => [item.source, item.text]), [['compaction', 'first summary'], ['branch', 'branch summary'], ['compaction', 'second summary']]);
@@ -750,10 +774,10 @@ test('live compaction replaces its command without changing earlier items or epo
 
 const fresh = (items: object[]) => items.map(item => ({ ...item, revision: 0 }));
 
-function linked(messages: readonly AgentMessage[], session?: string, extra: readonly SessionEntry[] = []): [SessionEntry[], string | undefined, string | null] {
+function linked(messages: readonly AgentMessage[], session?: string, extra: readonly SessionEntry[] = []): [SessionEntry[], string | undefined] {
   const entries: SessionEntry[] = messages.map((message, index) => ({ type: 'message', id: 'message-' + index, parentId: index ? 'message-' + (index - 1) : null, timestamp: new Date(message.timestamp).toISOString(), message }));
   const leaf = entries.at(-1)?.id ?? null;
-  return [[...entries, ...extra.map(entry => entry.parentId === null ? { ...entry, parentId: leaf } : entry)], session, leaf];
+  return [[...entries, ...extra.map(entry => entry.parentId === null ? { ...entry, parentId: leaf } : entry)], session];
 }
 
 function assistant(text: string, stopReason: "stop" | "error" = "stop"): Extract<AgentMessage, { role: "assistant" }> {
@@ -810,7 +834,7 @@ test('post question annotations select the post topic live and after rebuild', t
     return annotation.annotations;
   };
   const live = project();
-  view.rebuild(entries, 'session', 'annotation');
+  view.rebuild(entries, 'session');
   assert.deepEqual(project(), live);
 });
 
@@ -833,7 +857,7 @@ test('reply annotations resolve live and replay, validate code points and keep c
   view.annotation(replacement);
   const replaced = JSON.parse(request(view, '/items?before=100').join('')).items;
   assert.equal(replaced[2].annotations[0].kind, 'open'); assert.equal(replaced[2].annotations[0].options, undefined);
-  view.rebuild(linked([message, { ...assistant('Later'), timestamp: 130 }], 'same', [entry, replacement])[0], 'same', 'replacement');
+  view.rebuild(...linked([message, { ...assistant('Later'), timestamp: 130 }], 'same', [entry, replacement]));
   const replay = JSON.parse(request(view, '/items?before=100').join('')).items;
   assert.deepEqual(replay.slice(0, 3), fresh(replaced));
   assert.deepEqual(replay.map((item: WireItem) => item.kind), ['assistant', 'annotations', 'annotations', 'assistant']);
@@ -860,12 +884,12 @@ test('reply annotation replay follows the active leaf, not another branch with t
   const root = { type: 'message' as const, id: 'reply', parentId: null, timestamp: new Date(123).toISOString(), message };
   const left = { type: 'custom' as const, id: 'left', parentId: root.id, timestamp: new Date(124).toISOString(), customType: 'reply-annotations', data: { reply: { at: 123, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'open', range: [0, 17] }] } };
   const right = { ...left, id: 'right', timestamp: new Date(125).toISOString(), data: { ...left.data, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17] }] } };
-  for (const [leaf, kind] of [['left', 'open'], ['right', 'yes_no']]) {
-    view.rebuild([root, left, right], 'branch', leaf);
+  for (const [leaf, kind] of [[left, 'open'], [right, 'yes_no']] as const) {
+    view.rebuild([root, leaf], 'branch');
     const items = JSON.parse(request(view, '/items?before=100').join('')).items;
     assert.equal(items.length, 2); assert.equal(items[1].annotations[0].kind, kind);
   }
-  view.rebuild([root, left, right], 'branch', root.id);
+  view.rebuild([root], 'branch');
   assert.equal(JSON.parse(request(view, '/items?before=100').join('')).items.length, 1);
   view.annotation({ ...left, timestamp: 'not a timestamp' });
   assert.equal(JSON.parse(request(view, '/items?before=100').join('')).items.length, 1);
