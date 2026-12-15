@@ -121,7 +121,26 @@ const topicColour = (id: TopicId | undefined) => String('topics' in state ? stat
 let latestShown: { unread: number } | undefined, locationPending = true;
 let handedOff = false;
 const transcript = createTranscript({
-  state: () => state, editor: () => activeBinding().editor, epoch: () => epoch, topicName, showTopic: topic => showTopic(topic),
+  state: () => state, editor(key) {
+    if (composerBlocked() || sessionsOpen()) return;
+    if (!allTopics()) return activeBinding().editor;
+    const owner = key === undefined ? undefined : answerTopics().get(key);
+    const topic = owner && topics.resolveTopic(state.sessionId, owner);
+    if (!topic || !liveTopics(state).has(topic)) return;
+    const reply = transcript.view.rows.findLast(row => row.kind === 'reply' && row.topic === topic && row.newest);
+    if (reply?.kind !== 'reply') return;
+    activateInput(reply);
+    const at = transcript.view.index.get(reply.key), last = transcript.last;
+    if (reply.seq !== undefined && at !== undefined && last) {
+      const top = transcript.layout.tops[at] + last.origin;
+      if (top < last.top || top + transcript.layout.heights[at] > last.top + last.viewport) {
+        transcript.navigate({ key: reply.key, seq: reply.seq, offset: last.viewport / 3 });
+        transcript.frame();
+      }
+    }
+    if (!transcript.rowEl(reply.key)) transcript.frame();
+    return inline;
+  }, epoch: () => epoch, topicName, showTopic: topic => showTopic(topic),
   async openPath(code, seq, attachment) {
     const origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
     try {
@@ -158,6 +177,7 @@ const store = transcript.store;
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
 function afterFrame() {
+  updateAnswers();
   if (locationPending && transcript.scroll.mode.kind !== 'landing' && !switching) { writeLocation(true); locationPending = false; }
   if (unreadDirty) { topicsDirty = true; unreadDirty = false; }
   renderTopics();
@@ -306,9 +326,30 @@ if (!window.ko) {
   theme();
 }
 
+const allTopics = () => state.view.type === 'root' && topics.shown().type === 'all';
+function answerTopics() {
+  const { rows } = transcript.view, byRow = new Map<string, TopicId>();
+  let topic: TopicId | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === 'reply') topic = row.topic;
+    else if (row.kind === 'title') topic = undefined;
+    else if (row.kind === 'text' && topic) byRow.set(row.key, topic);
+  }
+  return byRow;
+}
+function updateAnswers() {
+  if (!allTopics()) { const text = activeBinding().editor.text(); update(() => text); return; }
+  const byRow = answerTopics();
+  update(key => {
+    const topic = key === undefined ? undefined : byRow.get(key);
+    if (!topic) return '';
+    return focusedReply?.topic === topic ? inline.text() : draftText(draftKey({ type: 'topic', topic })) ?? '';
+  });
+}
 function refreshComposer() {
   if (state.view.type === 'job') { element('field').inert = true; composerFocus(); return; }
-  update(activeBinding().editor.text());
+  updateAnswers();
   const blocked = composerBlocked(), working = !!state.turn && !blocked;
   syncReplies();
   const available = element('field').inert && !blocked;

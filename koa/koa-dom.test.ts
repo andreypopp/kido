@@ -475,10 +475,47 @@ test('question answers replace quotes and preserve selected options', async () =
     Object.assign(node.dataset, { quote: question, answer: value }); return node;
   });
   app.context.document.querySelectorAll = () => options;
-  Reflect.get(app.context, 'update')(draft);
+  Reflect.get(app.context, 'update')(() => draft);
   assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
-  Reflect.get(app.context, 'update')(answer(draft, 'Push now?', 'Yes', false));
+  Reflect.get(app.context, 'update')(() => answer(draft, 'Push now?', 'Yes', false));
   assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
+});
+
+test('question controls in All topics use the draft of their own topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(String.raw`
+    globalThis.Text=class extends Node {
+      get data() { return this.textContent; }
+      splitText(at) {
+        const rest=document.createTextNode(this.data.slice(at)); Object.setPrototypeOf(rest, Text.prototype);
+        this.textContent=this.data.slice(0,at); this.parentNode.insertBefore(rest,this.nextSibling); return rest;
+      }
+    };
+    Object.defineProperty(template,'innerHTML',{set(html){
+      const fragment=document.createDocumentFragment(), match=html.match(/<p>([^<]*\uE012[^<]*)<\/p>/);
+      if(match){const text=document.createTextNode(match[1]);Object.setPrototypeOf(text,Text.prototype);fragment.append(text);}
+      this.content=fragment;
+    }});
+    document.createTreeWalker=root=>{const nodes=root.childNodes;let index=0;return{nextNode(){this.currentNode=nodes[index++];return !!this.currentNode}}};
+    document.querySelectorAll=selector=>element('items').querySelectorAll(selector);
+    apply(records.find(record=>record.type==='state'));
+    const items=['bbbbbbbb','aaaaaaaa','bbbbbbbb'].map((topic,seq)=>({kind:'assistant',seq,topic,post:{call:String(seq)},at:seq,revision:0,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Continue?'}]}));
+    const annotations=items.slice(0,2).map(({seq})=>({kind:'annotations',seq:seq+3,at:seq+3,revision:0,final:true,reply:{seq,block:0},annotations:[{type:'question',range:[0,9],kind:'yes_no',options:[]}]}));
+    apply({type:'reset',epoch:'questions',items:[...items,...annotations],more:false});renderDirty();
+    transcript.rowEl('t0.0').querySelector('.ko-option').onclick();
+  `);
+  assert.equal(app.text(), '', 'the new topic draft stays empty');
+  assert.equal(evaluate('replyText(2)'), '> Continue?\n\nYes');
+  assert.equal(evaluate('inline.hasFocus() && replyEl(2).contains(inlineHost)'), true);
+  assert.equal(evaluate("transcript.rowEl('t1.0').querySelector('.ko-option').getAttribute('aria-pressed')"), 'false');
+  evaluate('activateInput();');
+  assert.equal(evaluate("transcript.rowEl('t0.0').querySelector('.ko-option').getAttribute('aria-pressed')"), 'true');
+  evaluate("apply({...state,type:'state',dialogs:[{method:'confirm',id:'confirm',title:'Continue?',message:'Confirm'}]});renderDirty()");
+  const draftsBefore = evaluate('JSON.stringify(savedDrafts())');
+  evaluate("transcript.rowEl('t1.0').querySelector('.ko-option').onclick()");
+  assert.equal(evaluate('JSON.stringify(savedDrafts())'), draftsBefore);
+  assert.equal(app.text(), '');
 });
 
 test('attachment queue restores chips and separates sent paths', async () => {

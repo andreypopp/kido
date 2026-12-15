@@ -15,7 +15,7 @@ export const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: strin
 
 export type Host = {
   state(): State;
-  editor(): { text(): string; setText(text: string): void; focus(): void };
+  editor(key: string | undefined): { text(): string; setText(text: string): void; focus(): void } | undefined;
   epoch(): string;
   topicName(id: TopicId): string;
   showTopic(id: TopicId): void;

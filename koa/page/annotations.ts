@@ -3,15 +3,17 @@ import type { Mark } from './markdown.ts';
 import { answer, current, plain, quote } from './answers.ts';
 import type { composer } from './composer.ts';
 
-export function update(text: string): void {
+const rowKey = (control: HTMLElement) => control.closest<HTMLElement>('[data-key]')?.dataset.key;
+
+export function update(draft: (key: string | undefined) => string): void {
   for (const control of document.querySelectorAll<HTMLElement>('.ko-option')) {
-    const selected = current(text, control.dataset.quote ?? '');
+    const selected = current(draft(rowKey(control)), control.dataset.quote ?? '');
     const pressed = String(selected !== undefined && selected === control.dataset.answer);
     if (control.getAttribute('aria-pressed') !== pressed) control.setAttribute('aria-pressed', pressed);
   }
 }
 
-export function annotations(source: string, questions: Annotation[], getEditor: () => Pick<ReturnType<typeof composer>, 'text' | 'setText' | 'focus'>) {
+export function annotations(source: string, questions: Annotation[], getEditor: (key: string | undefined) => Pick<ReturnType<typeof composer>, 'text' | 'setText' | 'focus'> | undefined) {
   const points = Array.from(source), offsets = [0];
   for (const point of points) offsets.push(offsets[offsets.length - 1] + point.length);
   const marks: Mark[] = [];
@@ -42,7 +44,7 @@ export function annotations(source: string, questions: Annotation[], getEditor: 
     result.className = 'ko-option';
     if (label) result.textContent = label;
     result.dataset.quote = data.quote; result.dataset.answer = data.answer;
-    result.onclick = () => { const editor = getEditor(); editor.setText(answer(editor.text(), data.quote, data.answer, data.overwrite)); editor.focus(); };
+    result.onclick = () => { const editor = getEditor(rowKey(result)); if (!editor) return; editor.setText(answer(editor.text(), data.quote, data.answer, data.overwrite)); editor.focus(); };
     return result;
   };
   return { marks, decorate(root: DocumentFragment) {

@@ -1631,7 +1631,10 @@ The producer contract remains in
 The Markdown renderer inserts private markers before parsing and
 replaces them in text nodes afterward. Producer boundaries must not
 fall inside Markdown syntax. User-provided marker characters cannot
-forge controls. Question controls edit the composer; they do not send.
+forge controls. Question controls edit a draft; they do not send. In
+a topic view they edit the composer. In All topics they edit, and
+focus, the newest reply field of the topic of the answered post, and
+each control shows the answer of its own topic's draft.
 `koa/page/answers.ts` owns quote/answer text. A blank line separates
 an answer, or the draft after a quoted selection, from its quote, so
 every Markdown reader, the composer, the model and pi-infer included,
