@@ -44,7 +44,7 @@ function locate(row: HTMLElement, segments: Segment[], match: Match, length: num
 }
 
 export function createFind(transcript: Transcript, deps: { cwd(): string; topicName(id: TopicId): string; job(): boolean; history: { readonly more: boolean;
-  readonly pending: boolean; readonly covered: number; earlier(): unknown } }) {
+  readonly pending: boolean; readonly stopped: boolean; readonly covered: number; earlier(): unknown } }) {
   let search: Search | undefined;
   const cache = new Map<number, Cached>(), rowKeys = new WeakMap<Transcript['view'], Map<number, string>>();
   const context = () => ({
@@ -168,9 +168,11 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       refs.forEach((ref, index) => counts.set(refKey(ref), result.counts[index]));
     }
     const count = list.length + referenced.reduce((total, part) => total + (counts.get(refKey(part.ref)) ?? 0), 0);
+    if ((deps.history.more || deps.history.stopped) && !deps.history.pending && mine.started && mine.loadedFrom === deps.history.covered) {
+      search = undefined; throw Error('Could not load earlier messages');
+    }
     if (deps.history.more) {
       if (!deps.history.pending) {
-        if (mine.started && mine.loadedFrom === deps.history.covered) { search = undefined; throw Error('Could not load earlier messages'); }
         mine.started = true; mine.loadedFrom = deps.history.covered;
         void deps.history.earlier();
       }

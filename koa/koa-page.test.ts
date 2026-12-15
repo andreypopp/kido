@@ -426,8 +426,8 @@ for (const fails of [true,false]) test(`automatic history stops at a failed or s
   t.mock.method(globalThis,'fetch',async()=>{calls++;return fails?new Response('{}',{status:500}):Response.json({epoch:'e',from:10,more:true,items:[]})});
   const history=createTranscriptHistory({epoch:()=> 'e',session:()=> 's',view:()=> 'root',scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
   history.use(historyCoverage({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]}));
-  await history.earlier();history.fill();assert.deepEqual(calls,1);
-  await history.earlier();assert.deepEqual(calls,2);
+  await history.earlier(); history.fill(); assert.equal(calls, 1);
+  await history.earlier(); assert.equal(calls, fails ? 2 : 1);
 });
 test('typed notifications own their topic and raw wide notices need an own row or live since', () => {
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb');

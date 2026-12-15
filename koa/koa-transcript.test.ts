@@ -300,6 +300,29 @@ test('counted wide rows set the cut but do not trim an own reply', t => {
   compareWindows(view, topics, [A, B]);
 });
 
+test('a non-primary topic pages past a gap of counted wide rows', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([]), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const entry = (customType: string, data: unknown) => stepTopics(topics, { type: 'custom', id: '00000001', parentId: null, timestamp: '', customType, data });
+  for (const topic of [A, B]) entry(TOPIC, { topic, change: { type: 'made' } });
+  const user = (at: number, content: string, topic?: TopicId) => {
+    if (topic) entry(MESSAGE, { type: 'user', topic, at, index: 0 });
+    view.message({ role: 'user', content, timestamp: at }, 'end');
+  };
+  user(1, 'Primary', A);
+  const call = { ...assistant(''), timestamp: 2, stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic: B, message: 'Older' } }] };
+  view.message(call, 'end');
+  entry(MESSAGE, { type: 'post', call: 'post', topic: B, at: 2 }); view.post('post', B, 'Older', 2);
+  view.toolDone('post', [], false, 3);
+  for (let at = 4; at < 106; at++) user(at, 'Session-wide');
+  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(106).toISOString(), customType: 'reply-annotations', data: { reply: { at: 2, block: 0, length: 5 }, annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
+  const before = view.items().length;
+  user(107, 'Newer', B);
+  const page = JSON.parse(request(view, `/items?topic=${B}&before=${before}`).join(''));
+  assert.equal(page.items.at(-1)?.kind, 'annotations');
+  assert.deepEqual({ from: page.from, more: page.more, seqs: page.items.map((row: WireItem) => row.seq) }, { from: 2, more: true, seqs: Array.from({ length: 104 }, (_, index) => index + 2) });
+});
+
 test('a later folded post can move the start past the first selected tail', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
   const topics = foldTopics([]), metrics = { nodes: 0, members: 0, contexts: 0, steps: 0, entryReads: 0 };

@@ -204,7 +204,7 @@ function previewFile(label: HTMLElement, url: string) {
   label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(scoped(url, state.sessionId), label, 'file', composerFocus); } };
 }
 let selected: [string, string] | undefined;
-const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
+const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
 if (window.ko) { window.__koFind = (query, backwards) => finder.find(query, backwards); window.__koFindCancel = () => finder.cancel(); }
 function rescope() {

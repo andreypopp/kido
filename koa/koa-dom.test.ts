@@ -5511,6 +5511,29 @@ test('a run or job group is mounted whole or not at all, and a folded fence stay
   assert.equal(page.bars.length, bars, 'a remounted fence that was opened gets no new fold bar');
 });
 
+test('history allows a retry after HTTP failure but hides the row after no progress', async () => {
+  const page = await windowPage(), requests: number[] = [];
+  page.go('r');
+  Object.assign(page.app.context, { fetch: async (path: string) => {
+    const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
+    return { ok: requests.length !== 1, json: async () => ({ epoch: 'a', from: before, more: true, items: [] }) };
+  } });
+  page.open(page.rows(20, 100), true); page.settle(8);
+  assert.equal(page.evaluate("element('older').hidden"), false);
+  assert.deepEqual(requests, []);
+  page.evaluate("element('older').onclick()");
+  await page.settled(); page.settle(8);
+  assert.equal(page.evaluate("element('older').hidden"), false);
+  assert.equal(page.evaluate('window.dockShown.alert'), 'Could not load earlier messages');
+  assert.deepEqual(requests, [20]);
+  page.evaluate("element('older').onclick()");
+  await page.settled(); page.settle(8);
+  const hidden = page.evaluate("element('older').hidden"), alert = page.evaluate('window.dockShown.alert');
+  page.evaluate("element('older').onclick()");
+  await page.settled(); page.settle(8);
+  assert.deepEqual({ hidden, alert, requests }, { hidden: true, alert: 'Could not load earlier messages', requests: [20, 20] });
+});
+
 test('a short reset fills the viewport from older pages and stops at the end or a failure', async () => {
   for (const outcome of ['filled', 'end', 'failed', 'throws', 'already filled']) {
     const page = await windowPage(), requests: number[] = [];

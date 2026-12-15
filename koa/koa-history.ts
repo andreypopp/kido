@@ -275,6 +275,14 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         if (post.seq < end && selected && filed.folded.has(post.seq)) cut = post.seq;
       }
     }
+    const trimWide = topic !== undefined && !primary;
+    let ownStart = trimWide && selectedChat ? firstIn(selectedChat.own, cut, end) : undefined;
+    if (trimWide && selectedChat && firstOwn !== undefined && ownStart === undefined) {
+      const own = selectedChat.own, segment = seek(own.segments, end, 'previous');
+      const members = segment === undefined ? undefined : entries[segment].segment?.members;
+      const last = Math.max(seek(own.direct, end, 'previous') ?? -Infinity, members?.[lowerBound(members, end, visitMember) - 1] ?? -Infinity);
+      cut = ownStart = last;
+    }
     const answer = new Set<number>(), retained = new Set<Filed>();
     let firstRetained = Infinity;
     const add = (seq: number) => {
@@ -282,9 +290,8 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
       const entry = entries[seq];
       if (entry.segment && (topic === undefined || entry.role.type === 'work')) retained.add(entry.segment);
     };
-    const trimWide = topic !== undefined && !primary;
     for (const source of streams) {
-      const start = source.rows === wide && trimWide ? (selectedChat ? firstIn(selectedChat.own, cut, end) : undefined) ?? end : Math.max(cut, source.start);
+      const start = source.rows === wide && trimWide ? ownStart ?? end : Math.max(cut, source.start);
       for (const seq of keys(source.rows.direct, start, end)) add(seq);
       const previous = seek(source.rows.segments, start, 'previous');
       const visit = (key: number) => {

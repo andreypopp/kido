@@ -45,7 +45,13 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
       return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), from, more: start > 0 };
     }
     const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.segments.get(item.seq)) });
-    const tail = selected.slice(start), first = tail.find(item => placeInTopic(filed(item), topic) === 'own')?.seq;
+    const own = (item: Item) => placeInTopic(filed(item), topic) === 'own';
+    let first = selected.slice(start).find(own)?.seq;
+    if (!primary && first === undefined) {
+      const last = selected.findLastIndex(own);
+      if (last >= 0) { start = last; first = selected[last].seq; }
+    }
+    const tail = selected.slice(start);
     const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
     const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
     for (const row of rows) if (isWork(placed(row))) for (const seq of segmentContext(filing.segments.get(row.seq))) { const item = items[seq]; if (item && !shown.has(seq)) edges.set(seq, item); }

@@ -15,7 +15,7 @@ export const historyCoverage = (snapshot?: Snapshot): HistoryCoverage => ({
 });
 export const coveredHistory = (coverage: HistoryCoverage, scope: HistoryScope): Coverage => coverage.byKey.get(scopeKey(scope)) ?? coverage.base;
 export function extendHistory(coverage: HistoryCoverage, scope: HistoryScope, result: Routes['/items']['response'], before: number) {
-  coverage.byKey.set(scopeKey(scope), { covered: result.from, more: result.more, ...(result.from >= before ? { stopped: result.from } : {}) });
+  coverage.byKey.set(scopeKey(scope), { covered: result.from, more: result.more, ...(result.more && result.from >= before ? { stopped: result.from } : {}) });
 }
 export function stopHistory(coverage: HistoryCoverage, scope: HistoryScope) {
   const known = coveredHistory(coverage, scope);
@@ -35,17 +35,19 @@ export function createTranscriptHistory(deps: {
   let coverage = historyCoverage(), request: Request | undefined;
   const key = () => scopeKey(deps.scope());
   const read = (key: string) => coverage.byKey.get(key) ?? coverage.base;
+  const loadable = (range: Coverage) => deps.view() !== 'job' && range.more;
   function cancel() {
     request = undefined;
     deps.changed();
   }
   function fill() {
-    if (deps.view() === 'job' || !read(key()).more || read(key()).stopped === read(key()).covered || request) return;
+    const range = read(key());
+    if (!loadable(range) || range.stopped === range.covered || request) return;
     const scroll = deps.viewport(); if (scroll.scrollHeight <= scroll.clientHeight || scroll.scrollTop < 80) void earlier();
   }
   function earlier() {
     const current = key(), coverage = read(current);
-    if (deps.view() === 'job' || !coverage.more) return;
+    if (!loadable(coverage)) return;
     if (!request) { const mine = request = { key: current, scope: deps.scope(), epoch: deps.epoch(), before: coverage.covered, patches: [], done: Promise.resolve() }; mine.done = load(mine); }
     return request.done;
   }
@@ -56,6 +58,10 @@ export function createTranscriptHistory(deps: {
       if (!response.ok) throw Error('Could not load earlier messages');
       const result: Routes['/items']['response'] = await response.json();
       if (request === mine && result.epoch === mine.epoch && result.epoch === deps.epoch()) {
+        if (result.more && result.from >= mine.before) {
+          coverage.byKey.set(mine.key, { covered: mine.before, more: false });
+          throw Error('Could not load earlier messages');
+        }
         deps.history(); extendHistory(coverage, mine.scope, result, mine.before);
         deps.accept(result.items);
         for (const patch of mine.patches) {
@@ -69,7 +75,7 @@ export function createTranscriptHistory(deps: {
     finally { if (request === mine) { request = undefined; deps.history(); deps.changed(); } }
   }
   return {
-    get more() { return read(key()).more; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
+    get more() { return loadable(read(key())); }, get stopped() { const range = read(key()); return range.stopped === range.covered; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
     get coverage() { return coverage; },
     use(next: HistoryCoverage) { request = undefined; coverage = next; },
     reopen(destination?: TopicId) {
