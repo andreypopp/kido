@@ -8,6 +8,23 @@ type Buffered = Patch | Extract<PageRecord, { type: 'item' }>;
 type Coverage = { covered: number; more: boolean; stopped?: number };
 type HistoryScope = RootSelection | { type: 'agent' };
 const scopeKey = (scope: HistoryScope) => scope.type === 'topic' ? 'topic:' + scope.topic : scope.type;
+export type HistoryCoverage = { base: Coverage; byKey: Map<string, Coverage> };
+export const historyCoverage = (snapshot?: Snapshot): HistoryCoverage => ({
+  base: { covered: snapshot?.items.length ? snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : 0, more: !!snapshot?.items.length && snapshot.more },
+  byKey: new Map(),
+});
+export const coveredHistory = (coverage: HistoryCoverage, scope: HistoryScope): Coverage => coverage.byKey.get(scopeKey(scope)) ?? coverage.base;
+export function extendHistory(coverage: HistoryCoverage, scope: HistoryScope, result: Routes['/items']['response'], before: number) {
+  coverage.byKey.set(scopeKey(scope), { covered: result.from, more: result.more, ...(result.from >= before ? { stopped: result.from } : {}) });
+}
+export function stopHistory(coverage: HistoryCoverage, scope: HistoryScope) {
+  const known = coveredHistory(coverage, scope);
+  coverage.byKey.set(scopeKey(scope), { ...known, stopped: known.covered });
+}
+export function reopenHistory(coverage: HistoryCoverage, destination?: TopicId) {
+  coverage.byKey.delete('all');
+  if (destination) coverage.byKey.delete('topic:' + destination);
+}
 type Request = { key: string; scope: HistoryScope; epoch: string; before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
 export function createTranscriptHistory(deps: {
   epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; scope(): HistoryScope;
@@ -15,18 +32,12 @@ export function createTranscriptHistory(deps: {
   has(seq: number): boolean; accept(items: readonly WireItem[]): void; apply(record: Buffered): void;
   history(): void; rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
 }) {
-  let base: Coverage = { covered: 0, more: false }, request: Request | undefined;
-  const byKey = new Map<string, Coverage>();
+  let coverage = historyCoverage(), request: Request | undefined;
   const key = () => scopeKey(deps.scope());
-  const read = (key: string) => byKey.get(key) ?? base;
-  function cancel(mode: 'request' | 'scope') {
+  const read = (key: string) => coverage.byKey.get(key) ?? coverage.base;
+  function cancel() {
     request = undefined;
-    if (mode === 'scope') { byKey.clear(); base = { covered: 0, more: false }; }
     deps.changed();
-  }
-  function reset(snapshot: Snapshot) {
-    request = undefined; byKey.clear();
-    base = { covered: snapshot.items.length ? snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : 0, more: snapshot.items.length > 0 && snapshot.more };
   }
   function fill() {
     if (deps.view() === 'job' || !read(key()).more || read(key()).stopped === read(key()).covered || request) return;
@@ -41,10 +52,11 @@ export function createTranscriptHistory(deps: {
   async function load(mine: Request) {
     try {
       const response = await fetch(scoped('/items?before=' + mine.before + (mine.scope.type === 'agent' ? '' : '&topic=' + encodeURIComponent(mine.scope.type === 'all' ? 'all' : mine.scope.topic)), deps.session()));
+      if (request !== mine) return;
       if (!response.ok) throw Error('Could not load earlier messages');
       const result: Routes['/items']['response'] = await response.json();
       if (request === mine && result.epoch === mine.epoch && result.epoch === deps.epoch()) {
-        deps.history(); byKey.set(mine.key, { covered: result.from, more: result.more, ...(result.from >= mine.before ? { stopped: result.from } : {}) });
+        deps.history(); extendHistory(coverage, mine.scope, result, mine.before);
         deps.accept(result.items.filter(item => !deps.has(item.seq)));
         for (const patch of mine.patches) {
           if (patch.type === 'patch' || deps.has(patch.item.seq)) deps.apply(patch);
@@ -53,17 +65,20 @@ export function createTranscriptHistory(deps: {
         if (mine.anchor && result.from >= mine.before && !deps.has(mine.anchor.seq)) deps.failed(mine.anchor.generation);
         await deps.rendered();
       }
-    } catch (error) { if (request === mine) { byKey.set(mine.key, { ...read(mine.key), stopped: mine.before }); if (mine.anchor) deps.failed(mine.anchor.generation); deps.error(error); } }
+    } catch (error) { if (request === mine) { stopHistory(coverage, mine.scope); if (mine.anchor) deps.failed(mine.anchor.generation); deps.error(error); } }
     finally { if (request === mine) { request = undefined; deps.history(); deps.changed(); } }
   }
   return {
-    get more() { return read(key()).more; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, reset, earlier, fill,
-    reopen(destination: TopicId) {
-      for (const key of ['topic:' + destination, 'all']) { if (request?.key === key) request = undefined; byKey.set(key, { ...base }); }
+    get more() { return read(key()).more; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
+    get coverage() { return coverage; },
+    use(next: HistoryCoverage) { request = undefined; coverage = next; },
+    reopen(destination?: TopicId) {
+      if (request?.key === 'all' || destination && request?.key === 'topic:' + destination) request = undefined;
+      reopenHistory(coverage, destination);
     },
-    reopenAll() { if (request?.key === 'all') request = undefined; byKey.set('all', { ...base }); },
     anchor(seq: number, generation: number) { if (read(key()).stopped === read(key()).covered) { deps.failed(generation); return; } void earlier(); if (request) request.anchor = { seq, generation }; else deps.failed(generation); },
     buffer(record: Buffered) { request?.patches.push(record); },
     outside(seq: number) { return seq < read(key()).covered; },
+    unloaded(seq: number) { const range = read(key()); return range.more && range.stopped !== range.covered && seq < range.covered; },
   };
 }

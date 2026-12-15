@@ -1281,6 +1281,33 @@ test("show moves the open pages and sends state before a reset without changing 
   before.close(); after.close();
 });
 
+test('returning pages resume the same epoch and reset after a rebuild', t => {
+  const root = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, topicSeenAt: () => undefined });
+  const child = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
+  root.state({ jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle', name: 'root', aborted: false, levels: [], cwd: '/tmp', home: '/tmp', dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: 'root', path: [{ id: 'root', name: 'root', type: 'agent' }], type: 'root', selection: { type: 'all' } }, life: { type: 'ready' } });
+  const before = assistant('before', 'error');
+  before.content.push({ type: 'toolCall', id: 'tool', name: 'read', arguments: { path: 'file' } });
+  root.message(before, 'end');
+  const lines = request(root, '/events');
+  const epoch = root.epoch;
+  child.show(root);
+  root.toolDone('tool', [{ type: 'text', text: 'late result' }], false, 250);
+  root.message(assistant('while away'), 'end');
+  lines.length = 0;
+  root.show(child);
+  assert.deepEqual(lines.map(record).map(r => r.type), ['state', 'unread', 'item', 'item', 'resume']);
+  assert.deepEqual(lines.slice(2, 4).map(line => record(line).item.seq), [0, 1]);
+  assert.equal(record(lines[2]).item.blocks[1].state.result.text, 'late result');
+  assert.deepEqual(record(lines[4]), { type: 'resume', epoch, after: 0 });
+  child.show(root);
+  root.rebuild(...linked([]));
+  lines.length = 0;
+  root.show(child);
+  assert.deepEqual(lines.map(record).map(r => r.type), ['state', 'unread', 'reset']);
+  assert.notEqual(record(lines[2]).epoch, epoch);
+  root.close(); child.close();
+});
+
 test("a page that moved to another feed and then disconnects is held by neither feed", t => {
   const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true });
   const incoming = new IncomingMessage(new Socket());

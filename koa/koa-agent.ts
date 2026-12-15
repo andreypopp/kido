@@ -1207,24 +1207,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   // ---- the registry: custom entries of the own session ----
 
-  type Entry = { index: number; customType: string; data: Record<string, unknown> };
-
-  const entries = (): Entry[] => {
-    const out: Entry[] = [];
-    const branch: unknown[] = session?.sessionManager.getBranch() ?? [];
-    branch.forEach((entry, index) => {
-      if (!isRecord(entry) || entry.type !== "custom" || typeof entry.customType !== "string" || !entry.customType.startsWith("koa.")) return;
-      if (isRecord(entry.data) && entry.data.owner === ownSessionId) out.push({ index, customType: entry.customType, data: entry.data });
-    });
-    return out;
-  };
-
   const append = (customType: string, data: Record<string, unknown>): void => {
     pi.appendEntry(customType, { owner: ownSessionId, at: Date.now(), ...data });
   };
-
-  const lastIndex = (all: Entry[], customType: string, match: (data: Record<string, unknown>) => boolean): number =>
-    all.findLast((entry) => entry.customType === customType && match(entry.data))?.index ?? -1;
 
   const agentOf = (data: Record<string, unknown>): AgentData | undefined => {
     const { name, session: id, cwd } = data;
@@ -1242,17 +1227,57 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     }
   };
 
-  const agents = (all = entries()): AgentData[] => {
-    const current = new Map<string, AgentData>();
-    for (const { customType, data } of all) {
-      if (customType !== ENTRY_AGENT) continue;
-      const agent = agentOf(data);
-      if (agent) current.set(`${agent.role}:${agent.role === "peer" ? agent.session : agent.name}`, agent);
+  type Mark = { work: number; report: number; text?: string; reports: { text: string; at: number }[]; end?: { index: number; cause: AgentEnd } };
+  type Marks = Map<string, Mark>;
+  type Registry = { leaf: string | null; index: number; agents: Map<string, AgentData>; child: Map<string, ChildData>; marks: Marks; spawned: Map<string, number> };
+  const newRegistry = (): Registry => ({ leaf: null, index: 0, agents: new Map(), child: new Map(), marks: new Map(), spawned: new Map() });
+  let registry = newRegistry();
+  const syncRegistry = () => {
+    const manager = session?.sessionManager;
+    const leaf = manager?.getLeafId() ?? null;
+    if (leaf === registry.leaf) return registry;
+    const suffix: ReturnType<NonNullable<typeof manager>['getEntry']>[] = [];
+    let id = leaf;
+    while (id !== null && id !== registry.leaf) {
+      const entry = manager?.getEntry(id);
+      if (!entry) { id = null; break; }
+      suffix.push(entry);
+      id = entry.parentId;
     }
-    return [...current.values()];
+    if (id !== registry.leaf) registry = newRegistry();
+    registry.leaf = leaf;
+    for (const entry of suffix.reverse()) {
+      const index = registry.index++;
+      if (entry?.type !== 'custom' || !isRecord(entry.data) || entry.data.owner !== ownSessionId) continue;
+      const { customType, data } = entry;
+      if (customType === ENTRY_AGENT) {
+        if (data.role === 'subagent' && typeof data.name === 'string') registry.spawned.set(data.name, index);
+        const agent = agentOf(data);
+        if (!agent) continue;
+        const key = `${agent.role}:${agent.role === 'peer' ? agent.session : agent.name}`;
+        const prior = registry.agents.get(key);
+        registry.agents.set(key, agent);
+        if (agent.role === 'subagent') {
+          if (prior && registry.child.get(prior.session) === prior) registry.child.delete(prior.session);
+          registry.child.set(agent.session, agent);
+        }
+      } else if (typeof data.child === 'string' && (customType === ENTRY_WORK || customType === ENTRY_REPORT || customType === ENTRY_ENDED)) {
+        const mark: Mark = registry.marks.get(data.child) ?? { work: -1, report: -1, reports: [] };
+        if (customType === ENTRY_WORK) mark.work = index;
+        else if (customType === ENTRY_REPORT) {
+          mark.report = data.interim ? -1 : index;
+          mark.text = str(data.text);
+          mark.reports.push({ text: mark.text, at: Number(data.at) || 0 });
+        } else mark.end = { index, cause: data.cause === 'stopped' || data.cause === 'its session ended on an error' ? data.cause : 'koa restarted' };
+        registry.marks.set(data.child, mark);
+      }
+    }
+    return registry;
   };
-  const children = (all = entries()): ChildData[] => agents(all).filter((agent): agent is ChildData => agent.role === "subagent");
-  const peers = (all = entries()): PeerData[] => agents(all).filter((agent): agent is PeerData => agent.role === "peer");
+  const agents = () => [...syncRegistry().agents.values()];
+  const children = () => agents().filter((agent): agent is ChildData => agent.role === 'subagent');
+  const peers = () => agents().filter((agent): agent is PeerData => agent.role === 'peer');
+  const childBySession = (id: string) => syncRegistry().child.get(id);
   const pendingPeers = new Map<string, string>();
   let recordsPeers = false;
 
@@ -1337,28 +1362,8 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     connect();
   };
 
-  const childReports = (child: ChildData): Array<{ text: string; at: number }> =>
-    entries()
-      .filter((entry) => entry.customType === ENTRY_REPORT && entry.data.child === child.session)
-      .map((entry) => ({ text: str(entry.data.text), at: Number(entry.data.at) || 0 }));
-
-  type Marks = Map<string, { work: number; report: number; text?: string }>;
-
-  const childMarks = (all = entries()): Marks => {
-    const marks: Marks = new Map();
-    for (const entry of all) {
-      const child = entry.data.child;
-      if (typeof child !== "string" || (entry.customType !== ENTRY_WORK && entry.customType !== ENTRY_REPORT)) continue;
-      const mark = marks.get(child) ?? { work: -1, report: -1 };
-      if (entry.customType === ENTRY_WORK) mark.work = entry.index;
-      else {
-        mark.report = entry.data.interim ? -1 : entry.index;
-        mark.text = str(entry.data.text);
-      }
-      marks.set(child, mark);
-    }
-    return marks;
-  };
+  const childMarks = (): Marks => syncRegistry().marks;
+  const childReports = (child: ChildData) => childMarks().get(child.session)?.reports ?? [];
 
   const childReported = (child: ChildData, marks = childMarks()): boolean => {
     const mark = marks.get(child.session);
@@ -1381,11 +1386,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   const depthOf = (a: Agent): number => (a.parent ? depthOf(a.parent) + 1 : 0);
   const isRoot = (): boolean => !host.self.parent;
 
-  const endCause = (child: ChildData, all: Entry[]): AgentEnd => {
-    const spawned = lastIndex(all, ENTRY_AGENT, (data) => data.role === "subagent" && data.name === child.name);
-    const ended = all.findLast((entry) => entry.customType === ENTRY_ENDED && entry.data.child === child.session && entry.index > spawned);
-    const cause = ended?.data.cause;
-    return cause === "stopped" || cause === "its session ended on an error" ? cause : "koa restarted";
+  const endCause = (child: ChildData): AgentEnd => {
+    const current = syncRegistry(), end = current.marks.get(child.session)?.end;
+    return end && end.index > (current.spawned.get(child.name) ?? -1) ? end.cause : 'koa restarted';
   };
 
   let layoutRead: { at: number; value: { ok: boolean; panes: PaneInfo[] } } | undefined;
@@ -1401,10 +1404,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     const { ok, panes } = await layout(maxAgeMs);
     const byPane = new Map(panes.map((p) => [p.pane, p]));
     const me = panes.find((p) => p.pane === pane);
-    const branch = entries();
-    const marks = childMarks(branch);
-    const registry = children(branch);
-    const registryPeers = peers(branch);
+    const marks = childMarks();
+    const registry = children();
+    const registryPeers = peers();
     const pending = new Map<string, PeerData>();
     for (const [id, paneId] of pendingPeers) {
       const row = byPane.get(paneId);
@@ -1425,7 +1427,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     });
     live.add(self.id);
     for (const { agent, relationship } of host.scope()) {
-      const child = relationship === "own" ? registry.find((c) => c.session === agent.id) : undefined;
+      const child = relationship === "own" ? childBySession(agent.id) : undefined;
       const row: AgentRow = {
         id: agent.id, name: nameOfAgent(agent), named: true, where: { type: "process" },
         status: agent.view.state.dialogs.length ? "blocked" : agent.view.root.value, activity: "", parent: agent.parent?.id ?? "",
@@ -1449,7 +1451,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         id: child.session, name: child.name, named: true, where: { type: "process" }, status: "ended", activity: "",
         parent: ownSessionId ?? "", depth: depthOf(host.self) + 1, self: false, cwd: child.cwd,
         ...(child.runtime ? { runtime: child.runtime.name } : {}),
-        canMessage: false, kind: "subagent", relationship: "own", state: "ended", ended: endCause(child, branch),
+        canMessage: false, kind: "subagent", relationship: "own", state: "ended", ended: endCause(child),
         model: child.model, reported: childReported(child, marks),
         ...(report === undefined ? {} : { report: utf8Prefix(report, MAX_REPORT_BYTES) }),
       });
@@ -1618,7 +1620,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   const trimErrorMessage = (msg: string): string => (msg.length > 400 ? `${msg.slice(0, 400)}…` : msg);
 
-  const childTopic = (session: string | undefined) => !host.self.parent && session ? children().find(child => child.session === session)?.topic : undefined;
+  const childTopic = (session: string | undefined) => !host.self.parent && session ? childBySession(session)?.topic : undefined;
   const deliver = (text: string): void => {
     host.deliver({ type: 'user', text }, () => {
       queuedInput.push({ type: 'user', text, work: true });
@@ -2101,7 +2103,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       const mine: Snapshot = { ...snapshot, all: snapshot.all.filter((a) => a.relationship === "own" && !a.self), elsewhere: [] };
       const resolved = resolveIn(mine, normalizeAddress(params.agent));
       if ("error" in resolved) return reply(`could not read a report of ${params.agent}: ${resolved.error}`);
-      const child = children().find((c) => c.session === resolved.agent.id);
+      const child = childBySession(resolved.agent.id);
       if (!child) return reply(`could not read a report of ${params.agent}: it is not a subagent of this session`);
       const reports = childReports(child);
       if (reports.length === 0) return reply(`${child.name} has not reported`);
@@ -2309,7 +2311,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         const live = snapshot.all.some((a) => a.id === childSession && a.state === "running") || snapshot.panes.some((p) => p.sessionVar === childSession && !p.dead);
         if (mode.kind === "continue" && live) return refuse(`session ${childSession} is live in this process or in a pane`);
         if (mode.kind === "continue" && !toplevel && host.scope().some(({ agent, relationship }) => agent.id === childSession && relationship !== "own")) return refuse(`session ${childSession} is an ancestor or a relative of this session`);
-        const existing = mode.kind === "continue" ? children().find((c) => c.session === childSession) : undefined;
+        const existing = mode.kind === "continue" ? childBySession(childSession) : undefined;
         if (existing && (toplevel || existing.name !== name)) return refuse("resume this child with its existing name and without toplevel");
         if (!host.self.parent && !params.topic && !existing?.topic) return refuse('topic is required, except with resume_from of your own recorded subagent that has a topic\n' + allTopics(host.self.view.topics).map(row => topicLabel(host.self.view.topics, row.id)).join('\n'));
         let topic = existing?.topic;
@@ -2376,7 +2378,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       const target = resolved.agent;
       const name = agentName(target);
       if (target.self) return { ...reply(`refusing to stop ${name}: it is this agent`), isError: true };
-      const child = target.relationship === "own" ? children().find((c) => c.session === target.id) : undefined;
+      const child = target.relationship === "own" ? childBySession(target.id) : undefined;
       const reportedText = child ? (childReported(child) ? "; it had reported" : "; it had not reported on its last work") : "";
       if (target.state === "ended") {
         if (target.relationship === "own" && target.where.type === "process") host.records.changed(true);
@@ -2658,6 +2660,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     ko = host.facts.insideKo ? host.facts.ko : null;
     session = ctx;
     ownSessionId = ctx.sessionManager.getSessionId() || null;
+    registry = newRegistry();
     pane = host.facts.pane;
     recordsPeers = !host.self.parent && !host.facts.runtime;
     if (isRoot()) process.on("exit", unsetVarsSync);
@@ -2804,7 +2807,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     chatMessage: text => {
       if (userReply !== 'none' || !/^[!/]/.test(text.trimStart())) userReply = 'needed';
     },
-    markWork: (child) => { const known = children().find((c) => c.session === child); if (known) markChildWork(known); },
+    markWork: (child) => { const known = childBySession(child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {
       append(ENTRY_REPORT, { child: child.session, name: child.name, text, interim });
       deliverNotice(reportNotice(child, text), { inbound: { form: 'report', relation: 'child' }, agent: childRef(child), body: text, ...(childTopic(child.session) ? { topic: childTopic(child.session) } : {}) }, () => {});

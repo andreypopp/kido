@@ -643,6 +643,15 @@ function fakeCtx(
   sessionDir = "/tmp/koa-agent-no-sessions/caller",
   branch: () => Entry[] = () => [],
 ) {
+  const ids = new WeakMap<Entry, string>();
+  let nextId = 0;
+  const idOf = (entry?: Entry) => {
+    if (!entry) return null;
+    let id = ids.get(entry);
+    if (!id) { id = String(++nextId); ids.set(entry, id); }
+    return id;
+  };
+  const reads = { branch: 0, entry: 0 };
   return {
     hasUI: true,
     mode: "print",
@@ -653,7 +662,14 @@ function fakeCtx(
       getSessionDir: () => sessionDir,
       getCwd: () => process.cwd(),
       getSessionFile: () => (sessionId ? "/tmp/" + sessionId + ".json" : undefined),
-      getBranch: () => branch(),
+      reads,
+      getBranch: () => { const entries = branch(); reads.branch += entries.length; return entries; },
+      getLeafId: () => idOf(branch().at(-1)),
+      getEntry: (id: string) => {
+        reads.entry++;
+        const entries = branch(), index = entries.findIndex(entry => idOf(entry) === id);
+        return index < 0 ? undefined : { ...entries[index], id, parentId: idOf(entries[index - 1]) };
+      },
     },
     cwd: process.cwd(),
     model: { provider: "acme", id: "caller" },
@@ -670,7 +686,7 @@ type FakeChannel = ReturnType<typeof createChannel>;
 
 type FakePi = ReturnType<typeof createFakePi>["pi"];
 
-export type Started = ReturnType<typeof createFakePi> & { aborts(): number; shutdowns(): number };
+export type Started = ReturnType<typeof createFakePi> & { registryReads: ReturnType<typeof fakeCtx>['sessionManager']['reads']; aborts(): number; shutdowns(): number };
 
 export async function startSession(
   fx: Fixture,
@@ -685,8 +701,9 @@ export async function startSession(
   factory(created.pi);
   let aborts = 0;
   let shutdowns = 0;
+  const base = fakeCtx(sessionId, created.ui, idle, join(fx.dir, "sessions", "caller"), () => created.entries);
   const context = {
-    ...fakeCtx(sessionId, created.ui, idle, join(fx.dir, "sessions", "caller"), () => created.entries),
+    ...base,
     mode: opts.mode ?? "print",
     abort: () => {
       aborts++;
@@ -702,7 +719,7 @@ export async function startSession(
     await new Promise<void>((resolve) => setImmediate(resolve));
     await pollUntil(() => [...(commandWork.get(join(fx.binDir, "ko")) ?? [])].every((child) => child.spawnargs.includes("--stream") || child.spawnargs.includes("webview")), 2000, "startup API calls to close");
   }
-  return { ...created, aborts: () => aborts, shutdowns: () => shutdowns };
+  return { ...created, registryReads: base.sessionManager.reads, aborts: () => aborts, shutdowns: () => shutdowns };
 }
 
 // Reimports the extension under a cache-busting specifier: a /reload is a fresh

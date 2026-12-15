@@ -564,8 +564,29 @@ applies the state, installs the reset and its records and runs one
 frame, which mounts and measures the rows in the view and places
 them before paint. So the user never sees old rows with new chrome,
 estimated row heights or an interim position. A second switch
-replaces the pending one. A history failure ends the preparation as
+replaces the pending one, and so does a state that changes the
+selection, the root's topic listing or its merges, because the
+prepared history coverage depends on them. A history failure ends the preparation as
 an anchor that is not loaded, so a switch never stays pending.
+
+A return to the root view does not rebuild the root (the user's
+decision: the built indices stay). While a child's or a job's view
+shows, the page keeps the root's presentation parked: its store, the
+measured heights, the folds, the mounted rows with their context, the
+pending sends and removals, and its history coverage. The host keeps,
+for each selected connection that leaves the root, the root's epoch
+and the last item of its final prefix, and the items that changed at
+or below that cursor since then. When that connection returns at the
+same epoch, it gets the catch-up (the unread record, the changed
+items and the items after the cursor) and a `resume` record with the
+departure cursor, in place of a reset. The page commits a `resume`
+only when the parked root has the same view, session and epoch and a
+cursor at or past the departure cursor; then it applies the catch-up
+to the parked store and restores the presentation, and the saved
+anchor loads only the history that the parked coverage lacks. Any
+other case, and a connection that the host did not see leave the
+root, takes a reset. A child's or a job's view, and a switch between
+root selections, keep the reset or state-only rules above.
 `pagehide` during a switch saves the memory of the view that still
 shows. A selection switch needs no request: it is one frame.
 
@@ -721,7 +742,7 @@ scroll. A slow page whose output queue exceeds the feed cap is
 disconnected and can catch up; it does not block other pages. A
 reset (a first connection, a view switch, a resync or a job's reset)
 is always written whole, because its window has no byte limit. The
-catch-up of a reconnect with a matching epoch is written whole in the
+catch-up of a reconnect or a root return with a matching epoch is written whole in the
 same way: its corrected items do not move the page's cursor, so a
 capped catch-up would reconnect in a loop. The cap counts only the
 live records queued after the undrained reset or catch-up.
@@ -2375,8 +2396,11 @@ and keeps it across child switches; it closes when the root view
 commits or the page hides. That stream updates the widget's data and
 the root's unread record only, never the child's chat, its drafts or
 its state. The root's feed keeps its epoch when the view returns to
-it, so the return and a reconnect of that stream catch up by cursor;
-a rebuild still changes the epoch. Viewing a child marks nothing of
+it, so the return and a reconnect of that stream catch up by cursor
+("Views"); a rebuild still changes the epoch. While the root is
+parked, that stream's state also updates the parked root: its
+listing and merges reopen the parked coverage, and a merge
+canonicalizes the parked rows. Viewing a child marks nothing of
 the root as seen: a reply that arrives meanwhile is unread, and the
 counts go on.
 
@@ -2498,6 +2522,12 @@ The extension stores durable child, peer, work and report facts as
 custom entries in its own pi session. `koa/koa-agent.ts` defines the
 entry codecs. Reads use the active branch and check the owner session,
 so a fork does not inherit another session's children and reports.
+The registry is an index of the branch, not a second store: each read
+folds only the entries from the current leaf back to the leaf that
+it last folded, and when that leaf is not an ancestor (a tree
+navigation or a new session) it folds the whole branch again. A
+view switch, the status records and a child's topic read this index,
+so none of them scans the branch.
 The child's edge is written before extensions bind. The repository's
 git-write guard reads that owned edge.
 

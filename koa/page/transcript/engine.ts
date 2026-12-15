@@ -17,7 +17,7 @@ import { plainRow } from './row-plain.ts';
 export type Env = Host & {
   scope(): Scope;
   projection(): Omit<Projection, 'items' | 'line' | 'open'>;
-  history: { readonly more: boolean; readonly covered: number; readonly pending: boolean; fill(): void; anchor(seq: number, generation: number): void };
+  history: { readonly pending: boolean; unloaded(seq: number): boolean; fill(): void; anchor(seq: number, generation: number): void };
   job: { rows(): ArrayLike<HTMLElement>; start(): number; earlier(): Promise<boolean> };
   settled(): boolean;
   focused(): { focused: boolean; visible: boolean };
@@ -57,24 +57,28 @@ function edge(row: Element, last: boolean): number {
 }
 
 export function createTranscript(env: Env, memory?: ScrollMemory) {
-  const store: Store = createStore(), heights = new Map<RowKey, Height>(), mounted = new Map<RowKey, Mounted>(), marked = new Set<HTMLElement>();
+  const store: Store = createStore(), marked = new Set<HTMLElement>();
+  let heights = new Map<RowKey, Height>(), mounted = new Map<RowKey, Mounted>();
   const orders = new WeakMap<View, { seqs: number[]; at: Map<number, number> }>();
-  const sends = new Map<string, { placement: SendPlacement; request: number; reported?: true; delivered?: true;
+  let sends = new Map<string, { placement: SendPlacement; request: number; reported?: true; delivered?: true;
     pending?: { prompt: QueuedPrompt; mode: 'steer' | 'followUp' } }>();
   const inputs: ScrollInput[] = [], arrivals = new Set<number>(), waiters: (() => void)[] = [];
   let bound = env.scope(), scroll: Scroll = scrollInitial(bound, memory);
   let ledger: Ledger = bound.type === 'root' ? rootLedger(bound.view, bound.sessionId) : { type: 'child', unread: new Set() };
-  let root: { ledger: RootLedger; store: Store } | undefined;
-  let view: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(),
+  let root: { ledger: RootLedger; store: Store; valid: boolean; presentation?: ReturnType<typeof presentation> } | undefined;
+  const emptyView: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(),
     live: new Set(), first: false, covered: 0, cards: [], line: undefined,
     warnings: new Set(), open: () => false, turn: undefined, job: false });
-  let viewKey = '', layout: Layout = arrange(view, heights, () => 0, spacing(), () => false), opened = 0, pending: { kind: 'frame' | 'timer';
+  const emptyLayout = arrange(emptyView, heights, () => 0, spacing(), () => false);
+  let view = emptyView, viewKey = '', layout: Layout = emptyLayout, opened = 0, pending: { kind: 'frame' | 'timer';
     id: number } | undefined;
   let stale = false, itemsHeight = 0, roomHeight = 0, metrics = { width: 0, lh: 0, title: 0 }, gaps: Spacing | undefined, relayout = false,
     selected: [RowKey,
     RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
   let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number } | undefined;
+  const rowContext = () => ({ folds: new Map(), fences: new Set<string>(), openers: new Map(), fenceOpeners: new Map(),
+    texts: new Map(), tails: new Set<HTMLElement>(), removals: new Map() });
   const ctx: Ctx = {
     host: env,
     item(seq) { const item = store.items.get(seq); if (!item || !view.items.has(seq)) return undefined; const scope = view.items.get(seq);
@@ -82,7 +86,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     next(seq) { let order = orders.get(view); if (!order) { order = { seqs: [...view.items.keys()], at: new Map() }; order.seqs.forEach((value, at) =>
       order?.at.set(value, at)); orders.set(view, order); } const at = order.at.get(seq); return at === undefined ? undefined : order.seqs[at + 1]; },
     annotations: (seq, block) => store.annotations.get(seq)?.get(block),
-    folds: new Map(), fences: new Set(), openers: new Map(), fenceOpeners: new Map(), texts: new Map(), tails: new Set(), removals: new Map(),
+    ...rowContext(),
     mark(target) {
       let row: Element | null = target;
       while (row && !(row instanceof HTMLElement && row.classList.contains('row') && row.dataset.key !== undefined)) row = row.parentElement;
@@ -202,7 +206,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const el = entry.view.el;
     for (const registry of [ctx.openers, ctx.fenceOpeners]) for (const [name, opener] of [...registry]) if (el.contains(opener.view)) registry.delete(name);
     for (const [name, memo] of [...ctx.texts]) if (el.contains(memo.view)) ctx.texts.delete(name);
-    entry.view.dispose(); observeNext.delete(el); resizes?.unobserve(el); el.remove(); marked.delete(el);
+    entry.view.dispose(); detach(el);
+  }
+  function detach(el: HTMLElement) {
+    observeNext.delete(el); resizes?.unobserve(el); el.remove(); marked.delete(el);
   }
   function measure() {
     let changed = false;
@@ -286,7 +293,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
     return { top, viewport, lead, stickyInset, origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
       view, prior, layout, priorRoom: roomHeight,
-      focused: focused && shownPage, unread, sent, unloaded: (seq: number) => env.history.more && seq < env.history.covered,
+      focused: focused && shownPage, unread, sent, unloaded: env.history.unloaded,
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
   }
 
@@ -467,6 +474,32 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     ctx.texts.clear(); ctx.openers.clear(); ctx.fenceOpeners.clear(); ctx.fences.clear();
     viewKey = '';
   }
+  function presentation() {
+    const { folds, fences, openers, fenceOpeners, texts, tails, removals } = ctx;
+    return { heights, mounted, view, viewKey, layout, opened, metrics, gaps, sends, stale, relayout,
+      context: { folds, fences, openers, fenceOpeners, texts, tails, removals } };
+  }
+  function delivered(item: WireItem, local: typeof sends | undefined) {
+    const send = item.kind === 'user' && item.sendId ? local?.get(item.sendId) : undefined;
+    if (send) { send.delivered = true; delete send.pending; }
+  }
+  function clearParked() {
+    if (!root?.presentation) return;
+    for (const entry of root.presentation.mounted.values()) entry.view.dispose();
+    root.presentation = undefined;
+  }
+  function usePresentation(known?: ReturnType<typeof presentation>) {
+    heights = known?.heights ?? new Map(); mounted = known?.mounted ?? new Map();
+    view = known?.view ?? emptyView; layout = known?.layout ?? emptyLayout; viewKey = known?.viewKey ?? '';
+    opened = known?.opened ?? 0; metrics = known?.metrics ?? { width: 0, lh: 0, title: 0 }; gaps = known?.gaps;
+    sends = known?.sends ?? new Map(); stale = known?.stale ?? false; relayout = known?.relayout ?? false;
+    Object.assign(ctx, known?.context ?? rowContext());
+    selected = focusedReply = undefined;
+    for (const { view: row } of mounted.values()) {
+      element('items').append(row.el);
+      if (resizing) observeNext.add(row.el); else resizes?.observe(row.el);
+    }
+  }
   const input = (event: ScrollInput) => { inputs.push(event); schedule(); };
   const setUnread = (target: RootLedger, record: Unread) => {
     target.record = { epoch: record.epoch, topics: new Map(record.topics.map(row => [row.topic, row])) };
@@ -480,24 +513,26 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     get rootLedger() { return ledger.type === 'root' ? ledger : root?.ledger; },
     get rootStore() { return ledger.type === 'root' ? store : root?.store; },
     unread(record: Unread) { if (ledger.type === 'root') setUnread(ledger, record); },
-    rootCursor(id: string) {
-      const known = ledger.type === 'root' && ledger.view === id ? store : root?.ledger.view === id ? root.store : undefined;
-      if (!known?.epoch) return;
-      let after = known.floor === undefined ? -1 : known.floor - 1;
-      while (known.items.get(after + 1)?.final) after++;
-      return { epoch: known.epoch, after };
+    rootCursor(id: string, scope?: { sessionId: string | undefined }) {
+      const matches = (entry: RootLedger) => entry.view === id && (!scope || entry.sessionId === scope.sessionId);
+      const known = ledger.type === 'root' && matches(ledger) ? store : root?.valid && matches(root.ledger) ? root.store : undefined;
+      if (known?.epoch) return { epoch: known.epoch, after: known.after };
     },
+    refreshParked() { if (root?.presentation) root.presentation.stale = true; },
     rootRecord(state: RootState, record: Extract<PageRecord, { type: 'state' | 'item' | 'patch' | 'reset' | 'unread' }>) {
-      if (root?.ledger.view !== state.view.id || root.ledger.sessionId !== state.sessionId)
-        root = { ledger: rootLedger(state.view.id, state.sessionId), store: createStore() };
+      if (root?.ledger.view !== state.view.id || root.ledger.sessionId !== state.sessionId) {
+        clearParked();
+        root = { ledger: rootLedger(state.view.id, state.sessionId), store: createStore(), valid: false };
+      }
       const target = root.store;
       switch (record.type) {
         case 'state': break;
         case 'unread': setUnread(root.ledger, record); return true;
-        case 'reset': installStore(target, record.epoch, record.items); break;
+        case 'reset': clearParked(); installStore(target, record.epoch, record.items); root.valid = true; break;
         case 'item': {
           const prior = target.items.get(record.item.seq);
           if (!prior || prior.revision < record.item.revision) {
+            delivered(record.item, root.presentation?.sends);
             putItem(target, record.item);
             if (record.item.kind === 'retopic') retopic(target, record.item);
           }
@@ -506,7 +541,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         case 'patch': {
           const result = patchStore(target, record);
           if (result.type !== 'applied' && result.type !== 'stale'
-            && !(result.type === 'missing' && target.floor !== undefined && record.seq < target.floor)) return false;
+            && !(result.type === 'missing' && target.floor !== undefined && record.seq < target.floor)) { root.valid = false; return false; }
           break;
         }
       }
@@ -519,6 +554,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     fonts() {
       const first = !fontsReady;
       fontsReady = true; metrics = { width: -1, lh: -1, title: -1 };
+      if (root?.presentation) root.presentation.metrics = { width: -1, lh: -1, title: -1 };
       if (first) schedule(); else frame();
     },
     reset(epoch: string, rows: readonly WireItem[]) {
@@ -545,8 +581,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       schedule();
     },
     item(item: WireItem) {
-      const send = item.kind === 'user' && item.sendId ? sends.get(item.sendId) : undefined;
-      if (send) { send.delivered = true; delete send.pending; }
+      delivered(item, sends);
       const previous = putItem(store, item);
       if (item.kind === 'retopic') retopic(store, item);
       if (ledger.type === 'child' && (!previous || !countedMessage(previous))) arrivals.add(item.seq);
@@ -561,19 +596,29 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       }
       return result.type;
     },
-    canonical(map: (item: WireItem) => WireItem) { for (const item of [...store.items.values()]) { const next = map(item); if (next !== item) putItem(store,
-      next); } schedule(); },
+    canonical(map: (item: WireItem) => WireItem, parked = false) {
+      const target = parked ? root?.store : store;
+      if (!target) return;
+      for (const item of target.items.values()) { const next = map(item); if (next !== item) putItem(target, next); }
+      schedule();
+    },
     scope(next: Scope) {
       if (bound.view !== next.view || bound.sessionId !== next.sessionId) {
-        if (bound.view && (bound.view !== next.view || bound.sessionId !== undefined)) sends.clear();
+        const bindFirst = !bound.view;
         if (ledger.type === 'root' && bound.view && next.type === 'view') {
-          root = { ledger, store: { ...store } };
-          installStore(store, '', []);
+          clearParked();
+          root = { ledger, store: { ...store }, valid: !!store.epoch, presentation: presentation() };
+          for (const { view: row } of mounted.values()) detach(row.el);
+        } else if (!bindFirst) clear();
+        const retained = next.type === 'root' && root?.ledger.view === next.view && root.ledger.sessionId === next.sessionId ? root : undefined;
+        if (!bindFirst) {
+          Object.assign(store, retained?.store ?? createStore());
+          usePresentation(retained?.presentation);
         }
         if (next.type === 'root') {
-          ledger = root?.ledger.view === next.view && root.ledger.sessionId === next.sessionId ? root.ledger
-            : ledger.type === 'root' && !bound.view ? { ...ledger, view: next.view, sessionId: next.sessionId }
-            : rootLedger(next.view, next.sessionId);
+          ledger = retained?.ledger ?? (bindFirst && ledger.type === 'root' ? { ...ledger, view: next.view, sessionId: next.sessionId }
+            : rootLedger(next.view, next.sessionId));
+          if (!retained) clearParked();
           root = undefined;
           ledger.line = { type: 'waiting' };
         } else ledger = { type: 'child', unread: new Set() };
@@ -593,10 +638,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       } else read();
       viewKey = ''; schedule();
     },
-    sendResult(id: number, result: PromptResult['disposition'] | 'row' | 'failed', room: Room) {
-      const local = [...sends].find(([, send]) => send.request === id);
-      if (local && (result === 'failed' || result === 'handled' || result === 'row')) {
-        sends.delete(local[0]);
+    sendResult(origin: Pick<Scope, 'view' | 'sessionId'>, id: number, result: PromptResult['disposition'] | 'row' | 'failed', room: Room) {
+      const owner = origin.view === bound.view && origin.sessionId === bound.sessionId ? sends
+        : root?.ledger.view === origin.view && root.ledger.sessionId === origin.sessionId ? root.presentation?.sends : undefined;
+      if (owner && (result === 'failed' || result === 'handled' || result === 'row')) {
+        for (const [key, send] of owner) if (send.request === id) { owner.delete(key); break; }
       }
       if (result === 'failed' || result === 'handled') inputs.push({ type: 'cancel-sent', sendId: room.sendId });
       schedule();

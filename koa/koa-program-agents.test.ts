@@ -167,6 +167,13 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   assert.deepEqual(switched.view.path.map(node => node.name), ["koa", "kid"]);
   const reset = await app.until(ofType("reset", record => items(record).includes("kid done")), cursor);
   assert.ok(!items(reset).includes("spawn one"));
+  const idleReturn = app.count();
+  assert.equal((await app.post('view', { type: 'record', id: rootId })).status, 200);
+  await app.until(ofType('resume'), idleReturn);
+  assert.deepEqual(app.records().slice(idleReturn).filter(record => record.type === 'reset' || record.type === 'item'), []);
+  const again = app.count();
+  assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
+  await app.until(ofType('reset'), again);
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done")), 5000, "the child's first done record");
   await send(app, "more kid work");
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "working") ?? false, 5000, "the same child's next working record");
@@ -175,7 +182,9 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   await statusPosts(app);
   const back = app.count();
   assert.equal((await app.post("view", { type: 'record', id: rootId })).status, 200);
-  await app.until(ofType("reset", record => items(record).includes("spawn one")), back);
+  await app.until(ofType("state", record => record.view.id === rootId), back);
+  await app.until(ofType("resume"), back);
+  assert.deepEqual(app.records().slice(back).filter(record => record.type === "reset"), []);
   assert.deepEqual(app.provider.violations, []);
 });
 

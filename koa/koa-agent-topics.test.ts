@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, savedSession, getRecord, assistant } from './koa-agent-fixture.ts';
 import { isRecord } from './text.ts';
 import { MESSAGE, TOPIC, stepTopics } from './koa-topics.ts';
+import { deriveRecords, liveRecords } from './koa-status.ts';
 
 test('root context drops old turn messages instead of sending their text to the model', async () => {
   const fx = makeFixture();
@@ -39,6 +40,36 @@ async function mixedContext(s: Awaited<ReturnType<typeof startSession>>, message
 }
 
 const A = 'aaaaaaaa';
+
+test('warm child lookups and discovery read only new branch entries', async () => {
+  const fx = makeFixture();
+  try {
+    fx.setPanes([selfPane()]);
+    const id = '1'.repeat(32);
+    const child = (topic: string) => ({ type: 'custom' as const, customType: 'koa.agent', data: { owner: 'self-session', role: 'subagent', name: 'kid', session: id, cwd: '/tmp', model: 'm', topic } });
+    const s = await startSession(fx, { entries: [child(A)] });
+    const { host } = s.channel, root = host.self, extension = host.extension; assert.ok(extension);
+    const kid = stubAgent({ id, name: 'kid', parent: root, host, children: [], view: { state: { dialogs: [] }, root: { value: 'idle' } } });
+    root.children.push(kid);
+    Object.assign(root, { extension });
+    assert.equal(extension.childTopic(id), A);
+    Object.assign(s.registryReads, { branch: 0, entry: 0 });
+    for (const selection of [{ type: 'agent', agent: kid } as const, { type: 'root', agent: root, root: { type: 'all' } } as const]) {
+      await extension.scope(1000);
+      const [entry] = liveRecords(root, selection).children;
+      assert.equal(entry?.topic, A);
+      assert.equal(deriveRecords(root, selection, 10).records.find(row => row.title === 'kid')?.selection, selection.type === 'agent' ? 'selected' : 'offered');
+      assert.equal(extension.childTopic(id), A);
+    }
+    assert.deepEqual(s.registryReads, { branch: 0, entry: 0 });
+    const B = 'bbbbbbbb';
+    s.entries.push(child(B));
+    assert.equal(extension.childTopic(id), B);
+    assert.deepEqual(s.registryReads, { branch: 0, entry: 1 });
+    s.entries.pop();
+    assert.equal(extension.childTopic(id), A);
+  } finally { await fx.restore(); }
+});
 for (const resume of ['message_agent', 'spawn_agent'] as const) test(`a child and its ${resume} resume keep topic A in every delivery and label its report once in a B run`, async () => {
   const fx = makeFixture();
   try {

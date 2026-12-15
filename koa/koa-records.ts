@@ -81,11 +81,11 @@ export function pathArg(block: Block | undefined): string | undefined {
 }
 
 export type Patch = { type: "patch"; seq: number; baseRevision: number; revision: number; blocks: ({ index: number; block: Block } | { index: number; suffix: string })[]; final: boolean; stop: string; error: string; ended?: number };
-export type PageRecord = { type: "reset"; epoch: string; more: boolean; items: WireItem[] } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number }[] } | { type: "item"; item: WireItem } | Patch | ({ type: "state" } & State) | { type: "flush"; id: number; bytes: number; t: number } | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
+export type PageRecord = { type: "resume"; epoch: string; after: number } | { type: "reset"; epoch: string; more: boolean; items: WireItem[] } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number }[] } | { type: "item"; item: WireItem } | Patch | ({ type: "state" } & State) | { type: "flush"; id: number; bytes: number; t: number } | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
 export type ViewRequest = { view?: string };
 export type ViewGone = { kind: "view_gone"; view: string; error: string };
 
-const recordTypes: Record<PageRecord["type"], true> = { reset: true, unread: true, item: true, patch: true, state: true, flush: true, reload: true, "job-reset": true, "job-append": true, view_gone: true };
+const recordTypes: Record<PageRecord["type"], true> = { reset: true, resume: true, unread: true, item: true, patch: true, state: true, flush: true, reload: true, "job-reset": true, "job-append": true, view_gone: true };
 const pageSources = { frame: true, key: true, scroll: true, pointer: true, animationend: true, ResizeObserver: true, other: true };
 export type WriteSource = keyof typeof pageSources | `apply:${PageRecord["type"]}`;
 const isRecordType = (value: unknown): value is PageRecord["type"] => typeof value === "string" && Object.hasOwn(recordTypes, value);

@@ -773,8 +773,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     const moduleSource = pageSource('page/transcript-history.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
     const debugSource = moduleSource.replace('return {\n    get more()', `return { debug: {
       get request() { return request; }, set request(value) { request = value; },
-      get before() { return read(key()).covered; }, set before(value) { byKey.set(key(), {...read(key()),covered:value}); },
-      get more() { return read(key()).more; }, set more(value) { byKey.set(key(), {...read(key()),more:value}); },
+      get before() { return read(key()).covered; }, set before(value) { coverage.byKey.set(key(), {...read(key()),covered:value}); },
+      get more() { return read(key()).more; }, set more(value) { coverage.byKey.set(key(), {...read(key()),more:value}); },
     }, get more()`);
     Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory})', context));
   }
@@ -999,6 +999,64 @@ test('the named root feed buffers records until the child commits and drops a su
   assert.equal(evaluate('window.topicsShown.rows.find(row=>row.id==="bbbbbbbb").unread'), 1);
   assert.equal(evaluate('store.items.size'), 0);
 });
+for (const outcome of ['handled', 'failed'] as const) test(`a parked root clears its waiting row when a send is ${outcome}`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
+  app.context.fetch = async (path?: string) => {
+    assert.equal(path, '/prompt');
+    return new Promise(resolve => { release = resolve; });
+  };
+  evaluate(`const [root, reset]=records;
+    for (const record of records) apply(record); apply({...state, turn:{since:1,from:0}});renderDirty();
+    focusReply(6);inline.setText('pending');window.sent=send(activeBinding());renderDirty();
+    window.leave=()=>{ apply({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});apply({type:'reset',epoch:'child',items:[],more:false}); };
+    window.back=()=>{apply(root);apply({type:'resume',epoch:reset.epoch,after:7});renderDirty();}`);
+  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting')"), true);
+  evaluate('window.leave()');
+  assert.ok(release);
+  release({ ok: outcome === 'handled', json: async () => ({ disposition: 'handled', row: false, action: { type: 'none' } }) });
+  await evaluate('window.sent');
+  evaluate('window.back()');
+  assert.equal(evaluate('state.view.type'), 'root');
+  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting')"), false);
+});
+test('removing a queued prompt while parked clears its root request', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
+  app.context.fetch = async (path?: string) => {
+    assert.equal(path, '/queue/remove');
+    requests++;
+    return new Promise(resolve => { release = resolve; });
+  };
+  evaluate(`const [initial,reset]=records, root={...initial,queue:{steering:[{id:'one',text:'Original',topic:'aaaaaaaa',attachments:[]}],followUp:[]}};
+    for(const record of records)apply(record);apply(root);renderDirty();
+    window.remove=()=>transcript.mounted.get('sone').view.el.querySelector('.waiting-remove');window.remove().onclick();
+    apply({...initial,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    apply({type:'reset',epoch:'child',items:[],more:false});
+    window.back=()=>{apply(root);apply({type:'resume',epoch:reset.epoch,after:7});renderDirty();}`);
+  assert.equal(requests, 1);
+  assert.ok(release); release({ok:true,json:async()=>({})});
+  await new Promise<void>(resolve => setImmediate(resolve));
+  evaluate('window.back();window.remove().onclick()');
+  assert.equal(requests, 2);
+  release({ok:true,json:async()=>({})});
+});
+test('returning from a finished job hides the Open link in a retained row', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const [initial,reset]=records, root={...initial,jobs:['j']};
+    for(const record of records)apply(record);apply(root);renderDirty();
+    const link=jobOpen(transcript.ctx,{id:'j',name:'build',log:'/tmp/log',service:false});window.link=link;
+    element('items').querySelector('.row').append(link);
+    document.querySelectorAll=selector=>selector==='[data-job]'?element('items').querySelectorAll('*').filter(node=>node.dataset.job!==undefined):[];
+    apply({...initial,view:{type:'job',id:'j',record:'r',path:[...root.view.path,{id:'j',name:'build',type:'job'}],job:{id:'j',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/log',state:{type:'running'}}}});
+    apply({type:'job-reset',view:'j',epoch:'job',start:0,end:0,data:''});
+    apply({...root,jobs:[]});apply({type:'resume',epoch:reset.epoch,after:7});renderDirty();`);
+  assert.equal(evaluate('element("items").contains(window.link)'), true);
+  assert.equal(evaluate('window.link.hidden'), true);
+});
 test('a topic picked from a cold child takes precedence over saved root selection', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -1015,6 +1073,23 @@ test('a selected reconnect during a switch requests a reset even at the installe
   assert.equal(new URL(String(evaluate('source.url')), 'http://ko').searchParams.get('epoch'), null);
   evaluate('apply(records[0]);apply(records[1]);');
   assert.equal(evaluate('switching === undefined'), true);
+});
+for (const miss of ['cursor', 'gap'] as const) test(`a root resume with a missing ${miss} predecessor requests a reset`, async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const [root,reset]=records;apply(root);apply(reset);
+    apply({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    apply({type:'reset',epoch:'child',items:[],more:false});
+    const stream=rootFeed.source;
+    if ('${miss}'==='gap') {
+      stream.onmessage({data:JSON.stringify(root)});
+      stream.onmessage({data:JSON.stringify({type:'patch',seq:7,revision:99,baseRevision:98,blocks:[],final:true,stop:'stop',error:''})});
+    }
+    apply(root);apply({type:'resume',epoch:reset.epoch,after:${miss === 'cursor' ? 100 : -1}});`);
+  assert.equal(evaluate('state.view.type'), 'subagent');
+  assert.equal(new URL(String(evaluate('source.url')), 'http://ko').searchParams.get('epoch'), null);
+  evaluate('apply(records[0]);apply(records[1]);');
+  assert.equal(evaluate('state.view.type'), 'root');
 });
 test('a named reconnect requests every root row after the last complete row', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
@@ -4268,6 +4343,52 @@ test('a reset replaces an in-flight anchor load without accepting its late resul
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scroll:transcript.scroll,pending:transcriptHistory.pending})')));
   assert.equal(page.evaluate('switching === undefined'), true, String(page.evaluate('JSON.stringify({switching,pending:transcriptHistory.pending})')));
+});
+
+test('root resume restores the same measured rows and reader position without fetching', async () => {
+  const page = await flowPage();
+  const root = `apply({...state,type:'state',sessionId:'s',topics:[],merged:[],view:{id:'r',type:'root',selection:{type:'all'},path:[{id:'r',name:'ko',type:'agent'}]},life:{type:'ready'}})`;
+  page.evaluate(root);
+  page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq + 10)), true); page.settle();
+  const older = page.gate(Array.from({ length: 10 }, (_, seq) => page.text(seq)));
+  page.evaluate('void transcriptHistory.earlier()'); older(); await page.settled(); page.settle();
+  assert.equal(page.evaluate('transcriptHistory.covered'), 0);
+  page.reader(page.bottom() - 150); page.settle(3);
+  const top = page.top();
+  page.evaluate(`window.held=rowsOf(28)[0];window.measure=transcript.heights.get(window.held.dataset.key);window.item=store.items.get(28)`);
+  page.go('a'); page.open([page.text(30)]); page.settle(3);
+  let requests = 0;
+  page.app.context.fetch = async () => { requests++; return { ok: false, json: async () => ({}) }; };
+  page.evaluate(root);
+  page.deliver({ type: 'item', item: { ...page.text(0), revision: 1 } });
+  page.deliver({ type: 'resume', epoch: 'a', after: 29 }); page.settle(8);
+  assert.equal(page.evaluate('!!switching'), false, 'resume commits the pending root');
+  assert.equal(page.evaluate('rowsOf(28)[0]===window.held && transcript.heights.get(window.held.dataset.key)===window.measure && store.items.get(28)===window.item'), true);
+  assert.equal(page.evaluate('store.items.get(0).revision'), 1);
+  assert.equal(page.evaluate('transcriptHistory.covered'), 0);
+  assert.equal(page.top(), top);
+  assert.equal(requests, 0);
+});
+
+test('an archive during root preparation restarts the anchor request without changing selection', async () => {
+  const page = await flowPage();
+  Object.assign(page.app.context, { records: idleTopicRecords() });
+  page.evaluate(`window.root=records[0];apply(window.root)`);
+  page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq + 10)), true); page.settle();
+  page.go('a'); page.open([page.text(30)]); page.settle(3);
+  const held: ((response: { ok: boolean; json(): Promise<object> }) => void)[] = [];
+  page.app.context.fetch = async () => new Promise(resolve => held.push(resolve));
+  page.evaluate(`const root=window.root;transcript.restore({scope:{type:'root',view:root.view.id,sessionId:root.sessionId,selection:root.view.selection},anchor:{key:'t5.0',seq:5,offset:0}});apply(root)`);
+  page.deliver({ type: 'resume', epoch: 'a', after: 29 });
+  assert.equal(held.length, 1);
+  page.evaluate(`const root=window.root;apply({...root,topics:root.topics.map((row,index)=>index ? row : {...row,archived:true})})`);
+  assert.equal(held.length, 2, 'the new listing starts its own anchor load');
+  held[0]?.({ok:true,json:async()=>({epoch:'a',from:0,more:false,items:[{...page.text(5),revision:1}]})});
+  await page.settled();
+  assert.equal(page.evaluate('!!switching'), true);
+  held[1]?.({ok:true,json:async()=>({epoch:'a',from:5,more:false,items:[{...page.text(5),revision:2}]})});
+  await page.settled(); page.settle();
+  assert.equal(page.evaluate('store.items.get(5)?.revision'), 2);
 });
 
 test('a reset that is shorter than the pane keeps a restoring view from following while its older pages load', async () => {

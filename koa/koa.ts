@@ -404,8 +404,7 @@ Everything after -- is message text.
       const incoming = feedOf(next);
       next.agent.view.publish(true);
       if (previous.agent !== next.agent) previous.agent.view.publish();
-      refreshRows(next.agent);
-      if (responses) incoming.show({ release: () => responses });
+      if (responses) { refreshRows(next.agent); incoming.show({ release: () => responses }); }
       if (previous.type === "job") retire(viewedId(previous));
     };
     const tree: Tree = koaAgents.createTree({

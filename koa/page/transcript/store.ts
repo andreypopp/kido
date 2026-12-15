@@ -4,10 +4,10 @@ import type { Patch, WireItem } from '../../koa-records.ts';
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 export type Store = {
   epoch: string; items: Map<number, WireItem>; annotations: Map<number, Map<number, Annotations>>; floor: number | undefined;
-  shape: number; changed: Set<number>; shapes: Map<number, string>; sorted?: WireItem[];
+  shape: number; changed: Set<number>; shapes: Map<number, string>; sorted: WireItem[] | undefined; after: number;
 };
 export const createStore = (epoch = ''): Store => ({ epoch, items: new Map(), annotations: new Map(), floor: undefined, shape: 0, changed: new Set(),
-  shapes: new Map() });
+  shapes: new Map(), sorted: undefined, after: -1 });
 
 function shapeOf(item: WireItem): string {
   switch (item.kind) {
@@ -33,6 +33,8 @@ export function putItem(store: Store, item: WireItem): WireItem | undefined {
     store.sorted[low] = item;
   }
   store.items.set(item.seq, item);
+  if (!item.final && item.seq >= (store.floor ?? 0)) store.after = Math.min(store.after, item.seq - 1);
+  while (store.items.get(store.after + 1)?.final) store.after++;
   store.changed.add(item.seq);
   if (store.shapes.get(item.seq) !== shape) { store.shapes.set(item.seq, shape); store.shape++; }
   if (item.kind === 'annotations') {
@@ -45,7 +47,8 @@ export function putItem(store: Store, item: WireItem): WireItem | undefined {
 }
 
 export function installStore(store: Store, epoch: string, rows: readonly WireItem[]) {
-  Object.assign(store, createStore(epoch), { shape: store.shape + 1, floor: rows.length ? Math.min(...rows.map(item => item.seq)) : undefined });
+  const floor = rows.length ? rows.reduce((first, item) => Math.min(first, item.seq), Infinity) : undefined;
+  Object.assign(store, createStore(epoch), { shape: store.shape + 1, floor, after: (floor ?? 0) - 1 });
   for (const item of rows) putItem(store, item);
 }
 

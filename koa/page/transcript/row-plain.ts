@@ -148,9 +148,10 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         const existing = ctx.removals.get(prompt.id);
         if (existing) wait(existing);
         remove.onclick = () => {
-          if (ctx.removals.has(prompt.id)) return;
-          const request = ctx.host.unqueue(prompt.id, prompt.topic).finally(() => { ctx.removals.delete(prompt.id); });
-          ctx.removals.set(prompt.id, request);
+          const removals = ctx.removals;
+          if (removals.has(prompt.id)) return;
+          const request = ctx.host.unqueue(prompt.id, prompt.topic).finally(() => { removals.delete(prompt.id); });
+          removals.set(prompt.id, request);
           wait(request);
         };
         stamp.append(remove);

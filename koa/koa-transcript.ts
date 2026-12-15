@@ -180,7 +180,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   const counters = metrics ? { flushes: 0, bytes: 0, highWater: 0, opens: 0, resets: 0, cursors: 0, caps: 0 } : undefined;
   let currentState: Extract<PageRecord, { type: "state" }> | undefined;
-  let epoch = mintId();
+  type Correction = { next?: { seqs: number[]; tail: Correction } };
+  let epoch = mintId(), finalAfter = -1, corrections: Correction = {};
+  const departures = new WeakMap<ServerResponse, { epoch: string; after: number; corrections: Correction }>();
   let items: Item[] = [];
   let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
   let assistant: number | undefined;
@@ -267,6 +269,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
   const publish = (item: Item): void => { dirty.add(item.seq); };
+  const advanceFinal = (): void => { while (items[finalAfter + 1]?.final) finalAfter++; };
   const final = (item: Assistant): boolean => {
     if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
     return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
@@ -397,6 +400,15 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       history.update(changed, classify, items.length, activityBefore);
     }
+    if (notify && dirty.size) {
+      const seqs = [...dirty].filter(seq => seq <= finalAfter);
+      if (seqs.length) {
+        corrections.next = { seqs, tail: {} };
+        corrections = corrections.next.tail;
+        for (const seq of seqs) if (!items[seq]?.final) finalAfter = Math.min(finalAfter, seq - 1);
+      }
+    }
+    advanceFinal();
     if (!notify) { dirty.clear(); return; }
     for (const seq of dirty) {
       const item = items[seq];
@@ -532,7 +544,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const notices = session.type === 'unbound' || session.id === nextSession ? items.filter(item => item.kind === 'notify' || item.kind === 'command').sort((a, b) => a.at - b.at) : [];
     session = { type: 'bound', id: nextSession };
     images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
-    epoch = mintId();
+    epoch = mintId(); finalAfter = -1; corrections = {};
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
@@ -575,6 +587,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       flush(false);
       replayCalls = undefined;
       for (const item of items) if (item.kind === "assistant") notRun(item);
+      advanceFinal();
       history?.build(classify, items.length); rebuilding = false; activityBefore.clear();
       if (bound) watchTopics(bound, foldChanged);
     }
@@ -585,12 +598,33 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const req of [...subscribers]) body(req, record, "reset");
   };
 
-  const release = (): Set<ServerResponse> => take(subscribers);
+  const catchUp = (after: number, since?: Correction): string => {
+    let replay = unreadFrame();
+    const corrected = new Set<number>();
+    for (let change = since?.next; change; change = change.tail.next) for (const seq of change.seqs) if (seq <= after) corrected.add(seq);
+    const emit = (seq: number) => { replay += frame(JSON.stringify({ type: 'item', item: wireItem(items[seq]) } satisfies PageRecord)); };
+    for (const seq of corrected) emit(seq);
+    for (let seq = after + 1; seq < items.length; seq++) emit(seq);
+    return replay;
+  };
+  const release = (): Set<ServerResponse> => {
+    flush();
+    const responses = take(subscribers);
+    if (currentState?.view.type === 'root') for (const req of responses) departures.set(req, { epoch, after: finalAfter, corrections });
+    return responses;
+  };
   const show = (previous: { release(): Set<ServerResponse> }): void => {
     const responses = previous.release();
     flush();
-    const record = reset(), state = currentState && frame(JSON.stringify(currentState));
-    for (const req of responses) { follow(subscribers, req, { type: "selected" }); if (state) body(req, state, "live"); body(req, record, "reset"); }
+    const state = currentState && frame(JSON.stringify(currentState));
+    let cold: string | undefined;
+    for (const req of responses) {
+      follow(subscribers, req, { type: 'selected' });
+      if (state) body(req, state, 'live');
+      const cursor = departures.get(req);
+      departures.delete(req);
+      body(req, cursor?.epoch === epoch ? catchUp(cursor.after, cursor.corrections) + frame(JSON.stringify({ type: 'resume', epoch, after: cursor.after } satisfies PageRecord)) : cold ??= reset(), 'reset');
+    }
   };
   const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => void = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
@@ -651,9 +685,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (counters) counters.cursors++;
         const after = Number(url.searchParams.get("after") ?? -1);
         if (!Number.isSafeInteger(after) || after < -1) { body(req, ""); return true; }
-        let replay = unreadFrame();
-        for (const item of items.slice(after + 1)) replay += frame(JSON.stringify({ type: "item", item: wireItem(item) }));
-        body(req, replay, "reset");
+        body(req, catchUp(after), "reset");
       } else { if (counters) counters.resets++; body(req, reset(), "reset"); }
       if (req.writableEnded || req.destroyed) return true;
       follow(subscribers, req, address, undefined, url.searchParams.has("koa"));
