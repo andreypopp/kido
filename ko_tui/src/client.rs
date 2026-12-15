@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -2366,7 +2365,7 @@ pub fn run_remote(
     let signals = Signals::install(&SIGNALS).map_err(text)?;
     let remote = Remote::open(host, ssh, state, &signals).map_err(text)?;
     let socket = remote.socket();
-    let link = UnixStream::connect(&socket)
+    let link = ko_sys::sock::connect_blocking(&socket)
         .and_then(|stream| Link::upgrade(stream, None, &Route::Client {}, None))
         .map_err(|_| {
             mismatch(remote.dir(), Some(host)).unwrap_or_else(|| remote.unreachable().to_string())

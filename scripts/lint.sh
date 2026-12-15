@@ -118,6 +118,26 @@ for path in glob.glob('ko/**/*.rs', recursive=True) + glob.glob('ko_*/**/*.rs', 
         for match in re.finditer(r'(?<![\w:])kill(?:pg)?\s*\(', code):
             report(path, text, match.start(), 'signals must go through ko_sys::pid')
 
+socket_bypasses = (
+    r'\b(?:UnixStream|TcpStream)\s*::\s*(?:connect(?:_timeout)?|pair|from)\b'
+    r'|\bfrom_raw_fd\b|\blibc\s*::\s*(?:socket(?:pair)?|accept4?|send(?:to|msg)?|writev?)\b'
+    r'|\bfd\s*::\s*write\s*\('
+)
+for path in glob.glob('ko_client/src/**/*.rs', recursive=True) + glob.glob('ko_tui/src/**/*.rs', recursive=True):
+    file = pathlib.Path(path)
+    if 'tests' in file.parts or file.name == 'tests.rs':
+        continue
+    text = file.read_text()
+    code = re.sub(
+        r'^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub\([^)]*\) )?mod tests \{.*?^\}',
+        lambda match: re.sub(r'[^\n]', ' ', match.group()), text, flags=re.M | re.S,
+    )
+    code = re.sub(r'//[^\n]*', lambda match: ' ' * len(match.group()), code)
+    for match in re.finditer(socket_bypasses, code):
+        if path == 'ko_tui/src/tty.rs' and code.startswith('fd::write(self.output.as_fd(), rest)', match.start()):
+            continue
+        report(path, text, match.start(), 'client stream sockets must connect and write through ko_sys::sock')
+
 fuzz_allowed = {
     'ko_e2e/tests/e2e/config.rs': {
         'b"KO_FUZZ_SECONDS=abc".to_vec(),': 1,

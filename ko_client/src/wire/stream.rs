@@ -31,9 +31,7 @@ impl Direct {
                 io::ErrorKind::InvalidInput,
                 "QUIC requires a typed request",
             )),
-            Resolved::Unix(path) => Ok(Self::Unix(UnixStream::from(
-                ko_sys::sock::connect_nonblocking(path)?,
-            ))),
+            Resolved::Unix(path) => ko_sys::sock::connect_nonblocking(path).map(Self::Unix),
             #[cfg(feature = "tls")]
             Resolved::Tls { target, addresses } => Ok(Self::Tls(Box::new(Secured::start(
                 std::sync::Arc::clone(target),
@@ -61,7 +59,7 @@ impl Direct {
                     Limit::Deadline(_) => loop {
                         let remaining = within.remaining()?;
                         match ko_sys::sock::connect_nonblocking(path) {
-                            Ok(socket) => break UnixStream::from(socket),
+                            Ok(socket) => break socket,
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                                 std::thread::sleep(remaining.min(Duration::from_millis(10)))
                             }
@@ -233,7 +231,7 @@ impl Direct {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.progress()?;
         match self {
-            Self::Unix(stream) => fd::write(stream.as_fd(), bytes),
+            Self::Unix(stream) => ko_sys::sock::send(stream.as_fd(), bytes),
             #[cfg(feature = "tls")]
             Self::Tls(secured) => secured.write(bytes),
         }

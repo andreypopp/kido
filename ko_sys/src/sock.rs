@@ -1,11 +1,12 @@
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 #[cfg(not(target_os = "ios"))]
 use crate::pid::Pid;
-use crate::retry::check;
+use crate::retry::{check, check_size, retry};
 
 pub const SUN_PATH_MAX: usize = 103;
 
@@ -30,10 +31,11 @@ pub fn peer_closed(fd: BorrowedFd<'_>) -> bool {
     }
 }
 
-fn set(fd: BorrowedFd<'_>, option: libc::c_int, bytes: usize) -> io::Result<()> {
-    let value = libc::c_int::try_from(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "socket buffer too large"))?;
-    // SAFETY: value is a c_int, the type that SO_SNDBUF and SO_RCVBUF take.
+fn set(fd: BorrowedFd<'_>, option: libc::c_int, value: usize) -> io::Result<()> {
+    let value = libc::c_int::try_from(value).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "socket option value too large")
+    })?;
+    // SAFETY: value is a c_int, the type that SO_SNDBUF, SO_RCVBUF and SO_NOSIGPIPE take.
     check(unsafe {
         libc::setsockopt(
             fd.as_raw_fd(),
@@ -46,7 +48,33 @@ fn set(fd: BorrowedFd<'_>, option: libc::c_int, bytes: usize) -> io::Result<()> 
     Ok(())
 }
 
-pub fn connect_nonblocking(path: &Path) -> io::Result<OwnedFd> {
+pub fn send(fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    let flags = libc::MSG_NOSIGNAL;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // The ko_sys connect functions set SO_NOSIGPIPE at socket creation.
+    let flags = 0;
+    retry(|| {
+        // SAFETY: fd is open for the borrow, and bytes is readable for its length.
+        check_size(unsafe { libc::send(fd.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(), flags) })
+    })
+}
+
+fn suppress_sigpipe(fd: BorrowedFd<'_>) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    set(fd, libc::SO_NOSIGPIPE, 1)?;
+    #[cfg(target_os = "linux")]
+    let _ = fd;
+    Ok(())
+}
+
+pub fn connect_blocking(path: &Path) -> io::Result<UnixStream> {
+    let socket = UnixStream::connect(path)?;
+    suppress_sigpipe(socket.as_fd())?;
+    Ok(socket)
+}
+
+pub fn connect_nonblocking(path: &Path) -> io::Result<UnixStream> {
     let bytes = path.as_os_str().as_bytes();
     // SAFETY: an all-zero sockaddr_un is valid.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -64,6 +92,7 @@ pub fn connect_nonblocking(path: &Path) -> io::Result<OwnedFd> {
     let raw = check(unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) })?;
     // SAFETY: raw is a new descriptor that nothing else owns.
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    suppress_sigpipe(socket.as_fd())?;
     crate::fd::set_cloexec(socket.as_fd())?;
     crate::fd::set_nonblocking(socket.as_fd())?;
     let length = libc::socklen_t::try_from(size_of::<libc::sockaddr_un>()).unwrap_or(106);
@@ -78,7 +107,7 @@ pub fn connect_nonblocking(path: &Path) -> io::Result<OwnedFd> {
         })
         .map(drop)
     })?;
-    Ok(socket)
+    Ok(UnixStream::from(socket))
 }
 
 pub fn connect_tcp(address: std::net::SocketAddr) -> io::Result<std::net::TcpStream> {
@@ -99,6 +128,7 @@ pub fn connect_tcp(address: std::net::SocketAddr) -> io::Result<std::net::TcpStr
     })?;
     // SAFETY: raw is a new descriptor with no other owner.
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    suppress_sigpipe(socket.as_fd())?;
     crate::fd::set_cloexec(socket.as_fd())?;
     crate::fd::set_nonblocking(socket.as_fd())?;
     let (pointer, length) = match address {
@@ -273,7 +303,112 @@ pub fn peer_pid(fd: BorrowedFd<'_>) -> io::Result<Option<Pid>> {
 mod tests {
     use super::*;
     use std::os::fd::AsFd;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
+
+    #[cfg(not(target_os = "ios"))]
+    const SIGPIPE_CHILD_DONE: &str = "sigpipe-child-done";
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn socket_writes_after_peer_close_do_not_raise_sigpipe() {
+        use crate::pid::{Exit, Waited};
+        use crate::signal::Signal;
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+
+        let exe = std::env::current_exe().unwrap();
+        let (mut output, writer) = io::pipe().unwrap();
+        let child = crate::spawn::program(
+            &exe,
+            &[
+                "--ignored",
+                "--exact",
+                "sock::tests::write_after_peer_close",
+                "--nocapture",
+            ],
+            &[(writer.as_fd(), 1)],
+            crate::spawn::Env::Inherit,
+            None,
+        )
+        .unwrap();
+        drop(writer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = child.try_wait().unwrap();
+            if status != Waited::Running {
+                assert_eq!(status, Waited::Ended(Exit::Exited(0)));
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.signal(Signal::Kill).unwrap();
+                panic!("the socket write test did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        crate::fd::set_nonblocking(output.as_fd()).unwrap();
+        let mut stdout = String::new();
+        output.read_to_string(&mut stdout).unwrap();
+        assert!(stdout.contains(SIGPIPE_CHILD_DONE), "{stdout}");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    #[ignore = "changes SIGPIPE disposition in a separate process"]
+    fn write_after_peer_close() {
+        use crate::signal::{Signal, Signals};
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::os::unix::fs::DirBuilderExt;
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant, SystemTime};
+
+        #[derive(Debug)]
+        struct Scratch(PathBuf);
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn check_write(socket: BorrowedFd<'_>) {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !peer_closed(socket) {
+                assert!(Instant::now() < deadline, "the peer did not close");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            loop {
+                match send(socket, b"x") {
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+                    Err(error) if error.kind() != io::ErrorKind::ConnectionReset => {
+                        panic!("unexpected write error: {error}");
+                    }
+                    _ => assert!(Instant::now() < deadline, "the write did not fail"),
+                }
+            }
+        }
+
+        drop(Signals::install(&[Signal::Pipe]).unwrap());
+        {
+            let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            let dir = PathBuf::from(format!("/tmp/ko-sigpipe-{}-{stamp}", std::process::id()));
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let scratch = Scratch(dir);
+            let path = scratch.0.join("socket");
+            let listener = UnixListener::bind(&path).unwrap();
+            let nonblocking = connect_nonblocking(&path).unwrap();
+            let blocking = connect_blocking(&path).unwrap();
+            for fd in [nonblocking.as_fd(), blocking.as_fd()] {
+                drop(listener.accept().unwrap());
+                check_write(fd);
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = connect_tcp(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        check_write(socket.as_fd());
+        writeln!(io::stdout().lock(), "{SIGPIPE_CHILD_DONE}").unwrap();
+    }
 
     #[test]
     fn tcp_connect_reaches_ipv4_and_ipv6_and_reports_refusal() {
@@ -341,7 +476,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("socket");
         let listener = UnixListener::bind(&path).unwrap();
-        let socket = UnixStream::from(connect_nonblocking(&path).unwrap());
+        let socket = connect_nonblocking(&path).unwrap();
         let (accepted, _) = listener.accept().unwrap();
         assert_eq!(peer_uid(accepted.as_fd()).unwrap(), uid());
         assert_eq!(peer_uid(socket.as_fd()).unwrap(), uid());

@@ -29,7 +29,7 @@ pub(crate) fn connect(
         if cancel.is_some_and(Wake::is_set) {
             return Err(cancelled_error());
         }
-        match UnixStream::connect(socket) {
+        match ko_sys::sock::connect_blocking(socket) {
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {

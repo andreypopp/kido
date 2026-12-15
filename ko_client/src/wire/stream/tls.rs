@@ -33,7 +33,7 @@ impl io::Read for Transport {
 }
 impl io::Write for Transport {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.socket.write(bytes)
+        ko_sys::sock::send(self.socket.as_fd(), bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
