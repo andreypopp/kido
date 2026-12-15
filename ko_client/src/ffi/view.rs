@@ -260,7 +260,7 @@ impl View {
         let mut batch = Vec::new();
         let mut records = Vec::new();
         loop {
-            let work = {
+            let (generation, work) = {
                 let mut state = locked(&self.state);
                 loop {
                     if self.closed.load(Ordering::SeqCst) {
@@ -270,7 +270,7 @@ impl View {
                         if matches!(work, Work::Snapshot(_)) {
                             state.skipping = false;
                         }
-                        break work;
+                        break (state.generation, work);
                     }
                     state = self
                         .changed
@@ -280,7 +280,7 @@ impl View {
             };
             match work {
                 Work::Snapshot(job) => self.restore(&job),
-                Work::Feed(feed) => self.apply(&feed, &mut batch, &mut records),
+                Work::Feed(feed) => self.apply(generation, &feed, &mut batch, &mut records),
             }
         }
     }
@@ -329,32 +329,32 @@ impl View {
         }
     }
 
-    fn apply(&self, feed: &Feed, batch: &mut Vec<u8>, records: &mut Vec<Bytes>) {
+    fn apply(&self, generation: u64, feed: &Feed, batch: &mut Vec<u8>, records: &mut Vec<Bytes>) {
         batch.clear();
         records.clear();
+        let mut state = locked(&self.state);
+        if state.generation != generation || self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let (offset, data) = match feed {
             Feed::Bytes { offset, data } => {
                 let mut end = offset.saturating_add(data.len() as u64);
                 let mut len = data.len();
+                while let Some(Work::Feed(Feed::Bytes {
+                    offset: next,
+                    data: more,
+                })) = state.work.front()
                 {
-                    let mut state = locked(&self.state);
-                    while let Some(Work::Feed(Feed::Bytes {
-                        offset: next,
-                        data: more,
-                    })) = state.work.front()
-                    {
-                        if *next != end || len.saturating_add(more.len()) > FEED_BATCH {
-                            break;
-                        }
-                        let Some(Work::Feed(Feed::Bytes { data: more, .. })) =
-                            state.work.pop_front()
-                        else {
-                            break;
-                        };
-                        len = len.saturating_add(more.len());
-                        end = end.saturating_add(more.len() as u64);
-                        records.push(more);
+                    if *next != end || len.saturating_add(more.len()) > FEED_BATCH {
+                        break;
                     }
+                    let Some(Work::Feed(Feed::Bytes { data: more, .. })) = state.work.pop_front()
+                    else {
+                        break;
+                    };
+                    len = len.saturating_add(more.len());
+                    end = end.saturating_add(more.len() as u64);
+                    records.push(more);
                 }
                 let data = if records.is_empty() {
                     data.as_ref()
@@ -370,7 +370,9 @@ impl View {
             Feed::Marker { offset, .. } => (*offset, &[][..]),
         };
         let bytes = data.len();
-        if !locked(&self.state).skipping && !self.closed.load(Ordering::SeqCst) {
+        if !state.skipping {
+            let mut resume = std::mem::take(&mut state.resume);
+            drop(state);
             let item = match feed {
                 Feed::Bytes { offset, .. } => FeedItem {
                     kind: 1,
@@ -403,12 +405,19 @@ impl View {
             // SAFETY: the app promised at ko_view_open that feed accepts this user pointer
             // and an item that is valid until it returns.
             unsafe { (self.feed)(self.user.0, &item) };
+            state = locked(&self.state);
+            if state.generation != generation {
+                return;
+            }
+            if bytes > 0 {
+                match offset.checked_add(bytes as u64) {
+                    Some(end) if resume.offset() == Some(offset) => resume.advance(end),
+                    _ => resume.clear(),
+                }
+            }
+            state.resume = resume;
         }
-        let mut state = locked(&self.state);
         state.queued = state.queued.saturating_sub(bytes);
-        if !state.skipping && bytes > 0 {
-            state.resume.advance(offset.saturating_add(bytes as u64));
-        }
         if state.queued < LOW_WATER && self.pause.swap(false, Ordering::SeqCst) {
             self.shared.wake.wake();
         }
@@ -426,14 +435,8 @@ impl View {
     pub(super) fn slice(self: &Arc<View>, slice: &Slice, body: Bytes) -> Result<(), &'static str> {
         let mut state = locked(&self.state);
         if slice.first {
-            if let Some(old) = state.current.take() {
-                old.cancel();
-            }
-            state.work.clear();
-            state.queued = 0;
-            state.generation += 1;
+            self.discard_work(&mut state);
             state.resume.clear();
-            self.pause.store(false, Ordering::SeqCst);
             let stream = Arc::new(Stream::default());
             state.current = Some(Arc::clone(&stream));
             let job = Job {
@@ -489,15 +492,26 @@ impl View {
         locked(&self.state).resume.offset()
     }
 
+    pub(super) fn skipped(&self) {
+        let mut state = locked(&self.state);
+        self.discard_work(&mut state);
+        state.resume.clear();
+        state.skipping = true;
+    }
+
     pub(super) fn abandon(&self) {
         let mut state = locked(&self.state);
+        self.discard_work(&mut state);
+        state.skipping = false;
+    }
+
+    fn discard_work(&self, state: &mut State) {
         if let Some(stream) = state.current.take() {
             stream.cancel();
         }
         state.work.clear();
         state.queued = 0;
         state.generation += 1;
-        state.skipping = false;
         self.pause.store(false, Ordering::SeqCst);
     }
 

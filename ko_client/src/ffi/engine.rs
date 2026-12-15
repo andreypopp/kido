@@ -1444,11 +1444,13 @@ impl Open {
 }
 
 fn feed_text(view: &Arc<View>, event: &str) {
-    if let Ok(Wire::Marked(marked)) = protocol::decode(event.as_bytes()) {
-        view.feed(Feed::Marker {
+    match protocol::decode(event.as_bytes()) {
+        Ok(Wire::Marked(marked)) => view.feed(Feed::Marker {
             offset: marked.offset,
             marker: marked.marker,
-        });
+        }),
+        Ok(Wire::Skipped(_)) => view.skipped(),
+        Ok(Wire::Pasted(_)) | Err(_) => {}
     }
 }
 

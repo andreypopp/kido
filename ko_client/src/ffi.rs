@@ -3314,6 +3314,9 @@ mod tests {
         let view = open_view(client, decoder, true);
         assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
         decoder.expect_bytes(100, b"abcde");
+        until("the feed committed its resume offset", || {
+            handle_of(view).view.resume_offset() == Some(105)
+        });
         assert_eq!(ko_client_path_changed(std::ptr::null()), Code::Argument);
         assert_eq!(ko_client_path_changed(client), Code::Ok);
         drop_first.send(()).unwrap();
@@ -3332,6 +3335,123 @@ mod tests {
         assert_eq!(decoder.ran_on().len(), 1, "no second restore");
         close(client);
         close_view(view);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ResumeBreak {
+        ReplacementRestore,
+        BeforeReplacement,
+        Feed,
+        NoncontiguousFeed,
+    }
+
+    fn reconnect_after_resume_break(name: &str, interruption: ResumeBreak) {
+        let (send_more, more) = channel();
+        let (disconnect, disconnected) = channel();
+        let (restoring, restore_started) = channel();
+        let (release_feed, feed_gate) = channel();
+        let (reopened, request) = channel();
+        let server = serve(
+            name,
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .view(move |socket, _| {
+                send_binary(socket, slice_record(100, true, true, true, b"full"));
+                more.recv_timeout(WAIT).unwrap();
+                if interruption == ResumeBreak::Feed {
+                    send_binary(socket, output_record(100, b"live"));
+                } else if interruption == ResumeBreak::NoncontiguousFeed {
+                    send_binary(socket, output_record(105, b"live"));
+                } else {
+                    send(
+                        socket,
+                        r#"{"type":"skipped","offset":100000,"from":100,"to":100000}"#,
+                    );
+                    if interruption == ResumeBreak::ReplacementRestore {
+                        send_binary(
+                            socket,
+                            slice_record(100_000, true, false, false, b"partial"),
+                        );
+                    }
+                }
+                disconnected.recv_timeout(WAIT).unwrap();
+                socket.close(None).unwrap();
+            })
+            .view(move |socket, _| {
+                reopened.send(()).unwrap();
+                wait_for_hangup(socket);
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(0, ..)));
+        let decoder = Decoder::new(move |snapshot| {
+            if snapshot.offset == 100_000 {
+                assert_eq!(pull(snapshot, 7, 7), Ok((b"partial".to_vec(), false)));
+                restoring.send(()).unwrap();
+                assert_eq!(pull(snapshot, usize::MAX, 64), Err(()));
+                Restored::Rejected
+            } else {
+                assert_eq!(pull(snapshot, usize::MAX, 64), Ok((b"full".to_vec(), true)));
+                Restored::Ok
+            }
+        });
+        if interruption == ResumeBreak::Feed {
+            decoder.hold_first_feed(feed_gate);
+        }
+        let view = open_view(client, decoder, true);
+        assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
+        send_more.send(()).unwrap();
+        match interruption {
+            ResumeBreak::ReplacementRestore => restore_started.recv_timeout(WAIT).unwrap(),
+            ResumeBreak::BeforeReplacement => {}
+            ResumeBreak::Feed => until("the feed callback entered", || {
+                locked(&decoder.hold_first_feed).is_none()
+            }),
+            ResumeBreak::NoncontiguousFeed => {
+                assert_eq!(decoder.next_feed(), Fed::Bytes(105, b"live".to_vec()));
+                until("the noncontiguous feed finished", || {
+                    handle_of(view).view.queued() == 0
+                });
+            }
+        }
+        disconnect.send(()).unwrap();
+        let received = request.recv_timeout(WAIT);
+        drop(release_feed);
+        close_view(view);
+        close(client);
+        received.unwrap();
+        let views: Vec<_> = server
+            .targets("GET")
+            .into_iter()
+            .filter(|target| target.starts_with("/panes/pane_1/view"))
+            .collect();
+        assert_eq!(views.len(), 2);
+        let target = &views[1];
+        assert_eq!(target.split_once("offset=").map(|(_, offset)| offset), None);
+    }
+
+    #[test]
+    fn resume_break_during_the_replacement_restore() {
+        reconnect_after_resume_break("resume-replacement", ResumeBreak::ReplacementRestore);
+    }
+
+    #[test]
+    fn resume_break_after_skip_before_the_first_slice() {
+        reconnect_after_resume_break("resume-skip", ResumeBreak::BeforeReplacement);
+    }
+
+    #[test]
+    fn resume_break_during_the_feed_callback() {
+        reconnect_after_resume_break("resume-feed", ResumeBreak::Feed);
+    }
+
+    #[test]
+    fn resume_break_after_noncontiguous_bytes() {
+        reconnect_after_resume_break("resume-gap", ResumeBreak::NoncontiguousFeed);
     }
 
     #[test]
@@ -6577,6 +6697,9 @@ mod tests {
         let b = open_view_of(c"pane_2", client, second, true);
         assert_eq!(second.next_feed(), Fed::Bytes(10, b"B".to_vec()));
         assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
+        until("the second view committed its resume offset", || {
+            handle_of(b).view.resume_offset() == Some(11)
+        });
         drop_first.send(()).unwrap();
         let seen: Vec<_> = (0..4).map(|_| fixture.next()).collect();
         assert!(matches!(seen[0], Seen::Failed(Code::Closed, _)), "{seen:?}");
