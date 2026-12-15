@@ -163,6 +163,18 @@ pub(crate) enum Carrier { Quic, Stream { moved: bool } }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Hint { Ignore, Migrate, Rejoin, Probe { client: bool, views: Vec<u64> } }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opened { Kept, Ended }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict { Admission, Stream, Fault(Class) }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End { Gone, Fault(Class) }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step { Ignore, Retry, Down, End, Client(Lost) }
+
 #[derive(Debug)]
 pub(crate) struct Links {
     limits: Limits,
@@ -170,6 +182,7 @@ pub(crate) struct Links {
     backoff: Backoff,
     reported: Reported,
     views: Vec<ViewState>,
+    floor: u64,
 }
 
 impl Links {
@@ -210,9 +223,9 @@ impl Links {
         due == match self.client { Client::Joining { due } => Some(due), _ => None }
     }
 
-    pub(crate) closed spec fn greeting(&self, heard: At) -> bool {
-        self.client matches Client::Up(w) && w.heard == heard && w.probe is None
-            && self.fresh_outage()
+    pub(crate) closed spec fn greeting(&self, next: &Self, heard: At) -> bool {
+        next.client matches Client::Up(w) && w.heard == heard && w.probe is None
+            && next.fresh_outage() && next.views@ == self.views@
     }
 
     pub(crate) closed spec fn join_failure(&self, next: &Self, now: At, class: Class, failed: Failed) -> bool {
@@ -221,7 +234,7 @@ impl Links {
                 && due.ns() == now.end(self.limits.join))
                 && self.stable_outage(next) && next.views@ == self.views@
         } else {
-            failed matches Failed::Lost(lost) && self.outcome(next, now, class, lost)
+            failed matches Failed::Lost(lost) && self.outcome(self.views@, next, now, class, lost)
         }
     }
 
@@ -230,7 +243,7 @@ impl Links {
             probed is Mismatch && next.client is Stopped
                 && next.views@ == self.views@ && self.stable_outage(next)
         } else {
-            probed matches Probed::Lost(lost) && self.outcome(next, now, class, lost)
+            probed matches Probed::Lost(lost) && self.outcome(self.views@, next, now, class, lost)
         }
     }
 
@@ -239,6 +252,7 @@ impl Links {
                 next.client is Stopped && next.views@ == self.views@ && result is Ignore
             } else {
                 next.starts_join(now, self.limits)
+                    && Self::same_ids(self.views@, next.views@)
                     && (result matches Rejoin::Rejoin { down } && down@ == Self::ids(self.views@, self.views@.len(), false))
             }
     }
@@ -252,6 +266,7 @@ impl Links {
 
     pub(crate) closed spec fn deadline_is(&self, deadline: Option<At>) -> bool {
         Self::time(deadline) == self.minimum(self.views@.len())
+            && (!(self.client is Stopped) ==> deadline is Some)
     }
 
     pub(crate) closed spec fn due_is(&self, now: At, due: Due) -> bool {
@@ -298,12 +313,62 @@ impl Links {
         forall|i: int| 0 <= i < self.views@.len() ==> (#[trigger] self.views@[i]).wire is Waiting
     }
 
+    closed spec fn distinct(rows: Seq<ViewState>) -> bool {
+        forall|i: int, j: int| #![trigger rows[i], rows[j]]
+            0 <= i < j < rows.len() ==> rows[i].id != rows[j].id
+    }
+
+    closed spec fn below(rows: Seq<ViewState>, floor: u64) -> bool {
+        forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).id < floor
+    }
+
+    closed spec fn same_ids(rows: Seq<ViewState>, next: Seq<ViewState>) -> bool {
+        rows.len() == next.len() &&
+            forall|i: int| 0 <= i < next.len() ==> (#[trigger] next[i]).id == rows[i].id
+    }
+
+    closed spec fn contains(rows: Seq<ViewState>, id: u64) -> bool {
+        exists|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).id == id
+    }
+
+    closed spec fn retained(rows: Seq<ViewState>, next: Seq<ViewState>) -> bool {
+        forall|id: u64| #[trigger] Self::contains(next, id) ==> Self::contains(rows, id)
+    }
+
+    pub(crate) closed spec fn preserves_ids(&self, next: &Self) -> bool {
+        self.floor == next.floor && Self::retained(self.views@, next.views@)
+    }
+
+    proof fn id_invariants(rows: Seq<ViewState>, next: Seq<ViewState>, floor: u64)
+        requires Self::same_ids(rows, next), Self::distinct(rows), Self::below(rows, floor),
+        ensures Self::distinct(next), Self::below(next, floor), Self::retained(rows, next),
+    {
+        assert forall|i: int, j: int| #![trigger next[i], next[j]]
+            0 <= i < j < next.len() implies next[i].id != next[j].id by {
+            assert(rows[i].id != rows[j].id);
+        }
+        assert forall|id: u64| #[trigger] Self::contains(next, id) implies Self::contains(rows, id) by {
+            let i = choose|i: int| 0 <= i < next.len() && (#[trigger] next[i]).id == id;
+            assert(rows[i].id == id);
+        }
+    }
+
+    proof fn retained_through(a: Seq<ViewState>, b: Seq<ViewState>, c: Seq<ViewState>)
+        requires Self::retained(a, b), Self::retained(b, c),
+        ensures Self::retained(a, c),
+    {
+        assert forall|id: u64| #[trigger] Self::contains(c, id) implies Self::contains(a, id) by {
+            assert(Self::contains(b, id));
+        }
+    }
+
     pub(crate) closed spec fn wf(&self) -> bool {
         self.backoff.wf() && (!(self.client is Up) ==> self.waiting_views())
+            && Self::distinct(self.views@) && Self::below(self.views@, self.floor)
     }
 
     pub(crate) closed spec fn initial(&self) -> bool {
-        self.fresh_outage() && self.views@.len() == 0
+        self.fresh_outage() && self.views@.len() == 0 && self.floor == 0
     }
 
     pub(crate) fn new(now: At, limits: Limits) -> (links: Self)
@@ -315,12 +380,13 @@ impl Links {
             backoff: Backoff::first(),
             reported: Reported::Nothing,
             views: Vec::new(),
+            floor: 0,
         }
     }
 
     pub(crate) fn join(&mut self, now: At)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).join_step(final(self), now),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).join_step(final(self), now),
     {
         match self.client {
             Client::Waiting { retry } if now.0 >= retry.0 => {
@@ -339,7 +405,7 @@ impl Links {
 
     pub(crate) fn greeted(&mut self, heard: At)
         requires old(self).wf(), old(self).joining(),
-        ensures final(self).wf(), final(self).greeting(heard),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).greeting(final(self), heard),
     {
         self.client = Client::Up(Watch::new(heard));
         self.backoff = Backoff::first();
@@ -348,7 +414,7 @@ impl Links {
 
     pub(crate) fn join_failed(&mut self, now: At, class: Class) -> (failed: Failed)
         requires old(self).wf(), old(self).joining(),
-        ensures final(self).wf(), old(self).join_failure(final(self), now, class, failed),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).join_failure(final(self), now, class, failed),
     {
         if matches!(class, Class::Other) {
             self.client = Client::Probing { due: now.after(self.limits.join) };
@@ -360,7 +426,7 @@ impl Links {
 
     pub(crate) fn probed(&mut self, now: At, mismatch: bool, class: Class) -> (probed: Probed)
         requires old(self).wf(), old(self).probing(),
-        ensures final(self).wf(), old(self).probe_result(final(self), now, mismatch, class, probed),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).probe_result(final(self), now, mismatch, class, probed),
     {
         if mismatch {
             self.client = Client::Stopped;
@@ -375,11 +441,11 @@ impl Links {
             self.stable_client(next) && next.views@ == self.views@
                 && (lost matches Lost::Outage { report, down } && !report && down@.len() == 0)
         } else {
-            self.outcome(next, now, class, lost)
+            self.outcome(self.views@, next, now, class, lost)
         }
     }
 
-    spec fn outcome(&self, next: &Self, now: At, class: Class, lost: Lost) -> bool {
+    spec fn outcome(&self, rows: Seq<ViewState>, next: &Self, now: At, class: Class, lost: Lost) -> bool {
         let report = class is Terminal || self.reported is Nothing
             || (class is NoServer && !(self.reported is NoServer));
         next.reported == if report {
@@ -387,19 +453,20 @@ impl Links {
         } else { self.reported }
         && if class is Terminal {
             lost matches Lost::Stop { closed } && next.client is Stopped
-                && next.views@.len() == 0 && closed@ == Self::ids(self.views@, self.views@.len(), true)
+                && next.views@.len() == 0 && closed@ == Self::ids(rows, rows.len(), true)
         } else {
             lost matches Lost::Outage { report: reported, down } && reported == report
                 && (next.client matches Client::Waiting { retry }
                 && retry.ns() == now.end(self.backoff.nanoseconds()))
+                && Self::same_ids(rows, next.views@)
                 && next.backoff.value() == self.backoff.next_value()
-                && down@ == Self::ids(self.views@, self.views@.len(), false)
+                && down@ == Self::ids(rows, rows.len(), false)
         }
     }
 
     pub(crate) fn lost(&mut self, now: At, class: Class) -> (lost: Lost)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).loss_step(final(self), now, class, lost),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).loss_step(final(self), now, class, lost),
     {
         if matches!(self.client, Client::Waiting { .. } | Client::Stopped) {
             return Lost::Outage { report: false, down: Vec::new() };
@@ -432,9 +499,12 @@ impl Links {
     }
 
     fn reset_views(&mut self, remove: bool) -> (ids: Vec<u64>)
-        ensures final(self).waiting_views(),
+        requires old(self).wf(),
+        ensures old(self).preserves_ids(final(self)),
+            Self::distinct(final(self).views@), Self::below(final(self).views@, final(self).floor),
+            final(self).waiting_views(),
             ids@ == Self::ids(old(self).views@, old(self).views@.len(), remove),
-            remove ==> final(self).views@.len() == 0,
+            if remove { final(self).views@.len() == 0 } else { Self::same_ids(old(self).views@, final(self).views@) },
             old(self).stable_client(final(self)),
     {
         let ghost rows = self.views@;
@@ -442,7 +512,9 @@ impl Links {
         let mut i = 0;
         while i < self.views.len()
             invariant
-                i <= rows.len(), self.views@.len() == rows.len(),
+                i <= rows.len(), rows == old(self).views@,
+                self.views@.len() == rows.len(), self.floor == old(self).floor,
+                forall|j: int| 0 <= j < rows.len() ==> (#[trigger] self.views@[j]).id == rows[j].id,
                 ids@ == Self::ids(rows, i as nat, remove),
                 forall|j: int| 0 <= j < i ==> (#[trigger] self.views@[j]).wire is Waiting,
                 forall|j: int| i <= j < rows.len() ==> #[trigger] self.views@[j] == rows[j],
@@ -463,13 +535,15 @@ impl Links {
         }
         if remove {
             self.views.clear();
+        } else {
+            proof { Self::id_invariants(rows, self.views@, self.floor); }
         }
         ids
     }
 
     pub(crate) fn rejoin(&mut self, now: At) -> (result: Rejoin)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).rejoined(final(self), now, result),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).rejoined(final(self), now, result),
     {
         if matches!(self.client, Client::Stopped) {
             return Rejoin::Ignore;
@@ -481,7 +555,7 @@ impl Links {
 
     pub(crate) fn heard(&mut self, at: At)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).heard_at(final(self), at),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).heard_at(final(self), at),
     {
         if let Client::Up(watch) = &mut self.client {
             watch.heard(at);
@@ -493,8 +567,8 @@ impl Links {
             && forall|j: int| 0 <= j < i ==> (#[trigger] self.views@[j]).id != id
     }
 
-    spec fn has_no_view(&self, id: u64) -> bool {
-        forall|i: int| 0 <= i < self.views@.len() ==> (#[trigger] self.views@[i]).id != id
+    closed spec fn has_no_view(&self, id: u64) -> bool {
+        !Self::contains(self.views@, id)
     }
 
     fn index(&self, id: u64) -> (index: Option<usize>)
@@ -517,49 +591,240 @@ impl Links {
         None
     }
 
-    pub(crate) fn open(&mut self, id: u64)
+    pub(crate) fn open(&mut self, id: u64) -> (opened: Opened)
         requires old(self).wf(),
         ensures final(self).wf(), old(self).stable_client(final(self)),
+            old(self).open_step(final(self), id, opened),
     {
+        if id < self.floor || id == u64::MAX {
+            return Opened::Ended;
+        }
         self.views.push(ViewState { id, wire: Wire::Waiting });
+        self.floor = id + 1;
+        proof {
+            let rows = old(self).views@;
+            let next = self.views@;
+            assert forall|i: int, j: int| #![trigger next[i], next[j]]
+                0 <= i < j < next.len() implies next[i].id != next[j].id by {
+                if j == rows.len() {
+                    assert(rows[i].id < old(self).floor);
+                } else {
+                    assert(rows[i].id != rows[j].id);
+                }
+            }
+        }
+        Opened::Kept
     }
 
-    pub(crate) fn close(&mut self, id: u64)
+    pub(crate) closed spec fn open_step(&self, next: &Self, id: u64, opened: Opened) -> bool {
+        self.floor <= next.floor && ((opened is Kept) <==> (self.floor <= id < u64::MAX)) &&
+            if opened is Kept {
+                next.views@ == self.views@.push(ViewState { id, wire: Wire::Waiting })
+                    && next.floor == id + 1
+            } else {
+                next.views@ == self.views@ && next.floor == self.floor
+            }
+    }
+
+    closed spec fn removed(&self, next: &Self, id: u64) -> bool {
+        next.has_no_view(id) && exists|i: int|
+            #[trigger] self.first_at(id, i) && next.views@ == self.views@.remove(i)
+    }
+
+    pub(crate) closed spec fn close_step(&self, next: &Self, id: u64, removed: bool) -> bool {
+        removed == !self.has_no_view(id) &&
+            if removed { self.removed(next, id) } else { next.views@ == self.views@ }
+    }
+
+    pub(crate) fn close(&mut self, id: u64) -> (removed: bool)
         requires old(self).wf(),
         ensures final(self).wf(), old(self).stable_client(final(self)),
+            old(self).preserves_ids(final(self)),
+            old(self).close_step(final(self), id, removed),
     {
-        if let Some(i) = self.index(id) {
-            self.views.remove(i);
+        let Some(i) = self.index(id) else { return false; };
+        self.remove_at(i);
+        true
+    }
+
+    fn remove_at(&mut self, i: usize)
+        requires old(self).wf(), i < old(self).views@.len(),
+            old(self).first_at(old(self).views@[i as int].id, i as int),
+        ensures final(self).wf(), old(self).stable_client(final(self)),
+            old(self).preserves_ids(final(self)),
+            old(self).removed(final(self), old(self).views@[i as int].id),
+    {
+        let ghost id = self.views@[i as int].id;
+        self.views.remove(i);
+        proof {
+            let rows = old(self).views@;
+            let next = self.views@;
+            assert forall|j: int, k: int| #![trigger next[j], next[k]]
+                0 <= j < k < next.len() implies next[j].id != next[k].id by {
+                let a = if j < i { j } else { j + 1 };
+                let b = if k < i { k } else { k + 1 };
+                assert(rows[a].id != rows[b].id);
+            }
+            assert forall|j: int| 0 <= j < next.len() implies (#[trigger] next[j]).id != id by {
+                let k = if j < i { j } else { j + 1 };
+                assert(rows[k].id != rows[i as int].id);
+            }
+            assert forall|key: u64| #[trigger] Self::contains(next, key) implies Self::contains(rows, key) by {
+                let j = choose|j: int| 0 <= j < next.len() && (#[trigger] next[j]).id == key;
+                let k = if j < i { j } else { j + 1 };
+                assert(rows[k].id == key);
+            }
+            assert(old(self).first_at(id, i as int));
         }
+    }
+
+    spec fn waiting(rows: Seq<ViewState>, n: nat) -> Seq<u64>
+        decreases n,
+    {
+        if n == 0 { Seq::empty() } else {
+            let v = rows[n - 1];
+            let prefix = Self::waiting(rows, (n - 1) as nat);
+            if v.wire is Waiting { prefix.push(v.id) } else { prefix }
+        }
+    }
+
+    pub(crate) closed spec fn pending_ids(&self, ids: Seq<u64>) -> bool {
+        ids == if self.client is Up { Self::waiting(self.views@, self.views@.len()) } else { Seq::<u64>::empty() }
+    }
+
+    pub(crate) fn pending(&self) -> (ids: Vec<u64>)
+        requires self.wf(),
+        ensures self.pending_ids(ids@),
+    {
+        let mut ids = Vec::new();
+        if !matches!(self.client, Client::Up(_)) {
+            return ids;
+        }
+        let mut i = 0;
+        while i < self.views.len()
+            invariant i <= self.views@.len(), ids@ == Self::waiting(self.views@, i as nat),
+            decreases self.views@.len() - i,
+        {
+            if matches!(self.views[i].wire, Wire::Waiting) {
+                ids.push(self.views[i].id);
+            }
+            assert(ids@ == Self::waiting(self.views@, (i + 1) as nat));
+            i += 1;
+        }
+        ids
+    }
+
+    pub(crate) closed spec fn view_dialing(&self, next: &Self, id: u64) -> bool {
+        self.view_updated(next, id, |wire: Wire|
+            if self.client is Up && wire is Waiting { Wire::Connecting } else { wire })
     }
 
     pub(crate) fn dialing(&mut self, id: u64)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)),
+        ensures final(self).wf(), old(self).stable_client(final(self)), old(self).preserves_ids(final(self)),
+            old(self).view_dialing(final(self), id),
     {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.client, Client::Up(_)) && matches!(self.views[i].wire, Wire::Waiting) {
             self.views.set(i, ViewState { id, wire: Wire::Connecting });
+            proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
+    }
+
+    pub(crate) closed spec fn view_upgraded(&self, next: &Self, id: u64, heard: At) -> bool {
+        self.view_updated(next, id, |wire: Wire|
+            if wire is Connecting { Wire::Open(Reads::Reading(Watch { heard, probe: None })) } else { wire })
     }
 
     pub(crate) fn upgraded(&mut self, id: u64, heard: At)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)),
+        ensures final(self).wf(), old(self).stable_client(final(self)), old(self).preserves_ids(final(self)),
+            old(self).view_upgraded(final(self), id, heard),
     {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Connecting) {
             assert(self.client is Up);
             self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Reading(Watch::new(heard))) });
+            proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
-    pub(crate) fn view_down(&mut self, id: u64)
+    pub(crate) closed spec fn upgrade_step(&self, next: &Self, id: u64, now: At, verdict: Verdict, step: Step) -> bool {
+        if exists|i: int| #[trigger] self.first_at(id, i) && self.views@[i].wire is Connecting {
+            match verdict {
+                Verdict::Admission => step is End && self.stable_client(next) && self.removed(next, id),
+                Verdict::Stream => step is Retry && self.stable_client(next)
+                    && self.view_updated(next, id, |_wire: Wire| Wire::Waiting),
+                Verdict::Fault(class) => step matches Step::Client(lost) && exists|i: int|
+                    #[trigger] self.first_at(id, i)
+                        && self.outcome(self.views@.update(i, ViewState { id, wire: Wire::Waiting }), next, now, class, lost),
+            }
+        } else {
+            step is Ignore && self.stable_client(next) && next.views@ == self.views@
+        }
+    }
+
+    pub(crate) fn upgrade_failed(&mut self, id: u64, now: At, verdict: Verdict) -> (step: Step)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)),
+            old(self).upgrade_step(final(self), id, now, verdict, step),
     {
-        if let Some(i) = self.index(id) {
-            self.views.set(i, ViewState { id, wire: Wire::Waiting });
+        let Some(i) = self.index(id) else { return Step::Ignore; };
+        if !matches!(self.views[i].wire, Wire::Connecting) {
+            return Step::Ignore;
+        }
+        assert(self.client is Up);
+        if matches!(verdict, Verdict::Admission) {
+            self.remove_at(i);
+            return Step::End;
+        }
+        self.views.set(i, ViewState { id, wire: Wire::Waiting });
+        proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
+        match verdict {
+            Verdict::Fault(class) => {
+                let ghost rows = self.views@;
+                let lost = self.lost(now, class);
+                proof { Self::retained_through(old(self).views@, rows, self.views@); }
+                Step::Client(lost)
+            }
+            _ => Step::Retry,
+        }
+    }
+
+    pub(crate) closed spec fn end_step(&self, next: &Self, id: u64, now: At, end: End, step: Step) -> bool {
+        if exists|i: int| #[trigger] self.first_at(id, i) && self.views@[i].wire is Open {
+            match end {
+                End::Gone => step is End && self.stable_client(next) && self.removed(next, id),
+                End::Fault(Class::Terminal) => step matches Step::Client(lost)
+                    && self.loss_step(next, now, Class::Terminal, lost),
+                End::Fault(_) => step is Down && self.stable_client(next)
+                    && self.view_updated(next, id, |_wire: Wire| Wire::Waiting),
+            }
+        } else {
+            step is Ignore && self.stable_client(next) && next.views@ == self.views@
+        }
+    }
+
+    pub(crate) fn view_ended(&mut self, id: u64, now: At, end: End) -> (step: Step)
+        requires old(self).wf(),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)),
+            old(self).end_step(final(self), id, now, end, step),
+    {
+        let Some(i) = self.index(id) else { return Step::Ignore; };
+        if !matches!(self.views[i].wire, Wire::Open(_)) {
+            return Step::Ignore;
+        }
+        match end {
+            End::Gone => {
+                self.remove_at(i);
+                Step::End
+            }
+            End::Fault(Class::Terminal) => Step::Client(self.lost(now, Class::Terminal)),
+            End::Fault(_) => {
+                self.views.set(i, ViewState { id, wire: Wire::Waiting });
+                proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
+                Step::Down
+            }
         }
     }
 
@@ -607,29 +872,31 @@ impl Links {
 
     pub(crate) fn paused(&mut self, id: u64)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)), old(self).view_paused(final(self), id),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)), old(self).view_paused(final(self), id),
     {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Open(Reads::Reading(_))) {
             assert(self.client is Up);
             self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Paused) });
+            proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
     pub(crate) fn resumed(&mut self, id: u64, now: At)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)), old(self).view_resumed(final(self), id, now),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)), old(self).view_resumed(final(self), id, now),
     {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Open(Reads::Paused)) {
             assert(self.client is Up);
             self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Reading(Watch::new(now))) });
+            proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
     pub(crate) fn view_heard(&mut self, id: u64, at: At)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).stable_client(final(self)), old(self).view_heard_at(final(self), id, at),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)), old(self).view_heard_at(final(self), id, at),
     {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Open(Reads::Reading(_))) {
@@ -637,6 +904,7 @@ impl Links {
             if let Wire::Open(Reads::Reading(watch)) = &mut self.views[i].wire {
                 watch.heard(at);
             }
+            proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
@@ -707,6 +975,7 @@ impl Links {
         let mut i = 0;
         while i < self.views.len()
             invariant i <= self.views@.len(), Self::time(next) == self.minimum(i as nat),
+                !(self.client is Stopped) ==> next is Some,
             decreases self.views@.len() - i,
         {
             let ghost prior = next;
@@ -800,7 +1069,7 @@ impl Links {
 
     pub(crate) fn hint(&mut self, now: At, carrier: Carrier) -> (hint: Hint)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).hint_is(final(self), now, carrier, hint),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).hint_is(final(self), now, carrier, hint),
     {
         if matches!(self.client, Client::Stopped) {
             return Hint::Ignore;
@@ -822,7 +1091,8 @@ impl Links {
         let mut i = 0;
         while i < self.views.len()
             invariant i <= rows.len(), self.views@.len() == rows.len(), rows == old(self).views@,
-                self.client == phase, phase is Up,
+                self.client == phase, phase is Up, self.floor == old(self).floor,
+                forall|j: int| 0 <= j < rows.len() ==> (#[trigger] self.views@[j]).id == rows[j].id,
                 self.limits == old(self).limits, self.backoff == old(self).backoff,
                 views@ == Self::ping_ids(rows, i as nat),
                 forall|j: int| 0 <= j < i ==> #[trigger] Self::probed_view(rows[j], self.views@[j], now, self.limits),
@@ -840,6 +1110,7 @@ impl Links {
             assert(Self::probed_view(rows[i as int], self.views@[i as int], now, self.limits));
             i += 1;
         }
+        proof { Self::id_invariants(rows, self.views@, self.floor); }
         Hint::Probe { client, views }
     }
 }
@@ -1003,19 +1274,20 @@ mod tests {
     fn probes_wait_for_reading_views_in_order_and_prefer_the_client() {
         let mut links = Links::new(At::new(1), LIMITS);
         links.greeted(At::new(1));
-        for id in [8, 3, 5] {
+        for id in [8, 9, 10] {
             links.open(id);
             links.dialing(id);
             links.upgraded(id, At::new(1));
         }
-        links.paused(3);
-        links.open(4);
-        links.dialing(4);
+        links.paused(9);
+        links.open(11);
+        links.dialing(11);
+        links.open(12);
         assert_eq!(
             links.hint(At::new(10), STREAM),
             Hint::Probe {
                 client: true,
-                views: vec![8, 5]
+                views: vec![8, 10]
             }
         );
         assert_eq!(
@@ -1030,16 +1302,126 @@ mod tests {
         assert_eq!(links.due(At::new(13)), Due::Silent);
         links.heard(At::new(12));
         assert_eq!(links.due(At::new(13)), Due::View(8));
-        links.view_down(8);
-        assert_eq!(links.due(At::new(13)), Due::View(5));
-        links.view_heard(5, At::new(14));
+        links.view_ended(8, At::new(13), End::Fault(Class::Other));
+        assert_eq!(links.due(At::new(13)), Due::View(10));
+        links.view_heard(10, At::new(14));
         assert_eq!(links.deadline(), Some(At::new(72)));
-        links.resumed(3, At::new(15));
-        assert_eq!(links.reads(3), Some(true));
+        links.resumed(9, At::new(15));
+        assert_eq!(links.reads(9), Some(true));
         links.heard(At::new(16));
-        assert_eq!(links.due(At::new(74)), Due::View(5));
-        links.view_down(5);
-        assert_eq!(links.due(At::new(75)), Due::View(3));
+        assert_eq!(links.due(At::new(74)), Due::View(10));
+        links.view_ended(10, At::new(74), End::Fault(Class::Other));
+        assert_eq!(links.due(At::new(75)), Due::View(9));
+    }
+
+    #[test]
+    fn a_view_whose_link_ends_is_pending_again() {
+        let now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        links.open(1);
+        links.dialing(1);
+        links.upgraded(1, now);
+        links.heard(At::new(2));
+        let expired = At::new(61);
+        assert_eq!(links.due(expired), Due::View(1));
+        assert_eq!(
+            links.view_ended(1, expired, End::Fault(Class::Other)),
+            Step::Down
+        );
+        assert_eq!(links.due(expired), Due::None);
+        assert_eq!(links.pending(), vec![1]);
+    }
+
+    #[test]
+    fn a_stalled_view_upgrade_does_not_move_the_client_deadline() {
+        let now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        links.open(1);
+        links.dialing(1);
+        assert_eq!(links.pending(), Vec::<u64>::new());
+        assert_eq!(links.deadline(), Some(At::new(61)));
+        assert_eq!(links.due(At::new(61)), Due::Silent);
+        assert_eq!(
+            links.upgrade_failed(1, At::new(61), Verdict::Stream),
+            Step::Retry
+        );
+        assert_eq!(links.pending(), vec![1]);
+    }
+
+    #[test]
+    fn a_client_loss_puts_each_view_back_and_the_next_welcome_opens_them() {
+        let now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        for id in 1..=3 {
+            links.open(id);
+        }
+        links.dialing(1);
+        links.upgraded(1, now);
+        links.dialing(2);
+        assert_eq!(
+            links.lost(now, Class::Other),
+            Lost::Outage {
+                report: true,
+                down: vec![1, 2]
+            }
+        );
+        assert_eq!(links.pending(), Vec::<u64>::new());
+        let retry = At::new(100_000_001);
+        links.join(retry);
+        links.greeted(retry);
+        assert_eq!(links.pending(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn an_ended_view_never_returns() {
+        let now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        assert_eq!(links.open(1), Opened::Kept);
+        links.dialing(1);
+        links.upgraded(1, now);
+        assert_eq!(links.view_ended(1, now, End::Gone), Step::End);
+        assert_eq!(links.open(2), Opened::Kept);
+        links.dialing(2);
+        assert_eq!(links.upgrade_failed(2, now, Verdict::Admission), Step::End);
+        for id in [1, 2] {
+            assert_eq!(links.open(id), Opened::Ended);
+            assert_eq!((links.close(id), links.pending()), (false, vec![]));
+            assert_eq!(
+                links.upgrade_failed(id, now, Verdict::Admission),
+                Step::Ignore
+            );
+            assert_eq!(links.view_ended(id, now, End::Gone), Step::Ignore);
+        }
+        assert_eq!(links.open(u64::MAX), Opened::Ended);
+        assert_eq!(links.open(3), Opened::Kept);
+        assert_eq!(
+            (links.close(3), links.close(3), links.open(3)),
+            (true, false, Opened::Ended)
+        );
+    }
+
+    #[test]
+    fn a_refused_upgrade_loses_the_client_and_is_not_in_down() {
+        let now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        for id in [1, 2] {
+            links.open(id);
+            links.dialing(id);
+        }
+        links.upgraded(1, now);
+        assert_eq!(
+            links.upgrade_failed(2, now, Verdict::Fault(Class::Other)),
+            Step::Client(Lost::Outage {
+                report: true,
+                down: vec![1],
+            })
+        );
+        assert_eq!(links.pending(), Vec::<u64>::new());
     }
 
     #[test]

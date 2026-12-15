@@ -461,6 +461,28 @@ is `pending` again; a view upgrade that stalls does not delay
 `deadline()` of the client link; a hint after a silence gives a
 probe to each link; a loss of `/client` puts each view back.
 
+The shapes that unit 3 settled, where they differ from sections 2.1
+and 3:
+
+- `Connecting` has no `due`. A view upgrade is one exchange, whose
+  own deadline is the limit; a copy in the machine would be a second
+  source of one fact. The engine's one timer reads that deadline.
+- No ghost `ended` set. `Links` keeps a floor: `open(id)` keeps a
+  view only when the id is at or above the floor, and moves the
+  floor past it. The ids of one client arrive in increasing order
+  (`ko_view_open` reserves the id and queues the open under one
+  lock), so "an ended id never returns" is proved with no ghost
+  state and no trust in the adapter.
+- `greeted` keeps its signature. The engine ends the views of a new
+  server and of a gone pane with `close(id) -> bool` after it, and
+  posts the close when the result is true. `Server` and the filter
+  proof are not added.
+- `pending()` returns the list of the waiting views; the engine
+  dials each once at the end of the turn.
+- `Verdict` is `Admission`, `Stream` or `Fault(Class)`, and `End` is
+  `Gone` or `Fault(Class)`; `sends` is not added. Units 4 and 5 add
+  their cases with their behaviour.
+
 **Unit 4. The faults.** One unit, with decisions 2 to 4 of
 section 5. Each test is written first and its failure quoted.
 

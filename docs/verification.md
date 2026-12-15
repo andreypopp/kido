@@ -517,14 +517,35 @@ the first failure of an outage and the first "no server", and names
 exactly the views that had a link; a greeting resets the backoff and
 the record; up follows only a greeting in a join, and a join follows
 only the start, a due retry or a rejoin, so each up has its own dial
-and hello. The proof does not cover the decision in the code of each
+and hello.
+
+The views are in the same machine. A view whose link ends waits, and
+`pending()` names the waiting views exactly while the client is up;
+the engine dials them once, at the end of each turn of its loop, so
+no path must remember to open a view again. View ids are distinct,
+each is below a floor that only grows, and `open` keeps an id only at
+or above the floor, so an id that left the views never returns and no
+view ends twice. The view methods act only on a view in the phase
+that they name and change nothing otherwise. Their results name the
+effect: a failed upgrade waits again with no event (`Retry`), is the
+end of the view (`End`) or a loss of the client; a link that ended
+waits again with a link event (`Down`), ends the view or, for a
+terminal class, stops the client. A greeting keeps the views; a loss
+that is not terminal and a rejoin keep each view, in order, waiting.
+A view upgrade's limit is not in the machine: it is the deadline of
+the engine's `Connecting`, which the engine's one timer also reads.
+
+The proof does not cover the decision in the code of each
 error, nor that the engine calls the machine: the engine is trusted to
 give each `Watch` the link's receive time after each turn and write
 of the link, to apply each result, to arm its one deadline timer at
-the earliest of `deadline()` and the join's own I/O deadline, and to
-call `due` until it returns nothing. `perform` applies a loss: it
-posts `KO_EVENT_FAILED` and the views' link events and drops the
-links. `scripts/lint.sh` refuses the blocking calls (a sleep, a
+the earliest of `deadline()`, the join's own I/O deadline and each
+view upgrade's deadline, to handle the due items in deadline order, and to
+call `due` until it returns nothing, and to drain `pending()` at the
+end of each turn. `perform` applies a loss: it posts `KO_EVENT_FAILED`
+and the views' link events and drops the links; `step` applies the
+result of one view. Only these two post a view's link event or its
+close and drop a view's link. `scripts/lint.sh` refuses the blocking calls (a sleep, a
 blocking wait, flush, receive, upgrade or request) in
 `ko_client/src/ffi/engine.rs` and `ffi/engine/`, so no step of the
 loop waits on the network.

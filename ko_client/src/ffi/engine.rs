@@ -23,8 +23,8 @@ use super::{Code, Command, Lifecycle, Posted, Shared, ViewEvent, layout_of, lock
 use crate::connect;
 use crate::endpoint::{Dial, Resolving};
 use crate::links::{
-    At, Carrier, Class, Due as LinkDue, Failed as JoinFailed, Hint, Limits as LinkLimits, Links,
-    Lost, Probed, Rejoin as LinkRejoin,
+    At, Carrier, Class, Due as LinkDue, End, Failed as JoinFailed, Hint, Limits as LinkLimits,
+    Links, Lost, Opened, Probed, Rejoin as LinkRejoin, Step, Verdict,
 };
 use crate::model::{Applied, Greeting, JoinError, Model, Rejoin};
 use crate::wire::quic::Migration;
@@ -128,21 +128,26 @@ impl Connection {
     }
 }
 
-struct Conn {
-    token: Token,
-    state: ViewLink,
-}
-
 #[derive(Debug)]
 enum ViewLink {
-    Connecting { link: Connecting },
-    Open { link: Box<Link> },
+    None,
+    Connecting(Connecting),
+    Open { link: Box<Link>, token: Token },
+}
+
+impl ViewLink {
+    fn token(&self) -> Option<Token> {
+        match self {
+            Self::None => None,
+            Self::Connecting(link) => Some(link.token()),
+            Self::Open { token, .. } => Some(*token),
+        }
+    }
 }
 
 struct Open {
     view: Arc<View>,
-    conn: Option<Conn>,
-    deadline: Timer,
+    link: ViewLink,
 }
 
 struct Engine<'a> {
@@ -246,7 +251,7 @@ pub(super) fn run(shared: &Arc<Shared>) {
     shared.up.store(false, Ordering::SeqCst);
     engine.webview_shutdown();
     for open in &mut engine.views {
-        open.drop_conn(&mut engine.poll);
+        open.unlink(&mut engine.poll);
     }
     std::mem::replace(&mut engine.connection, Connection::None).dispose(&mut engine.poll);
     std::mem::replace(&mut engine.transport, Transport::Direct)
@@ -282,20 +287,6 @@ impl Engine<'_> {
                 } else if due.timer == self.webview_deadline {
                     self.webview_due = None;
                     self.webview_expired(Instant::now());
-                } else if let Some(at) = self
-                    .views
-                    .iter()
-                    .position(|open| open.deadline == due.timer)
-                    && let Some(conn) = self.views[at].conn.as_ref()
-                {
-                    self.view_ready(
-                        at,
-                        Ready {
-                            token: conn.token,
-                            read: false,
-                            write: false,
-                        },
-                    );
                 }
             }
             self.drive_quic(QuicEvent::FinishTurn);
@@ -312,12 +303,19 @@ impl Engine<'_> {
     }
 
     fn settle(&mut self) {
+        for id in self.links.pending() {
+            self.dial_view(id);
+        }
         let next = self
             .links
             .deadline()
             .map(|at| self.instant(at))
             .into_iter()
             .chain(self.join_io_deadline())
+            .chain(self.views.iter().filter_map(|open| match &open.link {
+                ViewLink::Connecting(link) => Some(link.deadline()),
+                _ => None,
+            }))
             .min();
         if next != self.armed_deadline {
             self.armed_deadline = next;
@@ -336,6 +334,7 @@ impl Engine<'_> {
 
     fn expire_links(&mut self) {
         self.sync_pauses();
+        self.expire_view_upgrades(self.links.deadline().map(|due| self.instant(due)));
         loop {
             let now = self.now();
             match self.links.due(now) {
@@ -353,7 +352,12 @@ impl Engine<'_> {
                 LinkDue::Join => self.join_failed(failure(&io::ErrorKind::TimedOut.into())),
                 LinkDue::Silent => self.lose(Code::Silent, "the server went silent"),
                 LinkDue::View(id) => {
-                    self.reopen_view(id, Code::Silent, "the pane view went silent")
+                    self.end_link(
+                        id,
+                        End::Fault(Code::Silent.class()),
+                        Code::Silent,
+                        "the pane view went silent",
+                    );
                 }
             }
             if self.shared.cancel.is_set() {
@@ -366,6 +370,32 @@ impl Engine<'_> {
             && let Some(token) = self.connection.token()
         {
             self.join_ready(buffered(token));
+        }
+        self.expire_view_upgrades(None);
+    }
+
+    fn expire_view_upgrades(&mut self, before: Option<Instant>) {
+        let now = Instant::now();
+        let mut index = 0;
+        while let Some(open) = self.views.get(index) {
+            let id = open.view.id;
+            if let ViewLink::Connecting(link) = &open.link
+                && link.deadline() <= now
+                && before.is_none_or(|due| link.deadline() < due)
+            {
+                self.view_ready(
+                    index,
+                    Ready {
+                        token: link.token(),
+                        read: false,
+                        write: false,
+                    },
+                );
+                if !self.views.get(index).is_some_and(|open| open.view.id == id) {
+                    continue;
+                }
+            }
+            index += 1;
         }
     }
 
@@ -869,28 +899,27 @@ impl Engine<'_> {
         if matches!(&applied, Applied::Selected(_, Some(_))) {
             self.announce(&applied);
         }
-        if fresh && !first {
-            for open in std::mem::take(&mut self.views) {
-                self.links.close(open.view.id);
-                self.close_view(open, Code::Closed, "the server restarted");
-            }
-        } else {
-            let ids: Vec<u64> = self.views.iter().map(|open| open.view.id).collect();
-            for id in ids {
-                let present = self
-                    .views
+        if !first {
+            let ids: Vec<_> = {
+                let model = locked(&shared.model);
+                self.views
                     .iter()
-                    .find(|open| open.view.id == id)
-                    .is_some_and(|open| {
-                        locked(&shared.model)
-                            .as_ref()
-                            .is_some_and(|model| model.locate(open.view.pane).is_some())
-                    });
-                if first || present {
-                    self.open_link(id);
-                } else {
-                    self.end_view(id, Code::Closed, "the pane is gone");
-                }
+                    .filter(|open| {
+                        fresh
+                            || !model
+                                .as_ref()
+                                .is_some_and(|model| model.locate(open.view.pane).is_some())
+                    })
+                    .map(|open| open.view.id)
+                    .collect()
+            };
+            let message = if fresh {
+                "the server restarted"
+            } else {
+                "the pane is gone"
+            };
+            for id in ids {
+                self.finish(id, Code::Closed, message);
             }
         }
         if let Err((code, message)) = self.client_ready(buffered(token)) {
@@ -914,7 +943,7 @@ impl Engine<'_> {
         match lost {
             Lost::Stop { .. } => {
                 for open in std::mem::take(&mut self.views) {
-                    self.close_view(open, code, message);
+                    self.post_closed(open, code, message);
                 }
             }
             Lost::Outage { down, .. } => {
@@ -924,7 +953,7 @@ impl Engine<'_> {
                         down.next();
                         post_link(self.shared, &open.view, code, message);
                     }
-                    open.drop_conn(&mut self.poll);
+                    open.unlink(&mut self.poll);
                 }
             }
         }
@@ -951,7 +980,7 @@ impl Engine<'_> {
         }
         self.release(MOVED);
         for open in &mut self.views {
-            open.drop_conn(&mut self.poll);
+            open.unlink(&mut self.poll);
         }
         *locked(&self.shared.resolved) = None;
         self.connect();
@@ -984,11 +1013,11 @@ impl Engine<'_> {
             if let Err((code, message)) = self.client_ready(ready) {
                 self.lose(code, &message);
             }
-        } else if let Some(at) = self.views.iter().position(|open| {
-            open.conn
-                .as_ref()
-                .is_some_and(|conn| conn.token == ready.token)
-        }) {
+        } else if let Some(at) = self
+            .views
+            .iter()
+            .position(|open| open.link.token() == Some(ready.token))
+        {
             self.view_ready(at, ready);
         } else if let Some(at) = self
             .webview
@@ -1089,24 +1118,24 @@ impl Engine<'_> {
                 }
                 Command::Request(request) => self.request(&request),
                 Command::Size(sizing) => self.request(&ClientRequest::Size { sizing }),
-                Command::Open(view) => {
-                    let id = view.id;
-                    self.links.open(id);
-                    self.views.push(Open {
+                Command::Open(view) => match self.links.open(view.id) {
+                    Opened::Kept => self.views.push(Open {
                         view,
-                        conn: None,
-                        deadline: self.poll.timer(),
-                    });
-                    if self.connection.session().is_some() {
-                        self.open_link(id);
-                    }
-                }
+                        link: ViewLink::None,
+                    }),
+                    Opened::Ended => post(
+                        self.shared,
+                        Posted::View(
+                            view,
+                            ViewEvent::Closed(Code::Closed, string("view handle is stale")),
+                        ),
+                    ),
+                },
                 Command::Lifecycle(Lifecycle::Close(view)) => {
-                    if let Some(at) = self.views.iter().position(|open| open.view.id == view.id) {
-                        let mut open = self.views.remove(at);
-                        self.links.close(view.id);
-                        open.drop_conn(&mut self.poll);
-                        self.poll.free(open.deadline);
+                    self.links.close(view.id);
+                    if let Some(index) = self.views.iter().position(|open| open.view.id == view.id)
+                    {
+                        self.views.remove(index).unlink(&mut self.poll);
                     }
                 }
                 Command::Lifecycle(Lifecycle::Resync(view, options)) => {
@@ -1160,13 +1189,8 @@ impl Engine<'_> {
                 let failed: Vec<_> = views
                     .into_iter()
                     .filter_map(|id| {
-                        let conn = self
-                            .views
-                            .iter_mut()
-                            .find(|open| open.view.id == id)?
-                            .conn
-                            .as_mut()?;
-                        let ViewLink::Open { link } = &mut conn.state else {
+                        let open = self.views.iter_mut().find(|open| open.view.id == id)?;
+                        let ViewLink::Open { link, .. } = &mut open.link else {
                             return None;
                         };
                         match link.ping(&mut self.poll) {
@@ -1180,7 +1204,7 @@ impl Engine<'_> {
                     .collect();
                 for (id, error) in failed {
                     let (code, message) = failure(&error);
-                    self.reopen_view(id, code, &message);
+                    self.end_link(id, End::Fault(Class::Other), code, &message);
                 }
             }
         }
@@ -1206,10 +1230,7 @@ impl Engine<'_> {
         let Some(open) = self.views.iter_mut().find(|open| open.view.id == id) else {
             return;
         };
-        let Some(conn) = open.conn.as_mut() else {
-            return;
-        };
-        let ViewLink::Open { link } = &mut conn.state else {
+        let ViewLink::Open { link, .. } = &mut open.link else {
             return;
         };
         let sent = link
@@ -1218,7 +1239,7 @@ impl Engine<'_> {
         match sent {
             Err(error) => {
                 let (code, message) = failure(&error);
-                self.reopen_view(id, code, &message);
+                self.end_link(id, End::Fault(Class::Other), code, &message);
             }
             Ok(()) if self.links.reads(id) == Some(true) => {
                 self.links.view_heard(id, at(self.started, link.received()));
@@ -1227,7 +1248,7 @@ impl Engine<'_> {
         }
     }
 
-    fn open_link(&mut self, id: u64) {
+    fn dial_view(&mut self, id: u64) {
         let Some(session) = self.connection.session() else {
             return;
         };
@@ -1235,11 +1256,8 @@ impl Engine<'_> {
         let Some(open) = self.views.iter_mut().find(|open| open.view.id == id) else {
             return;
         };
-        if open.conn.is_some() {
-            return;
-        }
         if open.view.resume_closed() {
-            self.end_view(id, Code::Closed, "view generation exhausted");
+            self.finish(id, Code::Closed, "view generation exhausted");
             return;
         }
         let options = *locked(&open.view.options);
@@ -1252,6 +1270,7 @@ impl Engine<'_> {
         let Some(endpoint) = locked(&shared.resolved).clone() else {
             return;
         };
+        self.links.dialing(id);
         let linked = Connecting::start(
             &endpoint,
             Some(client),
@@ -1261,62 +1280,56 @@ impl Engine<'_> {
             &mut self.poll,
         );
         match linked {
-            Ok(link) => {
-                let token = link.token();
-                let _ = self.poll.start(
-                    open.deadline,
-                    link.deadline().saturating_duration_since(Instant::now()),
-                    None,
-                );
-                self.links.dialing(id);
-                open.conn = Some(Conn {
-                    token,
-                    state: ViewLink::Connecting { link },
-                });
+            Ok(link) => open.link = ViewLink::Connecting(link),
+            Err(error) => self.upgrade_error(id, &error),
+        }
+    }
+
+    fn upgrade_error(&mut self, id: u64, error: &io::Error) {
+        let (code, message) = failure(error);
+        let step = self
+            .links
+            .upgrade_failed(id, self.now(), verdict(error, code));
+        self.step(id, step, code, &message);
+    }
+
+    fn end_link(&mut self, id: u64, end: End, code: Code, message: &str) {
+        let step = self.links.view_ended(id, self.now(), end);
+        self.step(id, step, code, message);
+    }
+
+    fn step(&mut self, id: u64, step: Step, code: Code, message: &str) {
+        match step {
+            Step::Ignore => {}
+            Step::Retry | Step::Down => {
+                if let Some(open) = self.views.iter_mut().find(|open| open.view.id == id) {
+                    if step == Step::Down {
+                        post_link(self.shared, &open.view, code, message);
+                    }
+                    open.unlink(&mut self.poll);
+                }
             }
-            Err(error) => self.view_connect_failed(id, error),
-        }
-    }
-
-    fn view_connect_failed(&mut self, id: u64, error: io::Error) {
-        let (code, message) = failure(&error);
-        match error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<StreamFailure>())
-        {
-            Some(StreamFailure::Admission) => self.end_view(id, code, &message),
-            Some(
-                StreamFailure::Reset { .. } | StreamFailure::Protocol(_) | StreamFailure::Io(_),
-            ) => self.reopen_view(id, code, &message),
-            None => self.lose(code, &message),
-        }
-    }
-
-    fn reopen_view(&mut self, id: u64, code: Code, message: &str) {
-        if let Some(open) = self.views.iter_mut().find(|open| open.view.id == id) {
-            if open.conn.is_some() {
-                post_link(self.shared, &open.view, code, message);
+            Step::End => {
+                if let Some(index) = self.views.iter().position(|open| open.view.id == id) {
+                    let open = self.views.remove(index);
+                    self.post_closed(open, code, message);
+                }
             }
-            self.links.view_down(id);
-            open.drop_conn(&mut self.poll);
+            Step::Client(lost) => self.perform(lost, code, message),
         }
-        self.open_link(id);
     }
 
-    fn close_view(&mut self, mut open: Open, code: Code, message: &str) {
-        open.drop_conn(&mut self.poll);
-        self.poll.free(open.deadline);
+    fn post_closed(&mut self, mut open: Open, code: Code, message: &str) {
+        open.unlink(&mut self.poll);
         post(
             self.shared,
             Posted::View(open.view, ViewEvent::Closed(code, string(message))),
         );
     }
 
-    fn end_view(&mut self, id: u64, code: Code, message: &str) {
-        if let Some(at) = self.views.iter().position(|open| open.view.id == id) {
-            let open = self.views.remove(at);
-            self.links.close(id);
-            self.close_view(open, code, message);
+    fn finish(&mut self, id: u64, code: Code, message: &str) {
+        if self.links.close(id) {
+            self.step(id, Step::End, code, message);
         }
     }
 
@@ -1331,23 +1344,20 @@ impl Engine<'_> {
             let Some(index) = self.views.iter().position(|open| open.view.id == id) else {
                 continue;
             };
-            let Some(conn) = self
-                .views
-                .get_mut(index)
-                .and_then(|open| open.conn.as_mut())
+            let Some(Open {
+                link: ViewLink::Open { link, token },
+                ..
+            }) = self.views.get_mut(index)
             else {
                 continue;
             };
-            let ViewLink::Open { link } = &mut conn.state else {
-                continue;
-            };
             self.links.resumed(id, at(self.started, Instant::now()));
-            let token = conn.token;
+            let token = *token;
             match link.settle(&mut self.poll) {
                 Ok(()) => self.view_ready(index, buffered(token)),
                 Err(error) => {
                     let (code, message) = failure(&error);
-                    self.reopen_view(id, code, &message);
+                    self.end_link(id, End::Fault(Class::Other), code, &message);
                 }
             }
         }
@@ -1362,60 +1372,41 @@ impl Engine<'_> {
             return;
         };
         let id = open.view.id;
-        let Some(conn) = open.conn.take() else {
-            return;
-        };
-        match conn.state {
-            ViewLink::Connecting { link } => match link.advance(&mut self.poll, &mut ready) {
+        if matches!(open.link, ViewLink::Connecting(_)) {
+            let ViewLink::Connecting(link) = std::mem::replace(&mut open.link, ViewLink::None)
+            else {
+                return;
+            };
+            let token = link.token();
+            match link.advance(&mut self.poll, &mut ready) {
                 Ok(UpgradeStep::Pending(link)) => {
-                    let _ = self.poll.start(
-                        open.deadline,
-                        link.deadline().saturating_duration_since(Instant::now()),
-                        None,
-                    );
-                    open.conn = Some(Conn {
-                        token: ready.token,
-                        state: ViewLink::Connecting { link },
-                    });
+                    open.link = ViewLink::Connecting(link);
                     return;
                 }
                 Ok(UpgradeStep::Open(link)) => {
-                    self.poll.stop(open.deadline);
                     self.links.upgraded(id, at(self.started, link.received()));
-                    open.conn = Some(Conn {
-                        token: conn.token,
-                        state: ViewLink::Open { link },
-                    });
+                    open.link = ViewLink::Open { link, token };
                     open.view.up.store(true, Ordering::SeqCst);
                     post_link(self.shared, &open.view, Code::Ok, "view link up");
-                    ready = buffered(conn.token);
+                    ready = buffered(token);
                 }
                 Ok(UpgradeStep::Refused(response)) => {
-                    self.poll.stop(open.deadline);
-                    self.poll.unwatch(conn.token);
-                    self.links.view_down(id);
-                    let (code, message) = failure(&ko_wire::ws::refused(&response));
-                    self.lose(code, &message);
+                    self.poll.unwatch(token);
+                    self.upgrade_error(id, &ko_wire::ws::refused(&response));
                     return;
                 }
                 Err(error) => {
-                    self.poll.stop(open.deadline);
-                    self.poll.unwatch(conn.token);
-                    self.links.view_down(id);
-                    self.view_connect_failed(id, error);
+                    self.poll.unwatch(token);
+                    self.upgrade_error(id, &error);
                     return;
                 }
-            },
-            ViewLink::Open { .. } => open.conn = Some(conn),
+            }
         }
-        let Some(conn) = open.conn.as_mut() else {
-            return;
-        };
-        let ViewLink::Open { link } = &mut conn.state else {
+        let ViewLink::Open { link, .. } = &mut open.link else {
             return;
         };
         #[derive(Debug)]
-        enum End {
+        enum ReadEnd {
             Gone,
             Outage(Failed),
         }
@@ -1425,7 +1416,7 @@ impl Engine<'_> {
         if ready.write || (ready.read && !link.drained()) {
             outcome = link
                 .settle(&mut self.poll)
-                .map_err(|error| End::Outage(failure(&error)));
+                .map_err(|error| ReadEnd::Outage(failure(&error)));
         }
         if outcome.is_ok() && (ready.read || ready.write) {
             let now = Instant::now();
@@ -1438,7 +1429,7 @@ impl Engine<'_> {
                 let fed = match link.next(&mut self.poll, now) {
                     Ok(Next::Wait) => break,
                     Ok(Next::Gone) => {
-                        outcome = Err(End::Gone);
+                        outcome = Err(ReadEnd::Gone);
                         break;
                     }
                     Ok(Next::Shutdown | Next::Closed) => {
@@ -1446,28 +1437,29 @@ impl Engine<'_> {
                             || "pane view closed".to_owned(),
                             |(code, reason)| format!("close {}: {reason}", u16::from(*code)),
                         );
-                        outcome = Err(End::Outage((Code::Closed, message)));
+                        outcome = Err(ReadEnd::Outage((Code::Closed, message)));
                         break;
                     }
                     Ok(Next::Text(event)) => feed_text(&open.view, &event),
                     Ok(Next::Binary(record)) => feed_record(&open.view, continuation, &record),
                     Err(error) => {
-                        outcome = Err(End::Outage(failure(&error)));
+                        outcome = Err(ReadEnd::Outage(failure(&error)));
                         break;
                     }
                 };
                 if let Err(message) = fed {
-                    outcome = Err(End::Outage(protocol_error(message.to_owned())));
+                    outcome = Err(ReadEnd::Outage(protocol_error(message.to_owned())));
                     break;
                 }
             }
         }
         match outcome {
-            Err(End::Gone) => self.end_view(id, Code::Closed, "pane view closed"),
-            Err(End::Outage((code, message))) if matches!(code.class(), Class::Terminal) => {
-                self.lose(code, &message);
+            Err(ReadEnd::Gone) => {
+                self.end_link(id, End::Gone, Code::Closed, "pane view closed");
             }
-            Err(End::Outage((code, message))) => self.reopen_view(id, code, &message),
+            Err(ReadEnd::Outage((code, message))) => {
+                self.end_link(id, End::Fault(code.class()), code, &message);
+            }
             Ok(()) => {
                 self.links.view_heard(id, at(self.started, link.received()));
                 if open.view.paused() {
@@ -1485,12 +1477,25 @@ fn post_link(shared: &Arc<Shared>, view: &Arc<View>, code: Code, message: &str) 
     );
 }
 
-impl Open {
-    fn drop_conn(&mut self, poll: &mut Poll) {
-        poll.stop(self.deadline);
-        if let Some(conn) = self.conn.take() {
-            poll.unwatch(conn.token);
+fn verdict(error: &io::Error, code: Code) -> Verdict {
+    match error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<StreamFailure>())
+    {
+        Some(StreamFailure::Admission) => Verdict::Admission,
+        Some(StreamFailure::Reset { .. } | StreamFailure::Protocol(_) | StreamFailure::Io(_)) => {
+            Verdict::Stream
         }
+        None => Verdict::Fault(code.class()),
+    }
+}
+
+impl Open {
+    fn unlink(&mut self, poll: &mut Poll) {
+        if let Some(token) = self.link.token() {
+            poll.unwatch(token);
+        }
+        self.link = ViewLink::None;
         self.view.up.store(false, Ordering::SeqCst);
         self.view.abandon();
     }
