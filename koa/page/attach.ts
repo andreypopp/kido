@@ -15,12 +15,12 @@ export const attachmentFiles = (state: AttachmentState): Attachment[] => state.c
 export const isAttachmentFiles = (value: unknown): value is Attachment[] => Array.isArray(value) && value.every(file => typeof file === 'object' && file !== null && typeof file.id === 'string' && typeof file.name === 'string' && typeof file.path === 'string' && Number.isFinite(file.size) && (file.kind === 'file' || file.kind === 'image' && typeof file.mimeType === 'string' && (file.width === undefined || Number.isFinite(file.width)) && (file.height === undefined || Number.isFinite(file.height))));
 const COMMAND_REFUSAL = 'a command takes no attachments';
 
-type DropTarget = { type: 'dock' } | { type: 'reply'; key: string };
+export type EditorPlace = { type: 'dock' } | { type: 'reply'; key: string };
 
-export function attach(changed: () => void, refusal: () => 'command' | 'editing' | undefined, resolve: (key?: string) => AttachmentState, dropTarget: (event: DragEvent, focus: boolean) => DropTarget) {
+export function attach(changed: () => void, refusal: () => 'command' | 'editing' | undefined, resolve: (key?: string) => AttachmentState, dropTarget: (event: DragEvent, focus: boolean) => EditorPlace) {
   let current = resolve();
   const mounts = new WeakMap<HTMLElement, { commit: ReturnType<typeof mountChips>; signature: string }>();
-  let timer: ReturnType<typeof setTimeout> | undefined, hover: DropTarget | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined, hover: EditorPlace | undefined;
   let transient: { type: 'folder' } | { type: 'command'; owner: AttachmentState } | undefined;
   const layout = (host: HTMLElement, owner: AttachmentState | undefined, command: boolean, dock = false) => {
     const chips = owner?.chips ?? [];

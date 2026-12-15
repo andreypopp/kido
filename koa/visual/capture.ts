@@ -24,7 +24,7 @@ export async function ready(page: Page, seconds = 5): Promise<void> {
       await new Promise(done => { turnTimer = setTimeout(done, 0); });
       if (stopped) return;
       last = "images=" + Array.from(document.images).filter(image => !image.complete).length + " events=" + (events - seen) + " bounds=" + (now === previous ? "unchanged" : "changed");
-      stable = events === seen && now === previous ? stable + 1 : 0; previous = now;
+      stable = events === seen && now === previous && !document.querySelector('#items[data-send-slide]') ? stable + 1 : 0; previous = now;
       if (stable >= 2) finish(resolve, true); else turnTimer = setTimeout(turn, 0);
     }
     turn();
@@ -38,6 +38,7 @@ export async function snapshot(page: Page, selector?: string, padding: Insets = 
   let bounds: { left: number; top: number; right: number; bottom: number } | null = null;
   const rectangle = selector ? `(()=>{const rects=Array.from(document.querySelectorAll(${JSON.stringify(selector)}),e=>e.getBoundingClientRect());if(!rects.length||!rects.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0))throw Error('Missing or invalid crop rectangles for '+${JSON.stringify(selector)}+': '+JSON.stringify(rects));return{left:Math.min(...rects.map(r=>r.left)),top:Math.min(...rects.map(r=>r.top)),right:Math.max(...rects.map(r=>r.right)),bottom:Math.max(...rects.map(r=>r.bottom))}})()` : "null";
   for (;;) {
+    await js(page, "Promise.all((document.querySelector('#items[data-send-slide]')?.getAnimations()??[]).map(animation=>animation.finished.catch(()=>{})))");
     await js(page, "(()=>{document.querySelectorAll('.ko-dot-running').forEach(dot=>dot.style.setProperty('animation','none','important'));return Promise.all(document.getAnimations().filter(animation=>['ko-dots','burn','cm-blink','cm-blink2'].includes(animation.animationName)).map(animation=>{animation.pause();animation.currentTime=0;return animation.ready}))})()");
     await ready(page, Math.max(0.1, (deadline - performance.now()) / 1000));
     const rects: { src: string; x: number; y: number; w: number; h: number }[] = await page.evaluate(`Array.from(document.images).filter(i=>i.complete&&i.naturalWidth>0).map(i=>{let r=i.getBoundingClientRect(),box={l:r.left,t:r.top,r:r.right,b:r.bottom};for(let n=i.parentElement;n;n=n.parentElement){if(getComputedStyle(n).overflow==='visible')continue;const c=n.getBoundingClientRect();box={l:Math.max(box.l,c.left),t:Math.max(box.t,c.top),r:Math.min(box.r,c.right),b:Math.min(box.b,c.bottom)}}box={l:Math.max(box.l,0),t:Math.max(box.t,0),r:Math.min(box.r,innerWidth),b:Math.min(box.b,innerHeight)};const w=box.r-box.l,h=box.b-box.t;return{src:i.src,x:box.l+w/4,y:box.t+h/4,w:w/2,h:h/2,ok:w>=16&&h>=16&&document.elementFromPoint(box.l+w/2,box.t+h/2)===i}}).filter(r=>r.ok)`);

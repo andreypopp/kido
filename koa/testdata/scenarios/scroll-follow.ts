@@ -30,6 +30,7 @@ const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { .
 export const scenarios: Scenarios = {
   ReaderImageRemount: () => ({ open, steps: [], files: {} }),
   PaintAtomic: () => ({ open, steps: [], files: {} }),
+  SendSlide: () => ({ open, steps: [], files: {} }),
   PaintRestore: () => {
     const a = parseTopicId('aaaaaaaa'), b = parseTopicId('bbbbbbbb');
     const base = open.find(record => record.type === 'state');

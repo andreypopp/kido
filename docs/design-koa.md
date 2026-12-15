@@ -397,7 +397,7 @@ A test of such a change records every painted frame (a
 change on) and fails if any frame shows an intermediate state. A
 test that checks only the final state does not find these defects.
 koa's frame checks run in WebKit in `koa/visual/driver.ts`: a send
-(idle and while working), a switch to a shorter view, a restored
+(idle and while working) and its slide, a switch to a shorter view, a restored
 selection and anchor, "Load earlier", a wide title, an inline reply
 that changes height, a font change, a job view, Latest, and the load
 of a run's details from the click to the open, a failure and a
@@ -1137,7 +1137,9 @@ between two rows is `gap` in `layout.ts`, from both rows' kinds, and
 the margins that collapse through a row's edge from its content are
 measured with its height. The rows in the view always mount in their
 frame; the overscan of one view on each side mounts within 8 ms and
-continues in the next frame. Heights live as long as the epoch. A
+continues in the next frame. The frame that starts a send's slide
+also mounts and measures the rows of the glide's height above the
+view ("The slide"), before it paints. Heights live as long as the epoch. A
 width or line-height change keeps them as estimates until each row
 is measured again; unseen rows are estimated.
 
@@ -1252,6 +1254,65 @@ cancelled leaves the previous position, room and mode as they were. A send of th
 composer of all topics lands in its new topic's chat (the selection
 switch below).
 
+**The slide.** A sent row slides up from the editor that sent it
+into its landed place (user decision). The slide is no scroll
+animation: the frame of the row's first mount has the final scroll
+position, room and layout as above, and the slide is only a
+transform over that final layout, from one Web Animation in
+`engine.ts`. The scroll state, the table, the read rule, Latest,
+the unread line, the anchors and find read the landed layout in
+every frame, so nothing is read because it crossed the view in
+motion, and the slide never writes or delays a scroll write, so it
+cannot fight the reader.
+
+- The *tail* is the landing's lead row (the sent row, or the group
+  name that it starts) and every row under it. It starts fully
+  visible directly above the editor: on the top edge of the stack
+  over the dock (Latest, the work line, else the band), or, for a
+  reply field of all topics, with its field where the used field
+  stood in the frame before. Its offset is that *distance*. A
+  distance under one line, a start above the landed place, or a row
+  taller than the free view gives no slide: nothing moves down.
+- The *earlier rows* glide with the tail (user decision) by the
+  smaller of the distance and the landing's scroll change. So the
+  block goes up as one when the landing moved the view far enough,
+  and in a short chat the earlier rows start where they stood and
+  only the gap to the tail closes. The glide never exceeds the
+  scroll change, so rows cover the view's top in every frame; the
+  frame mounts them. The glide shows the final layout's rows, never
+  the old position: a reader far up sees a cut to the end, then the
+  glide.
+- The head, a stuck group name, Latest, the work line and the dock
+  do not move; the rows pass under them and take no pointer events
+  while they move. A row that mounts during the slide takes the
+  current offset of its part.
+- Both offsets run on one clock and one decelerating curve. The
+  duration grows with the distance, from the minimum at no distance
+  to the maximum at one view (user decision). The tokens
+  `--send-slide-*` in `koa/page/page.css` hold the bounds and the
+  curve; the formula is in `engine.ts`, because it needs the
+  distance.
+- One slide for one send, in the frame of the row's first mount: the
+  waiting row's mount for a send while working (its delivery starts
+  nothing), the feed row's for an idle send, and the switch's frame
+  for every new-topic send (user decision). A new-topic send first
+  switches, then slides: its row is held out of all topics until the
+  switch, in every order of the answer and the feed row, so the
+  switch frame is the row's first mount, and the slide starts above
+  the topic chat's own composer, with the distance and the duration
+  of that view. No slide continues across a switch: one that went on
+  from the all-topics position painted a jump in the switch frame
+  (user report). A reload, a reset, a view round trip, a landing
+  that the reader cancelled, a hidden or unfocused page and Reduce
+  Motion give no slide.
+- The slide ends at once, every row at its landed place in the same
+  frame, on reader input, Latest, a find navigation, a second send, a
+  view, selection or session switch, a
+  reset, a resize, a change of the font or metrics, the sent row's
+  removal, a loss of focus or visibility, and a change of Reduce
+  Motion. Output, a delivery, a dock height change and typing do not
+  end it.
+
 **Reader.** A reader has an anchor: a row's key, its seq and the
 pixel offset of that row from the top of the view. Its position is
 the row's top in the table less the offset; when the key is gone,
@@ -1275,8 +1336,8 @@ space uses the table to mount the destination.
 
 **Latest.** A click follows at once, in one write: the row hides in
 the same frame, and the view is at the end, and the row goes in
-that frame with no fade ("Painting"). Latest and the send have no
-glide (user decision). The row shows while the view is a reader and the content's end is
+that frame with no fade ("Painting"). Latest has no glide (user
+decision); the send's slide is no scroll animation ("The slide"). The row shows while the view is a reader and the content's end is
 more than 2 px under the view's bottom; with
 unread messages below the view it shows as "↓ N new". It needs no
 hysteresis, because it is a row of the dock.
@@ -2403,9 +2464,14 @@ slash command make no topic and stay). The switch is a selection switch
 that waits for the send's answer, the topic in the state and its
 first feed row, so no empty chat shows; the sent row then lands in
 the topic's chat as in "The send", and all topics keeps its own
-place and unread state. Only a `started` send (or one that wrote a
-row) switches; a `queued` send never does (user decision), and its
-new group shows on all topics at once, with its waiting row. The pending switch is
+place and unread state. A `queued` send switches too (user decision,
+after the demo of the slide). The sent row, waiting or delivered, is
+held out of all topics while the switch is pending, as an input of the projection,
+so the old view stays and the editor keeps the text until the row
+can land in the topic's chat, and the first frame that shows the
+row is the switch's. A take-back, a failure or the user's own
+selection switch drops the pending switch, and the row then shows
+where it belongs, with no slide. The pending switch is
 `newTopicSend` in `koa/page/page.ts`.
 
 The name of the group at the top stays in sight while the user
@@ -2471,7 +2537,12 @@ external editor's result) goes to the draft of the target that the
 request captured, resolved through the aliases at the time of the
 answer. So the answer and the state can come in either order. A
 send clears only the draft revision that it submitted, so text typed
-while it is in flight stays. A draft whose topic has a send in
+while it is in flight stays. The editor that sent empties in the
+frame that mounts the sent row (user decision), so the text is in
+one place in every frame; an answer that comes first empties it, and
+a failure gives the text back. The dock or the field takes its new
+height in that frame, which moves no row: the dock covers the chat
+and the field is in the slide's tail. A draft whose topic has a send in
 flight does not move until that send ends. Sends are independent per
 target: a pending send blocks only its own target, and its answer is
 routed by that target, not by the chat or the field that has the

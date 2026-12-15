@@ -170,7 +170,10 @@ for (const command of [false, true]) test(`a new ${command ? '! command' : 'prom
   const sent = evaluate('send(activeBinding())');
   Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
   evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'" + (command ? 'bash' : 'user') + "',topic:mintedTopic,sendId:mintedSendId," + (command ? "command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}" : "text:'New question',images:[],attachments:[]") + "}})");
+  evaluate('renderDirty()');
   assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
+  assert.equal(evaluate('bottomEditor.text()'), command ? '! pwd' : 'New question');
   assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
@@ -179,22 +182,112 @@ for (const command of [false, true]) test(`a new ${command ? '! command' : 'prom
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
 });
-for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`a queued new topic ${action === 'none' ? 'does not select when its row arrives' : 'does not select after ' + action}`, async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords() });
+for (const kind of ['steer', 'follow_up', 'retry', 'reported']) test(`a queued new topic selects with its waiting row (${kind})`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), working = kind !== 'reported';
+  Object.assign(app.context, { records: idleTopicRecords(), working });
   let topic = '', sendId = '';
-  app.context.fetch = async (_path?: string, init?: { body?: string }) => { ({ topic, sendId } = JSON.parse(init?.body ?? '{}')); return { ok: true, json: async () => ({ disposition: 'queued' }) }; };
-  evaluate("for(const record of records)apply(record);renderDirty();editor.setText('Queued new question')");
-  await evaluate('send(activeBinding())');
-  assert.equal(evaluate('topics.shown().type'), 'all');
-  if (action === 'key' || action === 'click') app.captures.get(action === 'key' ? 'keydown' : 'click')?.({});
-  if (action === 'scroll') evaluate("transcript.input({type:'input',direction:'up'})");
-  if (action === 'topic') evaluate("showTopic('bbbbbbbb');showTopic('all')");
-  if (action === 'blur') app.windowListeners.get('blur')?.();
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt'); ({ topic, sendId } = JSON.parse(init?.body ?? '{}'));
+    if (kind === 'retry' && !topic) return { ok: false, status: 400, json: async () => ({ kind: 'topic_required' }) };
+    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+  };
+  evaluate(`for(const record of records)apply(record);if(working)apply({...state,turn:{since:1,from:6}});renderDirty();
+    editor.setText(${JSON.stringify(kind === 'retry' ? '/x' : 'Queued new question')})`);
+  await evaluate(`send(activeBinding(),${JSON.stringify(kind === 'follow_up' ? 'follow_up' : 'prompt')})`);
+  evaluate('renderDirty()');
+  assert.equal(evaluate('topics.shown().type'), 'all', 'the topic does not exist in the catalogue yet');
+  assert.equal(evaluate('bottomEditor.text()'), kind === 'retry' ? '/x' : 'Queued new question', 'the held send keeps its draft');
   Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:mintedTopic,sendId:mintedSendId,text:'Queued new question',images:[],attachments:[]}});renderDirty()");
-  assert.equal(evaluate('activeTopic()'), undefined);
-  assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(9))"), false);
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined, 'no waiting row paints on all topics');
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});renderDirty()");
+  if (!working) {
+    assert.equal(evaluate('topics.shown().type'), 'all', 'the reported row is not ready');
+    evaluate("apply({...state,queue:{steering:[{id:mintedSendId,topic:mintedTopic,text:'Queued new question',attachments:[]}],followUp:[]}});renderDirty()");
+  }
+  assert.equal(evaluate('activeTopic()'), topic);
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.classList.contains('waiting')"), true);
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.key"), 's' + sendId);
+  assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
+  if (kind === 'steer' || kind === 'reported') {
+    const queue = { steering: [{ id: sendId, topic, text: 'Queued new question', attachments: [] }], followUp: [] };
+    Object.assign(app.context, { reportedQueue: queue });
+    evaluate('apply({...state,queue:reportedQueue});renderDirty()');
+    const drop = () => evaluate('apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()');
+    app.context.fetch = async (path?: string, init?: { body?: string }) => {
+      assert.equal(path, '/queue/clear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
+      if (kind === 'steer') drop();
+      return { ok: true, json: async () => queue };
+    };
+    await evaluate('takeBack()');
+    if (kind === 'reported') drop();
+    evaluate('renderDirty()');
+    assert.equal(evaluate('topics.shown().type'), 'all', 'take-back drops the empty topic');
+    assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
+    assert.equal(evaluate("transcript.scroll.room"), undefined);
+    assert.equal(evaluate('bottomEditor.text()'), queue.steering[0].text);
+  }
+});
+for (const action of ['take-back', 'selection']) test(`a held new-topic send cancels the automatic switch on ${action}`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Take this back';
+  Object.assign(app.context, { records: idleTopicRecords(), text });
+  let topic = '', id = '';
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}');
+    if (path === '/prompt') { ({ topic, sendId: id } = body); return { ok: true, json: async () => ({ disposition: 'queued' }) }; }
+    assert.equal(path, '/queue/clear');
+    assert.equal(body.topic, undefined);
+    evaluate('apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()');
+    return { ok: true, json: async () => ({ steering: [{ id, topic, text, attachments: [] }], followUp: [] }) };
+  };
+  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text);
+    const originalFetch=fetchJSON;fetchJSON=(path,body,...args)=>path==='/view'&&body.selection.topic===mintedTopic ? new Promise((resolve,reject)=>{
+      window.requestedTopic=body.selection.topic;window.rejectHeldView=reject;
+    }) : originalFetch(path,body,...args)`);
+  await evaluate('send(activeBinding())');
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}],queue:{steering:[{id:mintedSendId,topic:mintedTopic,text,attachments:[]}],followUp:[]}});renderDirty()");
+  assert.equal(evaluate('window.requestedTopic'), topic);
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.equal(evaluate('bottomEditor.text()'), text);
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
+  if (action === 'take-back') {
+    await evaluate('takeBack()');
+    assert.equal(evaluate('bottomEditor.text()'), text);
+    assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
+  } else {
+    evaluate("showTopic('bbbbbbbb');renderDirty();showTopic('all');renderDirty()");
+    assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.classList.contains('waiting')"), true);
+    assert.equal(evaluate('bottomEditor.text()'), '');
+  }
+  evaluate("window.rejectHeldView(Error('Obsolete switch'));renderDirty()");
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.equal(evaluate('newTopicSend'), undefined);
+  assert.equal(evaluate('transcript.scroll.room'), undefined);
+});
+test('manual selection releases a held waiting row before its topic is listed', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Wait for the catalogue';
+  Object.assign(app.context, { records: idleTopicRecords(), text });
+  let topic = '', id = '';
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt');
+    ({ topic, sendId: id } = JSON.parse(init?.body ?? '{}'));
+    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+  };
+  evaluate('for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)');
+  await evaluate('send(activeBinding())');
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
+  evaluate('renderDirty()');
+  assert.equal(evaluate('state.topics.some(row=>row.id===mintedTopic)'), false);
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
+  assert.equal(evaluate('bottomEditor.text()'), text);
+  app.windowListeners.get('blur')?.();
+  app.listeners.get('keydown')?.({ key: 'Shift', target: app.context.document.activeElement, preventDefault() {} });
+  assert.equal(evaluate('newTopicSend?.room.sendId'), id, 'blur and a key keep the automatic switch pending');
+  evaluate("showTopic('bbbbbbbb');renderDirty();showTopic('all');renderDirty()");
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.classList.contains('waiting')"), true);
+  assert.equal(evaluate("element('items').dataset.sendSlide"), undefined);
+  assert.equal(evaluate('bottomEditor.text()'), '');
 });
 for (const working of [false, true]) test(`an unknown slash prompt from all topics retries once (${working ? 'working' : 'idle'})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -218,7 +311,7 @@ for (const working of [false, true]) test(`an unknown slash prompt from all topi
   if (working) {
     assert.match(bodies[1].sendId ?? '', /^[\da-f-]{36}$/);
     evaluate('renderDirty()');
-    assert.equal(evaluate(`transcript.mounted.has('s'+${JSON.stringify(bodies[1].sendId)})`), true);
+    assert.equal(evaluate(`transcript.mounted.has('s'+${JSON.stringify(bodies[1].sendId)})`), false);
   }
 });
 test('a built-in from all topics neither mints nor selects a topic', async () => {
@@ -299,17 +392,22 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
 for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working lands without reading other topics (${text})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
-  app.context.fetch = async (_path?: string, init?: { body?: string }) => JSON.parse(init?.body ?? '{}').topic
-    ? { ok: true, json: async () => ({ disposition: 'queued' }) }
-    : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+  let minted = '';
+  app.context.fetch = async (_path?: string, init?: { body?: string }) => {
+    minted = JSON.parse(init?.body ?? '{}').topic;
+    return minted ? { ok: true, json: async () => ({ disposition: 'queued' }) }
+      : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+  };
   evaluate(`for(const record of records)apply(record);apply({...state,builtinCommands:['model'],turn:{since:1,from:0}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
   assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
   await evaluate('send(activeBinding())');
-  evaluate('renderDirty();renderDirty()');
+  Object.assign(app.context, { minted });
+  evaluate("apply({...state,topics:[...state.topics,{id:minted,colour:2,archived:false,at:9}]});renderDirty();renderDirty()");
+  assert.equal(evaluate('activeTopic()'), minted);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.text"), text);
-  assert.equal(evaluate("transcript.scroll.mode.anchor?.key.startsWith('pending:s')"), true, 'a new group lands its title');
+  assert.equal(evaluate("transcript.scroll.mode.anchor?.key.startsWith('s')"), true, 'the waiting row lands in its own topic');
   assert.equal(evaluate("isUnread(transcript.ledger,store.epoch,store.items.get(8))"), true);
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
@@ -330,8 +428,13 @@ test('unit3 late inline send preserves new source revision and other topic attac
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   let release: ((response: {ok:boolean;json:()=>Promise<object>}) => void) | undefined;
-  app.context.fetch = async (path?: string) => { assert.equal(path, '/prompt'); return new Promise(resolve => { release = resolve; }); };
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt'); Object.assign(app.context, { sendKey: JSON.parse(init?.body ?? '{}').sendId });
+    return new Promise(resolve => { release = resolve; });
+  };
   evaluate("for(const record of records)apply(record);renderDirty();focusReply(0);activeBinding().editor.setText('sent Alpha');draft.restore([{id:'a',name:'a.txt',path:'/tmp/a',kind:'file',size:1}]);globalThis.sent=send(activeBinding());activeBinding().editor.setText('new Alpha');draft.restore([{id:'c',name:'c.txt',path:'/tmp/c',kind:'file',size:1}]);focusReply(3);activeBinding().editor.setText('Beta draft');draft.restore([{id:'b',name:'b.txt',path:'/tmp/b',kind:'file',size:1}])");
+  evaluate("apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:'aaaaaaaa',sendId:sendKey,text:'sent Alpha',images:[],attachments:[]}});renderDirty()");
+  assert.equal(evaluate('replyText(6)'), 'new Alpha');
   assert.ok(release); release({ok:true,json:async()=>({disposition:'started'})}); await evaluate('sent');
   assert.equal(evaluate('activeBinding().editor.text()'), 'Beta draft');
   assert.equal(evaluate('draft.files.map(file=>file.id).join()'), 'b');
@@ -860,7 +963,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   Object.assign(context, { EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; } close() { this.closed = true; } } });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');

@@ -10,7 +10,7 @@ import { listKey } from '../../webview/ui/list-key.ts';
 import { update } from './annotations.ts';
 import { head } from './answers.ts';
 import { composer } from './composer.ts';
-import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState } from './attach.ts';
+import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { fetchJSON, scoped, type Routes } from './http.ts';
 import { bashCommand, slashCommand } from '../prompt.ts';
@@ -176,6 +176,8 @@ const transcript = createTranscript({
   settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!store.epoch),
   focused: () => ({ focused: window.koaFocused ?? document.hasFocus(), visible: window.koaFocused ?? document.visibilityState === 'visible' }),
   dock: () => dockHeight,
+  sendEdge: () => (document.querySelector('#latest.show:not([hidden])') ?? (workHost.hidden ? element('dock') : workHost)).getBoundingClientRect().top,
+  heldSend: () => heldSendId(),
   latest(show, count) { latestShown = show ? { unread: count } : undefined; renderDock(dockModel()); },
   moved() { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); locationPending = true; },
   unread() { unreadDirty = true; },
@@ -235,7 +237,7 @@ function isSubmitting(binding = activeBinding()) {
   const topic = binding.target.type === 'topic' ? binding.target.topic : undefined;
   return topic !== undefined && pending.some(key => { const from = keyTopic(key); return from !== undefined && topics.resolveTopic(binding.session, from) === topic; });
 }
-let sendId = 0, editorId: string | undefined, shownExit: number | undefined;
+let editorId: string | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
   epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, scope: () => state.view.type === 'root' ? topics.shown() : { type: 'agent' },
   viewport: () => element('scroll'), has: seq => store.items.has(seq), accept: rows => acceptHistory(rows),
@@ -298,8 +300,12 @@ const bottomEditor = composer(promptHost, {
   send(mode) { void send(activeBinding(), mode); },
   focus() { activateInput(); },
 });
-type EditorBinding = { session: string | undefined; view: string; target: DraftTarget; origin: 'composer' | 'reply'; editor: ReturnType<typeof composer>; host: HTMLElement; draft: DraftRecord };
-const activeBinding = (): EditorBinding => { const target = inputTarget(); return { session: state.sessionId, view: state.view.id, target, origin: focusedReply ? 'reply' : 'composer', editor: focusedReply ? inline : bottomEditor, host: focusedReply ? inlineHost : fieldHost, draft: draftRecord(draftKey(target)) }; };
+type EditorBinding = { session: string | undefined; view: string; target: DraftTarget; place: EditorPlace; editor: ReturnType<typeof composer>; host: HTMLElement; draft: DraftRecord };
+const activeBinding = (): EditorBinding => {
+  const target = inputTarget();
+  return { session: state.sessionId, view: state.view.id, target, place: focusedReply ? { type: 'reply', key: focusedReply.key } : { type: 'dock' },
+    editor: focusedReply ? inline : bottomEditor, host: focusedReply ? inlineHost : fieldHost, draft: draftRecord(draftKey(target)) };
+};
 window.composer = bottomEditor;
 const inlineHost = node('div', undefined, 'ko-draft');
 const inline = composer(inlineHost, {
@@ -462,6 +468,8 @@ let restoreStoredDrafts = memory !== undefined;
 function restoreUnsent(entries: QueuedPrompt[], view: string, session: string | undefined) {
   const grouped = new Map<string, QueuedPrompt[]>();
   for (const entry of entries) {
+    if (newTopicSend?.room.sendId === entry.id) cancelTopicSend();
+    transcript.clearSentDraft(entry.id);
     const key = restoreKey(view, entry.topic, session);
     const rows = grouped.get(key) ?? []; rows.push(entry); grouped.set(key, rows);
   }
@@ -802,7 +810,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id;
   const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && state.first === activeTopic();
   const previousKey = draftKey(inputTarget()), scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-  if (scopeChanged) leaveView();
+  if (scopeChanged) { cancelTopicSend(); leaveView(); }
   if (scopeChanged) { pathWarnings.clear(); pathWarningEpoch++; }
   if (scopeChanged) {
     if (state.view.type === 'root' && state.view.id && record.view.type !== 'root') parkedHistory = { view: state.view.id, sessionId: state.sessionId, coverage: transcriptHistory.coverage };
@@ -972,8 +980,13 @@ function showTopic(id: string, reason?: 'sent' | 'answer') {
     return;
   }
   answerLanding = landing;
+  const send = reason === 'sent' ? newTopicSend : undefined;
   void fetchJSON('/view', { type: 'root', sessionId, selection }).catch(error => {
     if (answerLanding === landing) answerLanding = undefined;
+    if (send) {
+      if (newTopicSend !== send) return;
+      cancelTopicSend();
+    }
     reportError(error);
   });
   topicsView.closeMenu();
@@ -1399,23 +1412,36 @@ async function openEditor() {
   finally { editorOpening = false; refreshComposer(); }
 }
 function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
-let newTopicSend: { id: number; topic: TopicId; room: Room; session: string | undefined; view: string; phase: 'waiting' | 'ready' | 'requested' } | undefined;
-function cancelTopicSend() { newTopicSend = undefined; }
+let newTopicSend: { topic: TopicId; room: Room; session: string | undefined; view: string; phase: 'waiting' | 'ready' | 'requested' } | undefined;
+function heldSendId() {
+  const pending = newTopicSend;
+  return allTopics() && pending?.view === state.view.id && pending.session === state.sessionId ? pending.room.sendId : undefined;
+}
+function cancelTopicSend() {
+  const pending = newTopicSend;
+  if (!pending) return;
+  newTopicSend = undefined;
+  transcript.input({ type: 'cancel-sent', sendId: pending.room.sendId });
+}
 function selectSentTopic() {
   const pending = newTopicSend;
   if (!pending) return;
-  if (state.view.type !== 'root' || state.view.id !== pending.view || state.sessionId !== pending.session) { newTopicSend = undefined; return; }
+  if (state.view.type !== 'root' || state.view.id !== pending.view || state.sessionId !== pending.session) { cancelTopicSend(); return; }
+  if (pending.phase === 'waiting') return;
+  const id = pending.room.sendId, queue = state.queue, listed = 'topics' in state && state.topics.some(topic => topic.id === pending.topic);
+  const reported = queue.steering.some(prompt => prompt.id === id) || queue.followUp.some(prompt => prompt.id === id);
+  const hasRow = reported || transcript.localWaiting(id) || [...store.items.values()].some(item => 'sendId' in item && item.sendId === id)
+    || state.bash.some(card => card.phase === 'completed' && card.sendId === id);
   if (pending.phase === 'requested') {
+    if (!listed || !hasRow) { cancelTopicSend(); return; }
     if (activeTopic() !== pending.topic) return;
     newTopicSend = undefined;
-    transcript.input({ type: 'sent', room: pending.room });
+    transcript.landSend(pending.room, { type: 'dock' });
     bottomEditor.focus();
     return;
   }
-  if (pending.phase === 'waiting') return;
-  if (topics.shown().type !== 'all') { newTopicSend = undefined; return; }
-  if (!('topics' in state) || !state.topics.some(topic => topic.id === pending.topic)
-    || !([...store.items.values()].some(item => 'topic' in item && item.topic === pending.topic) || state.bash.some(card => card.topic === pending.topic))) return;
+  if (topics.shown().type !== 'all') { cancelTopicSend(); return; }
+  if (!hasRow || !listed) return;
   pending.phase = 'requested';
   showTopic(pending.topic, 'sent');
 }
@@ -1427,8 +1453,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   if (!canSend(binding)) return;
   const probe = target.type === 'new' && /^\s*\//.test(text);
   let minted = target.type === 'new' && !probe ? parseTopicId(crypto.randomUUID()) : undefined;
-  const sourceEditor = binding.editor, sendOrigin = binding.origin;
-  const id = ++sendId, sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
+  const sourceEditor = binding.editor, place = binding.place;
+  const sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
   const sendScope = { view: origin, sessionId: sendingSession };
   owner.submitting.add(key);
   invalidateTopics();
@@ -1436,11 +1462,26 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const bash = bashCommand(text);
   const working = state.turn || state.compaction === 'running';
   const last = sorted(store).at(-1), room = { sendId: crypto.randomUUID(), after: last ? through(last) : -1 };
+  const clearDraft = () => {
+    if (submissions.get(origin) !== owner || submitted.revision !== revision) return false;
+    writeDraft(key, '');
+    if (!currentView()) return false;
+    const displaying = [...(draftKey(bottomTarget()) === key ? [bottomEditor] : []), ...(focusedReply && draftKey({ type: 'topic', topic: focusedReply.topic }) === key ? [inline] : [])];
+    switchingInput = true;
+    for (const editor of displaying) if (editor.text() === text) editor.setText('');
+    switchingInput = false;
+    return true;
+  };
   const track = (topic: TopicId | undefined, placed: boolean) => {
-    if (sendOrigin === 'reply') sourceEditor.keepScroll();
-    transcript.submit({ newTopic: minted !== undefined, id, topic }, room, placed
+    if (place.type === 'reply') sourceEditor.keepScroll();
+    transcript.submit({ newTopic: minted !== undefined, topic }, room, () => {
+      if (clearDraft()) {
+        refreshComposer();
+        dockResized(element('dock').getBoundingClientRect().height);
+      }
+    }, place, placed
       ? { prompt: { id: room.sendId, text, attachments: files, topic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
-    if (minted) newTopicSend = { id, topic: minted, room, session: sendingSession, view: origin, phase: 'waiting' };
+    if (minted) newTopicSend = { topic: minted, room, session: sendingSession, view: origin, phase: 'waiting' };
   };
   const post = (topic: TopicId | undefined) => fetchJSON('/prompt', {
     sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}),
@@ -1450,7 +1491,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   track(topic, !probe && !!working && !bash && !builtin);
   const response = probe ? post(undefined).catch(error => {
     if (error?.status !== 400 || error.body?.kind !== 'topic_required' || !currentView()) throw error;
-    transcript.sendResult(sendScope, id, 'failed', room);
+    transcript.sendResult(sendScope, 'failed', room);
     minted = parseTopicId(crypto.randomUUID());
     track(minted, !!working);
     return post(minted);
@@ -1472,25 +1513,18 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     const result = await response;
     if (submissions.get(origin) !== owner) return;
     if (result.disposition !== 'handled') draft.sent(files, submitted.attachments);
-    const unchanged = submitted.revision === revision;
-    if (unchanged) {
-      writeDraft(key, '');
-      if (state.view.id === origin && state.sessionId === sendingSession) {
-        const displaying = [...(draftKey(bottomTarget()) === key ? [bottomEditor] : []), ...(focusedReply && draftKey({ type: 'topic', topic: focusedReply.topic }) === key ? [inline] : [])];
-        switchingInput = true;
-        for (const editor of displaying) if (editor.text() === text) editor.setText('');
-        switchingInput = false;
-      }
-    }
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
-    transcript.sendResult(sendScope, id, outcome, room);
+    if (outcome === 'handled' || room.sendId !== heldSendId()) clearDraft();
+    transcript.sendResult(sendScope, outcome, room);
     if (!currentView()) return;
-    if (minted && newTopicSend?.id === id) {
-      if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; selectSentTopic(); }
-      else newTopicSend = undefined;
+    if (minted && newTopicSend?.room.sendId === room.sendId) {
+      if (outcome === 'started' || outcome === 'queued' || outcome === 'row') {
+        if (newTopicSend.phase === 'waiting') newTopicSend.phase = 'ready';
+        selectSentTopic();
+      } else cancelTopicSend();
     }
     if (transcript.scroll.generation !== generation || sourceEditor !== activeBinding().editor || draftKey(inputTarget()) !== key) { syncReplies(); return; }
-    refreshComposer(); if (sendOrigin === 'composer') focusComposer(); setAlert('');
+    refreshComposer(); if (place.type === 'dock') focusComposer(); setAlert('');
     if (result.disposition === 'handled') {
       switch (result.action.type) {
         case 'picker': await picker(result.action.kind, result.action.search); break;
@@ -1505,11 +1539,11 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     if (copiedResult && !(result.disposition === 'handled' && result.action.type === 'warning')) notice('error' in copiedResult ? `Copy failed: ${copiedResult.error instanceof Error ? copiedResult.error.message : String(copiedResult.error)}` : `Copied ${copiedResult.characters} characters`);
   }
   catch (error) {
-    if (newTopicSend?.id === id) newTopicSend = undefined;
+    if (newTopicSend?.room.sendId === room.sendId) cancelTopicSend();
     if (submissions.get(origin) !== owner) return;
     const destination = target.type === 'topic' ? restoreKey(origin, target.topic, sendingSession) : key, restoreTarget = owner.deferred.has(key) ? key : destination, current = draftKey(inputTarget()) === restoreTarget ? activeBinding().editor.text() : draftText(restoreTarget);
     restoreQueued([{ text: current === text ? '' : text, attachments: files }], restoreTarget);
-    transcript.sendResult(sendScope, id, 'failed', room);
+    transcript.sendResult(sendScope, 'failed', room);
     if (draftKey(inputTarget()) === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
   }
   finally { finishSubmission(origin, key, owner); }
@@ -1544,13 +1578,19 @@ window.addEventListener('pagehide', () => {
   const saved: PageMemory = { scroll: transcript.memory(), drafts: savedDrafts(), topics: topics.memory() };
   try { history.replaceState(saved, ''); } catch {}
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { writeLocation(true); flushLocation(); } transcript.cancel(); schedule(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { transcript.endSlide(); writeLocation(true); flushLocation(); }
+  transcript.cancel(); schedule();
+});
 document.addEventListener('focusin', composerFocus);
 document.addEventListener('focusout', composerFocus);
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
 const previewHover = (event: KeyboardEvent) => document.documentElement.classList.toggle('preview-modifiers', previewModifiers(event));
 document.addEventListener('keyup', event => { previewHover(event); if (event.key === 'Control') { topicWalking = false; invalidateTopics(); } });
-window.addEventListener('blur', () => { topicWalking = false; invalidateTopics(); schedule(); document.documentElement.classList.remove('preview-modifiers'); composerFocus(); });
+window.addEventListener('blur', () => {
+  transcript.endSlide(); topicWalking = false; invalidateTopics(); schedule();
+  document.documentElement.classList.remove('preview-modifiers'); composerFocus();
+});
 document.addEventListener('selectionchange', () => {
   reportComposer();
   selected = copier.pinned();
@@ -1661,7 +1701,7 @@ function clock() {
   setTimeout(clock, 1000 - Date.now() % 1000);
 }
 setTimeout(clock, 1000 - Date.now() % 1000);
-window.addEventListener('resize', positionPicker);
+window.addEventListener('resize', () => { transcript.endSlide(); positionPicker(); });
 window.addEventListener('resize', resizeTopics);
 let fontGeneration = 0;
 let fontKey: string | undefined;

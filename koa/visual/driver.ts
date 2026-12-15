@@ -4,7 +4,7 @@ import type { Browser, Page } from "playwright";
 import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } from "./context.ts";
 import { js, ready, snapshot, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
-import { decode } from "./pixels.ts";
+import { decode, encode, type Pixels } from "./pixels.ts";
 import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
@@ -1183,8 +1183,8 @@ const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();w
 const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='frame')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='frame')koaFollowSample()})};";
 const fixtureStateSource = "(()=>{const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);if(new URL(args[0],location.href).searchParams.has('view'))return;window.scrollSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}}})();";
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
-  const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
-  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(['SendFollows', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
+  const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'SendSlide', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
+  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(['SendFollows', 'SendSlide', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
   await webviewUntil(web, `window.composer&&${condition}${koaIdle}&&document.querySelector('#items').childElementCount>0`);
   return web;
 }
@@ -1202,6 +1202,9 @@ const followHelpers = `        const fixtureTopic=${fixtureTopicJSON},isRecord=$
         const root={id:'s1',name:'ko',type:'agent'};
         const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'&&path.length===1?'root':node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
         `;
+function pushFollow(web: Page, body: string) {
+  return webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+}
 async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         const key = name.startsWith("narrow-") ? name.slice(7) : name
         switch (scenario) {
@@ -1589,7 +1592,7 @@ async function watchSentPaint(web: Page, findRow: string) {
     const oldKeys=new Set([...document.querySelectorAll('#items>.waiting')].map(row=>row.dataset.key));
     const frames=window.sentPaint=[];let frame;
     window.stopSentPaint=()=>{cancelAnimationFrame(frame);return frames};
-    function sample(){const row=(${findRow});if(row)frames.push([row.getBoundingClientRect().top-s.getBoundingClientRect().top,lead,s.scrollTop]);
+    function sample(){const row=(${findRow});if(row)frames.push([row.offsetParent.getBoundingClientRect().top+parseFloat(row.style.top)-s.getBoundingClientRect().top,lead,s.scrollTop]);
       frame=requestAnimationFrame(sample)}
     frame=requestAnimationFrame(sample);return true})()`);
   return async () => {
@@ -1598,6 +1601,244 @@ async function watchSentPaint(web: Page, findRow: string) {
     const bad = frames.find(([top, lead]) => Math.abs(top - lead) > 1);
     require(!bad, 'Sent row painted before landing: [top, lead, scrollTop]=' + JSON.stringify(bad));
   };
+}
+async function testKoaSendSlide() {
+  const web = await scrollPage('scroll-follow', 'SendSlide');
+  const push = pushFollow.bind(undefined, web);
+  const newTopicFaults: string[] = [];
+  for (const kind of ['new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip', 'short-strip']) {
+    await web.emulateMedia({ reducedMotion: kind === 'reduce' ? 'reduce' : 'no-preference' });
+    const newTopic = kind.startsWith('new'), child = kind !== 'inline' && !newTopic, strip = kind.endsWith('-strip'), far = kind.startsWith('far');
+    const queuedTopic = kind === 'new-queued';
+    const count = kind.startsWith('short') ? 1 : far ? 160 : 20;
+    const text = 'Slide check: ' + kind;
+    const state = child
+      ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
+      : `({...view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
+        ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}}),view:{...view(root,[root]).view,selection:{type:'all'}}})`;
+    const history = `Array.from({length:${count}},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,text:'History ${kind} '+seq,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
+    await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:false,items:${history}})`);
+    await webviewUntil(web, `document.querySelector('#items').textContent.includes('History ${kind} ${far ? '' : count - 1}')&&` +
+      (kind === 'working' || queuedTopic ? "!document.querySelector('#field').inert&&!document.querySelector('#work').hidden" : koaIdle));
+    const field = kind === 'inline' ? '#items .ko-reply' : '#prompt';
+    const editor = web.locator(field + ' .cm-content');
+    if (kind === 'inline') await web.locator(field).click({ timeout: 5000 });
+    await editor.fill(text, { timeout: 5000 });
+    if (far) {
+      await push('moveTo(200)');
+      await webviewUntil(web, "document.querySelector('#scroll').scrollTop===200");
+    }
+    let sentState = state;
+    const select = async (route: import('playwright').Route) => {
+      const { selection } = route.request().postDataJSON();
+      const held = await webviewJS(web, 'window.composer.text()');
+      if (held !== text) newTopicFaults.push(kind + ': the composer cleared before the switch');
+      await route.fulfill({ json: {} });
+      await push(`const selected=${sentState};push({...selected,view:{...selected.view,selection:${JSON.stringify(selection)}}})`);
+    };
+    if (newTopic) await web.route('**/view', select);
+    await web.route('**/prompt', async route => {
+      const { topic, sendId } = route.request().postDataJSON();
+      if (newTopic) sentState = `({...${state},topics:[...${state}.topics,{id:${JSON.stringify(topic)},colour:2,archived:false,at:1700000012020}]})`;
+      if (queuedTopic) {
+        const prompt = JSON.stringify({ id: sendId, text, topic, attachments: [] });
+        sentState = `({...${sentState},queue:{steering:[${prompt}],followUp:[]}})`;
+        await route.fulfill({ json: { disposition: 'queued' } });
+        await push(`push(${sentState})`);
+        return;
+      }
+      if (kind === 'new') {
+        await route.fulfill({ json: { disposition: 'started' } });
+        await webviewUntil(web, 'window.promptAnswered');
+      }
+      const item = JSON.stringify({ kind: 'user', seq: count, revision: 0, at: 1700000012020, final: true, text, topic, sendId, images: [], attachments: [] });
+      if (kind === 'reset') await push(`push({type:'reset',epoch:'slide-rebuilt',more:false,items:[...${history},${item}]})`);
+      else {
+        if (kind === 'working') await webviewUntil(web, 'window.slideFrames.length>=2');
+        await push(`${newTopic ? `push(${sentState});` : ''}push({type:'item',item:${item}})`);
+      }
+      if (kind === 'new') return;
+      if (kind === 'new-feed') await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
+      else await webviewUntil(web, 'window.slideFrames.length>=2');
+      await route.fulfill({ json: { disposition: kind === 'working' ? 'queued' : 'started' } });
+    }, { times: 1 });
+    const old = await webviewJS<{ scroll: number; field?: number }>(web, `(()=>{
+      const s=document.querySelector('#scroll'),list=document.querySelector('#items'),field=${JSON.stringify(field)},text=${JSON.stringify(text)};
+      const close=()=>document.querySelector(field)?.closest('#items>.row');
+      const frames=window.slideFrames=[];let frame,timer,first;
+      window.stripSlide=undefined;
+      window.slideFinished=window.emptyNewTopic=window.promptAnswered=false;
+      if(${kind === 'new'}){
+        const fetchPrompt=window.fetch;
+        window.fetch=async(url,options)=>{
+          const response=await fetchPrompt(url,options);
+          if(url==='/prompt'){
+            window.fetch=fetchPrompt;
+            const json=response.json.bind(response);
+            response.json=async()=>{const body=await json();setTimeout(()=>{window.promptAnswered=true},0);return body};
+          }
+          return response;
+        };
+      }
+      let firstAnimation;
+      const box=el=>el?.getBoundingClientRect();
+      const rowBox=row=>row&&[parseFloat(row.style.top),box(row).top,box(row).bottom,box(list).top];
+      const chrome=()=>['#path-bar', '.ko-topics-line', '#latest.show', '#dock .koa-work-line', '#dock'].map(sel=>{const el=document.querySelector(sel),r=box(el);return r&&[r.x,r.y,r.width,r.height]});
+      window.stopSlide=()=>{cancelAnimationFrame(frame);clearTimeout(timer);return frames};
+      const next=()=>{frame=requestAnimationFrame(now=>{timer=setTimeout(()=>sample(now),0)})};
+      function sample(now){
+        const row=[...list.children].find(r=>r.matches('.user,.waiting')&&r.textContent.includes(text));
+        const selection=document.querySelector('#dock').dataset.selection;
+        if(${newTopic}&&selection==='topic'&&!row)window.emptyNewTopic=true;
+        if(row){
+          first??=now;
+          const before=row.previousElementSibling, stack=['#latest.show:not([hidden])','#dock .koa-work-line','#dock'].map(sel=>box(document.querySelector(sel))).filter(r=>r?.height>0);
+          const draft=document.querySelector(field+' .cm-content')?.cloneNode(true);
+          draft?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
+          const animations=list.getAnimations(),animation=animations[0],duration=animation?.effect.getComputedTiming().duration;
+          if(animation&&!firstAnimation){
+            firstAnimation=animation;
+            animation.finished.then(()=>{window.slideFinished=true},()=>{window.slideFinished=true});
+          }
+          frames.push({time:now-first,scroll:s.scrollTop,height:s.clientHeight,row:rowBox(row),before:rowBox(before),
+            firstTop:Math.min(...[...list.children].filter(r=>box(r).bottom>box(s).top).map(r=>box(r).top)),
+            edge:Math.min(...stack.map(r=>r.top)),reply:box(close())?.top,draft:draft?.textContent??'',chrome:chrome(),
+            selection,lead:parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop),
+            duration,clock:animation&&animation===firstAnimation,waiting:row.classList.contains('waiting'),
+            timestamp:now,marker:list.hasAttribute('data-send-slide'),currentTime:animation?.currentTime,playState:animation?.playState,count:animations.length,
+            left:parseFloat(getComputedStyle(list).getPropertyValue('--send-slide-left'))});
+          if(${strip}&&frames.length>=2&&animation){
+            animation.pause();window.stripSlide={animation,duration,row};return;
+          }
+          if(${kind === 'wheel'}&&frames.length===2){
+            s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop-=100;
+          }
+        }
+        next();
+      }
+      next();
+      return {scroll:s.scrollTop,field:box(close())?.top};
+    })()`);
+    await editor.press('Enter', { timeout: 5000 });
+    if (strip) {
+      await webviewUntil(web, '!!window.stripSlide');
+      const images: Record<'light' | 'dark', Pixels[]> = { light: [], dark: [] };
+      const tops: number[] = [];
+      for (const part of [0, 0.5, 1]) {
+        tops.push(await webviewJS<number>(web, `(async()=>{const {animation,duration,row}=window.stripSlide;
+          await animation.ready;animation.currentTime=duration*${part};return row.getBoundingClientRect().top})()`));
+        for (const theme of ['light', 'dark'] as const) {
+          await setTheme(theme);
+          images[theme].push(decode(await web.screenshot({ scale: 'css', timeout: 5000 })));
+        }
+      }
+      require(tops[0] > tops[1] + 1 && tops[1] > tops[2] + 1, kind + ': distinct first, middle and last frames');
+      for (const theme of ['light', 'dark'] as const) {
+        const frames = images[theme], { width, height } = frames[0], columns = frames.length;
+        const rgba = Buffer.alloc(columns * width * height * 4);
+        for (const [column, frame] of frames.entries()) for (let y = 0; y < height; y++) {
+          frame.rgba.copy(rgba, (y * columns + column) * width * 4, y * width * 4, (y + 1) * width * 4);
+        }
+        writeAsset(join(context.root, `build/koa-visual/output/send-slide-${kind}-${theme}.png`), encode({ width: width * columns, height, rgba }));
+      }
+      await setTheme('light');
+      await push('push({type:"reset",epoch:"strip-end",more:false,items:[]})');
+      continue;
+    }
+    const settled = kind === 'reduce' || kind === 'reset' ? 'window.slideFrames.length>=3'
+      : 'window.slideFinished&&window.slideFrames.at(-1)?.left===0';
+    await webviewUntil(web, settled + (newTopic ? "&&window.slideFrames.at(-1).selection==='topic'" : ''));
+    const frames = await webviewJS<{ time: number; scroll: number; height: number; row: number[]; before?: number[];
+      firstTop: number; edge: number; reply?: number; draft: string; chrome: unknown[];
+      selection?: string; lead: number; duration?: number; clock?: boolean; waiting: boolean; left: number;
+      timestamp: number; marker: boolean; currentTime?: number; playState?: string; count: number }[]>(web, 'window.stopSlide()');
+    if (newTopic) await web.unroute('**/view', select);
+    const first = frames[0], last = requireValue(frames.at(-1)), offset = ([top, painted, , origin]: number[]) => painted - origin - top;
+    const distance = offset(first.row);
+    equal(first.draft, '', kind + ': the first frame clears the submitting editor');
+    if (kind === 'reset') {
+      for (const frame of frames) near(offset(frame.row), 0, 1, 'reset does not slide');
+      continue;
+    }
+    if (kind === 'working') {
+      const delivered = requireValue(frames.find(frame => !frame.waiting));
+      equal(first.waiting, true, 'working: starts with the waiting row');
+      equal(delivered.clock, true, 'working: delivery keeps the same animation');
+      near(offset(delivered.row), distance * delivered.left, 1, 'working: delivery keeps the painted offset');
+    }
+    if (newTopic) {
+      try {
+        equal(first.selection, 'topic', kind + ': first paint is in the new topic');
+        equal(await webviewJS(web, 'window.emptyNewTopic'), false, kind + ': no frame shows an empty new topic');
+        equal(first.waiting, queuedTopic, kind + ': switch paints the sent row');
+        near(first.row[2], first.edge, 1, kind + ': starts above the new topic composer');
+        const duration = Math.min(360, 180 + 180 * distance / first.height);
+        near(requireValue(first.duration), duration, 1, kind + ': duration scales with the distance in the new topic');
+        const endAt = frames.findIndex(frame => !frame.marker && frame.count === 0);
+        require(endAt > 0, kind + ': animation ends');
+        const end = frames[endAt], interval = end.timestamp - frames[endAt - 1].timestamp;
+        near(end.time, duration, interval + 2, kind + ': painted duration');
+        let moved = false;
+        for (const [i, frame] of frames.entries()) {
+          equal(frame.selection, 'topic', kind + ': selection stays put');
+          near(frame.scroll, first.scroll, 1, kind + ': scroll stays landed');
+          near(frame.row[0], first.row[0], 1, kind + ': layout stays landed');
+          require(frame.count <= 1 && (!frame.count || frame.clock && frame.playState === 'running'), kind + ': only one running animation');
+          if (frame.currentTime !== undefined && i) require(frame.currentTime >= (frames[i - 1].currentTime ?? 0), kind + ': the clock never restarts');
+          if (i) require(frame.row[1] <= frames[i - 1].row[1] + 1, kind + ': painted row moves down');
+          if (moved) require(frame.row[1] < first.row[1] - 1, kind + ': never repeats the start');
+          moved ||= frame.row[1] < first.row[1] - 1;
+        }
+        near(offset(last.row), 0, 1, kind + ': tail finishes at its landed top');
+      } catch (error) { newTopicFaults.push(String(error)); }
+      if (queuedTopic) require(!newTopicFaults.length, newTopicFaults.join('; '));
+      continue;
+    }
+    near(first.row[0] + first.row[3], first.lead, 1, kind + ': sent row lands at the lead');
+    for (const [i, frame] of frames.entries()) {
+      near(frame.scroll, kind === 'wheel' && i >= 2 ? Math.max(0, first.scroll - 100) : first.scroll, 1, kind + ': landed scroll position');
+      near(frame.row[0], last.row[0], 1, kind + ': final table top');
+      if (frame.before && last.before) near(frame.before[0], last.before[0], 1, kind + ': previous row keeps its table top');
+      if (kind !== 'wheel' || i < 2) equal(JSON.stringify(frame.chrome), JSON.stringify(first.chrome), kind + ': stationary chrome');
+    }
+    if (kind === 'reduce') {
+      for (const frame of frames) {
+        near(offset(frame.row), 0, 1, kind + ': no offset');
+        if (frame.before) near(offset(frame.before), 0, 1, kind + ': no earlier row offset');
+      }
+      continue;
+    }
+    require(distance > 12, kind + ': first frame needs a slide: ' + JSON.stringify({ old, first, last }));
+    if (kind === 'inline') {
+      near(requireValue(first.reply), requireValue(old.field), 1, 'inline: the reply field starts at its old top');
+      near(requireValue(first.reply) - first.row[2], requireValue(last.reply) - last.row[2], 1, 'inline: the final gap stays above the field');
+    } else near(first.row[2], first.edge, 1, kind + ': starts above the sending editor');
+    if (kind !== 'new' && !queuedTopic) {
+      const glide = Math.min(distance, first.scroll - old.scroll);
+      near(offset(requireValue(first.before)), glide, 1, kind + ': previous row glides');
+      if (kind === 'far') {
+        require(first.scroll - old.scroll > 5 * first.height, 'far: cuts across the history');
+        require(first.firstTop <= 1, 'far: rows cover the top of the view');
+        for (const frame of frames) if (frame.before) near(offset(frame.before), offset(frame.row), 1, 'far: no seam between the two parts');
+      }
+    }
+    if (kind === 'wheel') near(offset(frames[2].row), 0, 1, 'wheel ends the slide in the next frame');
+    else {
+      const duration = Math.min(360, 180 + 180 * distance / first.height);
+      near(requireValue(first.duration), duration, 1, kind + ': duration scales with the distance');
+      require(frames.some(frame => frame.time >= duration - 65 && offset(frame.row) > 0.1), kind + ': slide ends too early');
+      const end = requireValue(frames.find(frame => frame.left === 0));
+      require(end.time <= duration + 50, kind + ': animation settles by its duration');
+      near(offset(end.row), 0, 1, kind + ': tail ends on time');
+      if (end.before) near(offset(end.before), 0, 1, kind + ': glide ends on time');
+    }
+    for (const [i, frame] of frames.entries()) {
+      if (kind === 'wheel' && i >= 2) break;
+      if (i) require(frame.row[1] <= frames[i - 1].row[1] + 1, kind + ': painted row moves down');
+      const previous = frames[i - 1]?.before;
+      if (frame.before && previous) require(frame.before[1] <= previous[1] + 1, kind + ': previous row moves down');
+    }
+  }
 }
 async function testKoaWebviewPending() {
   const web = await scrollPage('dots', 'Pending');
@@ -1608,7 +1849,7 @@ async function testKoaWebviewPending() {
   const user = (seq: number, text: string, sendId?: string, topic?: string) => ({ seq, at, revision: 0, kind: 'user', final: true, text, sendId, topic,
     images: [], attachments: [] });
   const prompt = (id: string, text: string, topic?: string) => ({ id, text, attachments: [], topic });
-  const push = (body: string) => webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+  const push = pushFollow.bind(undefined, web);
   const child = (body: string) => push("const child={id:'pending-child',name:'review',type:'agent'};" + body);
   const state = (steering: readonly object[] = [], bash: object[] = []) => `push(view(child,[root,child],{queue:{steering:${JSON.stringify(steering)},followUp:[]},
     turn:{since:${at},from:99},bash:${JSON.stringify(bash)}}))`;
@@ -1768,7 +2009,7 @@ async function testKoaWebviewWorkLine() {
     item(6, [running('b3', 'make e2e E2E=stop_ --nocapture', 58000), running('b4', 'make lint', 58000), running('b5', 'make verify', 58000)], { final: false, stop: '' }),
   ];
   const state = (extra: object = {}) => `push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 }, ...extra })}))`;
-  const push = (body: string) => webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+  const push = pushFollow.bind(undefined, web);
   const frames = (count = 3) => webviewJS(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
   const tops = () => webviewJS<Record<string, number>>(web, "Object.fromEntries([...document.querySelectorAll('#items>.row')].map(row=>[row.dataset.key,Math.round(row.getBoundingClientRect().top*100)/100]))");
   const height = (key: string) => webviewJS<number>(web, `document.querySelector('#items>[data-key="${key}"]')?.getBoundingClientRect().height??-1`);
@@ -2147,7 +2388,7 @@ async function testKoaWebviewQuoteSelection() {
   ];
   const waiting = {queue: {steering: prompts, followUp: []}};
   const delivered = prompts.map(({id, ...prompt}, seq) => ({...prompt, kind: 'user', seq, at: 1700000012000, final: true, revision: 0, sendId: id, images: []}));
-  const push = (body: string) => webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
+  const push = pushFollow.bind(undefined, web);
   await webviewJS(web, "window.composer.setText('')");
   await push(`push({type:'reset',epoch:'attachment-only',more:false,items:[]});push(view(root,[root],${JSON.stringify(waiting)}))`);
   await webviewUntil(web, "document.querySelectorAll('#items .waiting').length===2&&!!document.querySelector('.waiting .thumb img')");
@@ -2556,7 +2797,7 @@ async function koaWebview(key: string, width: number, height: number, scenario: 
         }
         initialScript += followingChecks + followingTick;
         let initial = initialScript
-        initial = "Element.prototype.animate=function(){return {}};" + paneFocus + (scenario == "latest" || scenario == "jobs" ? "" : hideLatest) + initial
+        initial = paneFocus + (scenario == "latest" || scenario == "jobs" ? "" : hideLatest) + initial
 
         for (const [name, text] of [["ko_server/src/sweep.rs", Array(212).fill("    row").join(`
 `)], ["scripts/release.sh", `#!/bin/sh
@@ -3664,6 +3905,7 @@ const entries: Record<string, () => Promise<void>> = {
   "WorkedRun": testKoaWebviewWorkedRun,
   "WorkLine": testKoaWebviewWorkLine,
   "Pending": testKoaWebviewPending,
+  "SendSlide": testKoaSendSlide,
   "RevealTail": testKoaWebviewRevealTail,
   "SendFollows": testKoaWebviewSendFollows,
   "ScrollbarJumpMountsHistory": testKoaWebviewScrollbarJumpMountsHistory,

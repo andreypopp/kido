@@ -2332,3 +2332,31 @@ runs too.
   "notify", "command", "error", "compacted", "branch". A notice with
   no open run (after prose, after the user's message, at the start)
   stays a row, and a later step starts a new run below it.
+
+## A sent message slides up (user, 2026-12-15)
+
+The user chose the options in a mockup that is now deleted. The rule
+and its mechanics are in docs/design-koa.md, "The slide". The tokens
+are `--send-slide-min`, `--send-slide-max` and `--send-slide-ease`
+in `koa/page/page.css`. Use `--send-slide-ease` only for this slide.
+
+- The sent row starts fully visible, directly above the editor that
+  sent it, and slides up into its landed place. There is no fade, no
+  scale and no copy of the row. The editor is empty in the row's
+  first frame.
+- The earlier messages glide with the sent row, by at most one
+  view's height (user decision). The glide and the sent row use one
+  clock and one curve, so the block keeps its gaps. In a short chat,
+  only the gap to the sent row closes.
+- The duration grows with the distance, between the two tokens (user
+  decision).
+- The rows pass under the opaque head, the paper strip and the dock,
+  never over them. The head, a stuck group name, Latest, the work
+  line and the dock do not move. Output that arrives during the
+  slide moves with its part.
+- The read area, Latest, the unread line and the anchors use the
+  landed layout from the first frame. Nothing becomes seen because
+  it crossed the view during the motion.
+- A second send, a scroll input or a view switch ends the slide at
+  once, at the landed state.
+- Reduce Motion moves nothing.

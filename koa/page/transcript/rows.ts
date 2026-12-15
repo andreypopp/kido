@@ -40,7 +40,7 @@ export type SendPlacement = { after: number; work: readonly Source[] };
 export type Projection = {
   items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
   live: ReadonlySet<TopicId>; first: boolean; covered: number;
-  cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>;
+  cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
   open(key: RowKey, refs?: readonly Ref[]): boolean; turn: number | undefined; job: boolean;
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
@@ -65,10 +65,11 @@ export const decoration = (row: Row) => row.kind === 'title' || row.kind === 're
 export function project(input: Projection): View {
   const placed = new Map<number, WireItem[]>(), pending = new Map<number, Extract<Row, { kind: 'waiting' }>>();
   const delivered = new Set<string>();
-  const ended = input.cards.length ? Math.max(...input.cards.map(card => card.ended)) : undefined;
+  const cardsHere = input.heldSend === undefined ? input.cards : input.cards.filter(card => card.sendId !== input.heldSend);
+  const ended = cardsHere.length ? Math.max(...cardsHere.map(card => card.ended)) : undefined;
   const opened = input.turn === undefined || input.job ? undefined : openWork(input.items, input.turn, ended);
   const open = opened?.open ?? new Set<string>(), closed = new Map<number, string>(), bySeq = new Map(input.items.map(item => [item.seq, item]));
-  for (const [id, placement] of input.placements ?? []) for (const source of placement.work) {
+  for (const [id, placement] of input.placements ?? []) if (id !== input.heldSend) for (const source of placement.work) {
     const item = bySeq.get(source.seq);
     if (!item || source.seq > placement.after || opened?.steps.some(step => step.seq === source.seq)
       || item.kind === 'assistant' && item.blocks.some(visibleText)) continue;
@@ -98,6 +99,7 @@ export function project(input: Projection): View {
     for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { kind: 'waiting', key: keyForSend(prompt.id), prompt, mode });
   }
   for (const id of new Set([...(input.placements?.keys() ?? []), ...queue.keys()])) {
+    if (id === input.heldSend) continue;
     const item = moved.get(id), waiting = queue.get(id);
     if (item) place(id, item);
     else if (waiting) {
@@ -112,6 +114,7 @@ export function project(input: Projection): View {
   let slot = 0;
   for (const item of input.items) {
     while (slot < slots.length && slots[slot][0] < item.seq) display.push(...slots[slot++][1]);
+    if (input.heldSend !== undefined && 'sendId' in item && item.sendId === input.heldSend) continue;
     if (!closed.has(item.seq) && (item.kind !== 'user' || !item.sendId || !moved.has(item.sendId))) display.push(item);
   }
   while (slot < slots.length) display.push(...slots[slot++][1]);
@@ -126,7 +129,7 @@ export function project(input: Projection): View {
   }
   const items = new Map(list.filter(item => !pending.has(item.seq)).map(item => [item.seq, item]));
   const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
-  const cards = input.cards.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
+  const cards = cardsHere.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
   type Section = { island: number; hiddenInput: number | undefined };
   const sections = new Map<number, Section>();
@@ -291,7 +294,7 @@ export function project(input: Projection): View {
   }
   const moving = new Set(list.flatMap(item => item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction'
     && item.result.state.type === 'running' ? [item.seq] : []));
-  if ((work || input.cards.length) && list.length) moving.add(list[list.length - 1].seq);
+  if ((work || cardsHere.length) && list.length) moving.add(list[list.length - 1].seq);
   let liveFrom = rows.findIndex(row => row.kind === 'card' || row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(
     step => moving.has(step.seq)));
   if (liveFrom < 0) liveFrom = rows.length;
