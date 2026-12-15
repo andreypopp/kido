@@ -8,10 +8,11 @@ import { mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat, symlink } fr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
+import { scheduler } from "node:timers/promises";
 import { createServer, request } from "node:http";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { assistant, sse, ofType, pollUntil, selfPane } from "./koa-agent-fixture.ts";
+import { assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
 export async function linkFakeKo(dir: string) {
   const fake = process.env.KO_FAKE_KO;
@@ -33,7 +34,8 @@ export async function stopChild(child: ChildProcess, closed: Promise<unknown>, m
   throw new Error(`child ${child.pid} did not close after SIGKILL: ${child.spawnargs.join(" ")}`);
 }
 export type After = { after(hook: () => unknown): void };
-export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string; ready?: Promise<string> }) {
+const SERVE_TIMEOUT_MS = 15000;
+export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string; ready?: (signal: AbortSignal) => Promise<string> }) {
   await writeFile(join(dir, process.platform === "darwin" ? "open" : "xdg-open"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$OPEN_LOG"\n', { mode: 0o700 });
   const child = spawn(process.execPath, args, { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
   let stdout = "";
@@ -45,37 +47,43 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (match?.[1]) ready(match[1]); });
   const close = once(child, "close");
   t.after(() => stopChild(child, close));
-  const base = await Promise.race([options.ready ?? url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), new Promise<never>((_, reject) => { setTimeout(reject, 8000, new Error(`${options.label} did not serve within 8 s: ${stderr}`)).unref(); })]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${options.label} did not serve within ${SERVE_TIMEOUT_MS / 1000} s: ${stderr}`)), SERVE_TIMEOUT_MS).unref();
+  });
+  const readiness = new AbortController();
+  const base = await Promise.race([options.ready?.(readiness.signal) ?? url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), deadline]).finally(() => {
+    clearTimeout(timer);
+    readiness.abort();
+  });
   return { child, base, close, stdout: () => stdout, stderr: () => stderr };
 }
 async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string, page = false) {
-  let ready: Promise<string> | undefined;
-  if (page) {
-    ready = (async () => {
-      let socketPath = "";
-      await pollUntil(async () => {
-        const lines = (await readFile(join(dir, "ko-log"), "utf8").catch(() => "")).trim().split("\n");
-        for (const line of lines.filter(Boolean)) {
-          const args: string[] = JSON.parse(line);
-          if (args[0] === "webview" && args[1] === "serve") socketPath = args[args.indexOf("--socket") + 1] ?? "";
-        }
-        return !!socketPath;
-      }, 8000, "page serve bridge");
-      const proxy = createServer((incoming, response) => {
-        const forwarded = request({ socketPath, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {
-          response.writeHead(result.statusCode ?? 500, result.headers); result.pipe(response);
-        });
-        forwarded.on("error", error => { response.writeHead(502); response.end(String(error)); });
-        incoming.pipe(forwarded);
+  const ready = page ? async (signal: AbortSignal) => {
+    let socketPath = "";
+    while (!socketPath) {
+      const lines = (await readFile(join(dir, "ko-log"), { encoding: "utf8", signal }).catch(() => "")).trim().split("\n");
+      signal.throwIfAborted();
+      for (const line of lines.filter(Boolean)) {
+        const args: string[] = JSON.parse(line);
+        if (args[0] === "webview" && args[1] === "serve") socketPath = args[args.indexOf("--socket") + 1] ?? "";
+      }
+      if (!socketPath) await scheduler.wait(5, { signal });
+    }
+    const proxy = createServer((incoming, response) => {
+      const forwarded = request({ socketPath, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {
+        response.writeHead(result.statusCode ?? 500, result.headers); result.pipe(response);
       });
-      t.after(() => { proxy.closeAllConnections(); proxy.close(); });
-      proxy.listen(0, "127.0.0.1");
-      await once(proxy, "listening");
-      const address = proxy.address();
-      assert.ok(address && typeof address !== "string");
-      return `http://127.0.0.1:${address.port}/`;
-    })();
-  }
+      forwarded.on("error", error => { response.writeHead(502); response.end(String(error)); });
+      incoming.pipe(forwarded);
+    });
+    t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening", { signal });
+    const address = proxy.address();
+    assert.ok(address && typeof address !== "string");
+    return `http://127.0.0.1:${address.port}/`;
+  } : undefined;
   const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, ...(page ? [] : ["--browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());

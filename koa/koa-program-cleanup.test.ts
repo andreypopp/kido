@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { realFixture } from "./koa-program-fixture.ts";
 import { pollUntil } from "./koa-agent-fixture.ts";
 
-test("fixture cleanup stays complete when a status helper logs after koa closes", { timeout: 25000 }, async t => {
+test("fixture cleanup stays complete when a status helper logs after koa closes", async t => {
   let cleanup: (() => unknown) | undefined;
   const scope = { after(hook: () => unknown) { cleanup = hook; } };
   const sockets: Socket[] = [];

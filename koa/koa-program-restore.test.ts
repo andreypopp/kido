@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 
-test('terminal resume report is authenticated and explicit quit clears it', { timeout: 30000 }, async t => {
+test('terminal resume report is authenticated and explicit quit clears it', async t => {
   const token = 'restore-test-secret';
   const app = await realFixture(t, { replies: [{ text: 'initial' }], args: ['repeat-me'], env: { OSC7577_TOKEN: token }, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'saved')] });
   await pollUntil(() => app.stdout().includes(']7577;'), 5000, 'resume report');
@@ -32,7 +32,7 @@ test('terminal resume report is authenticated and explicit quit clears it', { ti
   assert.match(app.stdout(), /:clear=1:mac=/);
 });
 
-test('koa children do not inherit the reporter token', { timeout: 30000 }, async t => {
+test('koa children do not inherit the reporter token', async t => {
   let bash = '', job = '', user = '';
   const replies: import('./koa-fake-provider.ts').Reply[] = [];
   const command = (path: string) => `if test -z "\u0024{OSC7577_TOKEN+x}"; then echo absent; else echo leaked; fi > '${path}'`;
@@ -48,14 +48,14 @@ test('koa children do not inherit the reporter token', { timeout: 30000 }, async
   await pollUntil(async () => await readFile(user, 'utf8').catch(() => '') === 'absent\n', 5000, 'user command environment');
 });
 
-for (const signal of ['SIGTERM', 'SIGHUP'] as const) test(`${signal} retains terminal resume identity`, { timeout: 30000 }, async t => {
+for (const signal of ['SIGTERM', 'SIGHUP'] as const) test(`${signal} retains terminal resume identity`, async t => {
   const app = await realFixture(t, { replies: [], env: { OSC7577_TOKEN: 'secret' }, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'saved')] });
   await pollUntil(() => app.stdout().includes(']7577;'), 5000, 'resume report');
   app.signal(signal); await app.close;
   assert.doesNotMatch(app.stdout(), /:clear=1:mac=/);
 });
 
-test('surface restoration does not replay a positional prompt', { timeout: 30000 }, async t => {
+test('surface restoration does not replay a positional prompt', async t => {
   let saved = '';
   const app = await realFixture(t, { page: true, replies: [], args: ['repeat-me'], surfacePath: () => '/?' + new URLSearchParams({ session: saved }), setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); } });
   await app.post('quit'); await app.close;
@@ -63,13 +63,13 @@ test('surface restoration does not replay a positional prompt', { timeout: 30000
   assert.equal(app.provider.requests.length, 0);
 });
 
-test('a missing surface session falls back to startup arguments', { timeout: 30000 }, async t => {
+test('a missing surface session falls back to startup arguments', async t => {
   let saved = '';
   const app = await realFixture(t, { page: true, replies: [], surfacePath: () => '/?session=/missing/session.jsonl', setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); return ['--session', saved]; } });
   assert.equal(app.records().filter(ofType('state')).at(-1)?.sessionFile, saved);
 });
 
-for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surface session overrides ${start}`, { timeout: 30000 }, async t => {
+for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surface session overrides ${start}`, async t => {
   let saved = '';
   const app = await realFixture(t, {
     page: true, replies: [], surfacePath: () => '/?' + new URLSearchParams({ session: saved }),

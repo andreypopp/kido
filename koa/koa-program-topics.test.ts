@@ -34,7 +34,7 @@ async function finished(app: App, text: string, topic = A, nudged = false) {
     await app.until(ofType('state', record => !record.turn), app.records().indexOf(again) + 1);
   }
 }
-test('a selected child-only topic stays readable without activity after archive and restore', { timeout: 15000 }, async t => {
+test('a selected child-only topic stays readable without activity after archive and restore', async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: 'wait', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'started' }, { when: 'wait', gate: 'child', text: 'done' }, { when: 'message from', text: 'noted' },
@@ -75,7 +75,7 @@ test('a selected child-only topic stays readable without activity after archive 
   } finally { app.provider.release('child'); }
 });
 
-test('topic unread reports replace labels without navigation and refuse stale reports', { timeout: 15000 }, async t => {
+test('topic unread reports replace labels without navigation and refuse stale reports', async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: posted(A, 'answer') });
   await finished(app, 'First topic');
   const epoch = app.records().filter(ofType('reset')).at(-1)?.epoch; assert.ok(epoch);
@@ -100,7 +100,7 @@ test('topic unread reports replace labels without navigation and refuse stale re
   await pollUntil(async () => await label() === undefined, 5000, 'cleared unread label');
 });
 
-test('unit3 cross-topic Return steers during work and explicit follow-up keeps its mode', { timeout: 15000 }, async t => {
+test('unit3 cross-topic Return steers during work and explicit follow-up keeps its mode', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, ...posted(A, 'followed reply'),
   ] });
@@ -123,7 +123,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
   assert.deepEqual(app.provider.violations, []);
 });
-test('archive notices enter context without a turn or a page row', { timeout: 15000 }, async t => {
+test('archive notices enter context without a turn or a page row', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     ...posted(A, 'initial'), ...silent('next'),
     { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
@@ -158,7 +158,7 @@ test('archive notices enter context without a turn or a page row', { timeout: 15
   assert.deepEqual(app.provider.violations, []);
 });
 
-test('root posts go to their topics and copy excludes plain model output', { timeout: 15000 }, async t => {
+test('root posts go to their topics and copy excludes plain model output', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { text: 'Private work', tools: [{ name: 'post_message', args: { topic: A, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },
     { gate: 'list', tools: [{ name: 'list_topics', args: {} }] },
@@ -187,7 +187,7 @@ test('root posts go to their topics and copy excludes plain model output', { tim
   assert.match(context, /topic aaaaaaaa/); assert.match(context, /Another subject/); assert.match(context, /archived/);
 });
 
-test('a typed command owns its row without making its unknown topic, also after rebuild', {timeout:15000}, async t => {
+test('a typed command owns its row without making its unknown topic, also after rebuild', async t => {
   const app=await realFixture(t,{replies:posted(A, 'answer'),extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
   await finished(app,'first',A);const cursor=app.count();
   assert.deepEqual((await send(app,'/session',B)).status,200);
@@ -199,19 +199,19 @@ test('a typed command owns its row without making its unknown topic, also after 
   assert.equal((await fetchItems(B)).items.some(row=>row.kind==='command'&&'topic' in row&&row.topic===B),true);
 });
 
-test('the first topic window includes startup notices and a later topic does not',{timeout:15000},async t=>{
+test('the first topic window includes startup notices and a later topic does not', async t=>{
   const app=await realFixture(t,{replies:[...posted(A, 'Alpha'), ...posted(B, 'Beta')],extensions:{'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}});
   await finished(app,'Alpha',A);await finished(app,'Beta',B);
   for(const topic of [A,B]){const result:Routes['/items']['response']=await(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();assert.equal(result.items.some(item=>item.kind==='notify'&&item.text.text==='Startup wide notice'),topic===A)}
 });
 
-test('the small model names new topics with one tool-free low-reasoning request each',{timeout:15000},async t=>{
+test('the small model names new topics with one tool-free low-reasoning request each', async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}]});
   await finished(app,'Initial subject',A);await finished(app,'Another subject',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Short subject')},5000,'model topic name');
   const small=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(small.length,2);assert.equal(small[0].body.tools,undefined);assert.equal(small[0].body.reasoning_effort,'low');assert.match(JSON.stringify(small[1].body.messages),/Another subject/);
 });
 
-for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`,{timeout:15000},async t=>{
+for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`, async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted(B, 'B again'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
   await finished(app,'Alpha context',A);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===A&&row.name==='Alpha named')},5000,'Alpha name');await finished(app,'Beta context',B);await finished(app,'Beta again',B);
   const calls=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(calls.length,2);const pending=calls.find(request=>JSON.stringify(request.body.messages).includes('Beta context'));assert.ok(pending);
@@ -220,15 +220,15 @@ for(const action of ['rename','merge','navigate'])test(`an in-flight topic name 
   if(action==='rename'){const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,'User name')}
 });
 
-test('a command topic gets a model name at its first turn',{timeout:15000},async t=>{
+test('a command topic gets a model name at its first turn', async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'First turn after command',text:'Model subject'}]});await finished(app,'Alpha context',A);assert.equal((await send(app,'!printf command-subject',B)).status,200);await app.until(ofType('state',record=>record.bash.some(card=>card.phase==='completed')));const before=state(app);assert.ok('topics'in before);assert.match(before.topics.find(row=>row.id===B)?.name??'',/printf/);await finished(app,'First turn after command',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Model subject')},5000,'model command topic name');
 });
 
-for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`,{timeout:15000},async t=>{
+for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`, async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
 });
 
-for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) test(`root post reminder: ${outcome}`, { timeout: 15000 }, async t => {
+for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) test(`root post reminder: ${outcome}`, async t => {
   const post = postTool(A, 'Visible answer');
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     outcome === 'posts' ? { tools: [post] } : outcome === 'aborts' ? { gate: 'abort', text: 'Not sent' } : { text: 'Plain answer' },
@@ -261,12 +261,12 @@ for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) 
   assert.equal(new Set(posts.map(record => record.item.seq)).size, outcome === 'recovers' || outcome === 'posts' ? 1 : 0);
 });
 
-test('abort requires a target', { timeout: 10000 }, async t => {
+test('abort requires a target', async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await app.post('abort', {})).status, 400);
 });
 
-test('abort command and turn are independent across topics', { timeout: 15000 }, async t => {
+test('abort command and turn are independent across topics', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   try {
@@ -290,7 +290,7 @@ async function pageItems(app: App): Promise<Routes['/items']['response']> {
   for (const page of pages) for (const item of page.items) rows.set(item.seq, item);
   return { epoch: pages[0].epoch, from: Math.min(...pages.map(page => page.from)), more: pages.some(page => page.more), items: [...rows.values()].sort((a,b) => a.seq-b.seq) };
 }
-for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`,{timeout:15000},async t=>{
+for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`, async t=>{
   const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [...posted(A, 'One answer'), ...posted(B, 'Two answers')] });
   await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
   await pollUntil(() => app.records().some(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')));
@@ -298,11 +298,11 @@ for(const model of ['fake/missing','broken'])test(`an unusable topic model ${mod
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
 });
 
-test('off makes no small-model call or warning for names and peer messages',{timeout:15000},async t=>{
+test('off makes no small-model call or warning for names and peer messages', async t=>{
   const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
 });
 
-test('items requires a root topic and returns its hundred, coverage, shared summary and files a segment\'s error into its topic', { timeout: 15000 }, async t => {
+test('items requires a root topic and returns its hundred, coverage, shared summary and files a segment\'s error into its topic', async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
     const manager = SessionManager.create(cwd, sessions);
     for (const topic of [A, B]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
@@ -327,7 +327,7 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === undefined && item.error === 'B failed'));
 });
 
-test('topic routes name, archive, move and merge record changes and publish state', { timeout: 15000 }, async t => {
+test('topic routes name, archive, move and merge record changes and publish state', async t => {
   const app = await realFixture(t, { replies: [...silent('first answer'), ...silent('other answer')] });
   await finished(app, 'first', A, true); await finished(app, 'other', B, true);
   const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(user);
@@ -352,7 +352,7 @@ test('topic routes name, archive, move and merge record changes and publish stat
   }
 });
 
-test('topic route edges reject invalid, unknown and dropped ids and preserve no-ops', { timeout: 15000 }, async t => {
+test('topic route edges reject invalid, unknown and dropped ids and preserve no-ops', async t => {
   const app = await realFixture(t, { replies: [...posted(A, 'A done'), ...posted(B, 'B done'), ...posted(A, 'running done', 'run')] });
   await finished(app, 'A'); await finished(app, 'B', B);
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Alpha' })).status, 200);
@@ -387,7 +387,7 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
   } finally { app.provider.release('run'); }
 });
 
-test('all topic routes refuse a child view', { timeout: 15000 }, async t => {
+test('all topic routes refuse a child view', async t => {
   const app = await realFixture(t, { replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child task', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'parent done' }, { when: 'child task', gate: 'child', text: 'child done' }, { when: 'notice from kid', text: 'noted' },
@@ -407,7 +407,7 @@ function labels(app: App, index: number): string[] {
   return request.body.messages.flatMap(message => { if (message.role !== 'user') return []; const content = message.content; assert.ok(typeof content === 'string' || Array.isArray(content)); const text = contentText(content); return text.startsWith('[topic ') ? [text] : []; });
 }
 
-test('a queued topic keeps its user name and colour after delivery', { timeout: 15000 }, async t => {
+test('a queued topic keeps its user name and colour after delivery', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, ...posted(B, 'B done', 'B'), { when: 'The user renamed this topic', text: 'Notice received' }] });
   await send(app, 'A'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'B', B);
@@ -424,7 +424,7 @@ test('a queued topic keeps its user name and colour after delivery', { timeout: 
   assert.deepEqual(app.provider.violations, []);
 });
 
-test('a rename updates each message label in the next model request', { timeout: 15000 }, async t => {
+test('a rename updates each message label in the next model request', async t => {
   const app = await realFixture(t, { replies: [...posted(A, 'first answer'), ...posted(A, 'next answer')] });
   await finished(app, 'first');
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Revised' })).status, 200);
@@ -432,7 +432,7 @@ test('a rename updates each message label in the next model request', { timeout:
   assert.deepEqual(labels(app, 2), [`[topic ${A}: Revised]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
 });
 
-test('a move updates each message label in the next model request', { timeout: 15000 }, async t => {
+test('a move updates each message label in the next model request', async t => {
   const app = await realFixture(t, { replies: [...silent('first answer'), ...silent('target answer'), ...posted(B, 'next answer')] });
   await finished(app, 'first', A, true); await finished(app, 'target', B, true);
   assert.deepEqual((await app.post('topics/name', { topic: B, name: 'Destination' })).status, 200);
@@ -456,7 +456,7 @@ test('a move updates each message label in the next model request', { timeout: 1
   assert.equal(restored.topics[0]?.colour, 0);
 });
 
-test('a move rejects an epoch from before tree navigation', { timeout: 15000 }, async t => {
+test('a move rejects an epoch from before tree navigation', async t => {
   const app = await realFixture(t, { replies: posted(A, 'answer'), extensions: { 'back.ts': `export default function(pi) { pi.registerCommand('back', { description: 'fixture navigation', handler: async (_args, ctx) => { const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message' && entry.message.role==='assistant'); if(!entry)throw new Error('missing assistant'); await ctx.navigateTree(entry.id,{summarize:false}); } }); }` } });
   await finished(app, 'first'); const before = await pageItems(app), user = before.items.find(item => item.kind === 'user'); assert.ok(user);
   const cursor = app.count(); await send(app, '/back'); await app.until(ofType('reset', record => record.epoch !== before.epoch), cursor);
@@ -465,7 +465,7 @@ test('a move rejects an epoch from before tree navigation', { timeout: 15000 }, 
   assert.deepEqual((await app.post('topics/turn', { epoch: after.epoch, seq: user.seq, topic: A })).status, 200);
 });
 
-test('a queued root prompt survives selecting a child view', { timeout: 20000 }, async t => {
+test('a queued root prompt survives selecting a child view', async t => {
   const app = await realFixture(t, { replies: [
     { when: 'launch', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child waiting', model: 'fake/fake-model' } }] },
     { when: 'launch', gate: 'A', text: 'A done' }, { when: 'child waiting', gate: 'kid', text: 'child done' },
@@ -488,7 +488,7 @@ test('a queued root prompt survives selecting a child view', { timeout: 20000 },
   assert.ok(reply.item.kind === 'assistant' && reply.item.topic === undefined);
 });
 
-test('topic prompts require an id and persist message ownership over resume', { timeout: 15000 }, async t => {
+test('topic prompts require an id and persist message ownership over resume', async t => {
   const app = await realFixture(t, { replies: silent('answer') });
   assert.deepEqual((await fetch(app.base + 'prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: state(app).sessionId, text: 'missing', mode: 'prompt', attachments: [] }) })).status, 400);
   assert.deepEqual((await send(app, 'hello')).status, 200);
@@ -519,7 +519,7 @@ test('topic prompts require an id and persist message ownership over resume', { 
   assert.deepEqual(rebuilt.topics, live.topics);
 });
 
-test('a bang command names its topic and retains it after rebuild', { timeout: 15000 }, async t => {
+test('a bang command names its topic and retains it after rebuild', async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await send(app, '! printf topics', B)).status, 200);
   const reset = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'bash')));
@@ -532,7 +532,7 @@ test('a bang command names its topic and retains it after rebuild', { timeout: 1
 });
 
 
-test('removing a queued prompt restores its attachments like a take-back', { timeout: 15000 }, async t => {
+test('removing a queued prompt restores its attachments like a take-back', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
@@ -552,7 +552,7 @@ test('removing a queued prompt restores its attachments like a take-back', { tim
   }
 });
 
-test('the first topic follows a session name change without a rebuild', { timeout: 15000 }, async t => {
+test('the first topic follows a session name change without a rebuild', async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'Before')] });
   const before = state(app);
   assert.ok('topics' in before);
@@ -566,7 +566,7 @@ test('the first topic follows a session name change without a rebuild', { timeou
   assert.deepEqual(app.records().slice(cursor).filter(ofType('reset')), []);
 });
 
-test('a command in B during A has B on its live card and rebuilt row', { timeout: 15000 }, async t => {
+test('a command in B during A has B on its live card and rebuilt row', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
@@ -587,7 +587,7 @@ test('a command in B during A has B on its live card and rebuilt row', { timeout
   assert.deepEqual(row.topic, B);
 });
 
-test('a forked child receives no root topic labels', { timeout: 20000 }, async t => {
+test('a forked child receives no root topic labels', async t => {
   const app = await realFixture(t, { replies: [
     { when: 'fork now', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child task', fork: true, model: 'fake/fake-model' } }] },
     { when: 'fork now', gate: 'parent', text: 'parent done' },
@@ -602,7 +602,7 @@ test('a forked child receives no root topic labels', { timeout: 20000 }, async t
   app.provider.release('parent');
 });
 
-test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, async t => {
+test('queued inputs keep an emptied topic until take-back', async t => {
   const app = await realFixture(t, { replies: [...silent('first answer'), ...posted(B, 'target answer', 'B')] });
   await finished(app, 'first', A, true);
   await send(app, 'target', B);
@@ -622,7 +622,7 @@ test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, 
   app.provider.release('B');
 });
 
-test('a one-row move persists over a real reopen without rebuilt retopic', { timeout: 20000 }, async t => {
+test('a one-row move persists over a real reopen without rebuilt retopic', async t => {
   const app = await realFixture(t, { replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'P done' }, { ...noPost }, { when: 'wait child', gate: 'child', text: 'child report' },
@@ -650,7 +650,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', { tim
   assert.deepEqual(rebuilt.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]), changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]));
 });
 
-test('reusing a dropped topic restores its original colour for queued prompts and commands', { timeout: 15000 }, async t => {
+test('reusing a dropped topic restores its original colour for queued prompts and commands', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'working A');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A run');
@@ -667,7 +667,7 @@ test('reusing a dropped topic restores its original colour for queued prompts an
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'printf restored' && row.colour === colour)));
 });
 
-test('a replacement failure clears old queued prompts and topics', { timeout: 15000 }, async t => {
+test('a replacement failure clears old queued prompts and topics', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--provider', 'fake', '--model', 'fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
@@ -685,7 +685,7 @@ test('a replacement failure clears old queued prompts and topics', { timeout: 15
   assert.deepEqual(failed.topics, []);
 });
 
-test('a successful switch drops old queued work and a cancelled switch loses nothing', { timeout: 20000 }, async t => {
+test('a successful switch drops old queued work and a cancelled switch loses nothing', async t => {
   for (const cancelled of [false, true]) {
     const app = await realFixture(t, {
       replies: [{ gate: 'old', text: 'old' }, { when: cancelled ? 'heldB' : 'fresh', text: 'next' }, noPost],
@@ -709,7 +709,7 @@ test('a successful switch drops old queued work and a cancelled switch loses not
   }
 });
 
-test('take-back drops an unused topic and keeps occupied and ensured command topics', { timeout: 15000 }, async t => {
+test('take-back drops an unused topic and keeps occupied and ensured command topics', async t => {
   const app = await realFixture(t, { replies: [{ gate:'run', text:'done' }] });
   await send(app,'working'); await pollUntil(()=>app.provider.requests.length===1);
   await send(app,'unused',B);
@@ -723,7 +723,7 @@ test('take-back drops an unused topic and keeps occupied and ensured command top
   assert.ok('topics' in current); assert.deepEqual(current.topics.map(row=>row.id),[A,B]); assert.deepEqual(current.queue,{steering:[],followUp:[]});
 });
 
-test('automatic compaction retains both queued-message topics and their context labels', { timeout: 20000 }, async t => {
+test('automatic compaction retains both queued-message topics and their context labels', async t => {
   const app=await realFixture(t,{settings:{compaction:{enabled:true,reserveTokens:16384,keepRecentTokens:1}},replies:[
     ...posted(A, 'History'), {gate:'run',text:'A finished',tokens:{prompt:90000,completion:5}},
     {when:'queued B',text:'B finished'},

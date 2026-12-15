@@ -27,7 +27,7 @@ const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = 
   return ["--session", file];
 };
 
-test("history comes from the whole transcript and omits consecutive duplicates", { timeout: 20000 }, async t => {
+test("history comes from the whole transcript and omits consecutive duplicates", async t => {
   const app = await realFixture(t, { replies: [], setup: seeded(110, manager => { manager.appendMessage({ role: "user", content: " prompt 109 ", timestamp: 500 }); manager.appendMessage(assistantEntry("x", 501)); }) });
   const result: { entries: string[] } = await (await fetch(app.url("history"))).json();
   assert.equal(result.entries.length, 100);
@@ -35,7 +35,7 @@ test("history comes from the whole transcript and omits consecutive duplicates",
   assert.equal(result.entries.at(-1), "prompt 10");
 });
 
-test("root slash commands need no topic but prompts and bash do", { timeout: 20000 }, async t => {
+test("root slash commands need no topic but prompts and bash do", async t => {
   const app = await realFixture(t, {
     replies: [],
     extensions: { 'probe.ts': `export default function(pi) { pi.registerCommand('probe', { handler: async (args, ctx) => ctx.ui.notify(args, 'info') }); }` },
@@ -56,7 +56,7 @@ test("root slash commands need no topic but prompts and bash do", { timeout: 200
   assert.deepEqual(app.provider.requests, []);
 });
 
-test("built-in commands never become prompts", { timeout: 20000 }, async t => {
+test("built-in commands never become prompts", async t => {
   const app = await realFixture(t, { replies: [] });
   for (const text of ["/tree args", "/resume", "/new", "/copy", "/model", "/thinking"]) {
     const response = await send(app, text);
@@ -69,7 +69,7 @@ test("built-in commands never become prompts", { timeout: 20000 }, async t => {
   assert.deepEqual((await (await fetch(app.url("history"))).json()).entries, []);
 });
 
-test("model, thinking, statistics, copy and export use real pi", { timeout: 20000 }, async t => {
+test("model, thinking, statistics, copy and export use real pi", async t => {
   const app = await realFixture(t, { replies: [{ tools: [{ name: 'post_message', args: { topic: 'Answers', message: 'Posted answer' } }] }, { text: 'Model output is not copied' }], setup: seeded(1) });
   assert.equal((await send(app, "/thinking high")).status, 200);
   await app.until(note("thinking high"));
@@ -93,7 +93,7 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   assert.equal((await app.close)[0], 0);
 });
 
-test("manual compaction ends once as cancelled when aborted, as failed and as a summary", { timeout: 30000 }, async t => {
+test("manual compaction ends once as cancelled when aborted, as failed and as a summary", async t => {
   const app = await realFixture(t, { replies: [{ gate: "held", text: "never" }, { status: 400 }, { text: "## Goal\nsummary" }], setup: seeded(20, undefined, " " + "lorem ipsum ".repeat(700)) });
   let cursor = app.count();
   assert.equal((await (await send(app, "/compact")).json()).row, true);
@@ -113,7 +113,7 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
   assert.equal(app.records().filter(record => record.type === 'item' && record.item.kind === 'summary' && record.item.source === 'compaction').length, 1);
 });
 
-test("streamed reasoning, text and fragmented tool arguments reach the transcript", { timeout: 20000 }, async t => {
+test("streamed reasoning, text and fragmented tool arguments reach the transcript", async t => {
   const app = await realFixture(t, {
     replies: [{ reasoning: "thinking hard", tools: [{ name: "write", args: { path: "out.txt", content: "héllo ✓ wörld" }, pieces: 7 }] }, { text: "wrote it" }],
   });
@@ -130,7 +130,7 @@ test("streamed reasoning, text and fragmented tool arguments reach the transcrip
   assert.match(String(result?.content), /out\.txt/);
 });
 
-test("a bang command streams once, is replayed once and stays out of the provider", { timeout: 20000 }, async t => {
+test("a bang command streams once, is replayed once and stays out of the provider", async t => {
   const app = await realFixture(t, { replies: [] });
   const events = new AbortController();
   t.after(() => events.abort());
@@ -144,7 +144,7 @@ test("a bang command streams once, is replayed once and stays out of the provide
   assert.equal(app.provider.requests.length, 0);
 });
 
-test("a queued prompt is cleared and the turn aborted", { timeout: 20000 }, async t => {
+test("a queued prompt is cleared and the turn aborted", async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "late" }] });
   await send(app, "first");
   await app.until(ofType("state", record => !!record.turn));
@@ -157,7 +157,7 @@ test("a queued prompt is cleared and the turn aborted", { timeout: 20000 }, asyn
   app.provider.release("turn");
 });
 
-test("/reload reloads the extensions of the running agent in place", { timeout: 30000 }, async t => {
+test("/reload reloads the extensions of the running agent in place", async t => {
   const source = (description: string) => `export default function (pi) { pi.registerCommand('probe', { description: '${description}', handler: async () => {} }); }\n`;
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") } });
   const detail = async () => (await (await app.post("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
@@ -170,7 +170,7 @@ test("/reload reloads the extensions of the running agent in place", { timeout: 
   assert.equal((app.stderr().match(/koa: http:/g) ?? []).length, 1);
 });
 
-test("restart keeps the session, the model and the thinking level", { timeout: 30000 }, async t => {
+test("restart keeps the session, the model and the thinking level", async t => {
   const app = await realFixture(t, { replies: [{ text: "ok" }] });
   await send(app, "persist me");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("ok")));
@@ -190,7 +190,7 @@ test("restart keeps the session, the model and the thinking level", { timeout: 3
   assert.equal(after.model?.id, before?.model?.id);
 });
 
-test("a tool call in flight shows a running step before its result", { timeout: 30000 }, async t => {
+test("a tool call in flight shows a running step before its result", async t => {
   const gate = join(tmpdir(), `koa-gate-${process.pid}-${Date.now()}`);
   const tool = `import { existsSync } from "node:fs"; export default function (pi) { pi.registerTool({ name: "gated", label: "gated", description: "waits", parameters: { type: "object", properties: {} }, async execute() { while (!existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 20)); return { content: [{ type: "text", text: "opened" }], details: {} }; } }); }\n`;
   const app = await realFixture(t, { replies: [{ tools: [{ name: "gated", args: {} }] }, { text: "done" }], extensions: { "gated.ts": tool } });
@@ -203,7 +203,7 @@ test("a tool call in flight shows a running step before its result", { timeout: 
   await app.until(ofType("item", record => record.item.kind === "assistant" && record.item.blocks.some(block => block.type === "tool" && block.state.type === "done")));
 });
 
-test("a cancelled bang command keeps the output it wrote before the cancel in the stored item", { timeout: 30000 }, async t => {
+test("a cancelled bang command keeps the output it wrote before the cancel in the stored item", async t => {
   const app = await realFixture(t, { replies: [] });
   await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))));
@@ -218,7 +218,7 @@ test("a cancelled bang command keeps the output it wrote before the cancel in th
   assert.match(stored.result.output.text, /one\ntwo/);
 });
 
-test("a turn aborted while the model streams ends as aborted, not as an error", { timeout: 30000 }, async t => {
+test("a turn aborted while the model streams ends as aborted, not as an error", async t => {
   const app = await realFixture(t, { replies: [{ reasoning: "thinking it over", text: "partial answer", midGate: "hold", tools: [{ name: "read", args: { path: "x" } }] }] });
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));

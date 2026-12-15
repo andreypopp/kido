@@ -31,7 +31,7 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
   };
   const open = async (text: string) => { const response = await app.post("editor/open", { text }); return { status: response.status, body: await response.json() }; };
   const path = async (text: string | { path: string }, context: CompletionContext = { type: 'host', cwd: app.cwd }): Promise<Routes['/editor/path']['response']> => {
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(JSON.parse(process.argv[1]), JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true, () => '/path-previews/test'))) ;`, JSON.stringify(text), JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, timeout: 10000 });
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(JSON.parse(process.argv[1]), JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true, () => '/path-previews/test'))) ;`, JSON.stringify(text), JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' } });
     return JSON.parse(stdout);
   };
   const dead = (pane: string, cause: object) => appendFile(feed, JSON.stringify({ type: "dead", pane, dead: { at: 1, cause } }) + "\n");
@@ -43,7 +43,7 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
   return { dir, app, api, rows, float, open, path, dead, closed, gone, layout, reopen, notified, panes, gate: join(dir, "put-gate") };
 }
 
-test('an editor from a session float writes session floats and inherits cell pixels', { timeout: 15000 }, async t => {
+test('an editor from a session float writes session floats and inherits cell pixels', async t => {
   const cell_px = { width: 9, height: 18 };
   const f = await editing(t, {}, [], [selfPane({ float: { x: 150, y: 70, cols: 100, rows: 40, z: 0, border: true, title: '', cell_px } }), selfPane({ id: 'pane_2' })]);
   const opened = await f.open('draft');
@@ -60,7 +60,7 @@ test('an editor from a session float writes session floats and inherits cell pix
   assert.equal(session.windows.some((window: object) => Object.hasOwn(window, 'floats')), false);
 });
 
-test('a routed path uses the runtime editor, home and cwd and opens a runtime pane', { timeout: 15000 }, async t => {
+test('a routed path uses the runtime editor, home and cwd and opens a runtime pane', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-path-runtime-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const runtimes = join(dir, 'runtimes.json'), log = join(dir, 'exec-log');
@@ -86,7 +86,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   assert.equal((await f.rows()).filter(row => row.float).length, 1);
 });
 
-test('each path click opens a new float beside the draft; missing paths warn and directories open', { timeout: 15000 }, async t => {
+test('each path click opens a new float beside the draft; missing paths warn and directories open', async t => {
   const f = await editing(t);
   const file = join(f.app.cwd, 'review.ts');
   await writeFile(file, 'review');
@@ -128,7 +128,7 @@ test('each path click opens a new float beside the draft; missing paths warn and
   await f.app.post('editor/path', { attachment: { path: attachedFile } }).then(response => assert.equal(response.status, 400));
 });
 
-test("an edit with exit 0 replaces the draft, does not send it and leaves nothing behind", { timeout: 15000 }, async t => {
+test("an edit with exit 0 replaces the draft, does not send it and leaves nothing behind", async t => {
   const f = await editing(t);
   const opened = await f.open("draft text");
   assert.equal(opened.status, 200);
@@ -156,7 +156,7 @@ test("an edit with exit 0 replaces the draft, does not send it and leaves nothin
   assert.equal(f.app.provider.requests.length, 0);
 });
 
-test("a failed or unchanged edit keeps the draft", { timeout: 15000 }, async t => {
+test("a failed or unchanged edit keeps the draft", async t => {
   const f = await editing(t);
   await f.open("keep me");
   let pane = await f.float(), file = pane.file;
@@ -174,7 +174,7 @@ test("a failed or unchanged edit keeps the draft", { timeout: 15000 }, async t =
   assert.equal(f.app.records().some(record => record.type === "state" && record.editor), false);
 });
 
-test("an open while the float's delete is still in flight is busy, and works once it is done", { timeout: 15000 }, async t => {
+test("an open while the float's delete is still in flight is busy, and works once it is done", async t => {
   const gate = join(await mkdtemp(join(tmpdir(), "koa-delete-gate-")), "gate");
   t.after(() => rm(dirname(gate), { recursive: true, force: true }));
   const f = await editing(t, { KO_FAKE_DELETE_DONE_GATE: gate });
@@ -187,7 +187,7 @@ test("an open while the float's delete is still in flight is busy, and works onc
   assert.equal((await f.reopen("late")).status, 200);
 });
 
-test("a second open reuses the float, and a stale revision is retried", { timeout: 15000 }, async t => {
+test("a second open reuses the float, and a stale revision is retried", async t => {
   const f = await editing(t);
   await writeFile(join(f.dir, "stale"), "");
   const first = await f.open("one");
@@ -197,7 +197,7 @@ test("a second open reuses the float, and a stale revision is retried", { timeou
   assert.equal((await f.rows()).filter(row => row.float).length, 1);
 });
 
-test("a lost observer cancels the edit and cleans up", { timeout: 15000 }, async t => {
+test("a lost observer cancels the edit and cleans up", async t => {
   const f = await editing(t);
   await f.open("lost");
   const pane = await f.float(), file = pane.file;
@@ -207,7 +207,7 @@ test("a lost observer cancels the edit and cleans up", { timeout: 15000 }, async
   await f.gone(dirname(file));
 });
 
-test("koa shutdown during an edit deletes the float and the draft", { timeout: 15000 }, async t => {
+test("koa shutdown during an edit deletes the float and the draft", async t => {
   const f = await editing(t);
   await f.open("bye");
   const pane = await f.float(), file = pane.file;
@@ -216,14 +216,14 @@ test("koa shutdown during an edit deletes the float and the draft", { timeout: 1
   await f.closed(pane.id); await f.gone(dirname(file));
 });
 
-test("a dead event that precedes the open ends the edit at once", { timeout: 15000 }, async t => {
+test("a dead event that precedes the open ends the edit at once", async t => {
   const f = await editing(t);
   await f.dead("pane_10", { type: "exited", code: 4 });
   await f.open("early");
   await f.closed("pane_10");
 });
 
-test("a float removed without an exit is a cancelled edit: the draft is as before, one info notice", { timeout: 15000 }, async t => {
+test("a float removed without an exit is a cancelled edit: the draft is as before, one info notice", async t => {
   const f = await editing(t);
   await f.open("kept");
   const pane = await f.float();
@@ -236,7 +236,7 @@ test("a float removed without an exit is a cancelled edit: the draft is as befor
   assert.equal(f.app.records().some(record => record.type === "state" && record.editor), false, "no replacement text");
 });
 
-test("a refused delete of the float gives a notice", { timeout: 15000 }, async t => {
+test("a refused delete of the float gives a notice", async t => {
   const f = await editing(t, { KO_FAKE_DELETE_FAIL: "busy" });
   await f.open("same");
   const pane = await f.float();
@@ -245,7 +245,7 @@ test("a refused delete of the float gives a notice", { timeout: 15000 }, async t
   await f.gone(dirname(pane.file));
 });
 
-test("koa shutdown while the float is being placed deletes the float that the placement made", { timeout: 15000 }, async t => {
+test("koa shutdown while the float is being placed deletes the float that the placement made", async t => {
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing").catch(() => undefined);
   await f.layout();
@@ -260,7 +260,7 @@ test("koa shutdown while the float is being placed deletes the float that the pl
   await f.gone(dir);
 });
 
-test("a session change while the float is being placed cancels the edit", { timeout: 15000 }, async t => {
+test("a session change while the float is being placed cancels the edit", async t => {
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing");
   await f.layout();
@@ -271,7 +271,7 @@ test("a session change while the float is being placed cancels the edit", { time
   assert.equal(f.app.records().some(record => record.type === "state" && record.edit), false);
 });
 
-test("an observer lost while the float is being placed deletes the float", { timeout: 15000 }, async t => {
+test("an observer lost while the float is being placed deletes the float", async t => {
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing");
   await f.layout();
@@ -282,7 +282,7 @@ test("an observer lost while the float is being placed deletes the float", { tim
   await f.closed("pane_10");
 });
 
-test("two opens at once make one draft and one float", { timeout: 15000 }, async t => {
+test("two opens at once make one draft and one float", async t => {
   const f = await editing(t);
   const [one, two] = await Promise.all([f.open("a"), f.open("b")]);
   assert.equal(one.status, 200);

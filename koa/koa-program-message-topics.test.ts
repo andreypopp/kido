@@ -6,7 +6,7 @@ import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { Routes } from './page/http.ts';
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
-test('another chat steers the same run and each user message owns its topic', { timeout: 15000 }, async t => {
+test('another chat steers the same run and each user message owns its topic', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'first', text: 'first output' }, { text: 'second output' }] });
   const send = (text: string, topic: string) => app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
   await send('alpha question', A);
@@ -28,7 +28,7 @@ test('another chat steers the same run and each user message owns its topic', { 
   assert.ok(page.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
 });
 
-test('a stop takes back only its chats prompts and resends other chats in order', { timeout: 15000 }, async t => {
+test('a stop takes back only its chats prompts and resends other chats in order', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'initial', text: 'aborted' }, { gate: 'other', text: 'other reply' }, { text: 'last reply' }] });
   const send = (text: string, topic: string, mode = 'prompt') => app.post('prompt', { topic, text, mode, attachments: [] });
   await send('initial', A);
@@ -47,7 +47,7 @@ test('a stop takes back only its chats prompts and resends other chats in order'
   assert.deepEqual(users.map(item => [item.text, item.topic]), [['initial', A], ['other first', B], ['other second', B]]);
 });
 
-test('a users move changes only that row and leaves the models rows session wide', { timeout: 15000 }, async t => {
+test('a users move changes only that row and leaves the models rows session wide', async t => {
   const app = await realFixture(t, { replies: [{ text: 'A reply' }, { text: 'B reply' }] });
   for (const [text, topic] of [['one', A], ['two', B]]) {
     const cursor = app.count(); await app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
@@ -62,7 +62,7 @@ test('a users move changes only that row and leaves the models rows session wide
   assert.ok(moved.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
 });
 
-for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy a topic through ${action}`, { timeout: 15000 }, async t => {
+for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy a topic through ${action}`, async t => {
   const app = await realFixture(t, { replies: [{ gate: 'hold', text: 'reply' }] });
   await app.post('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);
@@ -90,7 +90,7 @@ for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy 
   }
 });
 
-test('a failed resend returns the selected prompt and every undelivered prompt', { timeout: 15000 }, async t => {
+test('a failed resend returns the selected prompt and every undelivered prompt', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'hold', text: 'reply' }] });
   await app.post('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);
@@ -106,7 +106,7 @@ test('a failed resend returns the selected prompt and every undelivered prompt',
   assert.deepEqual(body.unsent.steering.map((row: { text: string; topic: string }) => [row.text, row.topic]), [['selected', A], ['retained', B]]);
 });
 
-test('removing a page prompt preserves a queued extension prompt', { timeout: 15000 }, async t => {
+test('removing a page prompt preserves a queued extension prompt', async t => {
   const app = await realFixture(t, {
     replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }],
     extensions: { 'external.ts': `export default function(pi) { pi.registerCommand('external', { description: 'fixture', handler: async () => {
@@ -125,7 +125,7 @@ test('removing a page prompt preserves a queued extension prompt', { timeout: 15
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
-test('real pi take-back preserves queued child reports and job notices exactly once', { timeout: 15000 }, async t => {
+test('real pi take-back preserves queued child reports and job notices exactly once', async t => {
   const app = await realFixture(t, {
     replies: [{ gate: 'hold', text: 'first reply' }, { text: 'notices received' }],
     settings: { steeringMode: 'all' },
@@ -146,7 +146,7 @@ test('real pi take-back preserves queued child reports and job notices exactly o
   for (const text of ['Unique child report', 'Unique job notice']) assert.equal(messages.split(text).length - 1, 1, text);
 });
 
-test('real pi keeps a queued first topic in every state through message start', { timeout: 15000 }, async t => {
+test('real pi keeps a queued first topic in every state through message start', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }] });
   await app.post('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);

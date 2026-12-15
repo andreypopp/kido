@@ -31,7 +31,7 @@ async function pageStream(t: TestContext, app: App, instance: string) {
   return sse(Readable.from(response.body));
 }
 
-for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page change swaps the document with ${mode}`, { timeout: 30000 }, async t => {
+for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page change swaps the document with ${mode}`, async t => {
   const dir = await install(t);
   const app = await realFixture(t, {
     replies: mode === "job" ? [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }] : mode === "turn" ? [{ gate: "finish", text: "done" }] : [],
@@ -66,7 +66,7 @@ for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page
   if (mode === "turn") app.provider.release("finish");
 });
 
-test("an unreadable page keeps the old document", { timeout: 30000 }, async t => {
+test("an unreadable page keeps the old document", async t => {
   const dir = await install(t);
   const app = await realFixture(t, { replies: [], program: join(dir, "koa/koa.ts"), setup: saved });
   const before = await (await fetch(app.base)).text();
@@ -76,7 +76,7 @@ test("an unreadable page keeps the old document", { timeout: 30000 }, async t =>
   await app.until(ofType("item", record => record.item.kind === "notify" && record.item.level === "warning" && record.item.text.text.includes("page could not be read")));
 });
 
-test("/reload keeps the process and page when the program changed", { timeout: 30000 }, async t => {
+test("/reload keeps the process and page when the program changed", async t => {
   const dir = await install(t);
   const app = await realFixture(t, { replies: [], program: join(dir, "koa/koa.ts"), setup: saved });
   const before = await (await fetch(app.base)).text();
@@ -88,7 +88,7 @@ test("/reload keeps the process and page when the program changed", { timeout: 3
   assert.equal(await (await fetch(app.base)).text(), before);
 });
 
-test("/restart runs koa on PATH even while a job runs", { timeout: 40000 }, async t => {
+test("/restart runs koa on PATH even while a job runs", async t => {
   const dir = await install(t);
   const argsFile = join(dir, "args");
   const bin = await mkdtemp("/tmp/koa-path-");
@@ -107,7 +107,7 @@ test("/restart runs koa on PATH even while a job runs", { timeout: 40000 }, asyn
   assert.match(await readFile(argsFile, "utf8"), /--session=.+/);
 });
 
-test("/restart without koa on PATH keeps serving", { timeout: 30000 }, async t => {
+test("/restart without koa on PATH keeps serving", async t => {
   const bin = await mkdtemp("/tmp/koa-missing-");
   t.after(() => rm(bin, { recursive: true, force: true }));
   await symlink(process.execPath, join(bin, "node"));

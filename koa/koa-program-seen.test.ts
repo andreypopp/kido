@@ -30,7 +30,7 @@ async function post(app: App, text: string, topic = A) {
 const unread = ofType('unread');
 const topics = (app: App) => lastOf(app.records(), 'unread').topics;
 
-test('root streams share read times across reports, restore and tree navigation', { timeout: 20000 }, async t => {
+test('root streams share read times across reports, restore and tree navigation', async t => {
   const app = await realFixture(t, {
     replies: [...posted(A, 'one'), ...posted(A, 'two'), ...posted(A, 'three')],
     extensions: { 'back.ts': `export default function(pi) { pi.registerCommand('back', { description: 'fixture navigation', handler: async (_args, ctx) => { const entry = ctx.sessionManager.getBranch().find(entry => entry.type === 'message' && entry.message.role === 'toolResult'); if (!entry) throw Error('missing tool result'); await ctx.navigateTree(entry.id, { summarize: false }); } }); }` },
@@ -71,7 +71,7 @@ test('root streams share read times across reports, restore and tree navigation'
   assert.deepEqual(topics(app), [{ topic: A, at: first.at, count: 1, first: third.seq }]);
 });
 
-test('reports clamp to posts, and moves and merges use the destination time', { timeout: 20000 }, async t => {
+test('reports clamp to posts, and moves and merges use the destination time', async t => {
   const app = await realFixture(t, { replies: [...posted(A, 'one'), ...posted(A, 'two'), ...posted(B, 'three'), ...posted(B, 'four'), ...posted(C, 'five')] });
   const first = await post(app, 'first'), second = await post(app, 'second');
   assert.deepEqual(topics(app), [{ topic: A, at: 0, count: 2, first: first.seq }]);
@@ -99,7 +99,7 @@ test('reports clamp to posts, and moves and merges use the destination time', { 
   assert.equal(seen(app).length, count);
 });
 
-test('a read post stays read only when moved to a fully read topic', { timeout: 15000 }, async t => {
+test('a read post stays read only when moved to a fully read topic', async t => {
   const app = await realFixture(t, { replies: [...posted(B, 'old'), ...posted(C, 'unread'), ...posted(A, 'read')] });
   const old = await post(app, 'old', B), pending = await post(app, 'unread', C), moved = await post(app, 'read');
   const start = app.count(), waiting = [{ topic: C, at: 0, count: 1, first: pending.seq }];
@@ -116,7 +116,7 @@ test('a read post stays read only when moved to a fully read topic', { timeout: 
   assert.equal(seen(app).length, before + 1);
 });
 
-test('a restart keeps new posts unread, but the first legacy post starts tracking after old posts', { timeout: 20000 }, async t => {
+test('a restart keeps new posts unread, but the first legacy post starts tracking after old posts', async t => {
   const original = await realFixture(t, { replies: posted(A, 'old') });
   const old = await post(original, 'old');
   const lines: (SessionHeader | SessionEntry)[] = (await readFile(file(original), 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));

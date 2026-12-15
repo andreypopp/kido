@@ -34,7 +34,7 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
   return { app, aux, gate, record, id, select, close, statuses, states, release: () => writeFile(gate, "") };
 }
 
-test("selecting a job record shows the job: its state, then its tail, with no float", { timeout: 30000 }, async t => {
+test("selecting a job record shows the job: its state, then its tail, with no float", async t => {
   const f = await viewing(t);
   await f.select(f.record);
   const state = await f.app.until(ofType("state", record => record.view.type === "job"));
@@ -58,7 +58,7 @@ test("selecting a job record shows the job: its state, then its tail, with no fl
 });
 
 
-test("output of a job that does not stream still reaches the viewer, and earlier history reads the log", { timeout: 30000 }, async t => {
+test("output of a job that does not stream still reaches the viewer, and earlier history reads the log", async t => {
   const f = await viewing(t, "x".repeat(70000) + "\n");
   await f.select(f.record);
   const reset = await f.app.until(isReset);
@@ -72,7 +72,7 @@ test("output of a job that does not stream still reaches the viewer, and earlier
 });
 
 
-test("a job view takes no agent action: abort and prompts are refused, and a view switch returns to the agent", { timeout: 30000 }, async t => {
+test("a job view takes no agent action: abort and prompts are refused, and a view switch returns to the agent", async t => {
   const f = await viewing(t);
   await f.select(f.record);
   await f.app.until(isReset);
@@ -86,7 +86,7 @@ test("a job view takes no agent action: abort and prompts are refused, and a vie
 });
 
 
-test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", { timeout: 30000 }, async t => {
+test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", async t => {
   const f = await viewing(t, "y".repeat(200000) + "\n");
   await f.select(f.record);
   const reset = await f.app.until(isReset);
@@ -104,7 +104,7 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
   assert.ok(records.findIndex(record => record.type === "state") > records.findLastIndex(isAppend), "the state follows the catch-up output");
 });
 
-test("a job end removes its record and topic row and moves selected and named views to the root", { timeout: 30000 }, async t => {
+test("a job end removes its record and topic row and moves selected and named views to the root", async t => {
   const f = await viewing(t);
   const root = await f.app.until(ofType("state", record => "children" in record && record.view.type === "root" && !!record.children?.some(child => child.id === f.record)));
   await pollUntil(async () => (await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record) ?? false);
@@ -126,7 +126,7 @@ test("a job end removes its record and topic row and moves selected and named vi
   assert.equal((await f.app.post("view", { type: 'record', id: f.id })).status, 409);
 });
 
-for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a selected job and returns to the root without its record`, { timeout: 30000 }, async t => {
+for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a selected job and returns to the root without its record`, async t => {
   const f = await viewing(t), root = (await f.app.until(ofType('state', record => record.view.type === 'root' && !!record.view.id))).view.id;
   await f.select(f.record);
   await f.app.until(isReset);
@@ -139,7 +139,7 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
   assert.equal((await f.app.post('view', { type: 'record', id: f.id })).status, 409);
 });
 
-test("a transcript job card loses its open link when the job ends", { timeout: 30000 }, async t => {
+test("a transcript job card loses its open link when the job ends", async t => {
   const f = await viewing(t);
   await f.app.until(ofType("state", record => record.view.type === "root" && record.jobs.includes(f.id)));
   const cursor = f.app.count();
@@ -150,7 +150,7 @@ test("a transcript job card loses its open link when the job ends", { timeout: 3
 
 
 
-test("two named viewers of a job share its feed and keep its output across the pane's switches", { timeout: 30000 }, async t => {
+test("two named viewers of a job share its feed and keep its output across the pane's switches", async t => {
   const f = await viewing(t);
   const one = await f.app.subscribe(f.id), two = await f.app.subscribe(f.id);
   assert.deepEqual([one.status, two.status], [200, 200]);
@@ -170,7 +170,7 @@ test("two named viewers of a job share its feed and keep its output across the p
   assert.equal(one.records().filter(ofType("state")).at(-1)?.view.type, "job");
 });
 
-test("a job feed lives while a viewer or the pane's selection holds it, and a new feed has a new epoch", { timeout: 30000 }, async t => {
+test("a job feed lives while a viewer or the pane's selection holds it, and a new feed has a new epoch", async t => {
   const f = await viewing(t);
   const one = await f.app.subscribe(f.id), two = await f.app.subscribe(f.id);
   const epoch = (await one.until(isReset)).epoch;
@@ -195,7 +195,7 @@ test("a job feed lives while a viewer or the pane's selection holds it, and a ne
   }, 5000, "a new epoch after the last holder went");
 });
 
-test("the last disconnect of a viewer of an unselected job retires its feed", { timeout: 30000 }, async t => {
+test("the last disconnect of a viewer of an unselected job retires its feed", async t => {
   const f = await viewing(t);
   const one = await f.app.subscribe(f.id);
   const epoch = (await one.until(isReset)).epoch;

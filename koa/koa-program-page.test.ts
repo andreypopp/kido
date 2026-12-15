@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import { posted, realFixture, type Real } from "./koa-program-fixture.ts";
 
-test("page koa routes its root and title without terminal controls, and takes an idle close", { timeout: 30000 }, async t => {
+test("page koa routes its root and title without terminal controls, and takes an idle close", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
   const acceptedRoots = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records).filter(record => record.id === "");
   await pollUntil(async () => (await acceptedRoots()).some(record => record.app === "koa" && record.title?.includes("koa - koa") && record.closeable), 5000, "accepted route root");
@@ -25,7 +25,7 @@ test("page koa routes its root and title without terminal controls, and takes an
   assert.doesNotMatch(app.stderr(), /koa: status: ko api: HTTP 400/);
 });
 
-test("page root close is refused for a pane and asks once for a running user command", { timeout: 30000 }, async t => {
+test("page root close is refused for a pane and asks once for a running user command", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
   await app.feed({ id: "foreign-close", kind: "close", text: "", from: { type: "pane", pane: "pane_2" } });
   await pollUntil(async () => (await app.acks()).some(ack => ack.id === "foreign-close"), 5000, "foreign refusal");
@@ -56,7 +56,7 @@ test("page root close is refused for a pane and asks once for a running user com
   assert.deepEqual(await app.close, [0, null]);
 });
 
-test("a root close asks while a turn is running and publishes the question", { timeout: 30000 }, async t => {
+test("a root close asks while a turn is running and publishes the question", async t => {
   const app = await realFixture(t, { page: true, replies: posted("aaaaaaaa", "done", "turn") });
   assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] })).status, 200);
   await app.until(ofType("state", record => !!record.turn));
@@ -71,7 +71,7 @@ test("a root close asks while a turn is running and publishes the question", { t
   assert.deepEqual(await app.close, [0, null]);
 });
 
-test("stdin end shuts down a page koa and its live registry job's descendant", { timeout: 30000 }, async t => {
+test("stdin end shuts down a page koa and its live registry job's descendant", async t => {
   const replies: Real["replies"] = [];
   let pidPath = "", leaderPath = "";
   const app = await realFixture(t, { page: true, replies, setup: async ({ dir }) => {

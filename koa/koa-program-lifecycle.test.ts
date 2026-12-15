@@ -12,7 +12,7 @@ import { userParts } from "./koa-fake-provider.ts";
 const koa = resolve("../build/koa/share/koa/koa/koa.ts");
 const send = (app: { post(path: string, body?: object): Promise<Response> }, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
 
-test("--help prints usage without starting pi or a webview", { timeout: 5000 }, async () => {
+test("--help prints usage without starting pi or a webview", async () => {
   const child = spawn(process.execPath, [koa, "--help", "--pi", "/does-not-exist"], { env: { PATH: "" }, stdio: "pipe" });
   let stdout = "", stderr = "";
   child.stdout.on("data", bytes => { stdout += bytes; });
@@ -23,7 +23,7 @@ test("--help prints usage without starting pi or a webview", { timeout: 5000 }, 
   assert.match(stdout, /Usage: koa/);
 });
 
-test("resume requires a terminal before starting a webview", { timeout: 20000 }, async t => {
+test("resume requires a terminal before starting a webview", async t => {
   const child = spawn(process.execPath, [koa, "--browser", "--resume", "--pi", realPi], { stdio: "pipe" });
   t.after(() => { if (child.exitCode === null) child.kill("SIGTERM"); });
   let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes; });
@@ -33,7 +33,7 @@ test("resume requires a terminal before starting a webview", { timeout: 20000 },
   assert.doesNotMatch(stderr, /koa: http:/);
 });
 
-test("startup messages run separately after readiness without a page connection", { timeout: 20000 }, async t => {
+test("startup messages run separately after readiness without a page connection", async t => {
   const app = await realFixture(t, { replies: [{ text: "one" }, { text: "two" }], args: ["--", "first", "--help"] });
   await pollUntil(() => app.provider.requests.length === 2, 10000, "both startup prompts");
   const users = app.provider.requests.map(request => JSON.stringify(request.body.messages.filter(message => message.role === "user").at(-1)?.content));
@@ -41,7 +41,7 @@ test("startup messages run separately after readiness without a page connection"
   assert.match(users[1] ?? "", /--help/);
 });
 
-test("UTF-8 prompt text reaches the provider without replacement characters", { timeout: 20000 }, async t => {
+test("UTF-8 prompt text reaches the provider without replacement characters", async t => {
   const app = await realFixture(t, { replies: [{ text: "ok" }] });
   const text = "héllo ✓ 😀 " + "ü".repeat(100000);
   assert.equal((await send(app, text)).status, 200);
@@ -49,7 +49,7 @@ test("UTF-8 prompt text reaches the provider without replacement characters", { 
   assert.equal(userParts(app.provider.requests[0])[0]?.text, text);
 });
 
-test("quit emits the session shutdown once and exits 0", { timeout: 20000 }, async t => {
+test("quit emits the session shutdown once and exits 0", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-quit-log-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = join(dir, "log");

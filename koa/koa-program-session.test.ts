@@ -21,7 +21,7 @@ const fresh = async (app: App, t: { after(fn: () => void): void }) => {
   return sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? []));
 };
 
-test("a cancelled switch leaves the old session; a switch and a new session refresh the state; a stale body is refused", { timeout: 30000 }, async t => {
+test("a cancelled switch leaves the old session; a switch and a new session refresh the state; a stale body is refused", async t => {
   const app = await realFixture(t, {
     replies: [],
     extensions: { "cancel.ts": `export default function (pi) { pi.on("session_before_switch", (event) => event.reason === "resume" ? { cancel: true } : undefined); }\n` },
@@ -40,7 +40,7 @@ test("a cancelled switch leaves the old session; a switch and a new session refr
   assert.equal((await app.post("prompt", { sessionId: stale, text: "late", mode: "prompt", attachments: [] })).status, 409);
 });
 
-test('a named session publishes its new scope while switching before its reset', { timeout: 30000 }, async t => {
+test('a named session publishes its new scope while switching before its reset', async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'named'); } });
   const previous = state(app).sessionId;
   const rows = (await (await app.post('sessions/list', { scope: 'current' })).json()).rows;
@@ -53,7 +53,7 @@ test('a named session publishes its new scope while switching before its reset',
   assert.deepEqual([preceding?.sessionId === state(app).sessionId, preceding?.life.type], [true, 'switching'], JSON.stringify(sequence));
 });
 
-test("a switch that fails after teardown ends in the failed state and Start again recovers", { timeout: 30000 }, async t => {
+test("a switch that fails after teardown ends in the failed state and Start again recovers", async t => {
   const app = await realFixture(t, { replies: [], args: ["--provider", "fake", "--model", "fake-model"], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); } });
   const rows = (await (await app.post("sessions/list", { scope: "current" })).json()).rows;
   const models = join(app.agentDir, "models.json"), good = await readFile(models, "utf8");
@@ -68,7 +68,7 @@ test("a switch that fails after teardown ends in the failed state and Start agai
   await pollUntil(() => state(app).life.type === "ready", 5000, "ready after Start again: " + JSON.stringify(state(app).life) + app.stderr());
 });
 
-test("startup UI of an extension survives /new", { timeout: 30000 }, async t => {
+test("startup UI of an extension survives /new", async t => {
   const app = await realFixture(t, { replies: [], extensions: { "ui.ts": `export default function (pi) { pi.on("session_start", (_e, ctx) => { ctx.ui.notify("hello startup", "info"); ctx.ui.setStatus("probe", "ready"); }); }\n` } });
   await app.until(note("hello startup"));
   const cursor = app.count();
@@ -77,7 +77,7 @@ test("startup UI of an extension survives /new", { timeout: 30000 }, async t => 
   assert.equal(state(app).statuses.probe, "ready");
 });
 
-test("/name sets and reports the session name; an empty /name only reports", { timeout: 30000 }, async t => {
+test("/name sets and reports the session name; an empty /name only reports", async t => {
   const app = await realFixture(t, { replies: [] });
   await send(app, "/name");
   await app.until(note("Session name: koa"));
@@ -88,7 +88,7 @@ test("/name sets and reports the session name; an empty /name only reports", { t
   await app.until(note("Session name: renamed"));
 });
 
-test("a queued steer and follow-up are removed one at a time, kept in order, and cleared", { timeout: 30000 }, async t => {
+test("a queued steer and follow-up are removed one at a time, kept in order, and cleared", async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "first answer" }, { text: "second" }, { text: "third" }] });
   await send(app, "start");
   await app.until(ofType("state", record => !!record.turn));
@@ -102,7 +102,7 @@ test("a queued steer and follow-up are removed one at a time, kept in order, and
   assert.equal((await app.post("queue/remove", { id: queued.queue.steering[0].id })).status, 409);
 });
 
-test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", { timeout: 30000 }, async t => {
+test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "first answer" }, { text: "second" }, { text: "third" }, { text: "fourth" }] });
   await send(app, "start");
   await app.until(ofType("state", record => !!record.turn));
@@ -116,7 +116,7 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
   assert.deepEqual(warnings(), ["@ghost matches no agent", "@ghost matches no agent"]);
 });
 
-test("reply annotations reach events live and on a rebuild", { timeout: 30000 }, async t => {
+test("reply annotations reach events live and on a rebuild", async t => {
   const app = await realFixture(t, {
     replies: [
       { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Questions', name: 'kid', task: 'ask a question', model: 'fake/fake-model' } }] },
@@ -148,7 +148,7 @@ test("reply annotations reach events live and on a rebuild", { timeout: 30000 },
   assert.deepEqual(replay.items.filter(item => item.kind === 'annotations'), annotations);
 });
 
-test("a bang command with huge output is capped and the transcript keeps the cap", { timeout: 30000 }, async t => {
+test("a bang command with huge output is capped and the transcript keeps the cap", async t => {
   const app = await realFixture(t, { replies: [] });
   await send(app, "!head -c 3000000 /dev/zero | tr '\\0' 'x'");
   const done = await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed")));
@@ -158,7 +158,7 @@ test("a bang command with huge output is capped and the transcript keeps the cap
   assert.ok(bash.result.output.text.length < 3000000);
 });
 
-test("completion lists extension commands, prompt templates and skills, and not the built-ins twice", { timeout: 30000 }, async t => {
+test("completion lists extension commands, prompt templates and skills, and not the built-ins twice", async t => {
   const app = await realFixture(t, {
     replies: [], resources: true,
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("zzcmd", { description: "extension command", handler: async () => {} }); }\n` },
@@ -175,7 +175,7 @@ test("completion lists extension commands, prompt templates and skills, and not 
   assert.equal(labels.filter(label => label === "/model").length, 1);
 });
 
-test("an extension command runs while a turn is busy and a template expands before the provider", { timeout: 30000 }, async t => {
+test("an extension command runs while a turn is busy and a template expands before the provider", async t => {
   const app = await realFixture(t, {
     replies: [...posted("aaaaaaaa", "slow", "turn"), { text: "templated" }], resources: true,
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("ping", { description: "ping", handler: async (_a, ctx) => { ctx.ui.notify("pong", "info"); } }); }\n` },
@@ -193,7 +193,7 @@ test("an extension command runs while a turn is busy and a template expands befo
   assert.match(JSON.stringify(app.provider.requests[2]?.body.messages.at(-1)), /Greet bob warmly/);
 });
 
-test("project trust: the startup context has no UI; an untrusted project does not load, a granted one does", { timeout: 40000 }, async t => {
+test("project trust: the startup context has no UI; an untrusted project does not load, a granted one does", async t => {
   for (const decision of ["undecided", "yes"]) {
     const app = await realFixture(t, {
       replies: [], discover: true,
@@ -218,7 +218,7 @@ test("project trust: the startup context has no UI; an untrusted project does no
 
 
 
-test("a turn that an extension starts at session_start survives /new", { timeout: 30000 }, async t => {
+test("a turn that an extension starts at session_start survives /new", async t => {
   const app = await realFixture(t, {
     replies: [{ gate: "turn", text: "started reply" }],
     extensions: { "start.ts": `export default function (pi) { pi.on("session_start", (event) => { if (event.reason === "new") pi.sendUserMessage("hello from start"); }); }\n` },
@@ -232,7 +232,7 @@ test("a turn that an extension starts at session_start survives /new", { timeout
   await app.until(ofType("state", record => !record.turn), app.count() - 1);
 });
 
-test("an extension's ctx.newSession() resets and refreshes the page like /new", { timeout: 30000 }, async t => {
+test("an extension's ctx.newSession() resets and refreshes the page like /new", async t => {
   const app = await realFixture(t, {
     replies: [],
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("newsess", { description: "new", handler: async (_a, ctx) => { await ctx.newSession(); } }); }\n` },
@@ -247,7 +247,7 @@ test("an extension's ctx.newSession() resets and refreshes the page like /new", 
   assert.equal(replay.items.filter(item => item.kind === "user" || item.kind === "assistant").length, 0);
 });
 
-test("an extension's ctx.navigateTree() rebuilds the transcript and puts the entry's text in the composer", { timeout: 30000 }, async t => {
+test("an extension's ctx.navigateTree() rebuilds the transcript and puts the entry's text in the composer", async t => {
   const app = await realFixture(t, {
     replies: [],
     extensions: { "tree.ts": `export default function (pi) { pi.registerCommand("back", { description: "back", handler: async (_a, ctx) => { const first = ctx.sessionManager.getEntries().find(entry => entry.type === "message" && entry.message.role === "user"); await ctx.navigateTree(first.id); } }); }\n` },
@@ -260,7 +260,7 @@ test("an extension's ctx.navigateTree() rebuilds the transcript and puts the ent
 });
 
 
-test("a held switch shows the switching phase, then the old session answers ready again", { timeout: 30000 }, async t => {
+test("a held switch shows the switching phase, then the old session answers ready again", async t => {
   const gate = join(await mkdtemp(join(tmpdir(), "koa-switch-gate-")), "gate");
   t.after(() => rm(dirname(gate), { recursive: true, force: true }));
   const app = await realFixture(t, {
@@ -278,7 +278,7 @@ test("a held switch shows the switching phase, then the old session answers read
   await pollUntil(() => state(app).life.type === "ready" && state(app).sessionId !== before, 5000, "the switched session ready");
 });
 
-test("an extension dialog expires at its timeout, and only a valid answer closes one", { timeout: 30000 }, async t => {
+test("an extension dialog expires at its timeout, and only a valid answer closes one", async t => {
   const app = await realFixture(t, {
     replies: [],
     extensions: { "ask.ts": `export default function (pi) {
@@ -310,7 +310,7 @@ test("an extension dialog expires at its timeout, and only a valid answer closes
   await app.until(note("confirmed:false"));
 });
 
-test("@ completion lists the named running agents of this ko session, not koa's own pane", { timeout: 30000 }, async t => {
+test("@ completion lists the named running agents of this ko session, not koa's own pane", async t => {
   const app = await realFixture(t, {
     replies: [],
     panes: [
@@ -329,7 +329,7 @@ test("@ completion lists the named running agents of this ko session, not koa's 
   assert.deepEqual(await labels(), ["@alpha"]);
 });
 
-test("a resumed or forked session runs in the launch directory, not the directory that the file recorded", { timeout: 30000 }, async t => {
+test("a resumed or forked session runs in the launch directory, not the directory that the file recorded", async t => {
   for (const flag of ["--session", "--fork"]) {
     let launched = "";
     const app = await realFixture(t, {

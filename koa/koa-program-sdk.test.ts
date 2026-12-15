@@ -5,7 +5,7 @@ import { realFixture } from "./koa-program-fixture.ts";
 
 const prompt = (app: { post(path: string, body?: object): Promise<Response> }, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
 
-test("/restart replaces koa by execve during a turn, on the same session", { timeout: 30000 }, async t => {
+test("/restart replaces koa by execve during a turn, on the same session", async t => {
   const app = await realFixture(t, { replies: [{ gate: "hold", text: "late" }] });
   const before = app.records().filter(record => record.type === "state").at(-1)?.sessionId;
   assert.ok(before);
@@ -18,7 +18,7 @@ test("/restart replaces koa by execve during a turn, on the same session", { tim
   app.provider.release("hold");
 });
 
-test("a pi that cannot start offers Start again", { timeout: 20000 }, async t => {
+test("a pi that cannot start offers Start again", async t => {
   const app = await realFixture(t, { replies: [], args: ["--provider", "nope", "--model", "nope"], start: false });
   const state = await app.until(ofType("state", record => record.life?.type === "failed"));
   
@@ -27,7 +27,7 @@ test("a pi that cannot start offers Start again", { timeout: 20000 }, async t =>
   assert.equal((await app.post("agent/start")).status, 200);
 });
 
-test("an uncaught exception in a page pane prints its stack and exits without close keep", { timeout: 20000 }, async t => {
+test("an uncaught exception in a page pane prints its stack and exits without close keep", async t => {
   const app = await realFixture(t, {
     page: true, replies: [],
     extensions: { "boom.ts": "export default function (pi) { pi.registerCommand('boom', { description: 'boom', handler: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }); }\n" },
@@ -40,7 +40,7 @@ test("an uncaught exception in a page pane prints its stack and exits without cl
   assert.equal(patch, undefined);
 });
 
-test("an extension hook error becomes a page notice", { timeout: 20000 }, async t => {
+test("an extension hook error becomes a page notice", async t => {
   const app = await realFixture(t, {
     replies: [{ text: "fine" }],
     extensions: { "bad.ts": "export default function (pi) { pi.on('agent_start', () => { throw new Error('hook-failed'); }); }\n" },

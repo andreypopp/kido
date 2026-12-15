@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { posted, realFixture, realPi } from "./koa-program-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
-test('startup failures release the view before exiting', { timeout: 5000 }, async t => {
+test('startup failures release the view before exiting', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-startup-failure-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await symlink(process.execPath, join(dir, 'node'));
@@ -20,7 +20,7 @@ test('startup failures release the view before exiting', { timeout: 5000 }, asyn
   }
 });
 
-test('page assets stay with the running program', { timeout: 10000 }, async t => {
+test('page assets stay with the running program', async t => {
   const dir = await mkdtemp('/tmp/koa-page-install-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   await cp(resolve('../koa'), join(dir, 'koa'), { recursive: true, filter: path => !path.includes('node_modules') && path !== resolve('page') });
@@ -36,7 +36,7 @@ test('page assets stay with the running program', { timeout: 10000 }, async t =>
   assert.equal(await (await fetch(app.base)).text(), original);
 });
 
-test('a listener startup failure closes pi', { timeout: 5000 }, async t => {
+test('a listener startup failure closes pi', async t => {
   const dir = await mkdtemp('/tmp/koa-listen-failure-'); t.after(() => rm(dir, { recursive: true, force: true }));
   await cp(resolve('../build/koa/share/koa/koa'), join(dir, 'koa'), { recursive: true });
   await mkdir(join(dir, 'webview'));
@@ -49,7 +49,7 @@ test('a listener startup failure closes pi', { timeout: 5000 }, async t => {
   await assert.rejects(readFile(await readFile(marker, 'utf8')), { code: 'ENOENT' });
 });
 
-test('mutations refuse simple content types and path attachments', { timeout: 10000 }, async t => {
+test('mutations refuse simple content types and path attachments', async t => {
   const app = await realFixture(t, { replies: [] });
   const before = app.provider.requests.length;
   for (const path of ['abort', 'complete', 'attachments', 'attachments/absent/delete']) {
@@ -59,7 +59,7 @@ test('mutations refuse simple content types and path attachments', { timeout: 10
   assert.equal(app.provider.requests.length, before);
 });
 
-test("attachments stream chunks into prompts", { timeout: 10000 }, async t => {
+test("attachments stream chunks into prompts", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-attachments-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==", "base64");
@@ -125,7 +125,7 @@ test("attachments stream chunks into prompts", { timeout: 10000 }, async t => {
   await assert.rejects(readFile(lines.at(-1) ?? ""), { code: 'ENOENT' });
 });
 
-test("the attachment store is the host's: an upload without a session is taken", { timeout: 10000 }, async t => {
+test("the attachment store is the host's: an upload without a session is taken", async t => {
   const app = await realFixture(t, { replies: [] });
   const created = await fetch(app.base + "attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "drop.txt", type: "text/plain", size: 4 }) });
   assert.equal(created.status, 200);

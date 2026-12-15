@@ -37,7 +37,7 @@ const posted = async (app: App) => (await app.apiCalls()).filter(call => call.me
 const inheritedChild = `export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.appendEntry('koa.agent', {owner:ctx.sessionManager.getSessionId(),role:'subagent',name:'kid',session:'child-session',model:'fake/fake-model',cwd:ctx.cwd,fork:false}); }); }`;
 
 
-test('two custom deliveries waiting for one settled event both send exactly once', { timeout: 20000 }, async t => {
+test('two custom deliveries waiting for one settled event both send exactly once', async t => {
   const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
     { when: 'initial A', gate: 'initial', text: 'aborted' }, { when: 'first waiter', gate: 'first', text: 'one' }, { when: 'second waiter', gate: 'second', text: 'two' }, { when: 'held B', text: 'B done' },
   ] });
@@ -64,7 +64,7 @@ test('two custom deliveries waiting for one settled event both send exactly once
     assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.turn)), []);
   } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
 });
-test('a settled parent and its working child keep their topic rows until the parent stops', { timeout: 30000 }, async t => {
+test('a settled parent and its working child keep their topic rows until the parent stops', async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [
     { when: 'spawn parent', tools: [{ name: 'spawn_agent', args: { topic: 'aaaaaaaa', name: 'parent', task: 'spawn kid', model: 'fake/fake-model' } }] },
     { when: 'spawn parent', text: 'parent started' },
@@ -122,7 +122,7 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 409);
 });
 
-test("a peer name from the client feed updates the page's agent links", { timeout: 30000 }, async t => {
+test("a peer name from the client feed updates the page's agent links", async t => {
   let feed = "";
   const env = { KO_FAKE_CLIENT_FEED: "", KO_FAKE_INSTANCE: "a".repeat(32) };
   const peer = agentPane({ pane: "pane_2", session: "0123456789abcdef0123456789abcdef" });
@@ -147,7 +147,7 @@ test("a peer name from the client feed updates the page's agent links", { timeou
   assert.deepEqual(state(app).agents.find(agent => agent.name === "late-peer"), { name: "late-peer", target: { type: "pane", pane: "pane_2" } });
 });
 
-test("an ordinary spawn is an agent of koa's own process: no pane, a view of its own, a report to the parent", { timeout: 30000 }, async t => {
+test("an ordinary spawn is an agent of koa's own process: no pane, a view of its own, a report to the parent", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [...kidScript, { when: "more kid work", text: "kid again", gate: "next-turn" }, { when: "notice from kid", text: "noted again" }] });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -179,7 +179,7 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   assert.deepEqual(app.provider.violations, []);
 });
 
-test("a request of the old view is refused after a switch, and a fresh page follows the selection", { timeout: 30000 }, async t => {
+test("a request of the old view is refused after a switch, and a fresh page follows the selection", async t => {
   const app = await realFixture(t, { replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -197,7 +197,7 @@ test("a request of the old view is refused after a switch, and a fresh page foll
   assert.equal((await fetch(app.base + "history?sessionId=" + fresh.sessionId)).status, 200);
 });
 
-test("root-only commands are refused in a subagent's view with a warning line", { timeout: 30000 }, async t => {
+test("root-only commands are refused in a subagent's view with a warning line", async t => {
   const app = await realFixture(t, { replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -211,7 +211,7 @@ test("root-only commands are refused in a subagent's view with a warning line", 
 
 const acked = (app: App, id: string) => app.acks().then(list => list.filter(entry => entry.id === id).map(entry => entry.type));
 
-test("the pane's one queue reaches the agent that data.to names; a select switches only for the user and a known record", { timeout: 30000 }, async t => {
+test("the pane's one queue reaches the agent that data.to names; a select switches only for the user and a known record", async t => {
   const replies = [...kidScript, { when: "hello kid", text: "hi" }, { when: "message from @external", text: "reply" }];
   const app = await realFixture(t, { panes: [selfPane()], replies });
   await send(app, "spawn one");
@@ -248,7 +248,7 @@ test("the pane's one queue reaches the agent that data.to names; a select switch
   assert.ok(!JSON.stringify(childPrompt.body.messages).includes("spawn one"), "the prompt did not reach the root's conversation");
 });
 
-test("a close of a record stops that subagent for the user only, with a notice to its parent", { timeout: 30000 }, async t => {
+test("a close of a record stops that subagent for the user only, with a notice to its parent", async t => {
   const replies = [...kidScript, { when: "the user stopped subagent @kid", text: "close noted" }];
   const app = await realFixture(t, { panes: [selfPane()], replies });
   await send(app, "spawn one");
@@ -273,7 +273,7 @@ test("a close of a record stops that subagent for the user only, with a notice t
   assert.deepEqual(await acked(app, "user-stopped-5"), ["refuse"]);
 });
 
-test("koa replaces both owned subtrees in its first publication", { timeout: 30000 }, async t => {
+test("koa replaces both owned subtrees in its first publication", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: kidScript });
   await send(app, "spawn one");
   await app.until(listed("kid"));
@@ -282,7 +282,7 @@ test("koa replaces both owned subtrees in its first publication", { timeout: 300
   assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
 });
 
-test("a submitted prompt warns about each @name that is no agent and no path, and goes to the model unchanged", { timeout: 30000 }, async t => {
+test("a submitted prompt warns about each @name that is no agent and no path, and goes to the model unchanged", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [...kidScript, { when: "look at", text: "looked" }], setup: ({ cwd }) => writeFile(join(cwd, "real.txt"), "x") });
   await send(app, "spawn one");
   await app.until(listed("kid"));
@@ -318,7 +318,7 @@ const statusPosts = async (app: App) => {
 };
 const statusRecords = async (app: App) => (await statusPosts(app)).flatMap(post => post.records);
 
-test("a tree of three levels refuses a fourth, writes a record for each agent with its selection, and a stop takes the subtree", { timeout: 40000 }, async t => {
+test("a tree of three levels refuses a fourth, writes a record for each agent with its selection, and a stop takes the subtree", async t => {
   const app = await realFixture(t, {
     panes: [selfPane()],
     replies: [
@@ -353,7 +353,7 @@ test("a tree of three levels refuses a fourth, writes a record for each agent wi
   assert.deepEqual(app.provider.violations, []);
 });
 
-test("after an execve restart the children list as ended with 'koa restarted' and a message resumes one under its name, with its history", { timeout: 40000 }, async t => {
+test("after an execve restart the children list as ended with 'koa restarted' and a message resumes one under its name, with its history", async t => {
   const app = await realFixture(t, {
     replies: [
       { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
@@ -391,7 +391,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   assert.deepEqual(app.provider.violations, []);
 });
 
-test("a request whose body arrives after a view switch is refused", { timeout: 30000 }, async t => {
+test("a request whose body arrives after a view switch is refused", async t => {
   const app = await realFixture(t, { replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -428,7 +428,7 @@ const failsFirstStart = `export default function (pi) {
   });
 }\n`;
 
-test("a creation that is pending while its parent is stopped does not survive the stop", { timeout: 40000 }, async t => {
+test("a creation that is pending while its parent is stopped does not survive the stop", async t => {
   const gate = join(await mkdtemp(join(tmpdir(), "koa-gate-")), "gate");
   const app = await realFixture(t, {
     panes: [selfPane()],
@@ -454,7 +454,7 @@ test("a creation that is pending while its parent is stopped does not survive th
   assert.ok(!(await statusRecords(app)).some(post => post.id !== "" && post.title === "gk"), "the pending child was never published");
 });
 
-test("a child whose start failed starts again alone, from its saved session", { timeout: 40000 }, async t => {
+test("a child whose start failed starts again alone, from its saved session", async t => {
   const app = await realFixture(t, {
     setup: inChildren(failsFirstStart),
     replies: [spawn("kid", "kidwork"), { when: "spawn", text: "spawned" }, { when: "kidwork", text: "kid done" }, { when: "notice from kid", text: "noted" }],
@@ -472,7 +472,7 @@ test("a child whose start failed starts again alone, from its saved session", { 
 const pingScript = [...kidScript, { when: "ping kid", text: "pong" }];
 const seen = (records: object[], text: string) => JSON.stringify(records).includes(text);
 
-test("a named view streams and serves its own agent, and no request of it moves the pane's selection", { timeout: 30000 }, async t => {
+test("a named view streams and serves its own agent, and no request of it moves the pane's selection", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: pingScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -507,7 +507,7 @@ test("a named view streams and serves its own agent, and no request of it moves 
   assert.equal(kidView.records().filter(record => record.type === "state" && "edit" in record).length, 0);
 });
 
-test("a named subagent view refuses root-only routes, and a stopped subtree ends its streams and its requests with view_gone", { timeout: 30000 }, async t => {
+test("a named subagent view refuses root-only routes, and a stopped subtree ends its streams and its requests with view_gone", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -540,7 +540,7 @@ const jobIdIn = (records: PageRecord[]): string | undefined => {
   }
 };
 
-test("stopping an agent ends the named streams of its grandchild and its job with view_gone naming the surviving parent", { timeout: 40000 }, async t => {
+test("stopping an agent ends the named streams of its grandchild and its job with view_gone naming the surviving parent", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [
     { when: "spawn one", tools: [tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
     { when: "spawn one", text: "spawned" },
@@ -571,7 +571,7 @@ test("stopping an agent ends the named streams of its grandchild and its job wit
 });
 
 const requestText = (content: unknown): string => { assert.ok(typeof content === 'string' || Array.isArray(content)); return contentText(content); };
-test('two jobs and a child arriving together each arrive once with their explicit topic labels', { timeout: 25000 }, async t => {
+test('two jobs and a child arriving together each arrive once with their explicit topic labels', async t => {
   const command = gatedCommand('release-jobs');
   const app = await realFixture(t, { replies: [
     { when: 'start A', tools: [postTool('aaaaaaaa', 'Started'), { name: 'async_bash', args: { topic: 'aaaaaaaa', name: 'job-A', command } }] }, { when: 'start A', text: 'A ready' },

@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { ofType } from "./koa-agent-fixture.ts";
-import { realFixture } from "./koa-program-fixture.ts";
-test("metrics are opt-in and record frame samples with stream counters", { timeout: 10000 }, async t => {
+import { realFixture, stopChild } from "./koa-program-fixture.ts";
+test("metrics are opt-in and record frame samples with stream counters", async t => {
   const off = await realFixture(t, { replies: [] });
   assert.equal((await off.post("metrics", { samples: [], observations: [] })).status, 404);
   assert.equal(off.records().some(record => record.type === "flush"), false);
@@ -38,12 +38,14 @@ test("metrics are opt-in and record frame samples with stream counters", { timeo
   assert.deepEqual(JSON.parse((await readFile(file, "utf8")).trim()).samples, samples);
 });
 
-test("metrics mode is explicit and requires metrics", { timeout: 10000 }, async () => {
+test("metrics mode is explicit and requires metrics", async t => {
   for (const args of [["--metrics-mode", "frame"], ["--metrics-mode", "invalid"]]) {
-    const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), ...args], { env: { ...process.env, PATH: '' }, timeout: 5000 });
+    const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), ...args], { env: { ...process.env, PATH: '' } });
+    const close = once(child, "close");
+    t.after(() => stopChild(child, close));
     let error = "";
     child.stderr.on("data", bytes => { error += bytes; });
-    const [code] = await once(child, "close");
+    const [code] = await close;
     assert.equal(code, 1);
     assert.match(error, args[1] === "frame" ? /--metrics-mode requires --metrics/ : /--metrics-mode requires applied, frame or probe/);
   }
