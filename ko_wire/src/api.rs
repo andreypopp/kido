@@ -114,6 +114,35 @@ impl JsonSchema for Offset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port(u16);
+
+impl Port {
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<u16> for Port {
+    type Error = Invalid;
+
+    fn try_from(port: u16) -> Result<Self, Invalid> {
+        (port != 0)
+            .then_some(Self(port))
+            .ok_or_else(|| Invalid::message("invalid port"))
+    }
+}
+
+impl JsonSchema for Port {
+    fn schema_name() -> Cow<'static, str> {
+        "Port".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "integer", "minimum": 1, "maximum": u16::MAX, "description": "A loopback TCP port."})
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageId(u32);
 
 impl ImageId {
@@ -449,6 +478,23 @@ fn positive(value: &str, max: u64) -> Result<u64, Invalid> {
     })
 }
 
+impl Param for Port {
+    const EXAMPLE: &'static str = "8080";
+
+    fn parse(value: &str) -> Result<Self, Invalid> {
+        let port = natural(value, u64::from(u16::MAX))?;
+        Self::try_from(u16::try_from(port).map_err(|_| Invalid::message("invalid port"))?)
+    }
+
+    fn render(&self) -> String {
+        self.get().to_string()
+    }
+
+    fn schema(generator: &mut SchemaGenerator) -> Schema {
+        generator.subschema_for::<Self>()
+    }
+}
+
 impl Param for ImageId {
     const EXAMPLE: &'static str = "7";
 
@@ -635,6 +681,9 @@ routes! {
     }
     /// The client-lifetime socket: layout, focus and status events.
     Client { method: WS, path: /client, send: ClientRequest, recv: ClientEvent }
+
+    /// Forward one TCP connection to a loopback port on the server.
+    Forward { method: WS, path: /forward/{port: Port}, send: binary, recv: binary }
     /// Creates a window with one pane, in one change of the layout. No client switches to it.
     /// The pane's session is the given one, else the parent's, else the caller's, else a new one.
     /// The window goes after the parent's or the caller's window of that session, else at the end.
@@ -726,6 +775,7 @@ routes! {
         reply: text,
     }
     /// The view of a pane: the terminal byte stream, and the input of the viewer.
+    /// Binary messages use the framing in docs/protocol.md section 4.
     View {
         method: WS,
         path: /panes/{id: PaneId}/view,

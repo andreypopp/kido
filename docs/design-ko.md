@@ -171,6 +171,8 @@ are the verified stream path
 (its page, its serve stream and its requests in flight) and
 `state/webview.rs` the proxy and the serve stream (protocol.md,
 section 16), with the wire types in `ko_wire`'s `protocol/webview.rs`;
+`state/forward.rs` the port forward's connect and splice (protocol.md,
+section 18);
 `conn.rs`, `ws.rs` (the WebSocket's state, queue and pings) and
 `deflate.rs` the connection, the server's framing and the slice codec;
 `router.rs` answers the routes. The status model is `telemetry.rs`,
@@ -1447,9 +1449,28 @@ peer chooses, so a later migration only binds another socket. A
 datagram that the socket refuses with `WouldBlock` is kept as it is,
 and `quiche` is asked for no new packet until it is sent; only then
 does the socket wait for writable, and a packet's pacing time is a
-timer, not a writable wait. One window per stream and a larger one
-for the connection keep a stream that the peer does not read from
-stopping another. Caddy's QUIC idle timeout is 30 s and its server
+timer, not a writable wait.
+
+Over a unix socket, SSH and TCP TLS, each WebSocket has its own
+socket or SSH channel, with its own window. Over HTTP/3 the streams
+share the connection's credit, so the flow-control windows (`windows`
+in `ko_client/src/endpoint/quic.rs`) keep a stream that nobody reads
+from stopping another: a paused port
+forward (protocol.md, section 18) holds up to its stream's window, and
+the views and `/client` must still flow. `quiche` tunes each window
+up to its configured maximum and never past it, and it gives new
+connection credit only when less than half of the connection window
+is left. So the connection window is twice the windows of the 64
+forwards (`FORWARD_CAP`) and of 32 more streams for the views,
+`/client` and headroom, 192 stream windows, and 64 full forwards leave
+the half that keeps the credit coming. The stream window is 4 MiB,
+from a measurement of a 32 MiB view restore at 150 ms RTT and
+100 Mbit/s: 1 MiB gave 27 Mbit/s and 2 MiB 50 Mbit/s, while 4 MiB
+gave 77 Mbit/s, as fast as quiche's default maxima (16 MiB for a
+stream, 24 MiB for the connection), which isolated no stream. The connection window is
+768 MiB of credit, not memory: in the worst case, 64 paused forwards
+hold 256 MiB in `quiche`, 4 MiB in the HTTP/3 mailboxes and up to
+64 MiB of data callbacks that the app has not run yet. Caddy's QUIC idle timeout is 30 s and its server
 sends no keep-alive, so the client sends an ack-eliciting packet at
 an interval below that: the I/O thread's is 15 s, until the droplet
 session (plans/remote-mtls.md, P7) fixes it. The driver keeps

@@ -802,15 +802,11 @@ impl Link {
         cancel: Option<Arc<Wake>>,
         within: Duration,
     ) -> io::Result<Link> {
-        Link::handshake(
-            stream,
-            (client, None),
-            route,
-            cancel,
-            within,
-            protocol::Upgrade::Control,
-        )?
-        .map_err(|response| refused(&response))
+        let upgrade = route
+            .upgrade()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a WebSocket route"))?;
+        Link::handshake(stream, (client, None), route, cancel, within, upgrade)?
+            .map_err(|response| refused(&response))
     }
 
     pub(crate) fn handshake(
@@ -871,7 +867,7 @@ impl Link {
     pub(crate) fn of_stream(stream: Stream, rest: Vec<u8>, limit: protocol::Upgrade) -> Link {
         let max_message = match limit {
             protocol::Upgrade::Control => MAX_MESSAGE,
-            protocol::Upgrade::Page => protocol::EXEC_CHUNK,
+            protocol::Upgrade::Page | protocol::Upgrade::Forward => protocol::EXEC_CHUNK,
         };
         let config = WebSocketConfig::default()
             .read_buffer_size(1 << 15)
@@ -1081,6 +1077,16 @@ impl Link {
                 }
                 Err(Error::ConnectionClosed | Error::AlreadyClosed) => break Next::Closed,
                 Err(Error::Capacity(_)) => return Err(ReadError::TooLarge),
+                Err(
+                    error @ Error::Protocol(
+                        tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                    ),
+                ) => {
+                    return Err(failed(error).into());
+                }
+                Err(error @ (Error::Protocol(_) | Error::Utf8(_))) => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, error).into());
+                }
                 Err(error) => return Err(ReadError::Io(failed(error))),
             };
             match message {

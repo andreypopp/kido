@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/forward/{port}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Forward one TCP connection to a loopback port on the server. */
+        get: operations["Forward"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/layout": {
         parameters: {
             query?: never;
@@ -272,7 +289,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The view of a pane: the terminal byte stream, and the input of the viewer. */
+        /** @description The view of a pane: the terminal byte stream, and the input of the viewer. Binary messages use the framing in docs/protocol.md section 4. */
         get: operations["View"];
         put?: never;
         post?: never;
@@ -1467,6 +1484,8 @@ export interface components {
             /** @default [] */
             volumes?: components["schemas"]["Volume"][];
         };
+        /** @description A loopback TCP port. */
+        Port: number;
         /**
          * @description The state of a sent message. The seq counts the messages of the pane in arrival order. A
          *     repeat of an id that the pane has seen is a duplicate and gets the state of the original.
@@ -2145,6 +2164,36 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching Protocols */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    Forward: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 8080 */
+                port: components["schemas"]["Port"];
+            };
             cookie?: never;
         };
         requestBody?: never;

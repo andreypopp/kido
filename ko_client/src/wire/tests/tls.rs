@@ -332,7 +332,7 @@ fn webview_http_and_upgrade_drive_tls_only_from_socket_readiness() {
         let mut poll = Poll::new();
         let mut events = ko_sys::event::Events::default();
         let kind = if upgrade {
-            Kind::Upgrade
+            Kind::Upgrade(ko_wire::protocol::Upgrade::Page)
         } else {
             Kind::Http(protocol::Method::Get)
         };

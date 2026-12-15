@@ -8,6 +8,7 @@ mod complete;
 mod config;
 mod container;
 mod edits;
+mod forward;
 mod harness;
 mod hostile;
 mod idle;

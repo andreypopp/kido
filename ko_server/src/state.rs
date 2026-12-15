@@ -46,6 +46,7 @@ use ko_wire::vars::Refusal as VarRefusal;
 const SERVER_MAX_TOTAL: usize = 16 << 20;
 
 mod exec_ops;
+pub(crate) mod forward;
 mod media;
 mod messages;
 mod pane_ops;
@@ -165,6 +166,7 @@ pub(crate) fn client_of(conn: &Conn) -> Option<&Client> {
         | Role::Messages(_)
         | Role::Exec(_)
         | Role::Visit(_)
+        | Role::Forward(_)
         | Role::WebviewServe(_)
         | Role::WebviewProxy { .. } => None,
     }
@@ -178,6 +180,7 @@ fn view_of(conn: &Conn) -> Option<&View> {
         | Role::Messages(_)
         | Role::Exec(_)
         | Role::Visit(_)
+        | Role::Forward(_)
         | Role::WebviewServe(_)
         | Role::WebviewProxy { .. } => None,
     }
@@ -1849,6 +1852,7 @@ impl State {
                 } else if self.runtime_due(poll, due.timer)
                     || self.leaving_due(poll, due.timer)
                     || self.exec_due(poll, due.timer)
+                    || self.forward_due(poll, due.timer)
                     || self.stop_due(poll, due.timer)
                     || self.message_due(poll, due.timer)
                     || self.image_due(poll, due.timer)
@@ -1881,9 +1885,13 @@ impl State {
     }
 
     fn conn_ready(&mut self, poll: &mut Poll, ready: Ready) {
-        let Some(index) = self.index(ready.token) else {
+        let Some(index) = self.conns.iter().position(|conn| {
+            conn.token == ready.token || matches!(conn.role(), Some(Role::Forward(forward)) if forward.token() == Some(ready.token))
+        }) else { return };
+        if self.conns[index].token != ready.token {
+            self.forward_ready(poll, ready, index);
             return;
-        };
+        }
         if poll.interest_of(ready.token) == ko_sys::event::Interest::Hangup {
             self.conns[index].hung_up();
             return;
@@ -1996,6 +2004,12 @@ impl State {
                     continue;
                 }
                 Role::WebviewServe(_) if self.webview_paused(index) => break,
+                Role::Forward(_) => {
+                    if !self.forward_message(poll, index, &mut reads) {
+                        break;
+                    }
+                    continue;
+                }
                 _ => {}
             }
             let Some((role, wire)) = self.conns[index].role_mut() else {
@@ -2016,7 +2030,7 @@ impl State {
                     self.runtimes_changed(poll);
                 }
                 Role::WebviewServe(pane) => self.webview_text(poll, index, pane, text.as_bytes()),
-                Role::WebviewProxy { .. } => break,
+                Role::WebviewProxy { .. } | Role::Forward(_) => break,
             }
         }
         if let Some(conn) = self.conns.get_mut(index) {
@@ -2404,6 +2418,7 @@ impl State {
                     Role::Search(search) => self.cancel_search(poll, search),
                     Role::Messages(pane) => self.stream_closed(poll, pane, conn.token),
                     Role::Exec(session) => self.exec_gone(poll, conn.token, session),
+                    Role::Forward(mut forward) => forward.dispose(poll),
                     Role::Visit(visit) => {
                         if self.panes.find(visit.pane).and_then(Pane::visit_conn)
                             == Some(conn.token)
@@ -2425,6 +2440,7 @@ impl State {
             self.webview_supported_changed(poll, supported_before);
         }
         for index in 0..self.conns.len() {
+            self.settle_forward(poll, index);
             let interest = self.webview_interest(index);
             let Some(conn) = self.conns.get_mut(index) else {
                 break;

@@ -833,6 +833,67 @@ ko_code ko_webview_ws_close(const ko_webview_ws *socket, uint16_t code, const ch
 size_t ko_webview_ws_buffered_amount(const ko_webview_ws *socket);
 ko_code ko_webview_ws_cancel(ko_webview_ws *socket);
 
+typedef struct ko_forward ko_forward;
+typedef enum {
+    KO_FORWARD_CLOSED = 0,
+    KO_FORWARD_REFUSED,
+    KO_FORWARD_UNREACHABLE,
+    KO_FORWARD_TIMEOUT,
+    KO_FORWARD_IO,
+    KO_FORWARD_LIMIT,
+    KO_FORWARD_PROTOCOL
+} ko_forward_end;
+typedef struct ko_forward_callbacks {
+    void (*open)(void *user);
+    void (*data)(void *user, const uint8_t *bytes, size_t len);
+    void (*eof)(void *user);
+    void (*drained)(void *user);
+    void (*close)(void *user, ko_code result, ko_forward_end end);
+    void *user;
+} ko_forward_callbacks;
+
+/*
+ * Opens one TCP connection to a loopback port (1..65535) of the server's host,
+ * as `ssh -L` does (protocol.md, section 18), on a new connection of the link,
+ * so that pausing it stops no other forward or view. It returns at once and has
+ * the ownership, queue and cancellation rules of a webview fetch.
+ *
+ * All callbacks are required and run in order on the serial queue of
+ * ko_client_connect. open runs once, after the host accepted the TCP
+ * connection; writes are admitted only after it. data delivers stream bytes; its
+ * buffer lives only for the call. eof means that the host closed its side; data
+ * never follows it, and writes still work. drained runs once for each write that
+ * KO_ERR_REFUSED refused, when the send queue fell below half of its limits; write
+ * again only then. close runs exactly once unless cancel came first, and no other
+ * callback follows it. Its result is KO_OK when the server closed, with the end
+ * that names why: KO_FORWARD_CLOSED after both sides ended or ko_forward_close,
+ * KO_FORWARD_REFUSED, _UNREACHABLE, _TIMEOUT (5 s) or _IO for the host
+ * connection, KO_FORWARD_LIMIT when the server already holds 64 forwards, and
+ * KO_FORWARD_PROTOCOL for a fault of the stream. A failed connect runs close
+ * without open or data. A transport failure has a non-KO_OK result and
+ * KO_FORWARD_IO.
+ *
+ * write copies 1..64 KiB (else KO_ERR_INVALID) and needs open; KO_ERR_REFUSED
+ * means the send queue (1 MiB or 1024 writes) is full. shutdown sends the end of
+ * this side after the accepted writes; writes after it fail. pause(true) stops
+ * reading this forward's connection, so the host's sender waits; data callbacks
+ * already queued still run, and writes continue. The server ends a link whose
+ * output makes no progress for 10 s, as for views, so a pause that long while the
+ * host sends ends the forward, mostly with a non-KO_OK result and KO_FORWARD_IO.
+ * close before open drops the
+ * connection and reports KO_OK, KO_FORWARD_CLOSED; after open it closes the
+ * stream normally. close does not consume the handle: cancel is required, also
+ * after close's callback, and joins the I/O request. Calls other than cancel
+ * return at once.
+ */
+ko_code ko_client_forward_open(const ko_client *client, uint16_t port,
+                               const ko_forward_callbacks *callbacks, ko_forward **out);
+ko_code ko_forward_write(const ko_forward *forward, const uint8_t *data, size_t len);
+ko_code ko_forward_shutdown(const ko_forward *forward);
+ko_code ko_forward_pause(const ko_forward *forward, bool pause);
+ko_code ko_forward_close(const ko_forward *forward);
+ko_code ko_forward_cancel(ko_forward *forward);
+
 /* Uploads exactly size bytes to a live pane. ssh is NULL, or points to the pid of
  * the pane's ssh foreground that the user confirmed: the server then forwards the
  * file to the target of the pane's ko ssh session, and refuses the upload when

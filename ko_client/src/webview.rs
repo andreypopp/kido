@@ -26,7 +26,7 @@ use crate::wire::{Caller, Link, Next, READ_TIMEOUT, ReadError};
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Kind {
     Http(Method),
-    Upgrade,
+    Upgrade(protocol::Upgrade),
 }
 
 #[derive(Debug)]
@@ -36,6 +36,7 @@ enum Phase {
     },
     Http {
         exchange: Exchange,
+        kind: Kind,
     },
     Socket {
         link: Box<Link>,
@@ -91,7 +92,7 @@ impl Upstream {
                 (http::ForwardLength::Replace, http::ForwardIdentity::Remove)
             }
             Destination::Program => (
-                if matches!(kind, Kind::Upgrade) {
+                if matches!(kind, Kind::Upgrade(_)) {
                     http::ForwardLength::Replace
                 } else {
                     http::ForwardLength::Keep
@@ -105,8 +106,8 @@ impl Upstream {
         if matches!(destination, Destination::Server { .. }) {
             headers.push(("Connection".to_owned(), "close".to_owned()));
         }
-        let kind = match kind {
-            Kind::Upgrade => RequestKind::WebSocket {
+        let request_kind = match kind {
+            Kind::Upgrade(_) => RequestKind::WebSocket {
                 target: target.clone(),
                 headers,
             },
@@ -120,7 +121,10 @@ impl Upstream {
                 },
             },
         };
-        let request = ExchangeRequest { kind, destination };
+        let request = ExchangeRequest {
+            kind: request_kind,
+            destination,
+        };
         let exchange = Exchange::start(
             poll,
             endpoint,
@@ -128,7 +132,7 @@ impl Upstream {
             crate::wire::Limit::Deadline(Instant::now() + READ_TIMEOUT),
         )?;
         Ok(Self {
-            phase: Phase::Http { exchange },
+            phase: Phase::Http { exchange, kind },
         })
     }
 
@@ -255,7 +259,7 @@ impl Upstream {
         }
     }
     fn body(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let Phase::Http { exchange } = &mut self.phase else {
+        let Phase::Http { exchange, .. } = &mut self.phase else {
             return Err(invalid("body for a WebSocket"));
         };
         exchange.body(bytes)
@@ -284,11 +288,14 @@ impl Upstream {
     pub(crate) fn next(&mut self, poll: &mut Poll) -> Result<Option<Event>, response::Error> {
         match &mut self.phase {
             Phase::Closed { .. } => Ok(None),
-            Phase::Http { exchange } => {
+            Phase::Http { exchange, kind } => {
                 if let Some(event) = exchange.next(poll)? {
                     return Ok(Some(match event {
                         response::Event::Upgrade(head) => {
                             exchange.accepted(&head)?;
+                            let Kind::Upgrade(limit) = *kind else {
+                                return Err(invalid("upgrade outside a WebSocket request").into());
+                            };
                             let token = exchange.token();
                             let Phase::Http { exchange, .. } =
                                 std::mem::replace(&mut self.phase, Phase::Closed { token })
@@ -297,7 +304,7 @@ impl Upstream {
                             };
                             let (stream, rest, token) = exchange.into_stream();
                             poll.unwatch(token);
-                            let link = Link::of_stream(stream, rest, protocol::Upgrade::Page);
+                            let link = Link::of_stream(stream, rest, limit);
                             *self = Self::socket(poll, link)?;
                             Event::Upgraded(response::metadata(head))
                         }
@@ -410,7 +417,9 @@ fn command(
             path,
             headers,
         } => (req, Kind::Http(method), path, headers),
-        ServeOut::Upgrade { req, path, headers } => (req, Kind::Upgrade, path, headers),
+        ServeOut::Upgrade { req, path, headers } => {
+            (req, Kind::Upgrade(protocol::Upgrade::Page), path, headers)
+        }
         message @ (ServeOut::Surface { .. } | ServeOut::Supported { .. }) => {
             return status(message);
         }

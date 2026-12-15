@@ -20,6 +20,10 @@ enum WebviewSeen {
     End(Code, String),
     Message(Vec<u8>, bool),
     Close(Code, u16, String),
+    ForwardOpen,
+    ForwardEof,
+    ForwardDrained,
+    ForwardClose(Code, ForwardEnd),
 }
 struct WebviewProbe {
     events: Sender<(WebviewSeen, bool)>,
@@ -387,6 +391,240 @@ fn webview_fetch_cancel_joins_io_and_running_callbacks_and_can_run_in_a_callback
     }
     fixture.flush();
     assert!(self_events.try_recv().is_err());
+}
+
+#[test]
+fn forward_marker_pause_drain_eof_and_cancel() {
+    extern "C" fn opened(user: *mut c_void) {
+        webview_record(user, WebviewSeen::ForwardOpen);
+    }
+    extern "C" fn eof(user: *mut c_void) {
+        webview_record(user, WebviewSeen::ForwardEof);
+    }
+    extern "C" fn drained(user: *mut c_void) {
+        webview_record(user, WebviewSeen::ForwardDrained);
+    }
+    extern "C" fn forward_close(user: *mut c_void, result: Code, end: ForwardEnd) {
+        webview_record(user, WebviewSeen::ForwardClose(result, end));
+    }
+    fn finish(socket: &mut Ws, code: u16, reason: &str) {
+        socket
+            .close(Some(tungstenite::protocol::CloseFrame {
+                code: code.into(),
+                reason: reason.to_owned().into(),
+            }))
+            .unwrap();
+        let _ = socket.read();
+    }
+    let (release, marker) = channel();
+    let (accepted, upgraded) = channel();
+    let (drain, writes) = channel();
+    let (flowing, received_while_paused) = channel();
+    let (http_seen, http_pending) = channel();
+    let (ws_seen, marker_pending) = channel();
+    let (http_gone, http_closed) = channel();
+    let (ws_gone, ws_closed) = channel();
+    let server = serve(
+        "forward",
+        client_script(idle)
+            .raw(move |request, stream| {
+                if request.target != "/forward/8081" {
+                    return false;
+                }
+                http_seen.send(()).unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                http_gone.send(()).unwrap();
+                true
+            })
+            .view(move |socket, _| {
+                accepted.send(()).unwrap();
+                marker.recv_timeout(WAIT).unwrap();
+                send_binary(socket, protocol::FORWARD_OPEN.to_vec());
+                assert_eq!(socket.read().unwrap(), Message::binary(b"paused".to_vec()));
+                send_binary(socket, vec![0, 255]);
+                flowing.send(()).unwrap();
+                let expected = vec![7; protocol::EXEC_CHUNK];
+                for _ in 0..writes.recv_timeout(WAIT).unwrap() {
+                    assert_eq!(socket.read().unwrap(), Message::binary(expected.clone()));
+                }
+                assert_eq!(socket.read().unwrap(), Message::binary(Vec::new()));
+                send_binary(socket, Vec::new());
+                finish(socket, 1000, "done");
+            })
+            .view(|socket, _| finish(socket, 1011, "refused"))
+            .view(|socket, _| {
+                send_binary(socket, vec![2]);
+                wait_for_hangup(socket);
+            })
+            .view(|socket, _| {
+                send_binary(socket, protocol::FORWARD_OPEN.to_vec());
+                let Message::Close(Some(frame)) = socket.read().unwrap() else {
+                    panic!("missing close")
+                };
+                assert_eq!(u16::from(frame.code), 1000);
+                socket.flush().unwrap();
+            })
+            .view(move |socket, _| {
+                socket.send(Message::Ping(vec![5].into())).unwrap();
+                assert_eq!(socket.read().unwrap(), Message::Pong(vec![5].into()));
+                ws_seen.send(()).unwrap();
+                assert!(matches!(
+                    socket.read(),
+                    Err(tungstenite::Error::Protocol(
+                        tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+                    ))
+                ));
+                ws_gone.send(()).unwrap();
+            })
+            .view(|socket, _| finish(socket, 1011, "io"))
+            .view(|socket, _| finish(socket, 1008, "io"))
+            .view(|socket, _| finish(socket, 1000, "done"))
+            .view(|socket, _| {
+                send_binary(socket, protocol::FORWARD_OPEN.to_vec());
+                send_binary(socket, Vec::new());
+                finish(socket, 1000, "done");
+            })
+            .view(|_, _| {}),
+    );
+    let fixture = Fixture::new();
+    let client = fixture.connect(&server);
+    assert!(matches!(fixture.next(), Seen::Welcome(..)));
+    assert!(matches!(fixture.next(), Seen::Layout(..)));
+    let (probe, events) = webview_probe(&fixture, || {});
+    let callbacks = ForwardCallbacks {
+        open: Some(opened),
+        data: Some(body),
+        eof: Some(eof),
+        drained: Some(drained),
+        close: Some(forward_close),
+        user: std::ptr::from_ref(probe.as_ref()).cast_mut().cast(),
+    };
+    let forward = |port| {
+        let mut handle = std::ptr::null_mut();
+        assert_eq!(
+            // SAFETY: the client and callbacks are live; probe is retained through cancellation.
+            unsafe { ko_client_forward_open(client, port, &callbacks, &mut handle) },
+            Code::Ok
+        );
+        handle
+    };
+    let mut invalid_out = std::ptr::without_provenance_mut(1);
+    // SAFETY: null is rejected; the callback record and output storage are live.
+    let invalid =
+        unsafe { ko_client_forward_open(std::ptr::null(), 8080, &callbacks, &mut invalid_out) };
+    assert_eq!(invalid, Code::Argument);
+    assert!(invalid_out.is_null());
+    let handle = forward(8080);
+    let write = |bytes: &[u8]| {
+        // SAFETY: handle is live and bytes are readable during the call.
+        unsafe { ko_forward_write(handle, bytes.as_ptr(), bytes.len()) }
+    };
+    upgraded.recv_timeout(WAIT).unwrap();
+    assert_eq!(write(b"too soon"), Code::Closed);
+    release.send(()).unwrap();
+    assert_eq!(next(&events), WebviewSeen::ForwardOpen);
+    assert_eq!(
+        // SAFETY: handle is live and bytes are readable during the call.
+        unsafe { ko_webview_ws_send(handle, b"text".as_ptr(), 4, false) },
+        Code::Argument
+    );
+    assert_eq!(write(b""), Code::Invalid);
+    // SAFETY: handle is live and is not being cancelled.
+    assert_eq!(unsafe { ko_forward_pause(handle, true) }, Code::Ok);
+    assert_eq!(write(b"paused"), Code::Ok);
+    received_while_paused.recv_timeout(WAIT).unwrap();
+    let bytes = vec![7; protocol::EXEC_CHUNK];
+    let mut accepted = 0;
+    let mut refused = 0;
+    for _ in 0..64 {
+        match write(&bytes) {
+            Code::Ok => accepted += 1,
+            Code::Refused => refused += 1,
+            code => panic!("write: {code:?}"),
+        }
+    }
+    assert!(refused > 0, "paused peer must apply backpressure");
+    drain.send(accepted).unwrap();
+    for _ in 0..refused {
+        assert_eq!(next(&events), WebviewSeen::ForwardDrained);
+    }
+    // SAFETY: handle is live and is not being cancelled.
+    unsafe {
+        assert_eq!(ko_forward_shutdown(handle), Code::Ok);
+        assert_eq!(write(b"after shutdown"), Code::Closed);
+        assert_eq!(ko_forward_pause(handle, false), Code::Ok);
+    }
+    assert_eq!(next(&events), WebviewSeen::Body(vec![0, 255]));
+    assert_eq!(next(&events), WebviewSeen::ForwardEof);
+    assert_eq!(
+        next(&events),
+        WebviewSeen::ForwardClose(Code::Ok, ForwardEnd::Closed)
+    );
+    // SAFETY: no other call uses the handle; stale IDs are checked without dereferencing.
+    unsafe {
+        assert_eq!(ko_forward_cancel(handle), Code::Ok);
+        assert_eq!(ko_forward_pause(handle, false), Code::Argument);
+    }
+    for end in [ForwardEnd::Refused, ForwardEnd::Protocol] {
+        let handle = forward(8080);
+        assert_eq!(next(&events), WebviewSeen::ForwardClose(Code::Ok, end));
+        // SAFETY: no other call uses the live handle.
+        assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+    }
+    let handle = forward(8080);
+    assert_eq!(next(&events), WebviewSeen::ForwardOpen);
+    // SAFETY: this live handle is used only on this thread.
+    unsafe {
+        assert_eq!(ko_forward_pause(handle, true), Code::Ok);
+        assert_eq!(ko_forward_close(handle), Code::Ok);
+    }
+    assert_eq!(
+        next(&events),
+        WebviewSeen::ForwardClose(Code::Ok, ForwardEnd::Closed)
+    );
+    // SAFETY: no other call uses the live handle.
+    assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+    for (port, pending, closed) in [
+        (8081, http_pending, http_closed),
+        (8080, marker_pending, ws_closed),
+    ] {
+        let handle = forward(port);
+        pending.recv_timeout(WAIT).unwrap();
+        // SAFETY: this live handle is used only on this thread.
+        assert_eq!(unsafe { ko_forward_close(handle) }, Code::Ok);
+        assert_eq!(
+            next(&events),
+            WebviewSeen::ForwardClose(Code::Ok, ForwardEnd::Closed)
+        );
+        closed.recv_timeout(WAIT).unwrap();
+        // SAFETY: no other call uses the live handle.
+        assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+        fixture.flush();
+        assert!(events.try_recv().is_err());
+    }
+    for (result, end, opened) in [
+        (Code::Ok, ForwardEnd::Io, false),
+        (Code::Ok, ForwardEnd::Io, false),
+        (Code::Ok, ForwardEnd::Protocol, false),
+        (Code::Ok, ForwardEnd::Protocol, true),
+        (Code::Io, ForwardEnd::Io, false),
+    ] {
+        let handle = forward(8080);
+        if opened {
+            assert_eq!(next(&events), WebviewSeen::ForwardOpen);
+            assert_eq!(next(&events), WebviewSeen::ForwardEof);
+        }
+        assert_eq!(next(&events), WebviewSeen::ForwardClose(result, end));
+        // SAFETY: no other call uses the live handle.
+        assert_eq!(unsafe { ko_forward_cancel(handle) }, Code::Ok);
+    }
+    let heads = server.heads("GET", "/forward/8080");
+    assert_eq!(heads.len(), 10);
+    for head in heads {
+        assert_eq!(header(&head, "Ko-Pane"), None);
+        assert_eq!(header(&head, "Ko-Client"), None);
+    }
+    close(client);
 }
 
 #[test]

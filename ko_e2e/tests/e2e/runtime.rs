@@ -1086,6 +1086,7 @@ runtimes:
     );
     for path in [
         "/client",
+        "/forward/8080",
         &format!("/panes/{r1}/view"),
         &format!("/panes/{r1}/search?needle=x"),
     ] {

@@ -317,6 +317,13 @@ private final class UploadReader: @unchecked Sendable {
         return out
     }
 
+    fileprivate func forward(port: UInt16, callbacks: inout ko_forward_callbacks) throws -> OpaquePointer {
+        var out: OpaquePointer?
+        let code = try handle.call { ko_client_forward_open($0, port, &callbacks, &out) }
+        guard code == KO_OK, let out else { throw KoError(code: code) }
+        return out
+    }
+
     private func deliver(_ event: ko_event) {
         guard !closed else { return }
         switch Int(event.kind) {
@@ -709,4 +716,88 @@ private func webviewPath(_ url: URL) throws -> String {
     }
 
     deinit { if let handle { ko_webview_ws_cancel(handle) } }
+}
+
+public enum KoForwardEnd: Sendable {
+    case closed, refused, unreachable, timeout, io, limit, protocolError
+
+    fileprivate init(_ end: ko_forward_end) {
+        switch end {
+        case KO_FORWARD_CLOSED: self = .closed
+        case KO_FORWARD_REFUSED: self = .refused
+        case KO_FORWARD_UNREACHABLE: self = .unreachable
+        case KO_FORWARD_TIMEOUT: self = .timeout
+        case KO_FORWARD_IO: self = .io
+        case KO_FORWARD_LIMIT: self = .limit
+        default: self = .protocolError
+        }
+    }
+}
+
+@MainActor public final class KoForward {
+    nonisolated(unsafe) private var handle: OpaquePointer?
+    private let opened: () -> Void
+    private let received: (Data) -> Void
+    private let eof: () -> Void
+    private let drained: () -> Void
+    private let ended: (Result<KoForwardEnd, KoError>) -> Void
+
+    public init(client: KoClient, port: UInt16, open: @escaping () -> Void,
+                data: @escaping (Data) -> Void, eof: @escaping () -> Void,
+                drained: @escaping () -> Void,
+                close: @escaping (Result<KoForwardEnd, KoError>) -> Void) throws {
+        opened = open
+        received = data
+        self.eof = eof
+        self.drained = drained
+        ended = close
+        var callbacks = ko_forward_callbacks(open: { user in
+            let forward = Unmanaged<KoForward>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated { forward.opened() }
+        }, data: { user, bytes, count in
+            let forward = Unmanaged<KoForward>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated { forward.received(Data(bytes: bytes!, count: count)) }
+        }, eof: { user in
+            let forward = Unmanaged<KoForward>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated { forward.eof() }
+        }, drained: { user in
+            let forward = Unmanaged<KoForward>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated { forward.drained() }
+        }, close: { user, result, end in
+            let forward = Unmanaged<KoForward>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated {
+                if let handle = forward.handle {
+                    forward.handle = nil
+                    ko_forward_cancel(handle)
+                }
+                forward.ended(result == KO_OK ? .success(KoForwardEnd(end)) : .failure(KoError(code: result)))
+            }
+        }, user: Unmanaged.passUnretained(self).toOpaque())
+        handle = try client.forward(port: port, callbacks: &callbacks)
+    }
+
+    public func write(_ data: Data) throws -> Bool {
+        guard let handle else { throw KoError(code: KO_ERR_CLOSED) }
+        let code = data.withUnsafeBytes { ko_forward_write(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+        if code == KO_ERR_REFUSED { return false }
+        try check(code)
+        return true
+    }
+
+    public func shutdown() throws {
+        guard let handle else { throw KoError(code: KO_ERR_CLOSED) }
+        try check(ko_forward_shutdown(handle))
+    }
+
+    public func pause(_ pause: Bool) throws {
+        guard let handle else { throw KoError(code: KO_ERR_CLOSED) }
+        try check(ko_forward_pause(handle, pause))
+    }
+
+    public func close() throws {
+        guard let handle else { return }
+        try check(ko_forward_close(handle))
+    }
+
+    deinit { if let handle { ko_forward_cancel(handle) } }
 }

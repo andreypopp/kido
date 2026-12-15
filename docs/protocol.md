@@ -1926,3 +1926,68 @@ changes to the `cwd` (a missing one fails, as the spec asks), finds a
 bare name on the shell's `PATH` and `exec`s the argv; no shell parses
 the command. A restored pane has no record until its program reports
 again, so a second restart without a new report gives a shell.
+
+## 18. Port forwards
+
+`GET /forward/{port}` is a WebSocket that carries one TCP connection
+to a loopback port of the server's host, as `ssh -L` does. Kido.app
+uses it to show a local web server of the host, such as a dev server
+that a transcript names, in an in-app browser: it opens one forward
+for each connection of the browser.
+
+**The caller is the user.** A request with a pane identity is
+`refused` before the upgrade, and so is every request on a runtime
+connection, because the runtime gate (section 15) does not name the
+route. The user can already run a shell on the host, so the route
+adds the reach of `ssh -L` and nothing more. An agent or a program in
+a pane has no use for it: it already runs on the host, or in a
+runtime that the route must not reach out of.
+
+**The destination.** The port is 1 to 65535 and is the only
+parameter. The server connects to `127.0.0.1` and, only when that
+connection is refused, to `::1`, never to another address, without
+DNS. The connect does not block the loop; one deadline of 5 s covers
+both attempts.
+
+**The order.** The server answers the upgrade with 101 before it
+connects, so that each failure is a close with a reason. After the
+connect succeeds, its first message is the one-byte binary message
+`FORWARD_OPEN` (`ko_wire/src/protocol.rs`); only then does data
+follow. A failure sends no data and no `FORWARD_OPEN`, only the close.
+The server reads no message before the connect succeeds.
+
+**The data.** Each binary message is at most `EXEC_CHUNK` (64 KiB) of
+the stream; a larger one closes with 1009. A text message closes with
+`unsupported`. An empty binary message is the end of its direction
+and has no other meaning; the server never sends an empty data
+message. Each direction ends on its own, as a TCP half-close: an
+empty message from the client shuts down the server's write side
+after the data before it is written, and the end of the TCP stream
+sends one empty message. A message after the client's own end closes
+with `after_eof`. When both directions have ended and the output is
+sent, the server closes normally (1000). A close or an error of
+either side closes the other: the WebSocket's close drops the TCP
+connection, and a TCP error closes the WebSocket with `io`.
+
+**Close reasons.** `ForwardClose` (`ko_wire/src/protocol.rs`) names
+each reason and its close code. The connect's reasons and the limit
+come only before `FORWARD_OPEN`; after it, only an error of the TCP stream or a
+fault of the client closes with a reason.
+
+**Flow control.** The server holds at most one message for the TCP
+side and reads no other message from the WebSocket until that message
+is written, so a slow local server stops the client through the
+connection's own backpressure. It reads from the TCP side only while
+the connection's queue has room for a whole message, so a slow client
+stops the local server through TCP. No buffer grows without a bound. The
+keepalive of section 1 and the stall close of section 4 still apply:
+a client that reads nothing while the server has output for it loses
+the forward 10 s after the ping timer finds the stall.
+
+**The limit.** The server keeps at most `FORWARD_CAP` (64) forwards
+open; the next one gets the upgrade and a close with `limit`.
+
+**The client.** ko_client opens each forward on its own connection
+of the link, so that a forward that its reader pauses stops no other
+forward, view or `/client` (design-ko.md, "Remote"). The C ABI is in
+`ko_client/include/ko_client.h`.

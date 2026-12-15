@@ -77,8 +77,6 @@ fn without_null(property: &mut Value) {
     }
 }
 
-const BINARY_STREAM: &str = "The pane's terminal byte stream: one application/octet-stream message, framed as in docs/protocol.md section 4.";
-
 fn parameter(generator: &mut SchemaGenerator, location: &str, param: &ParamInfo) -> Value {
     let mut schema = (param.schema)(generator).to_value();
     let integer = schema.get("type") == Some(&json!("integer"));
@@ -104,9 +102,7 @@ fn message(generator: &mut SchemaGenerator, content: Content) -> Value {
     match content {
         Content::Json(schema) => schema(generator).to_value(),
         Content::Text => json!({"type": "string"}),
-        Content::Binary => {
-            json!({"contentMediaType": "application/octet-stream", "description": BINARY_STREAM})
-        }
+        Content::Binary => json!({"contentMediaType": "application/octet-stream"}),
         Content::Pixels(schema) => schema(generator).to_value(),
     }
 }
@@ -177,7 +173,7 @@ fn operation(generator: &mut SchemaGenerator, route: &RouteInfo) -> Value {
             };
             operation.insert(
                 "x-ko-websocket".to_owned(),
-                json!({"send": send(generator).to_value(), "recv": received}),
+                json!({"send": message(generator, *send), "recv": received}),
             );
         }
         Kind::Http { reply, errors } | Kind::Proxy { reply, errors } => {

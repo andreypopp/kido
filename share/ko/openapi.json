@@ -3500,6 +3500,12 @@
         ],
         "type": "object"
       },
+      "Port": {
+        "description": "A loopback TCP port.",
+        "maximum": 65535,
+        "minimum": 1,
+        "type": "integer"
+      },
       "Posted": {
         "description": "The state of a sent message. The seq counts the messages of the pane in arrival order. A\nrepeat of an id that the pane has seen is a duplicate and gets the state of the original.",
         "properties": {
@@ -5956,6 +5962,46 @@
         }
       }
     },
+    "/forward/{port}": {
+      "get": {
+        "description": "Forward one TCP connection to a loopback port on the server.",
+        "operationId": "Forward",
+        "parameters": [
+          {
+            "example": "8080",
+            "in": "path",
+            "name": "port",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Port"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
+          }
+        },
+        "x-ko-websocket": {
+          "recv": {
+            "contentMediaType": "application/octet-stream"
+          },
+          "send": {
+            "contentMediaType": "application/octet-stream"
+          }
+        }
+      }
+    },
     "/layout": {
       "get": {
         "description": "The layout of every session, with its revision, and every pane that it names.",
@@ -7125,7 +7171,7 @@
     },
     "/panes/{id}/view": {
       "get": {
-        "description": "The view of a pane: the terminal byte stream, and the input of the viewer.",
+        "description": "The view of a pane: the terminal byte stream, and the input of the viewer. Binary messages use the framing in docs/protocol.md section 4.",
         "operationId": "View",
         "parameters": [
           {
@@ -7189,8 +7235,7 @@
                 "$ref": "#/components/schemas/ViewEvent"
               },
               {
-                "contentMediaType": "application/octet-stream",
-                "description": "The pane's terminal byte stream: one application/octet-stream message, framed as in docs/protocol.md section 4."
+                "contentMediaType": "application/octet-stream"
               }
             ]
           },

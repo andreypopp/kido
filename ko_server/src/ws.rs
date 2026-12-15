@@ -20,7 +20,12 @@ use ko_wire::http::{Head, MAX_HEAD};
 
 use ko_wire::protocol::{CloseCode, CloseReason, EXEC_CHUNK};
 use ko_wire::ws::{self, RECORD_HEADER};
-const MAX_HEADER: usize = 10 + RECORD_HEADER;
+const FRAME_HEADER: usize = 10;
+const MAX_HEADER: usize = FRAME_HEADER + RECORD_HEADER;
+
+pub(crate) fn forward_room(out: &Output) -> usize {
+    out.room().saturating_sub(FRAME_HEADER).min(EXEC_CHUNK)
+}
 use ko_wire::ws::MAX_MESSAGE;
 const MAX_SENT: usize = 32 << 20;
 pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -194,15 +199,15 @@ pub(crate) struct Ws {
 }
 
 impl Ws {
-    pub(crate) fn new(part: Vec<u8>) -> Ws {
+    fn configured(part: Vec<u8>, limit: Limit, message: usize) -> Ws {
         let config = WebSocketConfig::default()
             .read_buffer_size(MAX_HEAD)
             .write_buffer_size(0)
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
+            .max_message_size(Some(message))
+            .max_frame_size(Some(message));
         let now = Instant::now();
         Ws {
-            limit: Limit::Cap,
+            limit,
             ctx: WebSocketContext::from_partially_read(part, Side::Server, Some(config)),
             next_ping: now.checked_add(PING_INTERVAL).unwrap_or(now),
             ping: None,
@@ -211,19 +216,20 @@ impl Ws {
         }
     }
 
+    pub(crate) fn new(part: Vec<u8>) -> Ws {
+        Self::configured(part, Limit::Cap, MAX_MESSAGE)
+    }
+
     pub(crate) fn flow(part: Vec<u8>) -> Ws {
-        let mut ws = Ws::new(part);
-        ws.limit = Limit::Reply;
-        ws
+        Self::configured(part, Limit::Reply, MAX_MESSAGE)
     }
 
     pub(crate) fn proxy(part: Vec<u8>) -> Ws {
-        let mut ws = Ws::flow(part);
-        ws.ctx.set_config(|config| {
-            config.max_message_size = Some(EXEC_CHUNK);
-            config.max_frame_size = Some(EXEC_CHUNK);
-        });
-        ws
+        Self::configured(part, Limit::Reply, EXEC_CHUNK)
+    }
+
+    pub(crate) fn forward(part: Vec<u8>) -> Ws {
+        Self::configured(part, Limit::Cap, EXEC_CHUNK)
     }
 
     pub(crate) fn message(
@@ -287,15 +293,34 @@ impl Ws {
             Ok(Some(_)) => Cause::Refused,
             Err(cause) => cause,
         };
+        self.end_read(out, cause);
+        Next::Close
+    }
+
+    pub(crate) fn end_read(&mut self, out: &mut Output, cause: Cause) {
         out.closing(cause);
-        if matches!(cause, Cause::PeerClosed) {
+        if matches!(cause, Cause::MessageTooLarge) {
+            self.close_with(out, WireCloseCode::Size, CloseCode::SIZE_REASON);
+        } else if matches!(cause, Cause::PeerClosed) {
             let mut bytes = std::io::Cursor::new(Vec::new());
             let _ = self.ctx.flush(&mut bytes);
             out.finish(bytes.into_inner());
         } else {
             out.close();
         }
-        Next::Close
+    }
+
+    pub(crate) fn forward_send(&mut self, out: &mut Output, data: tungstenite::Bytes) {
+        self.send_message(out, Message::Binary(data));
+    }
+
+    pub(crate) fn forward_close(
+        &mut self,
+        out: &mut Output,
+        close: ko_wire::protocol::ForwardClose,
+    ) {
+        let (code, reason) = close.frame();
+        self.close_with(out, code.into(), reason);
     }
 
     pub(crate) fn proxy_send(
@@ -348,9 +373,13 @@ impl Ws {
             out.close();
             return;
         }
+        self.send_message(out, Message::Text(text));
+    }
+
+    fn send_message(&mut self, out: &mut Output, message: Message) {
         if self
             .ctx
-            .write(&mut writer(out, self.limit), Message::Text(text))
+            .write(&mut writer(out, self.limit), message)
             .is_err()
         {
             out.closing(Cause::Io);
@@ -444,7 +473,8 @@ impl Ws {
             && matches!(self.ping, Some(Awaiting::Pong(sent)) if now.saturating_duration_since(sent) >= PONG)
         {
             out.closing(Cause::PingTimeout);
-            self.close_with(out, WireCloseCode::Policy, "io");
+            let (code, reason) = CloseCode::PING_TIMEOUT;
+            self.close_with(out, code.into(), reason);
             out.shut();
             return Ping::Expired;
         }

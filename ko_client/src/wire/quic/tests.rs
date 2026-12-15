@@ -36,7 +36,7 @@ impl Peer {
         config.set_initial_max_data(4 << 20);
         config.set_initial_max_stream_data_bidi_local(65536);
         config.set_initial_max_stream_data_bidi_remote(65536);
-        config.set_initial_max_streams_bidi(16);
+        config.set_initial_max_streams_bidi(128);
         config.set_initial_max_streams_uni(16);
         config.set_initial_max_stream_data_uni(65536);
         config.set_active_connection_id_limit(4);
@@ -133,6 +133,10 @@ enum Scenario {
 }
 
 fn setup(scenario: Scenario) -> (Poll, Driver, Peer, Arc<AtomicUsize>) {
+    setup_window(scenario, None)
+}
+
+fn setup_window(scenario: Scenario, window: Option<u64>) -> (Poll, Driver, Peer, Arc<AtomicUsize>) {
     let fixtures = Fixtures::new();
     let mut server = SslContextBuilder::new(SslMethod::tls()).unwrap();
     crate::wire::tests::tls::configure_server(&mut server, &fixtures);
@@ -177,6 +181,9 @@ fn setup(scenario: Scenario) -> (Poll, Driver, Peer, Arc<AtomicUsize>) {
     )
     .unwrap();
     let target = crate::endpoint::quic::Quic::new(context).unwrap();
+    if let Some(window) = window {
+        crate::endpoint::quic::windows(&mut target.config.lock().unwrap(), window);
+    }
     let driver = Driver::start(
         &host,
         peer.socket.local_addr().unwrap(),

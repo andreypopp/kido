@@ -3,7 +3,7 @@ use ko_pane_wire::frame::Req;
 use crate::client::Client;
 use crate::conn::Output;
 use crate::runtime::exec::Session;
-use crate::state::visit_ops::Visit;
+use crate::state::{forward::Forward, visit_ops::Visit};
 use crate::view::View;
 use crate::ws::Ws;
 use ko_wire::ids::PaneId;
@@ -19,12 +19,14 @@ pub(crate) enum Role {
     WebviewProxy { pane: PaneId, req: u64 },
     Exec(Session),
     Visit(Visit),
+    Forward(Forward),
 }
 
 impl Role {
     pub(crate) fn reads(&self) -> bool {
         match self {
             Role::Exec(session) => session.reads(),
+            Role::Forward(forward) => forward.reads(),
             Role::Client(_)
             | Role::View(_)
             | Role::Search(_)

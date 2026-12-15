@@ -265,6 +265,12 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             | Route::ClearHistory { id } => {
                 state.pane(*id)?.require_terminal()?;
             }
+            Route::Forward { .. } if caller.is_some() => {
+                return Err(Error::new(
+                    ErrorKind::Refused,
+                    "port forwarding is for the user",
+                ));
+            }
             Route::UploadDrop { id, .. } => {
                 acts_as(caller, *id, "upload only to itself")?;
                 state.live(*id)?.require_terminal()?;
@@ -391,6 +397,21 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                 ws,
             );
             state.read_ws(poll, index);
+        }
+        Request::Forward { port } => {
+            let Some(response) = handshake(state, index, &head) else {
+                return;
+            };
+            let ws = Ws::forward(state.conns[index].rest());
+            upgrade(
+                state,
+                poll,
+                index,
+                response,
+                Role::Forward(crate::state::forward::Forward::new()),
+                ws,
+            );
+            state.start_forward(poll, index, port);
         }
         Request::PostMessage { id, body } => {
             if let Some(result) = state.post_message(poll, index, caller, id, body) {

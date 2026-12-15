@@ -437,7 +437,7 @@ pub(crate) fn size_request(window: &str, size: Value) -> Value {
     json!({"type": "size", "sizing": {"type": "windows", "viewport": size, "windows": [{"window": window, "size": size}]}})
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Message {
     Text(String),
     Binary(Vec<u8>),

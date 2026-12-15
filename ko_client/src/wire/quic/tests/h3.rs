@@ -7,7 +7,7 @@ struct HttpPeer {
     peer: Peer,
     http: Option<quiche::h3::Connection>,
     sending: Vec<(u64, Vec<u8>, usize)>,
-    blocked: bool,
+    blocked: std::collections::BTreeSet<u64>,
     upload: Option<(u64, Vec<u8>)>,
     read_upload: bool,
 }
@@ -18,7 +18,7 @@ impl HttpPeer {
             peer,
             http: None,
             sending: Vec::new(),
-            blocked: false,
+            blocked: std::collections::BTreeSet::new(),
             upload: None,
             read_upload: false,
         }
@@ -42,7 +42,9 @@ impl HttpPeer {
                         .find(|header| header.name() == b":path")
                         .unwrap()
                         .value();
-                    if path == b"/upload" || path.starts_with(b"/panes/") {
+                    if path == b"/upload"
+                        || (path.starts_with(b"/panes/") && !path.ends_with(b"/view"))
+                    {
                         if path.ends_with(b"name=file") {
                             assert_eq!(
                                 list.iter()
@@ -117,6 +119,8 @@ impl HttpPeer {
                     }
                     let body = match path {
                         b"/large" => vec![b'x'; 2 << 20],
+                        b"/forward/8080" => vec![b'f'; 192 << 10],
+                        b"/panes/pane_1/view" => vec![b'v'; 20 << 20],
                         b"/socket" | b"/client" => {
                             use tungstenite::protocol::frame::{
                                 Frame,
@@ -204,9 +208,12 @@ impl HttpPeer {
                     continue;
                 }
                 match http.send_body(transport, *id, &bytes[*at..], true) {
-                    Ok(count) => *at += count,
+                    Ok(count) => {
+                        *at += count;
+                        self.blocked.remove(id);
+                    }
                     Err(quiche::h3::Error::Done | quiche::h3::Error::StreamBlocked) => {
-                        self.blocked = true
+                        self.blocked.insert(*id);
                     }
                     Err(error) => panic!("{error}"),
                 }
@@ -273,7 +280,7 @@ fn a_large_websocket_and_page_streams_share_one_h3_connection() {
         use ko_wire::protocol::webview::{FrameKind, Headers};
         for (path, kind) in [
             ("/page", Kind::Http(Method::Get)),
-            ("/socket", Kind::Upgrade),
+            ("/socket", Kind::Upgrade(ko_wire::protocol::Upgrade::Page)),
         ] {
             let mut poll = Poll::new();
             let timer = poll.timer();
@@ -540,7 +547,7 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
     let mut peer = HttpPeer::new(peer);
     let mut large = access.open(request("/large")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !peer.blocked {
+    while peer.blocked.is_empty() {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
     }
     let mut small = access.open(request("/small")).unwrap();
@@ -567,6 +574,93 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
         }
     }
     assert_eq!(received, vec![b'x'; 2 << 20]);
+    owner.detach(&mut poll, io::ErrorKind::ConnectionReset.into());
+}
+
+#[test]
+fn paused_h3_forwards_leave_connection_credit_for_a_view() {
+    use ko_wire::protocol::FORWARD_CAP;
+    const WINDOW: usize = 96 << 10;
+    const MAILBOX: usize = 64 << 10;
+    let (mut poll, driver, peer, _) = setup_window(Scenario::Accepted, Some(WINDOW as u64));
+    let (mut owner, access) = Connection::new(driver, &mut poll, "localhost".to_owned()).unwrap();
+    let mut peer = HttpPeer::new(peer);
+    let connect = |route: ko_wire::api::Route| {
+        access
+            .open(Request::WebSocket {
+                target: route.to_request().1,
+                headers: Vec::new(),
+            })
+            .unwrap()
+    };
+    let mut forwards: Vec<_> = (0..FORWARD_CAP)
+        .map(|_| {
+            connect(ko_wire::api::Route::Forward {
+                port: 8080.try_into().unwrap(),
+            })
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "forward blocked offsets: {:?}",
+            peer.sending
+                .iter()
+                .map(|(_, _, offset)| *offset)
+                .collect::<Vec<_>>()
+        );
+        turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
+        if peer.sending.len() == forwards.len()
+            && peer.sending.iter().all(|(id, _, offset)| {
+                (WINDOW + WINDOW / 2 - 1024..=MAILBOX + WINDOW).contains(offset)
+                    && peer.blocked.contains(id)
+            })
+        {
+            break;
+        }
+    }
+    let offsets: Vec<_> = peer.sending.iter().map(|(_, _, offset)| *offset).collect();
+    let mut view = connect(ko_wire::api::Route::of_request("GET", "/panes/pane_1/view").unwrap());
+    let mut received = 0;
+    let mut bytes = [0; MAILBOX];
+    while received < 20 << 20 {
+        assert!(Instant::now() < deadline, "view received {received} bytes");
+        turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
+        match view.read(&mut bytes) {
+            Ok(count) => {
+                assert!(bytes[..count].iter().all(|byte| *byte == b'v'));
+                received += count;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert_eq!(received, 20 << 20);
+    assert_eq!(
+        peer.sending
+            .iter()
+            .take(FORWARD_CAP)
+            .map(|(_, _, offset)| *offset)
+            .collect::<Vec<_>>(),
+        offsets
+    );
+    let mut received = vec![0; FORWARD_CAP];
+    while received.iter().any(|count| *count < 192 << 10) {
+        assert!(Instant::now() < deadline, "resumed forwards: {received:?}");
+        turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
+        for (stream, total) in forwards.iter_mut().zip(&mut received) {
+            match stream.read(&mut bytes) {
+                Ok(count) => {
+                    assert!(bytes[..count].iter().all(|byte| *byte == b'f'));
+                    *total += count;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+    assert_eq!(received, vec![192 << 10; FORWARD_CAP]);
     owner.detach(&mut poll, io::ErrorKind::ConnectionReset.into());
 }
 
@@ -795,7 +889,7 @@ fn h3_connection_loss_fails_every_handle_and_queued_open() {
     let mut peer = HttpPeer::new(peer);
     let mut paused = access.open(request("/large")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !peer.blocked {
+    while peer.blocked.is_empty() {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
     }
     paused.interest(crate::wire::quic::h3::Demand::Idle);

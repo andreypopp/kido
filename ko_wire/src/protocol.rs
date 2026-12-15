@@ -54,6 +54,7 @@ pub mod webview;
 pub enum Upgrade {
     Control,
     Page,
+    Forward,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -103,6 +104,51 @@ use crate::ids::{
 };
 use crate::route::{Body, Invalid};
 use crate::vars::{Loose, Vars};
+
+pub const FORWARD_CAP: usize = 64;
+pub const FORWARD_OPEN: [u8; 1] = [1];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardClose {
+    Refused,
+    Unreachable,
+    Timeout,
+    Io,
+    Limit,
+    Unsupported,
+    AfterEof,
+}
+
+impl ForwardClose {
+    pub fn from_frame(code: CloseCode, reason: &str) -> Option<Self> {
+        if (code, reason) == CloseCode::PING_TIMEOUT {
+            return Some(Self::Io);
+        }
+        [
+            Self::Refused,
+            Self::Unreachable,
+            Self::Timeout,
+            Self::Io,
+            Self::Limit,
+            Self::Unsupported,
+            Self::AfterEof,
+        ]
+        .into_iter()
+        .find(|close| close.frame() == (code, reason))
+    }
+
+    pub fn frame(self) -> (CloseCode, &'static str) {
+        match self {
+            Self::Refused => (CloseCode::INTERNAL, "refused"),
+            Self::Unreachable => (CloseCode::INTERNAL, "unreachable"),
+            Self::Timeout => (CloseCode::INTERNAL, "timeout"),
+            Self::Io => (CloseCode::INTERNAL, "io"),
+            Self::Limit => (CloseCode(1013), "limit"),
+            Self::Unsupported => (CloseCode(1003), "unsupported"),
+            Self::AfterEof => (CloseCode(1008), "after_eof"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u16", into = "u16")]
@@ -155,6 +201,7 @@ impl CloseCode {
     pub const INVALID: Self = Self(1007);
     pub const SIZE: Self = Self(1009);
     pub const INTERNAL: Self = Self(1011);
+    pub const PING_TIMEOUT: (Self, &'static str) = (Self(1008), "io");
     pub const SIZE_REASON: &'static str = "message exceeds 64 KiB";
 }
 impl TryFrom<u16> for CloseCode {

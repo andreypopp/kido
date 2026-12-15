@@ -317,7 +317,7 @@ pub(crate) enum Kind {
         errors: &'static [(u16, SchemaFn)],
     },
     Ws {
-        send: SchemaFn,
+        send: Content,
         recv: &'static [Content],
     },
 }
@@ -374,7 +374,7 @@ pub(crate) use method;
 macro_rules! kind {
     (WS { reply: [], errors: [], send: [$send:ty], recv: [$($recv:ty),+] }) => {
         $crate::route::Kind::Ws {
-            send: $crate::route::json::<$send>,
+            send: <$send as $crate::route::Media>::CONTENT,
             recv: &[$(<$recv as $crate::route::Media>::CONTENT),+],
         }
     };
@@ -627,14 +627,17 @@ macro_rules! routes {
 
             pub fn upgrade(&self) -> Option<$crate::protocol::Upgrade> {
                 match self.kind() {
-                    $crate::route::Kind::Ws { .. } => Some($crate::protocol::Upgrade::Control),
+                    $crate::route::Kind::Ws { .. } => Some(match self {
+                        Route::Forward { .. } => $crate::protocol::Upgrade::Forward,
+                        _ => $crate::protocol::Upgrade::Control,
+                    }),
                     $crate::route::Kind::Proxy { .. } if self.method() == $crate::protocol::Method::Get => Some($crate::protocol::Upgrade::Page),
                     _ => None,
                 }
             }
 
             pub fn websocket(&self) -> bool {
-                self.upgrade() == Some($crate::protocol::Upgrade::Control)
+                matches!(self.kind(), $crate::route::Kind::Ws { .. })
             }
 
             #[allow(unused_variables)]

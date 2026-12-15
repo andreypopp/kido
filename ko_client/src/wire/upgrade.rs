@@ -17,6 +17,7 @@ pub struct Connecting {
     exchange: Box<Exchange>,
     response: Option<Response>,
     cancel: Option<Arc<Wake>>,
+    upgrade: protocol::Upgrade,
 }
 #[derive(Debug)]
 pub enum UpgradeStep {
@@ -34,6 +35,9 @@ impl Connecting {
         within: Duration,
         poll: &mut Poll,
     ) -> io::Result<Self> {
+        let upgrade = route
+            .upgrade()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a WebSocket route"))?;
         let (_, target) = route.to_request();
         let request = Request {
             kind: RequestKind::WebSocket {
@@ -55,6 +59,7 @@ impl Connecting {
             .into(),
             response: None,
             cancel,
+            upgrade,
         })
     }
     pub fn token(&self) -> Token {
@@ -80,7 +85,7 @@ impl Connecting {
                 response::Event::Upgrade(head) => {
                     self.exchange.accepted(&head)?;
                     let (stream, rest, token) = self.exchange.into_stream();
-                    let mut link = Link::of_stream(stream, rest, protocol::Upgrade::Control);
+                    let mut link = Link::of_stream(stream, rest, self.upgrade);
                     link.cancel = self.cancel;
                     link.token = Some(token);
                     link.interest(poll, true);
