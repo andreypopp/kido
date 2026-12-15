@@ -481,7 +481,7 @@ test('question answers replace quotes and preserve selected options', async () =
   assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
 });
 
-test('question controls in All topics use the draft of their own topic', async () => {
+async function allTopicsQuestions() {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(String.raw`
@@ -503,8 +503,13 @@ test('question controls in All topics use the draft of their own topic', async (
     const items=['bbbbbbbb','aaaaaaaa','bbbbbbbb'].map((topic,seq)=>({kind:'assistant',seq,topic,post:{call:String(seq)},at:seq,revision:0,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Continue?'}]}));
     const annotations=items.slice(0,2).map(({seq})=>({kind:'annotations',seq:seq+3,at:seq+3,revision:0,final:true,reply:{seq,block:0},annotations:[{type:'question',range:[0,9],kind:'yes_no',options:[]}]}));
     apply({type:'reset',epoch:'questions',items:[...items,...annotations],more:false});renderDirty();
-    transcript.rowEl('t0.0').querySelector('.ko-option').onclick();
   `);
+  return { app, evaluate };
+}
+
+test('question controls in All topics use the draft of their own topic', async () => {
+  const { app, evaluate } = await allTopicsQuestions();
+  evaluate("transcript.rowEl('t0.0').querySelector('.ko-option').onclick()");
   assert.equal(app.text(), '', 'the new topic draft stays empty');
   assert.equal(evaluate('replyText(2)'), '> Continue?\n\nYes');
   assert.equal(evaluate('inline.hasFocus() && replyEl(2).contains(inlineHost)'), true);
@@ -516,6 +521,71 @@ test('question controls in All topics use the draft of their own topic', async (
   evaluate("transcript.rowEl('t1.0').querySelector('.ko-option').onclick()");
   assert.equal(evaluate('JSON.stringify(savedDrafts())'), draftsBefore);
   assert.equal(app.text(), '');
+});
+
+for (const reason of ['archived', 'reply outside the window']) test(`a question opens its topic at the end when ${reason}`, async () => {
+  const { app, evaluate } = await allTopicsQuestions();
+  const requests: unknown[] = [];
+  Object.assign(app.context, { requests });
+  const sessionId = evaluate('state.sessionId');
+  evaluate(`
+    fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
+    element('scroll').clientHeight=80;
+    Object.defineProperty(element('scroll'),'scrollHeight',{get:()=>80+(parseFloat(element('items').style.height)||0)});
+    transcript.input({type:'toggle',anchor:anchorAt(transcript.view,transcript.layout,transcript.last.top-transcript.last.origin)});transcript.frame();
+    transcript.restore({scope:{...currentScope(),selection:{type:'topic',topic:'bbbbbbbb'}},anchor:{key:'t0.0',seq:0,offset:12},epoch:store.epoch});
+  `);
+  const saved = () => evaluate("JSON.stringify(transcript.memory().positions.find(entry=>entry.scope.selection?.type==='all')?.anchor)");
+  const before = saved();
+  assert.ok(before);
+  evaluate(reason === 'archived'
+    ? "apply({...state,type:'state',topics:state.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,archived:true}:topic)})"
+    : "for(let i=transcript.view.rows.length-1;i>=0;i--){const row=transcript.view.rows[i];if(row.kind==='reply'&&row.topic==='bbbbbbbb')transcript.view.rows.splice(i,1)}");
+  evaluate("transcript.rowEl('t0.0').querySelector('.ko-option').onclick()");
+  assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'bbbbbbbb'}))"), '> Continue?\n\nYes');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [['/view', { type: 'root', sessionId, selection: { type: 'topic', topic: 'bbbbbbbb' } }]]);
+  evaluate(`
+    window.koaFocused=false;
+    for(let seq=5;seq<45;seq++)apply({type:'item',item:{...store.items.get(0),seq,at:seq}});
+    for(const record of topicHost.request('/view',{type:'root',sessionId:state.sessionId,selection:{type:'topic',topic:'bbbbbbbb'}}).records)apply(record);
+    renderDirty();renderDirty();
+  `);
+  assert.equal(evaluate('bottomEditor.text()'), '> Continue?\n\nYes');
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate('transcript.last.max > 0 && transcript.last.top === transcript.last.max'), true);
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(saved(), before);
+  assert.equal(requests.length, 1);
+});
+
+test('a delayed answer switch keeps the new topic draft while another reply has focus', async () => {
+  const { evaluate } = await allTopicsQuestions();
+  evaluate(`
+    bottomEditor.setText('New topic draft');
+    fetchJSON=async()=>({});
+    apply({...state,type:'state',topics:state.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,archived:true}:topic)});
+    transcript.rowEl('t0.0').querySelector('.ko-option').onclick();
+    focusReply(1);inline.setText('Alpha draft');
+    for(const record of topicHost.request('/view',{type:'root',sessionId:state.sessionId,selection:{type:'topic',topic:'bbbbbbbb'}}).records)apply(record);
+    renderDirty();
+  `);
+  assert.equal(evaluate("draftText(draftKey({type:'new'}))"), 'New topic draft');
+  assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft');
+  assert.equal(evaluate('bottomEditor.text()'), '> Continue?\n\nYes');
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+});
+
+test('two answers to the same question share a pending topic switch', async () => {
+  const { evaluate } = await allTopicsQuestions();
+  evaluate(`
+    window.views=0;
+    fetchJSON=async(path)=>{if(path==='/view')window.views++;return {}};
+    apply({...state,type:'state',topics:state.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,archived:true}:topic)});
+    const options=transcript.rowEl('t0.0').querySelectorAll('.ko-option');
+    options[0].onclick();options[1].onclick();
+  `);
+  assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'bbbbbbbb'}))"), '> Continue?\n\nNo');
+  assert.equal(evaluate('window.views'), 1);
 });
 
 test('attachment queue restores chips and separates sent paths', async () => {

@@ -1634,7 +1634,14 @@ fall inside Markdown syntax. User-provided marker characters cannot
 forge controls. Question controls edit a draft; they do not send. In
 a topic view they edit the composer. In All topics they edit, and
 focus, the newest reply field of the topic of the answered post, and
-each control shows the answer of its own topic's draft.
+each control shows the answer of its own topic's draft. When that
+topic is archived, or its newest reply field is not in the loaded
+window, the control writes the same topic draft and the page switches
+to the topic's chat through the one view switch: at its end and
+following, also over a saved position, with the draft in the focused
+composer. All topics keeps its position, as after a send that makes a
+topic. The switch does not restore an archived topic, and no click is
+ignored.
 `koa/page/answers.ts` owns quote/answer text. A blank line separates
 an answer, or the draft after a quoted selection, from its quote, so
 every Markdown reader, the composer, the model and pi-infer included,

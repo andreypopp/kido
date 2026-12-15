@@ -15,6 +15,7 @@ export type Scroll = { mode: Mode; seen?: { top: number; max: number }; scope: S
 export type ScrollInput =
   | { type: 'input'; direction: 'up' | 'down' }
   | { type: 'latest' }
+  | { type: 'land-end' }
   | { type: 'sent'; room: Room }
   | { type: 'cancel-sent'; sendId: string }
   | { type: 'toggle'; anchor: Anchor }
@@ -83,6 +84,7 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
         else if (mode.kind === 'landing') scroll = { ...scroll, mode: { kind: 'following' } };
         break;
       case 'latest': scroll = { ...scroll, room: undefined, mode: { kind: 'following' } }; follow = true; break;
+      case 'land-end': scroll = { ...scroll, room: undefined, mode: { kind: 'landing', target: { at: 'end' } } }; break;
       case 'sent': {
         const key = scopeKey(scroll.scope), previous = scroll.pending?.get(key)?.previous ?? mode;
         const pending = new Map([...(scroll.pending ?? [])].filter(([, send]) => send.room.sendId !== input.room.sendId));
