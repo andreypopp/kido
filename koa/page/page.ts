@@ -271,8 +271,25 @@ const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
 const attachmentHost = node('div', undefined, 'chips'); attachmentHost.id = 'attachments'; attachmentHost.hidden = true;
 const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promptHost);
-let focusedReply: { key: string; topic: TopicId } | undefined;
-const draft = attach(attachmentHost, () => refreshComposer(), () => state.edit ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments);
+type ReplyTarget = { key: string; topic: TopicId };
+let focusedReply: ReplyTarget | undefined;
+const sameReply = (reply?: ReplyTarget) => focusedReply?.key === reply?.key && focusedReply?.topic === reply?.topic;
+const draft = attach(refreshComposer, () => composerBlocked() ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments, (event, focus) => {
+  const target = event.target;
+  if (target instanceof Element) {
+    const key = target.closest('.ko-reply')?.parentElement?.dataset.key;
+    const row = key === undefined ? undefined : transcript.view.rows[transcript.view.index.get(key) ?? -1];
+    if (row?.kind === 'reply') {
+      if (focus && !composerBlocked()) { activateInput({ key: row.key, topic: row.topic }); inline.focus(); }
+      return { type: 'reply', key: row.key };
+    }
+    if (element('dock').contains(target)) {
+      if (focus && !composerBlocked()) { activateInput(); bottomEditor.focus(); }
+      return { type: 'dock' };
+    }
+  }
+  return focusedReply ? { type: 'reply', key: focusedReply.key } : { type: 'dock' };
+});
 function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
 let switchingInput = false;
 const bottomEditor = composer(promptHost, {
@@ -292,8 +309,8 @@ const inline = composer(inlineHost, {
   blur() { void Promise.resolve().then(() => { if (focusedReply && !inline.hasFocus()) activateInput(); }); },
 }, 'inline');
 inline.readonly(true);
-function activateInput(reply?: { key: string; topic: TopicId }) {
-  if (switchingInput || focusedReply?.key === reply?.key) return;
+function activateInput(reply?: ReplyTarget) {
+  if (switchingInput || sameReply(reply)) return;
   switchingInput = true;
   writeDraft(draftKey(inputTarget()), activeBinding().editor.text(), activeBinding().editor.selection());
   focusedReply = reply;
@@ -303,34 +320,55 @@ function activateInput(reply?: { key: string; topic: TopicId }) {
   inline.readonly(!reply);
   if (reply) inline.setText(data.text); else { inline.setText(''); bottomEditor.setText(data.text, data.selection); }
   switchingInput = false;
-  syncReplies(); refreshComposer();
+  refreshComposer();
 }
 function syncReplies() {
   if (switchingInput) return;
   inline.readonly(composerBlocked() || !focusedReply);
   inline.placeholder(!!state.turn ? 'Steer' : 'Reply');
-  for (const { row, view } of transcript.mounted.values()) if (row.kind === 'reply') renderReply(view.el, row);
+  for (const [key, { view }] of transcript.mounted) {
+    const row = transcript.view.rows[transcript.view.index.get(key) ?? -1];
+    if (row?.kind === 'reply') renderReply(view.el, row);
+  }
 }
 function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
-  const view = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : node('div', undefined, 'ko-reply');
-  if (!view.parentNode) el.append(view);
+  let view = el.querySelector<HTMLElement>('.ko-reply');
+  if (!view) {
+    view = node('div', undefined, 'ko-reply');
+    const host = node('div', undefined, 'ko-draft'), text = node('div', undefined, 'ko-reply-text');
+    text.append(node('div', undefined, 'ko-reply-rest'));
+    host.append(node('div', undefined, 'chips'), text);
+    view.append(host); el.append(view);
+  }
   view.dataset.topicColour = topicColour(row.topic);
   const focusedAt = focusedReply && transcript.view.index.get(focusedReply.key);
   const moveFocus = row.newest && focusedReply?.topic === row.topic
     && (focusedAt === undefined || transcript.view.rows[focusedAt]?.kind !== 'reply');
-  if (moveFocus) { focusedReply = { key: row.key, topic: row.topic }; transcript.focusReply(row.key); }
+  if (focusedReply?.key === row.key && !sameReply(row)) activateInput({ key: row.key, topic: row.topic });
+  else if (moveFocus) { focusedReply = { key: row.key, topic: row.topic }; transcript.focusReply(row.key); }
   view.inert = composerBlocked();
-  view.onmousedown = event => { event.preventDefault(); if (focusedReply?.key !== row.key) { const target = { key: row.key, topic: row.topic }; activateInput(target); } inline.focus(); };
-  if (focusedReply?.key === row.key) {
-    if (inlineHost.parentNode !== view) view.replaceChildren(inlineHost);
+  const hover = !view.inert && draft.hover?.type === 'reply' && draft.hover.key === row.key;
+  view.classList.toggle('ko-reply-drop', hover);
+  view.classList.toggle('ko-band-tint-accent', hover);
+  view.onmousedown = event => {
+    event.preventDefault();
+    if (event.target instanceof Element && event.target.closest('button')) return;
+    activateInput({ key: row.key, topic: row.topic });
+    inline.focus();
+  };
+  const focused = sameReply(row);
+  const data = (focused || row.newest && focusedReply?.topic !== row.topic) ? drafts.get(draftKey({ type: 'topic', topic: row.topic })) : undefined;
+  const text = data?.text ?? '', command = focused ? !!inline.bash() : !!bashCommand(text);
+  const chips = view.querySelector<HTMLElement>('.chips'), field = view.querySelector<HTMLElement>('.ko-reply-text'), rest = view.querySelector<HTMLElement>('.ko-reply-rest');
+  if (!chips || !field || !rest) return;
+  draft.layout(chips, data?.attachments, command);
+  rest.hidden = focused;
+  rest.textContent = text || (!!state.turn ? 'Steer' : 'Reply');
+  rest.classList.toggle('ko-reply-empty', !text);
+  if (focused) {
+    if (inlineHost.parentNode !== field) field.append(inlineHost);
     if (moveFocus) inline.focus();
-    return;
-  }
-  const text = focusedReply?.topic === row.topic || !row.newest ? '' : draftText(draftKey({ type: 'topic', topic: row.topic })) ?? '';
-  let host = view.firstElementChild instanceof HTMLElement && view.firstElementChild !== inlineHost ? view.firstElementChild : undefined;
-  if (!host) { host = node('div', undefined, 'ko-draft'); host.append(node('div', undefined, 'ko-reply-rest')); view.replaceChildren(host); }
-  const rest = host.firstElementChild;
-  if (rest instanceof HTMLElement) { rest.textContent = text || (!!state.turn ? 'Steer' : 'Reply'); rest.classList.toggle('ko-reply-empty', !text); }
+  } else if (inlineHost.parentNode === field) inlineHost.remove();
 }
 let reloading = false;
 const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
@@ -377,7 +415,7 @@ function refreshComposer() {
   const running = bashHere().some(item => item.phase !== 'completed') && !working && activeBinding().editor.empty();
   activeBinding().editor.running(running);
   activeBinding().editor.readonly(editing());
-  draft.refresh();
+  draft.layout(attachmentHost, draftRecord(draftKey(bottomTarget())).attachments, !state.edit && !!bottomEditor.bash(), true);
   const addressed = viewedName();
   bottomEditor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : state.view.type === 'root' && topics.shown().type === 'all' ? 'New topic' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
   renderDock(dockModel());
@@ -1211,17 +1249,17 @@ const renderSessionPage = mountSessions(element('sessions'), {
 });
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
-const dockBar = (): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : draft.hover && !state.edit || composerReceivesKeys() ? 'accent' : 'none';
+const dockBar = (drop: boolean): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
   const context = state.context, percent = context?.percent;
   const path = displayPath(state.cwd, state.home).replace(/\/$/, ''), slash = path.lastIndexOf('/');
-  const drop = draft.hover && !state.edit;
+  const drop = draft.hover?.type === 'dock' && !composerBlocked();
   return {
     view: JSON.stringify([state.view.id, topics.shown()]),
     draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
-    bar: dockBar(),
+    bar: dockBar(drop),
     latest: latestShown,
     foot: {
       model: state.model?.id ?? '', thinking: state.thinking ?? '',

@@ -2457,6 +2457,20 @@ focus. An upload belongs to its target's draft: a focus change
 between fields of one topic keeps it, a change of target cancels it,
 and a late answer never attaches to another target.
 
+A reply field shows its draft's attachments in its own chips row
+above the text, the same row at rest and with the focus, so a focus
+change moves nothing; the dock shows only the new-topic draft's. A
+paste goes to the field with the focus. A drop goes to the field
+under the pointer, a reply field or the dock, and takes the focus
+there; elsewhere it goes to the field with the focus. While files
+hover, only that target is marked: a reply field takes its focused
+look and an overlaid "Drop to attach", so no row moves, and the
+dock shows its row only while it is the target. A reply field is
+bound by its key and its topic, because a moved turn can keep a
+group's key under another topic. The refusal of attachments to a
+command stands in the field's chips row; the timed folder notice
+stands in the dock, whatever field took the drop.
+
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
 koa derives the facts and stores none: queued is a prompt in pi's

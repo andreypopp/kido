@@ -484,6 +484,69 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     context.captured.add('reply-growth');
   };
   if (context.selection?.has('reply-growth')) { await replyGrowth(); return; }
+  if (!context.selection || [...context.selection].some(name => name.startsWith('reply-attachments-'))) {
+    const selector = '#items>[data-seq="7"] .ko-reply';
+    const reply = web.locator(selector), editor = reply.locator('.cm-content'), bottom = web.locator('#prompt .cm-content');
+    const height = () => reply.evaluate(row => row.getBoundingClientRect().height);
+    const rows = () => js(web, "[...document.querySelectorAll('#items>[data-key]')].map(row=>[row.dataset.key,row.getBoundingClientRect().top,row.getBoundingClientRect().height])");
+    const gap = `(()=>{const row=document.querySelector(${JSON.stringify(selector)}).parentElement;return row.nextElementSibling.getBoundingClientRect().top-row.getBoundingClientRect().bottom})()`;
+    const take = async (name: string) => {
+      if (!context.selection || ['light', 'dark'].some(theme => context.selection?.has(`reply-attachments-${name}-${theme}`))) await capture('reply-attachments-' + name);
+    };
+    await web.route('**/attachments', route => route.fulfill({ json: { id: 'reply-notes' } }));
+    await web.route('**/attachments/reply-notes/0', route => route.fulfill({ json: { received: 5, attachment: { id: 'reply-notes', name: 'review-notes.md', path: '/tmp/review-notes.md', kind: 'file', size: 5 } } }));
+    await web.route('**/attachments/reply-notes/delete', route => route.fulfill({ json: {} }));
+    const empty = await height();
+    await reply.click();
+    near(await height(), empty, 0, 'Reply height does not change on focus without chips');
+    await editor.fill('Please include the updated count.');
+    await editor.evaluate(el => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['notes'], 'review-notes.md'));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await context.until(web, `!!document.querySelector(${JSON.stringify(selector + ' .chips .ko-chip')})&&!document.querySelector(${JSON.stringify(selector + ' .koa-chip-uploading')})`);
+    const focused = await height();
+    require(focused > empty, 'The chips add height to the reply');
+    await bottom.click();
+    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})&&${gap}===0`);
+    near(await height(), focused, 0, 'Reply height does not change on blur with chips');
+    near(await reply.locator('.chips').evaluate(chips => chips.getBoundingClientRect().left), await reply.locator('.ko-reply-rest').evaluate(rest => rest.getBoundingClientRect().left), 0, 'Chips and reply text share a left edge');
+    await take('rest');
+    await reply.locator('.ko-reply-rest').click();
+    near(await reply.locator('.chips').evaluate(chips => chips.getBoundingClientRect().left), await editor.evaluate(field => field.getBoundingClientRect().left), 0, 'Chips and the editor share a left edge');
+    await take('focus');
+
+    await editor.fill('Please include the updated count in the example, and check that all affected cases show the same result. '.repeat(3));
+    await bottom.click();
+    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})&&${gap}===0`);
+    const before = await rows();
+    const drag = (target: string, type: string) => js(web, `(()=>{const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['x'],'other.md'));document.querySelector(${JSON.stringify(target)}).dispatchEvent(new DragEvent(${JSON.stringify(type)},{bubbles:true,cancelable:true,dataTransfer}));return true})()`);
+    await drag(selector, 'dragover');
+    await context.until(web, `!!document.querySelector(${JSON.stringify(selector + '.ko-reply-drop')})&&!document.querySelector('.koa-drop')`);
+    await ready(web);
+    equal(await rows(), before, 'A reply hover does not move or resize transcript rows');
+    context.captured.add('reply-attachments-geometry');
+    await take('hover');
+    await drag('#dock', 'dragover');
+    await context.until(web, "!document.querySelector('.ko-reply-drop')&&!!document.querySelector('.koa-drop')");
+    await take('dock');
+    await drag('#dock', 'dragleave');
+    await reply.locator('.ko-reply-rest').click();
+    await editor.fill('! pwd');
+    await context.until(web, `document.querySelector(${JSON.stringify(selector + ' .attach-notice')})?.textContent==='a command takes no attachments'`);
+    await take('command');
+    const command = await height();
+    await bottom.click();
+    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})`);
+    near(await height(), command, 0, 'Command refusal has the same height with and without focus');
+    await reply.getByRole('button', { name: 'Remove review-notes.md' }).click();
+    await context.until(web, `document.querySelector(${JSON.stringify(selector + ' .chips')}).hidden&&!document.querySelector(${JSON.stringify(selector + ' .cm-content')})`);
+    if (context.selection && [...context.selection].every(name => name.startsWith('reply-attachments-'))) return;
+    await reply.locator('.ko-reply-rest').click();
+    await editor.fill('');
+    await bottom.click();
+  }
   await js(web, "(()=>{const scroll=document.querySelector('#scroll');scroll.scrollTop=0;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));return true})()"); await ready(web);
   await capture('all');
   await push("window.allWorkingState=topicsState;push({...topicsState,turn:undefined})");

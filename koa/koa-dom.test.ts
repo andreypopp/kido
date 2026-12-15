@@ -344,8 +344,10 @@ test('unit3 same-topic field focus preserves a pending attachment upload', async
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate('for(const record of records)apply(record);renderDirty();focusReply(6)');
   let release: ((response: {ok:boolean;json:()=>Promise<object>}) => void) | undefined;
+  const deleted: string[] = [];
   app.context.fetch = async (path?: string, options?: {signal?: AbortSignal}) => {
     if(path==='/attachments')return new Promise(resolve=>{release=resolve});
+    if(path==='/attachments/late/delete') { deleted.push(path); return {ok:true,json:async()=>({})}; }
     assert.equal(path,'/attachments/upload/0'); assert.equal(options?.signal?.aborted,false);
     return {ok:true,json:async()=>({received:1,attachment:{id:'upload',name:'a.txt',path:'/tmp/a',kind:'file',size:1}})};
   };
@@ -354,6 +356,118 @@ test('unit3 same-topic field focus preserves a pending attachment upload', async
   evaluate('focusReply(0)'); assert.equal(evaluate('draft.busy'),true);
   assert.ok(release);release({ok:true,json:async()=>({id:'upload'})});await new Promise<void>(resolve=>setImmediate(resolve));
   assert.equal(evaluate('draft.busy'),false);assert.equal(evaluate('draft.files[0].id'),'upload');
+  app.listeners.get('drop')?.({dataTransfer:{files:[new File(['b'],'b.txt')],items:[]},preventDefault(){}});
+  assert.equal(evaluate('draft.busy'),true);
+  evaluate('focusReply(3)');
+  release({ok:true,json:async()=>({id:'late'})});await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(deleted, ['/attachments/late/delete']);
+  assert.equal(evaluate('draft.files.length'), 0);
+});
+test('all topics routes inline attachments by the paste field and the drop row', async () => {
+  const records = idleTopicRecords(), app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records });
+  let submitted: unknown;
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    if (path === '/attachments') return { ok: true, json: async () => ({ id: JSON.parse(init?.body ?? '{}').name }) };
+    if (path === '/prompt') { submitted = JSON.parse(init?.body ?? '{}'); return { ok: true, json: async () => ({ disposition: 'started' }) }; }
+    if (path === '/attachments/alpha.txt/delete') return { ok: true, json: async () => ({}) };
+    const match = /^\/attachments\/(\w+\.txt)\/0$/.exec(path ?? '');
+    assert.ok(match, path);
+    const id = match[1];
+    return { ok: true, json: async () => ({ received: 1, attachment: { id, name: id, path: '/tmp/' + id, kind: 'file', size: 1 } }) };
+  };
+  const files = (name: string) => ({ files: [new File(['x'], name + '.txt')], types: ['Files'], items: [] });
+  const transfer = async (kind: 'paste' | 'drop', name: string, target: string) => {
+    let prevented = false;
+    app.listeners.get(kind)?.({ target: evaluate(target), clipboardData: files(name), dataTransfer: files(name), preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const names = (host: string) => `(${host}).chipsShown.map(chip=>chip.name).join()`;
+  const alpha = "replyEl(6).querySelector('.chips')", beta = "replyEl(3).querySelector('.chips')";
+  evaluate('for(const record of records)apply(record);renderDirty();focusReply(6)');
+  await transfer('paste', 'alpha', 'inlineHost');
+  assert.equal(evaluate(names(alpha)), 'alpha.txt');
+  assert.equal(evaluate('attachmentHost.hidden'), true);
+
+  const over = (target: string) => app.listeners.get('dragover')?.({ target: evaluate(target), dataTransfer: files('beta'), preventDefault() {} });
+  over("element('dock')");
+  assert.equal(evaluate('window.dockShown.drop'), true);
+  over('replyEl(3)');
+  assert.equal(evaluate('window.dockShown.drop'), false);
+  assert.equal(evaluate('window.dockShown.bar'), 'accent');
+  assert.equal(evaluate('replyEl(6).contains(inlineHost) && inline.hasFocus()'), true);
+  assert.equal(evaluate("replyEl(3).classList.contains('ko-reply-drop') && !replyEl(6).classList.contains('ko-reply-drop')"), true);
+  over('document.body');
+  assert.equal(evaluate("!replyEl(3).classList.contains('ko-reply-drop') && replyEl(6).classList.contains('ko-reply-drop')"), true);
+  await transfer('drop', 'beta', 'replyEl(3)');
+  assert.equal(evaluate('replyEl(3).contains(inlineHost) && inline.hasFocus()'), true);
+  assert.equal(evaluate(names(beta)), 'beta.txt');
+  assert.equal(evaluate(names(alpha)), 'alpha.txt');
+  assert.equal(evaluate('attachmentHost.hidden'), true);
+  evaluate("inline.setText('! pwd')");
+  assert.equal(evaluate(`(${beta}).chipNotice`), 'a command takes no attachments');
+  evaluate("inline.setText('Reply to Beta')");
+  await transfer('drop', 'new', "element('dock')");
+  assert.equal(evaluate('!focusedReply && bottomEditor.hasFocus()'), true);
+  evaluate('focusReply(6)');
+  assert.equal(evaluate(names('attachmentHost')), 'new.txt');
+  assert.equal(evaluate(names(beta)), 'beta.txt');
+
+  app.windowListeners.get('pagehide')?.();
+  const restored = await page(app.context.history.state, 'raw'), read = restored.repl();
+  Object.assign(restored.context, { records });
+  read('for(const record of records)apply(record);renderDirty()');
+  assert.equal(read(names(alpha)), 'alpha.txt');
+  assert.equal(read(names(beta)), 'beta.txt');
+  assert.equal(read(names('attachmentHost')), 'new.txt');
+  evaluate('focusReply(3)');
+  evaluate(`(${alpha}).chipsShown[0].remove()`);
+  assert.equal(evaluate(`(${alpha}).hidden`), true);
+  assert.equal(evaluate('focusedReply.key'), 'f3');
+  await evaluate('send(activeBinding())');
+  assert.partialDeepStrictEqual(submitted, { topic: B, text: 'Reply to Beta', attachments: ['beta.txt'] });
+  assert.equal(evaluate(names('attachmentHost')), 'new.txt');
+});
+test('a moved turn keeps its reply row but binds drops and sends to the destination topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  const records = idleTopicRecords(), prompts: unknown[] = [];
+  Object.assign(app.context, { records });
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    if (path === '/attachments') return { ok: true, json: async () => ({ id: 'moved' }) };
+    if (path === '/attachments/moved/0') return { ok: true, json: async () => ({ received: 1, attachment: { id: 'moved', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', size: 1 } }) };
+    assert.equal(path, '/prompt');
+    prompts.push(JSON.parse(init?.body ?? '{}'));
+    return { ok: true, json: async () => ({ disposition: 'started' }) };
+  };
+  evaluate(`for (const record of records) apply(record); renderDirty(); focusReply(0); inline.setText('Alpha draft');
+    writeDraft(draftKey({type:'topic',topic:'bbbbbbbb'}), 'Beta draft');
+    window.originalReply=replyEl(0);
+    apply({type:'item',item:{kind:'retopic',seq:20,revision:0,at:1,final:true,ranges:[[0,1]],topic:'bbbbbbbb'}});renderDirty()`);
+  assert.equal(evaluate('replyEl(0) === window.originalReply && inline.hasFocus()'), true);
+  assert.equal(evaluate('focusedReply.topic'), B);
+  assert.equal(evaluate('inline.text()'), 'Beta draft');
+  app.listeners.get('drop')?.({ target: evaluate('replyEl(0)'), dataTransfer: { files: [new File(['x'], 'note.txt')], items: [] }, preventDefault() {} });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(evaluate("replyEl(0).querySelector('.chips').chipsShown[0].name"), 'note.txt');
+  await evaluate('send(activeBinding())');
+  assert.partialDeepStrictEqual(prompts[0], { topic: B, text: 'Beta draft', attachments: ['moved'] });
+  assert.equal(evaluate("draftRecord(draftKey({type:'topic',topic:'aaaaaaaa'})).attachments.chips.length"), 0);
+  assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft');
+});
+test('leaving the page clears a file drag mark after the dock drop row disappears', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for (const record of records) apply(record); renderDirty()');
+  const dataTransfer = { types: ['Files'] }, dock = evaluate("element('dock')"), reply = evaluate('replyEl(3)');
+  app.listeners.get('dragenter')?.({ target: dock, dataTransfer });
+  assert.equal(evaluate('window.dockShown.drop'), true);
+  app.listeners.get('dragenter')?.({ target: reply, relatedTarget: dock, dataTransfer });
+  assert.equal(evaluate('window.dockShown.drop'), false);
+  assert.equal(evaluate("replyEl(3).classList.contains('ko-reply-drop')"), true);
+  app.listeners.get('dragleave')?.({ target: reply, relatedTarget: null, dataTransfer });
+  assert.equal(evaluate('window.dockShown.drop'), false);
+  assert.equal(evaluate("replyEl(3).classList.contains('ko-reply-drop')"), false);
 });
 test('unit3 a title landed at the lead follows a newly pinned header but message anchors do not', async () => {
   const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});
@@ -668,7 +782,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     }
     attributes = new Map<string, string>();
     setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } blur() { if (document.activeElement === this) document.activeElement = undefined; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: undefined }; } getClientRects() { return this.rects; }
-    closest(selector: string): Node | null { const data = /^\[data-([\w-]+)\]$/.exec(selector); if (data) { const key = data[1].replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase()); return this.dataset[key] === undefined ? this.parent?.closest(selector) ?? null : this; } if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
+    closest(selector: string): Node | null { const data = /^\[data-([\w-]+)\]$/.exec(selector); if (data) { const key = data[1].replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase()); return this.dataset[key] === undefined ? this.parent?.closest(selector) ?? null : this; } if (selector === '.ko-reply') return this.classes.has('ko-reply') ? this : this.parent?.closest(selector) ?? null; if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
     setRangeText(text: string) { this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd); }
     dispatchEvent() { this.oninput?.(); }
     querySelector(selector: string): Node | undefined { const match = selector.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/); if (!match) return undefined; const find = (node: Node): Node | undefined => { for (const child of node.children) { if (!(child instanceof Node)) continue; if (child.classes.has(match[1]) && !(match[2] && child.classes.has(match[2]))) return child; const found = find(child); if (found) return found; } }; return find(this); }
@@ -741,7 +855,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
   const mountQuestion = (_host: unknown, actions: unknown) => { Object.assign(context.window, { questionActions: actions }); return (question: unknown) => { Object.assign(context.window, { questionShown: question }); }; };
   const mountExit = (_host: unknown, start: unknown) => { Reflect.set(context.window, 'exitStart', start); return (exit: unknown) => { Reflect.set(context.window, 'exitShown', exit); }; };
-  const mountChips = (_host: unknown) => (chips: unknown, notice: unknown) => { Object.assign(context.window, { chipsShown: chips, chipNotice: notice }); };
+  const mountChips = (host: Node) => (chips: unknown, notice: unknown) => { const model = { chipsShown: chips, chipNotice: notice }; Object.assign(host, model); if (host.id === 'attachments') Object.assign(context.window, model); };
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
