@@ -49,10 +49,16 @@ test('a stop takes back only its chats prompts and resends other chats in order'
 });
 
 test('a users move changes only that row and leaves the models rows session wide', async t => {
-  const app = await realFixture(t, { replies: [{ text: 'A reply' }, { text: 'B reply' }] });
+  const noPost = { when: 'You ended your turn without post_message', text: '' };
+  const app = await realFixture(t, { replies: [{ text: 'A reply' }, noPost, { text: 'B reply' }, noPost] });
   for (const [text, topic] of [['one', A], ['two', B]]) {
-    const cursor = app.count(); await app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
-    await app.until(ofType('state', record => !record.turn), cursor);
+    let cursor = app.count();
+    assert.equal((await app.post('prompt', { topic, text, mode: 'prompt', attachments: [] })).status, 200);
+    for (let turn = 0; turn < 2; turn++) {
+      const busy = await app.until(ofType('state', record => !!record.turn), cursor);
+      const idle = await app.until(ofType('state', record => !record.turn), app.records().indexOf(busy) + 1);
+      cursor = app.records().indexOf(idle) + 1;
+    }
   }
   const get = async (topic: string): Promise<Routes['/items']['response']> => (await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();
   const page = await get(A), user = page.items.find(item => item.kind === 'user'); assert.ok(user);
@@ -67,6 +73,7 @@ test('a users move changes only that row and leaves the models rows session wide
   const replies = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'assistant' && !item.topic
     ? item.blocks.flatMap(block => block.type === 'output' ? [block.text] : []) : []));
   assert.deepEqual(replies, ['A reply', 'B reply']);
+  assert.deepEqual(app.provider.violations, []);
 });
 
 for (const action of ['remove', 'merge'] as const) test(`pending prompts occupy a topic through ${action}`, async t => {

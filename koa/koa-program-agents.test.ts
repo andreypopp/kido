@@ -149,22 +149,23 @@ test("a peer name from the client feed updates the page's agent links", async t 
 
 test('a failed pane query keeps agent links and retries without another peer change', async t => {
   const rows = (name: string) => [selfPane(), agentPane({ pane: 'pane_2', session: '0123456789abcdef0123456789abcdef', name })];
-  const env = { KO_FAKE_CLIENT_PANES: '', KO_RECEIVER_BACKOFF_MS: '5' }, fake = process.env.KO_FAKE_KO;
+  const env = { KO_RECEIVER_BACKOFF_MS: '5' }, fake = process.env.KO_FAKE_KO;
   assert.ok(fake);
   let wrapper = '';
   const app = await realFixture(t, { panes: rows('Before'), replies: [], env, get ko() { return wrapper; }, setup: async ({ dir }) => {
     wrapper = join(dir, 'ko-wrapper');
-    env.KO_FAKE_CLIENT_PANES = join(dir, 'client-panes');
-    await writeFile(env.KO_FAKE_CLIENT_PANES, JSON.stringify(rows('Before')));
+    await writeFile(join(dir, 'retry-panes'), JSON.stringify(rows('After')));
     await writeFile(wrapper, `#!/bin/sh
-if [ "$*" = "api /layout" ] && mv "${dir}/fail-query" "${dir}/failed-query" 2>/dev/null; then exit 1; fi
+if [ "$*" = "api --stream /client" ]; then exec cat >/dev/null; fi
+if [ "$*" = "api /layout" ]; then
+  if mv "${dir}/fail-query" "${dir}/failed-query" 2>/dev/null; then exit 1; fi
+  if [ -e "${dir}/failed-query" ]; then export KO_FAKE_PANES="${dir}/retry-panes"; fi
+fi
 exec "${fake}" "$@"
 `, { mode: 0o700 });
   } });
   await app.until(listed('Before'));
-  await pollUntil(async () => (await app.apiCalls()).some(call => call.path === '/client'));
   const cursor = app.count();
-  await writeFile(join(app.dir, 'panes.json'), JSON.stringify(rows('After')));
   await writeFile(join(app.dir, 'fail-query'), '');
   await send(app, '/name Discovery retry');
   await pollUntil(() => existsSync(join(app.dir, 'failed-query')), 5000, 'the rejected layout request');
@@ -612,7 +613,7 @@ test('two jobs and a child arriving together each arrive once with their explici
     { when: 'start B', tools: [postTool('bbbbbbbb', 'Started'), { name: 'async_bash', args: { topic: 'bbbbbbbb', name: 'job-B', command } }] }, { when: 'start B', text: 'B ready' },
     { when: 'start C', tools: [postTool('cccccccc', 'Started'), { name: 'spawn_agent', args: { topic: 'cccccccc', name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] }, { when: 'start C', text: 'C ready' },
     { when: 'wait child', gate: 'child', text: 'child report' },
-    { when: 'notice from', gate: 'notice1', text: 'notice one' }, { when: 'notice from', gate: 'notice2', text: 'notice two' }, { when: 'notice from', text: 'notice three' },
+    { when: 'notice from', gate: 'notice1', text: 'notice one' }, { when: 'notice from', gate: 'notice2', text: 'notice two' }, { when: 'notice from', gate: 'notice3', text: 'notice three' },
   ] });
   const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'], jobs: string[] = [];
   for (const [index, topic] of ids.entries()) {
@@ -647,8 +648,10 @@ test('two jobs and a child arriving together each arrive once with their explici
       previous = request;
       if (index < 2) app.provider.release(`notice${index + 1}`);
     }
-    await app.until(ofType('state', record => !record.turn), app.count() - 1);
-    const file = state(app).sessionFile; assert.ok(file);
+    const cursor = app.count();
+    app.provider.release('notice3');
+    const { sessionFile: file } = await app.until(ofType('state', record => !record.turn), cursor);
+    assert.ok(file);
     const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom' && entry.customType === 'koa.message' && isRecord(entry.data) && entry.data.type === 'user');
     assert.deepEqual(markers.length, 3);
     const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
@@ -663,5 +666,5 @@ test('two jobs and a child arriving together each arrive once with their explici
     const notices = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'agent' && item.inbound.form === 'report'
       ? [[item.from.name, item.topic]] : item.kind === 'job' && item.event.type === 'ended' ? [[item.job.name, item.topic]] : []));
     assert.deepEqual(notices.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
-  } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); }
+  } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); app.provider.release('notice3'); }
 });

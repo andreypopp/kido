@@ -285,7 +285,9 @@ fn serve(config: &str, env: &[(&str, &str)]) -> Rt {
 
 impl Rt {
     fn rewrite(&self, config: &str) {
-        fs::write(self.config.join("config.yaml"), config).unwrap();
+        let next = self.config.join("config.yaml.next");
+        fs::write(&next, config).unwrap();
+        fs::rename(next, self.config.join("config.yaml")).unwrap();
     }
 }
 

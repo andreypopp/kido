@@ -613,7 +613,10 @@ export function sse(input: NodeJS.ReadableStream, state: { text: string; records
       const record = state.records.slice(after).find(predicate);
       if (record) return record;
       if (state.ended) throw new Error("SSE stream ended before the expected record");
-      await once(changes, "record", { signal: AbortSignal.timeout(5000) });
+      try { await once(changes, "record", { signal: AbortSignal.timeout(5000) }); }
+      catch (cause) {
+        throw new Error(`SSE wait timed out (after=${after}, count=${state.records.length}, last types: ${state.records.slice(-4).map(record => record.type).join(', ')})`, { cause });
+      }
     }
   }
   return {

@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { inspect } from "node:util";
 
 const QUIET_MS = 90000;
 
@@ -25,7 +26,7 @@ export default async function* (source) {
     } else if (type === "test:complete") {
       state.open.delete(data.name);
       yield `END ${data.details.passed ? "ok" : "FAIL"} ${file} ${data.name}\n`;
-      if (!data.details.passed) yield `FAILED ${file} ${data.name}: ${data.details?.error?.stack ?? data.details?.error ?? ""}\n`;
+      if (!data.details.passed) yield `FAILED ${file} ${data.name}: ${inspect(data.details.error, { depth: 4 })}\n`;
     }
   }
   clearInterval(timer);
