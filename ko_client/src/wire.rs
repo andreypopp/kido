@@ -977,11 +977,9 @@ impl Link {
     }
 
     #[cfg(all(target_vendor = "apple", feature = "tls"))]
-    pub(crate) fn ping(&mut self, poll: &mut Poll) -> io::Result<Instant> {
+    pub(crate) fn ping(&mut self, poll: &mut Poll) -> io::Result<()> {
         self.message(Message::Ping(Default::default()))?;
-        let queued = Instant::now();
-        self.settle(poll)?;
-        Ok(queued)
+        self.settle(poll)
     }
 
     pub fn begin_turn(&mut self) {

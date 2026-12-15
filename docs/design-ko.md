@@ -1512,8 +1512,10 @@ byte that arrives on a link ends its probe; no byte within `PROBE`
 (`ko_client/src/ffi/engine.rs`, 3 s) loses that link with `KO_ERR_SILENT`,
 the code of the watchdog also: the `/client` link takes the normal
 reconnect (the selection and the views resume), a view link opens
-again alone. The probe shortens the link's existing idle deadline and
-adds no timer. A live link costs one round trip. 3 s: the server
+again alone. The probe is a deadline of the client's link machine
+(`ko_client/src/links.rs`): it shortens the link's existing idle
+deadline, and the engine's one deadline timer fires at the earliest
+deadline of all links, so a silent link is lost at its deadline. A live link costs one round trip. 3 s: the server
 answers a Ping at once on its loop and a forward adds one network
 round trip, so a live link answers well under 1 s; on a network that
 is not up yet a fresh dial fails as well, so an early loss costs

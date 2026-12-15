@@ -361,7 +361,9 @@ refuses the `/client` upgrade (426 or 409, docs/protocol.md, section 1).
 The core then reads `GET /version`, which goes without the version
 headers, so an incompatible server answers it. The result is one
 `KO_EVENT_MISMATCH` with the code and both `ko_version`s (protocol, vt,
-build), and the core does not retry. A server that differs only in its
+build), and the core does not retry. Only a failed join reads the
+version: a fault after the welcome, in the welcome's own read also, is
+a lost link with the normal reconnect. A server that differs only in its
 build is compatible and connects. The usual case is a server that another
 ko build started on the shared directory (a Homebrew ko, an older
 checkout). The owner keeps its last snapshot read-only, shows

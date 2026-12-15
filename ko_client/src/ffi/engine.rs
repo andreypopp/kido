@@ -20,15 +20,17 @@ use tungstenite::Bytes;
 
 use super::view::{Feed, Slice, View};
 use super::{Code, Command, Lifecycle, Posted, Shared, ViewEvent, layout_of, locked, post, string};
-use crate::connect::{self, Backoff};
-use crate::endpoint::{Dial, Endpoint, Resolving};
-use crate::links::{At, Limits as WatchLimits, Watch};
+use crate::connect;
+use crate::endpoint::{Dial, Resolving};
+use crate::links::{
+    At, Carrier, Class, Due as LinkDue, Failed as JoinFailed, Hint, Limits as LinkLimits, Links,
+    Lost, Probed, Rejoin as LinkRejoin,
+};
 use crate::model::{Applied, Greeting, JoinError, Model, Rejoin};
 use crate::wire::quic::Migration;
 use crate::wire::quic::h3::{Connection as Quic, StreamFailure};
 use crate::wire::{self, Connecting, Link, Next, READ_TIMEOUT, UpgradeStep, buffered, text};
 
-const WATCH: Duration = Duration::from_secs(2);
 pub(super) const PROBE: Duration = Duration::from_secs(3);
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 const QUIC_HANDSHAKE_LIMIT: Duration = Duration::from_secs(2);
@@ -66,7 +68,6 @@ enum QuicEvent {
 #[derive(Debug)]
 struct Session {
     link: Link,
-    watch: Watch,
     token: Token,
     client: ClientId,
     limits: Limits,
@@ -74,8 +75,7 @@ struct Session {
 
 #[derive(Debug)]
 enum Connection {
-    Idle,
-    Stopped,
+    None,
     Resolving {
         resolver: Resolving,
         token: Token,
@@ -113,7 +113,7 @@ impl Connection {
 
     fn token(&self) -> Option<Token> {
         match self {
-            Self::Idle | Self::Stopped => None,
+            Self::None => None,
             Self::Resolving { token, .. } | Self::Greeting { token, .. } => Some(*token),
             Self::Upgrading { link } => Some(link.token()),
             Self::Probing { exchange, .. } => Some(exchange.token()),
@@ -135,13 +135,8 @@ struct Conn {
 
 #[derive(Debug)]
 enum ViewLink {
-    Connecting {
-        link: Connecting,
-    },
-    Open {
-        link: Box<Link>,
-        watch: Option<Watch>,
-    },
+    Connecting { link: Connecting },
+    Open { link: Box<Link> },
 }
 
 struct Open {
@@ -155,19 +150,15 @@ struct Engine<'a> {
     poll: Poll,
     events: Events,
     wake: Token,
-    retry: Timer,
-    watch: Timer,
+    deadline: Timer,
+    armed_deadline: Option<Instant>,
     webview_deadline: Timer,
     webview_due: Option<Instant>,
-    backoff: Backoff,
     started: Instant,
-    watch_limits: WatchLimits,
-    reported: Option<Code>,
+    links: Links,
     connection: Connection,
     transport: Transport,
     dial: Timer,
-    joining: Timer,
-    join_due: Instant,
     views: Vec<Open>,
     webview: Vec<webview::Open>,
 }
@@ -222,47 +213,31 @@ fn at(started: Instant, instant: Instant) -> At {
     At::new(nanos(instant.saturating_duration_since(started)))
 }
 
-fn probe(
-    link: &mut Link,
-    watch: &mut Watch,
-    poll: &mut Poll,
-    started: Instant,
-    limits: WatchLimits,
-) -> io::Result<()> {
-    if watch.probe_deadline().is_none() {
-        let queued = link.ping(poll)?;
-        watch.probe(at(started, queued), limits);
-        watch.heard(at(started, link.received()));
-    }
-    Ok(())
-}
-
 pub(super) fn run(shared: &Arc<Shared>) {
     let started = Instant::now();
     let mut poll = Poll::new();
     let wake = poll.watch(shared.wake.fd(), Interest::Read);
     poll.watch(shared.cancel.fd(), Interest::Read);
-    let (retry, watch, webview_deadline) = (poll.timer(), poll.timer(), poll.timer());
     let mut engine = Engine {
         shared,
         events: Events::default(),
         wake,
-        retry,
-        watch,
-        webview_deadline,
+        deadline: poll.timer(),
+        armed_deadline: None,
+        webview_deadline: poll.timer(),
         webview_due: None,
-        backoff: Backoff::first(),
         started,
-        watch_limits: WatchLimits {
-            watchdog: nanos(shared.watchdog),
-            probe: nanos(PROBE),
-        },
-        reported: None,
-        connection: Connection::Idle,
+        links: Links::new(
+            at(started, Instant::now()),
+            LinkLimits {
+                join: nanos(READ_TIMEOUT),
+                watchdog: nanos(shared.watchdog),
+                probe: nanos(PROBE),
+            },
+        ),
+        connection: Connection::None,
         transport: Transport::Direct,
         dial: poll.timer(),
-        joining: poll.timer(),
-        join_due: Instant::now(),
         views: Vec::new(),
         webview: Vec::new(),
         poll,
@@ -273,7 +248,7 @@ pub(super) fn run(shared: &Arc<Shared>) {
     for open in &mut engine.views {
         open.drop_conn(&mut engine.poll);
     }
-    std::mem::replace(&mut engine.connection, Connection::Idle).dispose(&mut engine.poll);
+    std::mem::replace(&mut engine.connection, Connection::None).dispose(&mut engine.poll);
     std::mem::replace(&mut engine.transport, Transport::Direct)
         .dispose(&mut engine.poll, io::ErrorKind::Interrupted.into());
 }
@@ -281,8 +256,8 @@ pub(super) fn run(shared: &Arc<Shared>) {
 impl Engine<'_> {
     fn serve(&mut self) {
         self.connect();
+        self.settle();
         while !self.shared.cancel.is_set() {
-            self.arm_webview_deadline();
             if self.poll.turn(Mode::Wait, &mut self.events).is_err() {
                 return;
             }
@@ -301,13 +276,9 @@ impl Engine<'_> {
                 if self.drive_quic(QuicEvent::Due(due)) {
                     continue;
                 }
-                if due.timer == self.retry {
-                    self.connect();
-                } else if due.timer == self.joining {
-                    self.join_ready(buffered(self.connection.token().unwrap_or(self.wake)));
-                } else if due.timer == self.watch {
-                    self.watchdog();
-                    self.arm_watch();
+                if due.timer == self.deadline {
+                    self.armed_deadline = None;
+                    self.expire_links();
                 } else if due.timer == self.webview_deadline {
                     self.webview_due = None;
                     self.webview_expired(Instant::now());
@@ -328,16 +299,87 @@ impl Engine<'_> {
                 }
             }
             self.drive_quic(QuicEvent::FinishTurn);
+            self.settle();
+        }
+    }
+
+    fn now(&self) -> At {
+        at(self.started, Instant::now())
+    }
+
+    fn instant(&self, at: At) -> Instant {
+        self.started + Duration::from_nanos(at.nanos())
+    }
+
+    fn settle(&mut self) {
+        let next = self
+            .links
+            .deadline()
+            .map(|at| self.instant(at))
+            .into_iter()
+            .chain(self.join_io_deadline())
+            .min();
+        if next != self.armed_deadline {
+            self.armed_deadline = next;
+            if let Some(next) = next {
+                let _ = self.poll.start(
+                    self.deadline,
+                    next.saturating_duration_since(Instant::now()),
+                    None,
+                );
+            } else {
+                self.poll.stop(self.deadline);
+            }
+        }
+        self.arm_webview_deadline();
+    }
+
+    fn expire_links(&mut self) {
+        self.sync_pauses();
+        loop {
+            let now = self.now();
+            match self.links.due(now) {
+                LinkDue::None => break,
+                LinkDue::Dial => self.connect(),
+                LinkDue::Probe => {
+                    if let Connection::Probing {
+                        exchange, failed, ..
+                    } = std::mem::replace(&mut self.connection, Connection::None)
+                    {
+                        exchange.dispose(&mut self.poll);
+                        self.finish_probe(failed, None);
+                    }
+                }
+                LinkDue::Join => self.join_failed(failure(&io::ErrorKind::TimedOut.into())),
+                LinkDue::Silent => self.lose(Code::Silent, "the server went silent"),
+                LinkDue::View(id) => {
+                    self.reopen_view(id, Code::Silent, "the pane view went silent")
+                }
+            }
+            if self.shared.cancel.is_set() {
+                return;
+            }
+        }
+        if self
+            .join_io_deadline()
+            .is_some_and(|due| Instant::now() >= due)
+            && let Some(token) = self.connection.token()
+        {
+            self.join_ready(buffered(token));
+        }
+    }
+
+    fn join_io_deadline(&self) -> Option<Instant> {
+        match &self.connection {
+            Connection::Upgrading { link } => Some(link.deadline()),
+            Connection::Probing { exchange, .. } => Some(exchange.deadline()),
+            _ => None,
         }
     }
 
     fn connect(&mut self) {
-        if !matches!(self.connection, Connection::Idle) {
-            return;
-        }
+        self.links.join(self.now());
         let started = Resolving::start(&self.shared.endpoint);
-        self.join_due = Instant::now() + READ_TIMEOUT;
-        let _ = self.poll.start(self.joining, READ_TIMEOUT, None);
         let result = started.and_then(|resolver| match resolver.take()? {
             Some(endpoint) => self.dial(endpoint),
             None => {
@@ -354,56 +396,72 @@ impl Engine<'_> {
         }
     }
 
-    fn join_failed(&mut self, (code, message): Failed) {
-        std::mem::replace(&mut self.connection, Connection::Idle).dispose(&mut self.poll);
-        self.poll.stop(self.joining);
+    fn join_failed(&mut self, failed: Failed) {
+        std::mem::replace(&mut self.connection, Connection::None).dispose(&mut self.poll);
         if self.shared.cancel.is_set() {
             return;
         }
-        if code.terminal() || code == Code::NoServer {
-            self.lose(code, &message);
-        } else {
-            let endpoint = locked(&self.shared.resolved).clone();
-            let started = endpoint
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
-                .and_then(|endpoint| {
-                    let (_, target) = Route::Version {}.to_request();
-                    let request = crate::wire::exchange::Request {
-                        kind: crate::wire::exchange::RequestKind::Http {
-                            method: protocol::Method::Get,
-                            target,
-                            headers: vec![("Connection".to_owned(), "close".to_owned())],
-                            body: crate::wire::exchange::Body::Complete(b""),
-                        },
-                        destination: crate::wire::exchange::Destination::Server {
-                            client: None,
-                            caller: None,
-                        },
-                    };
-                    crate::wire::exchange::Exchange::start(
-                        &mut self.poll,
-                        &endpoint,
-                        request,
-                        crate::wire::Limit::Deadline(Instant::now() + READ_TIMEOUT),
-                    )
-                });
-            match started {
-                Ok(exchange) => {
-                    let _ = self.poll.start(
-                        self.joining,
-                        exchange
-                            .deadline()
-                            .saturating_duration_since(Instant::now()),
-                        None,
-                    );
-                    self.connection = Connection::Probing {
-                        exchange,
-                        response: None,
-                        failed: (code, message),
-                    };
+        let (code, message) = &failed;
+        match self.links.join_failed(self.now(), code.class()) {
+            JoinFailed::Lost(lost) => self.perform(lost, *code, message),
+            JoinFailed::Probe => {
+                let endpoint = locked(&self.shared.resolved).clone();
+                let deadline = self.links.deadline().map(|due| self.instant(due));
+                let started = endpoint
+                    .zip(deadline)
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+                    .and_then(|(endpoint, deadline)| {
+                        let (_, target) = Route::Version {}.to_request();
+                        let request = crate::wire::exchange::Request {
+                            kind: crate::wire::exchange::RequestKind::Http {
+                                method: protocol::Method::Get,
+                                target,
+                                headers: vec![("Connection".to_owned(), "close".to_owned())],
+                                body: crate::wire::exchange::Body::Complete(b""),
+                            },
+                            destination: crate::wire::exchange::Destination::Server {
+                                client: None,
+                                caller: None,
+                            },
+                        };
+                        crate::wire::exchange::Exchange::start(
+                            &mut self.poll,
+                            &endpoint,
+                            request,
+                            crate::wire::Limit::Deadline(deadline),
+                        )
+                    });
+                match started {
+                    Ok(exchange) => {
+                        self.connection = Connection::Probing {
+                            exchange,
+                            response: None,
+                            failed,
+                        }
+                    }
+                    Err(_) => self.finish_probe(failed, None),
                 }
-                Err(_) => self.lose(code, &message),
             }
+        }
+    }
+
+    fn finish_probe(&mut self, failed: Failed, mismatch: Option<(Code, protocol::Version)>) {
+        match self
+            .links
+            .probed(self.now(), mismatch.is_some(), failed.0.class())
+        {
+            Probed::Mismatch => {
+                self.poll.stop(self.dial);
+                std::mem::replace(&mut self.transport, Transport::Direct).dispose(
+                    &mut self.poll,
+                    io::Error::new(io::ErrorKind::InvalidData, "server version mismatch"),
+                );
+                self.shared.up.store(false, Ordering::SeqCst);
+                if let Some((code, server)) = mismatch {
+                    post(self.shared, Posted::Mismatch(code, server));
+                }
+            }
+            Probed::Lost(lost) => self.perform(lost, failed.0, &failed.1),
         }
     }
 
@@ -412,7 +470,7 @@ impl Engine<'_> {
             mut exchange,
             mut response,
             failed,
-        } = std::mem::replace(&mut self.connection, Connection::Idle)
+        } = std::mem::replace(&mut self.connection, Connection::None)
         else {
             return;
         };
@@ -446,13 +504,6 @@ impl Engine<'_> {
         })();
         match result {
             Ok(false) => {
-                let _ = self.poll.start(
-                    self.joining,
-                    exchange
-                        .deadline()
-                        .saturating_duration_since(Instant::now()),
-                    None,
-                );
                 self.connection = Connection::Probing {
                     exchange,
                     response,
@@ -461,27 +512,21 @@ impl Engine<'_> {
             }
             _ => {
                 exchange.dispose(&mut self.poll);
-                self.poll.stop(self.joining);
                 let mismatch = result
                     .ok()
                     .and(response.as_ref())
                     .and_then(|response| crate::api::version_response(response).ok())
                     .and_then(|(kind, version)| kind.map(|kind| (Code::of(&kind), version)));
-                if let Some((code, server)) = mismatch {
-                    self.connection = Connection::Stopped;
-                    self.poll.stop(self.retry);
-                    self.poll.stop(self.dial);
-                    std::mem::replace(&mut self.transport, Transport::Direct).dispose(
-                        &mut self.poll,
-                        io::Error::new(io::ErrorKind::InvalidData, "server version mismatch"),
-                    );
-                    self.shared.up.store(false, Ordering::SeqCst);
-                    post(self.shared, Posted::Mismatch(code, server));
-                } else {
-                    self.lose(failed.0, &failed.1);
-                }
+                self.finish_probe(failed, mismatch);
             }
         }
+    }
+
+    fn join_limit(&self) -> io::Result<Instant> {
+        self.links
+            .join_due()
+            .map(|due| self.instant(due))
+            .ok_or_else(|| io::Error::other("no client join"))
     }
 
     fn dial(&mut self, dial: Dial) -> io::Result<()> {
@@ -499,7 +544,7 @@ impl Engine<'_> {
                         target,
                         addresses,
                         remaining,
-                        (Instant::now() + QUIC_HANDSHAKE_LIMIT).min(self.join_due),
+                        (Instant::now() + QUIC_HANDSHAKE_LIMIT).min(self.join_limit()?),
                     )
                 }
             }
@@ -623,7 +668,7 @@ impl Engine<'_> {
                 let idle = error
                     .get_ref()
                     .is_some_and(|error| error.is::<crate::wire::quic::IdleTimeout>());
-                std::mem::replace(&mut self.connection, Connection::Idle).dispose(&mut self.poll);
+                std::mem::replace(&mut self.connection, Connection::None).dispose(&mut self.poll);
                 owner.detach(&mut self.poll, error);
                 self.poll.stop(self.dial);
                 *locked(&self.shared.resolved) = None;
@@ -631,7 +676,7 @@ impl Engine<'_> {
                     self.rejoin();
                 } else if let Some((target, addresses, remaining, deadline, _)) = dial
                     && !established
-                    && !failed.0.terminal()
+                    && !matches!(failed.0.class(), Class::Terminal)
                 {
                     if let Err(error) = self.start_quic(target, addresses, remaining, deadline) {
                         self.join_failed(failure(&error));
@@ -651,16 +696,9 @@ impl Engine<'_> {
             None,
             &Route::Client {},
             Some(Arc::clone(&self.shared.cancel)),
-            self.join_due.saturating_duration_since(Instant::now()),
+            self.join_limit()?.saturating_duration_since(Instant::now()),
             &mut self.poll,
         )?;
-        let _ = self.poll.start(
-            self.joining,
-            link.deadline()
-                .min(self.join_due)
-                .saturating_duration_since(Instant::now()),
-            None,
-        );
         self.connection = Connection::Upgrading { link };
         Ok(())
     }
@@ -696,10 +734,11 @@ impl Engine<'_> {
     }
 
     fn advance_join(&mut self, ready: &mut Ready) -> Result<(), Failed> {
-        if Instant::now() >= self.join_due {
+        let due = self.join_limit().map_err(|error| failure(&error))?;
+        if Instant::now() >= due {
             return Err(failure(&io::ErrorKind::TimedOut.into()));
         }
-        let state = std::mem::replace(&mut self.connection, Connection::Idle);
+        let state = std::mem::replace(&mut self.connection, Connection::None);
         match state {
             Connection::Resolving { resolver, token } => {
                 match resolver.take().map_err(|error| failure(&error))? {
@@ -724,13 +763,6 @@ impl Engine<'_> {
                     )
                 })? {
                     UpgradeStep::Pending(link) => {
-                        let _ = self.poll.start(
-                            self.joining,
-                            link.deadline()
-                                .min(self.join_due)
-                                .saturating_duration_since(Instant::now()),
-                            None,
-                        );
                         self.connection = Connection::Upgrading { link };
                         Ok(())
                     }
@@ -744,11 +776,6 @@ impl Engine<'_> {
                         link.send(json(&ClientRequest::Hello(self.hello())))
                             .and_then(|()| link.settle(&mut self.poll))
                             .map_err(|error| failure(&error))?;
-                        let _ = self.poll.start(
-                            self.joining,
-                            self.join_due.saturating_duration_since(Instant::now()),
-                            None,
-                        );
                         self.connection = Connection::Greeting {
                             link,
                             token,
@@ -791,12 +818,13 @@ impl Engine<'_> {
                                     JoinError::Io(error) => failure(&error),
                                 })?
                             {
-                                return self.joined(link, token, model, applied);
+                                self.joined(link, token, model, applied);
+                                return Ok(());
                             }
                         }
                         _ => return Err(protocol_error("client event missing".to_owned())),
                     }
-                    if Instant::now() >= self.join_due {
+                    if Instant::now() >= due {
                         return Err(failure(&io::ErrorKind::TimedOut.into()));
                     }
                 }
@@ -808,15 +836,8 @@ impl Engine<'_> {
         }
     }
 
-    fn joined(
-        &mut self,
-        link: Box<Link>,
-        token: Token,
-        joined: Model,
-        applied: Applied,
-    ) -> Result<(), Failed> {
+    fn joined(&mut self, link: Box<Link>, token: Token, joined: Model, applied: Applied) {
         let shared = self.shared;
-        self.poll.stop(self.joining);
         let (rejoin, first) = match locked(&shared.model).as_mut() {
             Some(earlier) => (earlier.gate(joined), false),
             None => (Rejoin::Fresh(joined), true),
@@ -826,7 +847,6 @@ impl Engine<'_> {
             Rejoin::Fresh(model) => (model, true),
         };
         let session = Session {
-            watch: Watch::new(at(self.started, link.received())),
             link: *link,
             token,
             client: model.client,
@@ -840,6 +860,8 @@ impl Engine<'_> {
         };
         let layout = Posted::Layout(layout_of(&model));
         *locked(&shared.model) = Some(model);
+        self.links
+            .greeted(at(self.started, session.link.received()));
         self.connection = Connection::Established(session);
         shared.up.store(true, Ordering::SeqCst);
         post(shared, welcome);
@@ -847,12 +869,9 @@ impl Engine<'_> {
         if matches!(&applied, Applied::Selected(_, Some(_))) {
             self.announce(&applied);
         }
-        self.backoff = Backoff::first();
-        self.reported = None;
-        let watch = WATCH.min(shared.watchdog);
-        let _ = self.poll.start(self.watch, watch, Some(watch));
         if fresh && !first {
             for open in std::mem::take(&mut self.views) {
+                self.links.close(open.view.id);
                 self.close_view(open, Code::Closed, "the server restarted");
             }
         } else {
@@ -874,53 +893,58 @@ impl Engine<'_> {
                 }
             }
         }
-        self.client_ready(buffered(token))
+        if let Err((code, message)) = self.client_ready(buffered(token)) {
+            self.lose(code, &message);
+        }
     }
 
     fn lose(&mut self, code: Code, message: &str) {
+        let lost = self.links.lost(self.now(), code.class());
+        self.perform(lost, code, message);
+    }
+
+    fn perform(&mut self, lost: Lost, code: Code, message: &str) {
         while !self.webview.is_empty() {
             self.end_webview(0, code, message);
         }
-        if code.terminal()
-            || self.reported.is_none()
-            || (code == Code::NoServer && self.reported != Some(Code::NoServer))
-        {
-            self.reported = Some(code);
+        if !matches!(lost, Lost::Outage { report: false, .. }) {
             post(self.shared, Posted::Failed(code, string(message)));
         }
         self.release(message);
-        if code.terminal() {
-            self.connection = Connection::Stopped;
-            self.poll.stop(self.retry);
-            for open in std::mem::take(&mut self.views) {
-                self.close_view(open, code, message);
+        match lost {
+            Lost::Stop { .. } => {
+                for open in std::mem::take(&mut self.views) {
+                    self.close_view(open, code, message);
+                }
             }
-            return;
-        }
-        for open in &mut self.views {
-            if open.conn.is_some() {
-                post_link(self.shared, &open.view, code, message);
+            Lost::Outage { down, .. } => {
+                let mut down = down.into_iter().peekable();
+                for open in &mut self.views {
+                    if down.peek() == Some(&open.view.id) {
+                        down.next();
+                        post_link(self.shared, &open.view, code, message);
+                    }
+                    open.drop_conn(&mut self.poll);
+                }
             }
-            open.drop_conn(&mut self.poll);
         }
-        let _ = self.poll.start(self.retry, self.backoff.duration(), None);
-        self.backoff = self.backoff.after();
     }
 
     fn release(&mut self, message: &str) {
-        std::mem::replace(&mut self.connection, Connection::Idle).dispose(&mut self.poll);
+        std::mem::replace(&mut self.connection, Connection::None).dispose(&mut self.poll);
         std::mem::replace(&mut self.transport, Transport::Direct).dispose(
             &mut self.poll,
             io::Error::new(io::ErrorKind::ConnectionReset, message.to_owned()),
         );
         self.poll.stop(self.dial);
-        self.poll.stop(self.joining);
         self.shared.up.store(false, Ordering::SeqCst);
         locked(&self.shared.commands).discard_sizes();
-        self.poll.stop(self.watch);
     }
 
     fn rejoin(&mut self) {
+        if matches!(self.links.rejoin(self.now()), LinkRejoin::Ignore) {
+            return;
+        }
         const MOVED: &str = "the network path changed";
         while !self.webview.is_empty() {
             self.end_webview(0, Code::Closed, MOVED);
@@ -930,51 +954,14 @@ impl Engine<'_> {
             open.drop_conn(&mut self.poll);
         }
         *locked(&self.shared.resolved) = None;
-        self.poll.stop(self.retry);
         self.connect();
     }
 
-    fn arm_watch(&mut self) {
-        let Some(session) = self.connection.session() else {
-            return;
-        };
-        let now = at(self.started, Instant::now());
-        let deadlines = session.watch.probe_deadline().into_iter().chain(
-            self.views
-                .iter()
-                .filter_map(|open| open.unpaused()?.as_ref()?.probe_deadline()),
-        );
-        let within = deadlines.fold(WATCH.min(self.shared.watchdog), |within, deadline| {
-            within.min(Duration::from_nanos(
-                deadline.nanos().saturating_sub(now.nanos()),
-            ))
-        });
-        let _ = self.poll.start(self.watch, within, None);
-    }
-
-    fn watchdog(&mut self) {
-        let now = at(self.started, Instant::now());
-
-        let silent_client = self
-            .connection
-            .session()
-            .is_some_and(|session| session.watch.silent(now, self.watch_limits));
-        if silent_client {
-            self.lose(Code::Silent, "the server went silent");
-            return;
-        }
-        let ids: Vec<u64> = self
-            .views
-            .iter()
-            .filter(|open| {
-                open.unpaused()
-                    .and_then(Option::as_ref)
-                    .is_some_and(|watch| watch.silent(now, self.watch_limits))
-            })
-            .map(|open| open.view.id)
-            .collect();
-        for id in ids {
-            self.reopen_view(id, Code::Silent, "the pane view went silent");
+    fn sync_pauses(&mut self) {
+        for open in &self.views {
+            if open.view.paused() {
+                self.links.paused(open.view.id);
+            }
         }
     }
 
@@ -1034,9 +1021,7 @@ impl Engine<'_> {
                 .map_err(|error| failure(&error))?
             {
                 Next::Wait => {
-                    session
-                        .watch
-                        .heard(at(self.started, session.link.received()));
+                    self.links.heard(at(self.started, session.link.received()));
                     return Ok(());
                 }
                 Next::Shutdown | Next::Closed | Next::Gone => {
@@ -1106,6 +1091,7 @@ impl Engine<'_> {
                 Command::Size(sizing) => self.request(&ClientRequest::Size { sizing }),
                 Command::Open(view) => {
                     let id = view.id;
+                    self.links.open(id);
                     self.views.push(Open {
                         view,
                         conn: None,
@@ -1118,6 +1104,7 @@ impl Engine<'_> {
                 Command::Lifecycle(Lifecycle::Close(view)) => {
                     if let Some(at) = self.views.iter().position(|open| open.view.id == view.id) {
                         let mut open = self.views.remove(at);
+                        self.links.close(view.id);
                         open.drop_conn(&mut self.poll);
                         self.poll.free(open.deadline);
                     }
@@ -1132,73 +1119,69 @@ impl Engine<'_> {
     }
 
     fn path_changed(&mut self) {
-        let migration = match (&mut self.transport, &self.connection) {
-            (_, Connection::Stopped) => return,
-            (Transport::Quic { owner } | Transport::QuicDialing { owner, .. }, _) => {
-                owner.path_changed(&mut self.poll)
-            }
-            (Transport::Direct, Connection::Idle) => match &self.shared.endpoint {
-                Endpoint::Unix(_) => Ok(Migration::Rejoin),
-                Endpoint::Remote(_) => Ok(Migration::Rejoin),
-                #[cfg(test)]
-                Endpoint::Fixed(Dial::Unix(_)) => Ok(Migration::Rejoin),
-                #[cfg(test)]
-                Endpoint::Fixed(Dial::Remote { .. }) => Ok(Migration::Rejoin),
+        self.sync_pauses();
+        let carrier = match &self.transport {
+            Transport::Direct => Carrier::Stream {
+                moved: self
+                    .connection
+                    .session()
+                    .is_some_and(|session| session.link.route_moved()),
             },
-            (Transport::Direct, Connection::Established(session)) if session.link.route_moved() => {
-                Ok(Migration::Rejoin)
-            }
-            (Transport::Direct, Connection::Established(_)) => {
-                if let Some(session) = self.connection.session_mut()
-                    && let Err(error) = probe(
-                        &mut session.link,
-                        &mut session.watch,
-                        &mut self.poll,
-                        self.started,
-                        self.watch_limits,
-                    )
-                {
-                    let (code, message) = failure(&error);
-                    self.lose(code, &message);
+            Transport::Quic { .. } | Transport::QuicDialing { .. } => Carrier::Quic,
+        };
+        match self.links.hint(self.now(), carrier) {
+            Hint::Ignore => {}
+            Hint::Rejoin => self.rejoin(),
+            Hint::Migrate => {
+                let (Transport::Quic { owner } | Transport::QuicDialing { owner, .. }) =
+                    &mut self.transport
+                else {
                     return;
+                };
+                match owner.path_changed(&mut self.poll) {
+                    Ok(Migration::Moved) => {}
+                    Ok(Migration::Rejoin) => self.rejoin(),
+                    Err(error) => {
+                        let (code, message) = failure(&error);
+                        *locked(&self.shared.resolved) = None;
+                        self.lose(code, &message);
+                    }
                 }
-                let failed: Vec<_> = self
-                    .views
-                    .iter_mut()
-                    .filter_map(|open| {
-                        let conn = open.conn.as_mut()?;
-                        let ViewLink::Open {
-                            link,
-                            watch: Some(watch),
-                        } = &mut conn.state
-                        else {
+            }
+            Hint::Probe { client, views } => {
+                if client && let Some(session) = self.connection.session_mut() {
+                    if let Err(error) = session.link.ping(&mut self.poll) {
+                        let (code, message) = failure(&error);
+                        self.lose(code, &message);
+                        return;
+                    }
+                    self.links.heard(at(self.started, session.link.received()));
+                }
+                let failed: Vec<_> = views
+                    .into_iter()
+                    .filter_map(|id| {
+                        let conn = self
+                            .views
+                            .iter_mut()
+                            .find(|open| open.view.id == id)?
+                            .conn
+                            .as_mut()?;
+                        let ViewLink::Open { link } = &mut conn.state else {
                             return None;
                         };
-                        if open.view.paused() {
-                            watch.clear_probe();
-                            return None;
+                        match link.ping(&mut self.poll) {
+                            Ok(()) => {
+                                self.links.view_heard(id, at(self.started, link.received()));
+                                None
+                            }
+                            Err(error) => Some((id, error)),
                         }
-                        probe(link, watch, &mut self.poll, self.started, self.watch_limits)
-                            .err()
-                            .map(|error| (open.view.id, error))
                     })
                     .collect();
                 for (id, error) in failed {
                     let (code, message) = failure(&error);
                     self.reopen_view(id, code, &message);
                 }
-                self.arm_watch();
-                return;
-            }
-            (Transport::Direct, _) => return,
-        };
-        match migration {
-            Ok(Migration::Moved) => {}
-            Ok(Migration::Rejoin) => self.rejoin(),
-            Err(error) => {
-                let (code, message) = failure(&error);
-                *locked(&self.shared.resolved) = None;
-                self.lose(code, &message);
             }
         }
     }
@@ -1215,9 +1198,7 @@ impl Engine<'_> {
             let (code, message) = failure(&error);
             self.lose(code, &message);
         } else {
-            session
-                .watch
-                .heard(at(self.started, session.link.received()));
+            self.links.heard(at(self.started, session.link.received()));
         }
     }
 
@@ -1228,7 +1209,7 @@ impl Engine<'_> {
         let Some(conn) = open.conn.as_mut() else {
             return;
         };
-        let ViewLink::Open { link, watch } = &mut conn.state else {
+        let ViewLink::Open { link } = &mut conn.state else {
             return;
         };
         let sent = link
@@ -1239,10 +1220,10 @@ impl Engine<'_> {
                 let (code, message) = failure(&error);
                 self.reopen_view(id, code, &message);
             }
-            Ok(()) => match watch {
-                Some(watch) => watch.heard(at(self.started, link.received())),
-                None => link.interest(&mut self.poll, false),
-            },
+            Ok(()) if self.links.reads(id) == Some(true) => {
+                self.links.view_heard(id, at(self.started, link.received()));
+            }
+            Ok(()) => link.interest(&mut self.poll, false),
         }
     }
 
@@ -1287,6 +1268,7 @@ impl Engine<'_> {
                     link.deadline().saturating_duration_since(Instant::now()),
                     None,
                 );
+                self.links.dialing(id);
                 open.conn = Some(Conn {
                     token,
                     state: ViewLink::Connecting { link },
@@ -1315,6 +1297,7 @@ impl Engine<'_> {
             if open.conn.is_some() {
                 post_link(self.shared, &open.view, code, message);
             }
+            self.links.view_down(id);
             open.drop_conn(&mut self.poll);
         }
         self.open_link(id);
@@ -1332,6 +1315,7 @@ impl Engine<'_> {
     fn end_view(&mut self, id: u64, code: Code, message: &str) {
         if let Some(at) = self.views.iter().position(|open| open.view.id == id) {
             let open = self.views.remove(at);
+            self.links.close(id);
             self.close_view(open, code, message);
         }
     }
@@ -1340,7 +1324,7 @@ impl Engine<'_> {
         let ids: Vec<u64> = self
             .views
             .iter()
-            .filter(|open| open.unpaused().is_some_and(Option::is_none))
+            .filter(|open| !open.view.paused() && self.links.reads(open.view.id) == Some(false))
             .map(|open| open.view.id)
             .collect();
         for id in ids {
@@ -1354,10 +1338,10 @@ impl Engine<'_> {
             else {
                 continue;
             };
-            let ViewLink::Open { link, watch } = &mut conn.state else {
+            let ViewLink::Open { link } = &mut conn.state else {
                 continue;
             };
-            *watch = Some(Watch::new(at(self.started, Instant::now())));
+            self.links.resumed(id, at(self.started, Instant::now()));
             let token = conn.token;
             match link.settle(&mut self.poll) {
                 Ok(()) => self.view_ready(index, buffered(token)),
@@ -1397,12 +1381,10 @@ impl Engine<'_> {
                 }
                 Ok(UpgradeStep::Open(link)) => {
                     self.poll.stop(open.deadline);
+                    self.links.upgraded(id, at(self.started, link.received()));
                     open.conn = Some(Conn {
                         token: conn.token,
-                        state: ViewLink::Open {
-                            watch: Some(Watch::new(at(self.started, link.received()))),
-                            link,
-                        },
+                        state: ViewLink::Open { link },
                     });
                     open.view.up.store(true, Ordering::SeqCst);
                     post_link(self.shared, &open.view, Code::Ok, "view link up");
@@ -1411,6 +1393,7 @@ impl Engine<'_> {
                 Ok(UpgradeStep::Refused(response)) => {
                     self.poll.stop(open.deadline);
                     self.poll.unwatch(conn.token);
+                    self.links.view_down(id);
                     let (code, message) = failure(&ko_wire::ws::refused(&response));
                     self.lose(code, &message);
                     return;
@@ -1418,6 +1401,7 @@ impl Engine<'_> {
                 Err(error) => {
                     self.poll.stop(open.deadline);
                     self.poll.unwatch(conn.token);
+                    self.links.view_down(id);
                     self.view_connect_failed(id, error);
                     return;
                 }
@@ -1427,7 +1411,7 @@ impl Engine<'_> {
         let Some(conn) = open.conn.as_mut() else {
             return;
         };
-        let ViewLink::Open { link, watch } = &mut conn.state else {
+        let ViewLink::Open { link } = &mut conn.state else {
             return;
         };
         #[derive(Debug)]
@@ -1447,7 +1431,7 @@ impl Engine<'_> {
             let now = Instant::now();
             loop {
                 if open.view.paused() {
-                    *watch = None;
+                    self.links.paused(id);
                     link.interest(&mut self.poll, false);
                     break;
                 }
@@ -1480,11 +1464,14 @@ impl Engine<'_> {
         }
         match outcome {
             Err(End::Gone) => self.end_view(id, Code::Closed, "pane view closed"),
-            Err(End::Outage((code, message))) if code.terminal() => self.lose(code, &message),
+            Err(End::Outage((code, message))) if matches!(code.class(), Class::Terminal) => {
+                self.lose(code, &message);
+            }
             Err(End::Outage((code, message))) => self.reopen_view(id, code, &message),
             Ok(()) => {
-                if let Some(watch) = watch {
-                    watch.heard(at(self.started, link.received()));
+                self.links.view_heard(id, at(self.started, link.received()));
+                if open.view.paused() {
+                    self.links.paused(id);
                 }
             }
         }
@@ -1499,16 +1486,6 @@ fn post_link(shared: &Arc<Shared>, view: &Arc<View>, code: Code, message: &str) 
 }
 
 impl Open {
-    fn unpaused(&self) -> Option<&Option<Watch>> {
-        if self.view.paused() {
-            return None;
-        }
-        match &self.conn.as_ref()?.state {
-            ViewLink::Open { watch, .. } => Some(watch),
-            ViewLink::Connecting { .. } => None,
-        }
-    }
-
     fn drop_conn(&mut self, poll: &mut Poll) {
         poll.stop(self.deadline);
         if let Some(conn) = self.conn.take() {

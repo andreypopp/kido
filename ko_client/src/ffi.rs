@@ -84,8 +84,12 @@ pub enum Code {
 }
 
 impl Code {
-    fn terminal(self) -> bool {
-        matches!(self, Self::Refused | Self::Tls | Self::Identity)
+    fn class(self) -> crate::links::Class {
+        match self {
+            Self::Refused | Self::Tls | Self::Identity => crate::links::Class::Terminal,
+            Self::NoServer => crate::links::Class::NoServer,
+            _ => crate::links::Class::Other,
+        }
     }
 
     fn of(kind: &ErrorKind) -> Code {
@@ -3416,6 +3420,42 @@ mod tests {
         );
         close(client);
         held.flush();
+    }
+
+    #[test]
+    fn a_close_in_the_turn_of_the_welcome_is_an_outage_with_no_version_probe() {
+        use tungstenite::protocol::frame::Frame;
+        use tungstenite::protocol::frame::coding::{Data, OpCode};
+
+        let server = serve(
+            "welcome-close",
+            client_script(|socket, _| {
+                let mut frames = Vec::new();
+                for text in [
+                    welcome(INSTANCE, 1),
+                    layout(0),
+                    r#"{"type":"selected"}"#.to_owned(),
+                ] {
+                    Frame::message(text, OpCode::Data(Data::Text), true)
+                        .format(&mut frames)
+                        .unwrap();
+                }
+                Frame::close(None).format(&mut frames).unwrap();
+                socket.get_mut().write_all(&frames).unwrap();
+                wait_for_hangup(socket);
+            })
+            .client(|socket, _| wait_for_hangup(socket)),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert_eq!(fixture.next(), Seen::Layout(0, 1, 1, 2));
+        assert_eq!(
+            fixture.next(),
+            Seen::Failed(Code::Closed, "server closed".to_owned())
+        );
+        close(client);
+        assert!(server.heads("GET", "/version").is_empty());
     }
 
     #[test]

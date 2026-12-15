@@ -108,6 +108,17 @@ def lexical(text):
         return re.sub(r'[^\n]', ' ', token)
     return re.sub(pattern, mask, text), comments
 
+blocking = (
+    r'\b(?:thread\s*::\s*sleep|fd\s*::\s*wait|flush_blocking|Link\s*::\s*upgrade'
+    r'|connect_within|Limit\s*::\s*Idle|wire\s*::\s*request|request_within|connect\s*::\s*connect)\b'
+    r'|\breceive\s*\('
+)
+for path in ['ko_client/src/ffi/engine.rs', *glob.glob('ko_client/src/ffi/engine/*.rs')]:
+    text = pathlib.Path(path).read_text()
+    code, _ = lexical(text)
+    for match in re.finditer(blocking, code):
+        report(path, text, match.start(), 'the client engine must not block on I/O')
+
 # A glob or named import of libc's kill makes a bare kill( call; only ko_sys::pid signals.
 for path in glob.glob('ko/**/*.rs', recursive=True) + glob.glob('ko_*/**/*.rs', recursive=True):
     if path == 'ko_sys/src/pid/desktop.rs':

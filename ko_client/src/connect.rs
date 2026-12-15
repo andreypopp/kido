@@ -53,6 +53,20 @@ impl Backoff {
 
     pub open spec fn wf(self) -> bool { 100 <= self.value() <= 2000 }
 
+    pub(crate) open spec fn nanoseconds(self) -> u64 { (self.value() * 1_000_000) as u64 }
+
+    pub open spec fn next_value(self) -> u64 {
+        if 2 * self.value() <= 2000 { (2 * self.value()) as u64 } else { 2000 }
+    }
+
+    #[cfg(any(all(target_vendor = "apple", feature = "tls"), test, verus_keep_ghost))]
+    pub(crate) fn nanos(self) -> (ns: u64)
+        requires self.wf(),
+        ensures ns == self.nanoseconds(),
+    {
+        self.ms * 1_000_000
+    }
+
     pub fn first() -> (backoff: Self)
         ensures backoff.value() == 100, backoff.wf(),
     {
@@ -61,9 +75,7 @@ impl Backoff {
 
     pub fn after(self) -> (backoff: Self)
         requires self.wf(),
-        ensures backoff.wf(), backoff.value() == if 2 * self.value() <= 2000 {
-            2 * self.value()
-        } else { 2000 },
+        ensures backoff.wf(), backoff.value() == self.next_value(),
     {
         let doubled = self.ms * 2;
         Self { ms: if doubled <= 2000 { doubled } else { 2000 } }

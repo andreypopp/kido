@@ -432,8 +432,25 @@ and P5. The views are in the machine as ids with `Waiting` or "has a
 link", so that `lost` and `rejoin` return them. The engine gets
 `classify`, `perform`, `settle` and the one timer, and loses the
 client half of section 2.4. The lint rule against a wait in the loop (section 3) lands here.
-No behaviour changes. New tests: unit tests in `links.rs` that walk
-each row of the event table for the client; no new socket test.
+One behaviour changes: fault 2 is fixed here and not in unit 4,
+because the machine cannot hold "up and probing"; an error in the
+turn of the welcome goes to `lost`. Its test is written first
+(the row of fault 2 in unit 4's table). A silent link is also found
+at its deadline, not at the next 2 s poll.
+
+The shapes that unit 2 settled, where they differ from section 2.1:
+`due(&self, now)` and `deadline(&self)` are pure, and the engine's
+next call makes the transition (`join(now)` for a due retry,
+`join_failed` or `probed` for a due join, `lost` for a silent
+client, `view_down` for a silent view), so `due(now)` is `None`
+exactly when `now` is before `deadline()`. `hint` returns the links
+to ping (`Probe { client, views }`) and makes no rejoin itself; the
+engine calls `rejoin(now)`. A view is `Waiting`, `Connecting` (no
+deadline in the machine until unit 3) or `Open(Reads)`. The engine
+tells the machine a decoder's pause before each `hint` and each
+`due`, and at the end of each view turn. `classify` is only
+`Code::class` here. New tests: unit tests in `links.rs` that walk
+each row of the event table for the client.
 
 **Unit 3. `Links` for the views.** `Wire`, `pending`, the view
 methods, W1, P1 and P2. The engine loses the rest of section 2.4.

@@ -494,13 +494,40 @@ probe. Verus proves that a later byte ends the probe and an earlier or
 equal time keeps it, that a hint gives a probe of at most `now +
 probe` and never extends a running one, and that a link that is not
 silent is before `heard + watchdog` and before its probe; each sum
-saturates. The engine keeps one `Watch` for the `/client` link and one
-for each open view link whose reads are not paused; a pause drops it
-and a resume makes a new one. The engine is trusted to give each
-`Watch` the link's receive time after each turn and write of the link,
-before the next check. `connect.rs`'s `Backoff` is the one backoff of
-the Apple FFI and of the terminal client: Verus proves that it starts
-at 100 ms and doubles to 2 s and never leaves that range.
+saturates. `connect.rs`'s `Backoff` is the one backoff of the Apple
+FFI and of the terminal client: Verus proves that it starts at 100 ms
+and doubles to 2 s and never leaves that range.
+
+`Links` is the state of the `/client` link and of each view link: the
+phase of the client (waiting to retry, joining, probing the version,
+up with its `Watch`, stopped), the backoff, the outage record and, for
+each view, whether it waits, dials or reads (with its `Watch`) or is
+paused. The machine has no error code and no text: the engine maps
+each `Code` to a `Class` (terminal, no server, other). Verus proves:
+while the client is not up, every view waits; stopped is final; the
+backoff stays in its range; `deadline()` is the minimum of the retry,
+the join or probe limit, the client's watch and the watch of each view
+that reads, and `due(now)` is nothing exactly when `now` is before it,
+with one due thing in a fixed order (retry, join, silent client, the
+first silent view); a hint on a stream that did not move gives each
+watched link a probe of at most `now + probe` and keeps an earlier one,
+and the result names the links that need a Ping; an outage doubles the
+backoff and sets the retry at `now` plus the old backoff, reports only
+the first failure of an outage and the first "no server", and names
+exactly the views that had a link; a greeting resets the backoff and
+the record; up follows only a greeting in a join, and a join follows
+only the start, a due retry or a rejoin, so each up has its own dial
+and hello. The proof does not cover the decision in the code of each
+error, nor that the engine calls the machine: the engine is trusted to
+give each `Watch` the link's receive time after each turn and write
+of the link, to apply each result, to arm its one deadline timer at
+the earliest of `deadline()` and the join's own I/O deadline, and to
+call `due` until it returns nothing. `perform` applies a loss: it
+posts `KO_EVENT_FAILED` and the views' link events and drops the
+links. `scripts/lint.sh` refuses the blocking calls (a sleep, a
+blocking wait, flush, receive, upgrade or request) in
+`ko_client/src/ffi/engine.rs` and `ffi/engine/`, so no step of the
+loop waits on the network.
 
 **The server's forward.** `ko_server/src/state/forward/machine.rs`
 holds the state machine of one forward on the server (`Machine`):
