@@ -91,8 +91,8 @@ final class Recorder {
         return dir
     }
 
-    func mismatchServer() throws -> String {
-        let dir = try stateDir()
+    func mismatchServer(at path: String? = nil) throws -> String {
+        let dir = try path ?? stateDir()
         let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"])
         let process = Process()
         process.executableURL = URL(fileURLWithPath: checkout + "/target/debug/ko-fake")

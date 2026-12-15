@@ -274,7 +274,11 @@ of Kido.app (docs/design-ko.md, "Lifecycle and the command line"). Every dial is
 The first welcome must arrive within 20 s (`WindowOwner.welcomeTimeout`),
 else the banner reads "Kido could not reach …" with Start. After that the
 core reconnects by itself; a `failed` event shows "Disconnected from HOST …
-Reconnecting…". A local server that ends while the app runs (killed,
+Reconnecting…" after a grace of 1 s, and a welcome in the grace
+cancels it with no trace: a short loss (a refused view's one loss
+of the client, a quick rejoin) draws nothing. A failure that needs
+the user (a refusal, a certificate, an identity, a mismatch, a
+stop) shows its banner at once. A local server that ends while the app runs (killed,
 crashed, `ko kill-server`) is started again: the connection answers
 its directory client's `KO_ERR_NO_SERVER` with one `KoServer.launch`
 ("Starting the ko server…"), and the next attempt of every client
@@ -858,6 +862,13 @@ pane whose view has no link"): keep for 2 s, then refuse visibly.
   "reconnecting", with " · input not sent" when input was discarded or
   refused. It does not show while the window's outage banner shows,
   which the pane reads from its owner.
+- A view that ended (`KO_EVENT_VIEW_CLOSED`) while the layout keeps
+  its pane opens no link again: ko has no respawn. The surface keeps
+  its last content, and the row gives the dead state. Each key or
+  paste is refused with the beep, at most once a second; reports are
+  dropped; no capsule shows, because the capsule means that the link
+  will come back. A mismatch closes the views too, and its banner
+  says why.
 
 A send that the core accepted while the link was up, and that the
 engine takes after the link dropped, is lost with no beep. The window is

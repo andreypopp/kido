@@ -201,6 +201,7 @@ fn pane_process_failure() {
     )
     .http_error(404);
     v.closed("failed pane view did not close");
+    s.dial_ws(&format!("/panes/{p}/view"), None, 404);
     wait_gone(program, "its pane process");
 }
 

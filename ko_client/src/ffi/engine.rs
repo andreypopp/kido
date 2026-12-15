@@ -148,6 +148,7 @@ impl ViewLink {
 struct Open {
     view: Arc<View>,
     link: ViewLink,
+    resync: bool,
 }
 
 struct Engine<'a> {
@@ -303,7 +304,7 @@ impl Engine<'_> {
     }
 
     fn settle(&mut self) {
-        for id in self.links.pending() {
+        for id in self.links.pending(self.now()) {
             self.dial_view(id);
         }
         let next = self
@@ -480,7 +481,7 @@ impl Engine<'_> {
             .links
             .probed(self.now(), mismatch.is_some(), failed.0.class())
         {
-            Probed::Mismatch => {
+            Probed::Mismatch { .. } => {
                 self.poll.stop(self.dial);
                 std::mem::replace(&mut self.transport, Transport::Direct).dispose(
                     &mut self.poll,
@@ -489,6 +490,7 @@ impl Engine<'_> {
                 self.shared.up.store(false, Ordering::SeqCst);
                 if let Some((code, server)) = mismatch {
                     post(self.shared, Posted::Mismatch(code, server));
+                    self.close_views(code, "server version mismatch");
                 }
             }
             Probed::Lost(lost) => self.perform(lost, failed.0, &failed.1),
@@ -941,11 +943,7 @@ impl Engine<'_> {
         }
         self.release(message);
         match lost {
-            Lost::Stop { .. } => {
-                for open in std::mem::take(&mut self.views) {
-                    self.post_closed(open, code, message);
-                }
-            }
+            Lost::Stop { .. } => self.close_views(code, message),
             Lost::Outage { down, .. } => {
                 let mut down = down.into_iter().peekable();
                 for open in &mut self.views {
@@ -1122,14 +1120,19 @@ impl Engine<'_> {
                     Opened::Kept => self.views.push(Open {
                         view,
                         link: ViewLink::None,
+                        resync: false,
                     }),
-                    Opened::Ended => post(
-                        self.shared,
-                        Posted::View(
-                            view,
-                            ViewEvent::Closed(Code::Closed, string("view handle is stale")),
-                        ),
-                    ),
+                    ended @ (Opened::Stale | Opened::Stopped) => {
+                        let message = if ended == Opened::Stopped {
+                            "the client is stopped"
+                        } else {
+                            "view handle is stale"
+                        };
+                        post(
+                            self.shared,
+                            Posted::View(view, ViewEvent::Closed(Code::Closed, string(message))),
+                        );
+                    }
                 },
                 Command::Lifecycle(Lifecycle::Close(view)) => {
                     self.links.close(view.id);
@@ -1139,7 +1142,13 @@ impl Engine<'_> {
                     }
                 }
                 Command::Lifecycle(Lifecycle::Resync(view, options)) => {
-                    self.send_view(view.id, &ViewRequest::Resync(options));
+                    if self.links.reads(view.id).is_some() {
+                        self.send_view(view.id, &ViewRequest::Resync(options));
+                    } else if let Some(open) =
+                        self.views.iter_mut().find(|open| open.view.id == view.id)
+                    {
+                        open.resync = true;
+                    }
                 }
                 Command::View(id, request) => self.send_view(id, &request),
                 Command::Lifecycle(Lifecycle::PathChanged) => self.path_changed(),
@@ -1195,7 +1204,8 @@ impl Engine<'_> {
                         };
                         match link.ping(&mut self.poll) {
                             Ok(()) => {
-                                self.links.view_heard(id, at(self.started, link.received()));
+                                self.links
+                                    .view_heard(id, at(self.started, link.received()), false);
                                 None
                             }
                             Err(error) => Some((id, error)),
@@ -1242,7 +1252,8 @@ impl Engine<'_> {
                 self.end_link(id, End::Fault(Class::Other), code, &message);
             }
             Ok(()) if self.links.reads(id) == Some(true) => {
-                self.links.view_heard(id, at(self.started, link.received()));
+                self.links
+                    .view_heard(id, at(self.started, link.received()), false);
             }
             Ok(()) => link.interest(&mut self.poll, false),
         }
@@ -1268,6 +1279,7 @@ impl Engine<'_> {
             offset: open.view.resume_offset().and_then(Offset::new),
         };
         let Some(endpoint) = locked(&shared.resolved).clone() else {
+            self.lose(Code::Io, "the connected client has no endpoint");
             return;
         };
         self.links.dialing(id);
@@ -1316,6 +1328,12 @@ impl Engine<'_> {
                 }
             }
             Step::Client(lost) => self.perform(lost, code, message),
+        }
+    }
+
+    fn close_views(&mut self, code: Code, message: &str) {
+        for open in std::mem::take(&mut self.views) {
+            self.post_closed(open, code, message);
         }
     }
 
@@ -1392,7 +1410,20 @@ impl Engine<'_> {
                 }
                 Ok(UpgradeStep::Refused(response)) => {
                     self.poll.unwatch(token);
-                    self.upgrade_error(id, &ko_wire::ws::refused(&response));
+                    let (code, message, verdict) = match response.status {
+                        404 | 410 => (Code::Closed, "the pane is gone".to_owned(), Verdict::Gone),
+                        _ => {
+                            let (code, message) = failure(&ko_wire::ws::refused(&response));
+                            let verdict = if code == Code::NoServer {
+                                Verdict::Fault(code.class())
+                            } else {
+                                Verdict::Refused
+                            };
+                            (code, message, verdict)
+                        }
+                    };
+                    let step = self.links.upgrade_failed(id, self.now(), verdict);
+                    self.step(id, step, code, &message);
                     return;
                 }
                 Err(error) => {
@@ -1413,11 +1444,19 @@ impl Engine<'_> {
 
         let mut outcome = Ok(());
         link.begin_turn();
-        if ready.write || (ready.read && !link.drained()) {
+        if std::mem::take(&mut open.resync) {
+            let options = *locked(&open.view.options);
+            outcome = link
+                .send(json(&ViewRequest::Resync(options)))
+                .map_err(|error| ReadEnd::Outage(failure(&error)));
+            ready.write = true;
+        }
+        if outcome.is_ok() && (ready.write || (ready.read && !link.drained())) {
             outcome = link
                 .settle(&mut self.poll)
                 .map_err(|error| ReadEnd::Outage(failure(&error)));
         }
+        let mut fed_any = false;
         if outcome.is_ok() && (ready.read || ready.write) {
             let now = Instant::now();
             loop {
@@ -1451,7 +1490,12 @@ impl Engine<'_> {
                     outcome = Err(ReadEnd::Outage(protocol_error(message.to_owned())));
                     break;
                 }
+                fed_any = true;
             }
+        }
+        if fed_any || outcome.is_ok() {
+            self.links
+                .view_heard(id, at(self.started, link.received()), fed_any);
         }
         match outcome {
             Err(ReadEnd::Gone) => {
@@ -1461,7 +1505,6 @@ impl Engine<'_> {
                 self.end_link(id, End::Fault(code.class()), code, &message);
             }
             Ok(()) => {
-                self.links.view_heard(id, at(self.started, link.received()));
                 if open.view.paused() {
                     self.links.paused(id);
                 }

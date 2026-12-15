@@ -17,6 +17,7 @@ struct KeptInput {
     private enum Phase {
         case up
         case down(Outage, Retention)
+        case closed
     }
 
     private enum Paste {
@@ -58,6 +59,11 @@ struct KeptInput {
         return bytes
     }
 
+    mutating func close() {
+        phase = .closed
+        if case .keeping = paste { paste = .swallowing }
+    }
+
     mutating func flushClosed() {
         if case .down(_, let retention) = phase { phase = .down(.reconnecting, retention) }
     }
@@ -74,7 +80,7 @@ struct KeptInput {
             if input.suffix(Self.pasteEnd.count) == Self.pasteEnd { paste = .none }
             return .drop
         }
-        guard case .down(let outage, let retention) = phase else { return .send }
+        if case .up = phase { return .send }
 
         let offset: Int?
         if case .keeping(let start) = paste { offset = start } else { offset = nil }
@@ -82,8 +88,10 @@ struct KeptInput {
         let pasting = offset != nil || input.starts(with: Self.pasteStart)
         let open = pasting && input.suffix(Self.pasteEnd.count) != Self.pasteEnd
 
-        switch retention {
-        case .keeping(let since, var bytes, let lost):
+        switch phase {
+        case .up: return .send
+        case .closed: break
+        case .down(let outage, .keeping(let since, var bytes, let lost)):
             if !lost, input.count <= Self.limit - bytes.count {
                 paste = open ? .keeping(start: offset ?? bytes.count) : .none
                 bytes.append(input)
@@ -92,7 +100,7 @@ struct KeptInput {
             }
             if let offset { bytes.removeLast(bytes.count - offset) }
             phase = .down(outage, .keeping(since: since, bytes: bytes, lost: true))
-        case .refusing: phase = .down(outage, .refusing(lost: true))
+        case .down(let outage, .refusing): phase = .down(outage, .refusing(lost: true))
         }
         paste = open ? .swallowing : .none
         let beep = lastBeep.map { now - $0 >= .seconds(1) } ?? true

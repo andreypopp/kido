@@ -511,6 +511,12 @@ or no resize marker in the range, the view begins with the bytes and
 markers since that offset and no snapshot. This is the reconnect path
 and costs nothing.
 
+The upgrade of a view of an unknown or removed pane is `not_found`
+(404), and of a pane whose pane process ended is `gone` (410): both
+mean that no view of the pane can open, and a client ends the view.
+The second answer exists only between the end of the pane process
+and the sweep that removes the pane.
+
 Backpressure: when a view's write would block, the server stops
 writing it and counts. When the connection drains, if the unsent
 bytes are below `resume_threshold` (64 KiB) it writes them and their

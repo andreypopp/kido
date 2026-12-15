@@ -100,16 +100,22 @@ extern "C" {
  * A null request pointer returns KO_ERR_ARGUMENT and sends nothing. Select
  * and switch return KO_ERR_INVALID when the request ids are exhausted.
  *
- * A view's link ends without its view only when the pane is gone or the
- * server restarted (KO_EVENT_VIEW_CLOSED). Any other end of the link (a close
+ * A view ends (KO_EVENT_VIEW_CLOSED) when its pane is gone or its pane process
+ * ended (a `gone` close, an upgrade answered 404 or 410), when the server
+ * restarted, when the client stops (a refusal, a mismatch), when a view is
+ * opened on a stopped client, and when the server refuses the view's upgrade
+ * a second time before it opened again. Any other end of the link (a close
  * frame other than `gone`, an I/O error, or 60 s with no byte while the view
  * reads) is an outage of that link: KO_EVENT_VIEW_LINK reports it with its
  * code and message, and the core opens the link again with the current
- * client, at the offset of the last bytes that were delivered. A view's
+ * client, at the offset of the last bytes that were delivered. The first
+ * reopen is immediate; a later one with no message from the view since the
+ * previous reopen waits for the view's backoff (100 ms to 2 s). A resync that
+ * the core takes while the link is down is sent when the link opens. A view's
  * upgrade runs in the I/O thread's loop, so the `/client` link and the other
- * views keep their pongs while it waits. An upgrade that fails is a loss of
- * the `/client` connection: the core connects again and then opens every
- * view whose pane is in the new layout. KO_EVENT_VIEW_LINK with KO_OK reports
+ * views keep their pongs while it waits. Another refusal or failure of an
+ * upgrade (a proxy's 502 included, which never ends the view) is a loss of the `/client` connection: the core connects again and
+ * then opens every view whose pane is in the new layout. KO_EVENT_VIEW_LINK with KO_OK reports
  * each link that is up. While a view's link is not up, ko_view_input returns
  * KO_ERR_CLOSED and sends nothing.
  *
@@ -327,7 +333,7 @@ typedef struct ko_view_restored {
     ko_restore_result result;
 } ko_view_restored;
 
-/* The view is over: its pane is gone, or the server restarted. */
+/* The view is over, in one of the cases of the view rules at the top. */
 typedef struct ko_view_closed {
     void *view;
     ko_code code;
@@ -1044,7 +1050,7 @@ ko_code ko_client_runtime_down(const ko_client *client, const char *name, const 
  * view begins with a snapshot (full if `history`), which the core streams to
  * `restore`, and goes on with the bytes and resizes that it gives to `feed`.
  * KO_EVENT_VIEW_RESTORED reports each restore on the caller's queue. A failure
- * ends the view with KO_EVENT_VIEW_CLOSED only when its pane is gone or the server restarted.
+ * ends the view with KO_EVENT_VIEW_CLOSED only in the cases of the header's view rules.
  * KO_EVENT_VIEW_LINK reports a link outage and its automatic reopen.
  * A known page pane returns KO_REFUSED and leaves `out` null.
  */

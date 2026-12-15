@@ -395,7 +395,7 @@ impl Mirror {
                 }
                 Ok(UpgradeStep::Refused(response)) => {
                     poll.unwatch(token);
-                    if response.status == 404 {
+                    if matches!(response.status, 404 | 410) {
                         return Ok(());
                     }
                     return Err(text(ko_wire::ws::refused(&response)));
@@ -1011,7 +1011,7 @@ mod tests {
             peer.read().unwrap(),
             tungstenite::Message::Pong(b"ping".to_vec().into())
         );
-        held.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        held.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n")
             .unwrap();
         mirror
             .handle(&mut poll, wire::buffered(token), Instant::now())

@@ -2152,6 +2152,7 @@ mod tests {
     struct Delivered {
         seen: Seen,
         name: Option<String>,
+        closed_view: Option<usize>,
     }
 
     struct Probe {
@@ -2182,6 +2183,7 @@ mod tests {
         // SAFETY: user is the Probe that the test keeps alive until its queue is flushed,
         // and event is valid during the callback.
         let (probe, event) = unsafe { (&*user.cast::<Probe>(), &*event) };
+        let mut closed_view = None;
         let seen = match event.kind {
             EVENT_WELCOME => {
                 // SAFETY: the event kind selects welcome; the local array and its NUL-terminated id stay valid through ko_client_size, and the fixture keeps its client live.
@@ -2271,6 +2273,7 @@ mod tests {
             EVENT_VIEW_CLOSED => {
                 // SAFETY: this arm matches the event kind for this union member.
                 let closed = unsafe { event.body.view_closed };
+                closed_view = Some(closed.view.addr());
                 // SAFETY: the message is readable and NUL-terminated during the callback.
                 Seen::Closed(closed.code, unsafe { owned(closed.message) })
             }
@@ -2338,6 +2341,7 @@ mod tests {
         let _ = probe.events.send(Delivered {
             seen,
             name: thread.name().map(str::to_owned),
+            closed_view,
         });
         if event.kind == EVENT_WELCOME {
             (probe.on_welcome)(probe);
@@ -2589,6 +2593,16 @@ mod tests {
 
     type Stall = Option<(String, Mutex<Sender<()>>)>;
 
+    fn refuse_upgrade(stream: &mut UnixStream, status: ko_wire::http::Status) {
+        use ko_wire::http::{self, Policy};
+        let _ = stream.write_all(&http::response(
+            status,
+            &[("Content-Length", "0")],
+            b"",
+            Policy::Control,
+        ));
+    }
+
     fn handle(
         mut stream: UnixStream,
         queued: &Queued,
@@ -2636,9 +2650,20 @@ mod tests {
                     queued.1.pop_front()
                 }
             };
-            let Some(script) = script.flatten() else {
-                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-                return;
+            let script = match script {
+                Some(Some(script)) => script,
+                refusal => {
+                    use ko_wire::http::Status;
+                    refuse_upgrade(
+                        &mut stream,
+                        if refusal.is_some() {
+                            Status::Internal
+                        } else {
+                            Status::NotFound
+                        },
+                    );
+                    return;
+                }
             };
             let accept = derive_accept_key(key.as_bytes());
             let _ = write!(
@@ -3479,6 +3504,22 @@ mod tests {
     }
 
     #[test]
+    fn a_path_hint_during_a_stalled_join_dials_again() {
+        let (dialed, dials) = channel();
+        let server = serve(
+            "hint-joining",
+            client_script(|socket, _| wait_for_hangup(socket)).stall("/client", dialed),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        dials.recv_timeout(WAIT).unwrap();
+        assert_eq!(ko_client_path_changed(client), Code::Ok);
+        let second = dials.recv_timeout(Duration::from_secs(2));
+        close(client);
+        assert_eq!(second, Ok(()), "the path hint did not dial again");
+    }
+
+    #[test]
     fn a_view_opened_before_the_first_greeting_gets_its_snapshot() {
         let (release, held) = channel();
         let server = serve(
@@ -3764,6 +3805,77 @@ mod tests {
         assert_eq!(decoder.ran_on().len(), 1, "no second restore");
         close(client);
         close_view(view);
+    }
+
+    #[test]
+    fn a_resync_during_an_outage_gets_a_snapshot() {
+        let (disconnect, disconnected) = channel();
+        let (reopening, reopening_rx) = channel();
+        let (release, held) = channel();
+        let held = Mutex::new(held);
+        let first = AtomicBool::new(true);
+        let (resynced, resync_rx) = channel();
+        let server = serve(
+            "resync-outage",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .view(move |socket, _| {
+                send_binary(socket, slice_record(100, true, true, true, b"old"));
+                disconnected.recv_timeout(WAIT).unwrap();
+            })
+            .view(move |socket, _| {
+                let requests = text_messages(socket, 1);
+                let got_resync = !requests.is_empty();
+                let _ = resynced.send(requests);
+                if got_resync {
+                    send_binary(socket, slice_record(110, true, true, true, b"new"));
+                    wait_for_hangup(socket);
+                }
+            })
+            .raw(move |request, _| {
+                if request.target.starts_with("/panes/pane_1/view")
+                    && !first.swap(false, Ordering::SeqCst)
+                {
+                    let _ = reopening.send(());
+                    let _ = locked(&held).recv_timeout(WAIT);
+                }
+                false
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let view = open_view(client, Decoder::new(|_| Restored::Ok), true);
+        assert_eq!(fixture.next(), Seen::Restored(1, Restored::Ok));
+        assert!(matches!(
+            fixture.links.recv_timeout(WAIT),
+            Ok(Seen::Link(Code::Ok, _))
+        ));
+        disconnect.send(()).unwrap();
+        assert!(
+            matches!(fixture.links.recv_timeout(WAIT), Ok(Seen::Link(code, _)) if code != Code::Ok)
+        );
+        reopening_rx.recv_timeout(WAIT).unwrap();
+        let handle = handle_of(view);
+        handle.view.resync(History::All);
+        until("the worker took the resync during the outage", || {
+            locked(&handle.view.shared.commands).pending.is_empty()
+        });
+        release.send(()).unwrap();
+        let requests = resync_rx.recv_timeout(Duration::from_secs(2));
+        if requests.is_ok() {
+            assert!(matches!(fixture.next(), Seen::Restored(_, Restored::Ok)));
+        }
+        close_view(view);
+        close(client);
+        assert_eq!(
+            requests.as_deref(),
+            Ok(&[r#"{"type":"resync","history":"all","images":"none"}"#.to_owned()][..]),
+            "the replacement view must receive the resync before it can restore a snapshot"
+        );
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5097,6 +5209,96 @@ mod tests {
             ["/panes/pane_4", "/windows/window_2", "/sessions/session_9"]
         );
         close(client);
+    }
+
+    fn mismatch_after_welcome(name: &str) -> (Server, Sender<()>) {
+        let (disconnect, disconnected) = channel();
+        let first = AtomicBool::new(true);
+        let body = format!(
+            r#"{{"protocol":"2.0","vt":"{}","build":"theirs"}}"#,
+            protocol::version().vt
+        );
+        let routes = client_script(move |socket, _| {
+            welcomed(socket);
+            disconnected.recv_timeout(WAIT).unwrap();
+        })
+        .view(|socket, _| {
+            send_binary(socket, slice_record(10, true, true, true, b"one"));
+            wait_for_hangup(socket);
+        })
+        .view(|socket, _| {
+            send_binary(socket, slice_record(20, true, true, true, b"two"));
+            wait_for_hangup(socket);
+        })
+        .raw(move |request, stream| {
+            if request.target != "/client" || first.swap(false, Ordering::SeqCst) {
+                return false;
+            }
+            refuse_upgrade(stream, ko_wire::http::Status::UpgradeRequired);
+            true
+        })
+        .plain(move |request| (request.target == "/version").then(|| (200, body.clone())));
+        (serve(name, routes), disconnect)
+    }
+
+    #[test]
+    fn a_mismatch_closes_every_view() {
+        let (server, disconnect) = mismatch_after_welcome("mismatch-views");
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let decoders = [
+            Decoder::new(|_| Restored::Ok),
+            Decoder::new(|_| Restored::Ok),
+        ];
+        let first = open_view(client, decoders[0], true);
+        let second = open_view_of(c"pane_2", client, decoders[1], true);
+        for _ in 0..2 {
+            assert!(matches!(fixture.next(), Seen::Restored(..)));
+        }
+        disconnect.send(()).unwrap();
+        assert!(matches!(fixture.next(), Seen::Failed(..)));
+        assert!(matches!(
+            fixture.next(),
+            Seen::Mismatch(Code::ProtocolMismatch, ..)
+        ));
+        let mut closed = [(); 2].map(|()| {
+            let event = fixture.delivered();
+            assert_eq!(
+                event.seen,
+                Seen::Closed(Code::ProtocolMismatch, "server version mismatch".to_owned())
+            );
+            event.closed_view.unwrap()
+        });
+        closed.sort_unstable();
+        let mut expected = decoders.map(|decoder| std::ptr::from_ref(decoder).addr());
+        expected.sort_unstable();
+        assert_eq!(closed, expected);
+        assert_eq!(fixture.quiet(), []);
+        close_view(first);
+        close_view(second);
+        close(client);
+    }
+
+    #[test]
+    fn a_view_opened_on_a_stopped_client_is_closed() {
+        let (server, disconnect) = mismatch_after_welcome("stopped-open");
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        disconnect.send(()).unwrap();
+        assert!(matches!(fixture.next(), Seen::Failed(..)));
+        assert!(matches!(fixture.next(), Seen::Mismatch(..)));
+        let view = open_view(client, Decoder::new(|_| Restored::Ok), true);
+        let event = fixture.events.recv_timeout(Duration::from_secs(2));
+        close_view(view);
+        close(client);
+        assert!(
+            matches!(event, Ok(ref event) if event.seen == Seen::Closed(Code::Closed, "the client is stopped".to_owned())),
+            "opening a view on a stopped client did not report a view close"
+        );
     }
 
     #[test]
@@ -7356,6 +7558,162 @@ mod tests {
             ("refused-reopen", ViewOutage::Refused),
         ] {
             replaced_view(name, outage);
+        }
+    }
+
+    #[test]
+    fn a_view_of_a_missing_pane_ends_with_one_hello() {
+        let server = serve(
+            "missing-view",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .raw(|request, stream| {
+                use ko_wire::http::Status;
+                let status = if request.target.starts_with("/panes/pane_1/view") {
+                    Status::NotFound
+                } else if request.target.starts_with("/panes/pane_2/view") {
+                    Status::Gone
+                } else {
+                    return false;
+                };
+                refuse_upgrade(stream, status);
+                true
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let first = open_view(client, Decoder::new(|_| Restored::Ok), true);
+        let second = open_view_of(c"pane_2", client, Decoder::new(|_| Restored::Ok), true);
+        for _ in 0..2 {
+            assert_eq!(
+                fixture.next(),
+                Seen::Closed(Code::Closed, "the pane is gone".to_owned())
+            );
+        }
+        let events = fixture.quiet();
+        close_view(first);
+        close_view(second);
+        close(client);
+        assert_eq!(events, []);
+        assert_eq!(server.heads("GET", "/client").len(), 1);
+    }
+
+    #[test]
+    fn a_refused_view_upgrade_does_not_loop_the_client() {
+        let server = serve(
+            "refused-view",
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .client(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            })
+            .view(|socket, _| {
+                send_binary(socket, slice_record(10, true, true, true, b"old"));
+                wait_for_hangup(socket);
+            })
+            .view(|socket, _| {
+                send_binary(socket, slice_record(20, true, true, true, b"new"));
+                wait_for_hangup(socket);
+            })
+            .raw(|request, stream| {
+                if !request.target.starts_with("/panes/pane_2/view") {
+                    return false;
+                }
+                refuse_upgrade(stream, ko_wire::http::Status::Internal);
+                true
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let decoder = Decoder::new(|snapshot| {
+            if pull(snapshot, usize::MAX, 64).is_ok() {
+                Restored::Ok
+            } else {
+                Restored::Rejected
+            }
+        });
+        let live = open_view(client, decoder, true);
+        assert!(matches!(fixture.next(), Seen::Restored(..)));
+        let refused = open_view_of(c"pane_2", client, Decoder::new(|_| Restored::Ok), true);
+        let message = "WebSocket upgrade failed: 500 Internal Server Error".to_owned();
+        assert_eq!(fixture.next(), Seen::Failed(Code::Io, message.clone()));
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let events = [fixture.next(), fixture.next()];
+        assert!(
+            events.contains(&Seen::Closed(Code::Io, message)),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Seen::Restored(_, Restored::Ok))),
+            "{events:?}"
+        );
+        let later = fixture.quiet();
+        close_view(live);
+        close_view(refused);
+        close(client);
+        assert_eq!(later, []);
+        assert_eq!(server.heads("GET", "/client").len(), 2);
+    }
+
+    #[test]
+    fn a_view_that_closes_at_once_each_time_opens_again_with_a_delay() {
+        let (dialed, dials) = channel();
+        let routes = (0..3).fold(
+            client_script(|socket, _| {
+                welcomed(socket);
+                wait_for_hangup(socket);
+            }),
+            |routes, _| {
+                let dialed = dialed.clone();
+                routes.view(move |_, _| dialed.send(Instant::now()).unwrap())
+            },
+        );
+        let server = serve(
+            "view-delay",
+            routes.view(move |socket, _| {
+                dialed.send(Instant::now()).unwrap();
+                wait_for_hangup(socket);
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect(&server);
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let view = open_view(client, Decoder::new(|_| Restored::Ok), true);
+        let times = [(); 4].map(|()| dials.recv_timeout(WAIT).unwrap());
+        for _ in 0..3 {
+            assert!(matches!(
+                fixture.links.recv_timeout(WAIT),
+                Ok(Seen::Link(Code::Ok, _))
+            ));
+            assert!(
+                matches!(fixture.links.recv_timeout(WAIT), Ok(Seen::Link(code, _)) if code != Code::Ok)
+            );
+        }
+        assert!(matches!(
+            fixture.links.recv_timeout(WAIT),
+            Ok(Seen::Link(Code::Ok, _))
+        ));
+        close_view(view);
+        close(client);
+        for (pair, millis) in times[1..].windows(2).zip([100, 200]) {
+            let elapsed = pair[1].duration_since(pair[0]);
+            assert!(
+                elapsed >= Duration::from_millis(millis),
+                "expected at least {millis} ms between view dials, got {elapsed:?}"
+            );
         }
     }
 

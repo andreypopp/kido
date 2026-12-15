@@ -715,7 +715,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             let Some(view) = opened else {
                 return error(
                     &mut state.conns[index],
-                    ErrorKind::Io,
+                    ErrorKind::Gone,
                     Refusal::Ended.to_string(),
                 );
             };
@@ -1038,6 +1038,30 @@ mod tests {
             ko_headers()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn a_view_of_a_pane_whose_process_ended_is_gone() {
+        let mut server = harness("ended-view-upgrade");
+        let pane = server.pane;
+        server
+            .state
+            .panes
+            .find_mut(pane)
+            .unwrap()
+            .shutdown(&mut crate::pane_proc::Io {
+                poll: &mut server.poll,
+                events: &mut Vec::new(),
+                sink: &mut |_| {},
+            });
+        let reply =
+            String::from_utf8_lossy(server.exchange(&upgrade(&format!("/panes/{pane}/view"))));
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let error: protocol::Error = protocol::decode(body.as_bytes()).unwrap();
+        assert_eq!(
+            (head.lines().next(), error.kind),
+            (Some("HTTP/1.1 410 Gone"), ErrorKind::Gone)
+        );
     }
 
     fn text(text: &str) -> Vec<u8> {

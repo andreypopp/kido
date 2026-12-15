@@ -282,10 +282,10 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             if let input = owner.visualInput { return input(data) }
             owner.visualSent.append(data)
             #endif
-            guard let view else { return inputFailed(KO_ERR_CLOSED) }
             let now = ContinuousClock.now
             var offer = keptInput.offer(data, now: now)
             if offer == .send {
+                guard let view else { return inputFailed(KO_ERR_CLOSED) }
                 do {
                     try view.text(data)
                     inputFailure = nil
@@ -375,12 +375,12 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
 
         // ko_view_close waits for a restore or a feed that runs, so it runs on a utility queue; the
         // surface stays alive until it returned.
-        func detach(owner: PaneView?) {
+        func detach(owner: PaneView?, closed: Bool = false) {
             guard let view else { return }
             attachment = nil
             inputDeadline?.cancel()
             inputDeadline = nil
-            keptInput = KeptInput()
+            if closed { keptInput.close() } else { keptInput = KeptInput() }
             owner?.refreshReconnect()
             restoring = false
             DispatchQueue.global(qos: .utility).async { [self, owner] in
@@ -413,7 +413,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 owner.needsLayout = true
             case .closed(_, let message):
                 note("view of \(pane) closed: \(message)")
-                detach(owner: owner)
+                detach(owner: owner, closed: true)
             case .link(let code, let message):
                 let now = ContinuousClock.now
                 if code == KO_OK {

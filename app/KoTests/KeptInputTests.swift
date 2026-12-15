@@ -126,6 +126,20 @@ final class KeptInputTests: XCTestCase {
         XCTAssertEqual(input.linkUp(now: start), Data(keys.joined().utf8))
     }
 
+    func testAPermanentlyClosedViewRefusesInputWithoutACapsule() {
+        var input = KeptInput()
+        input.linkDown(now: start)
+        XCTAssertEqual(input.offer(Data("kept".utf8), now: start), .keep)
+        input.close()
+        XCTAssertEqual(input.offer(Data("\u{1b}[I".utf8), now: start), .drop)
+        XCTAssertEqual(input.offer(Data("\u{1b}[<64;10;20M".utf8), now: start), .drop)
+        XCTAssertEqual(input.offer(Data("key".utf8), now: start), .refuse(beep: true))
+        XCTAssertEqual(input.offer(prefix + Data("paste".utf8) + suffix, now: start + .milliseconds(999)), .refuse(beep: false))
+        XCTAssertEqual(input.offer(Data("key".utf8), now: start + .seconds(1)), .refuse(beep: true))
+        XCTAssertNil(input.capsule)
+        XCTAssertEqual(input.linkUp(now: start + .seconds(1)), Data())
+    }
+
     func testRefusalBeepsAtMostOnceEachSecond() {
         var input = KeptInput()
         input.linkDown(now: start)

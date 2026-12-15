@@ -136,11 +136,20 @@ enum Client {
 #[derive(Debug)]
 enum Reads { Reading(Watch), Paused }
 
-#[derive(Debug)]
-enum Wire { Waiting, Connecting, Open(Reads) }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry { Fresh, Again(Backoff) }
+
+impl Retry {
+    spec fn wf(self) -> bool {
+        self matches Retry::Again(backoff) ==> backoff.wf()
+    }
+}
 
 #[derive(Debug)]
-struct ViewState { id: u64, wire: Wire }
+enum Wire { Waiting { from: At }, Connecting, Open(Reads) }
+
+#[derive(Debug)]
+struct ViewState { id: u64, wire: Wire, retry: Retry, refused: bool }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Lost { Outage { report: bool, down: Vec<u64> }, Stop { closed: Vec<u64> } }
@@ -149,7 +158,7 @@ pub(crate) enum Lost { Outage { report: bool, down: Vec<u64> }, Stop { closed: V
 pub(crate) enum Failed { Probe, Lost(Lost) }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Probed { Mismatch, Lost(Lost) }
+pub(crate) enum Probed { Mismatch { closed: Vec<u64> }, Lost(Lost) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Due { None, Dial, Join, Probe, Silent, View(u64) }
@@ -164,10 +173,10 @@ pub(crate) enum Carrier { Quic, Stream { moved: bool } }
 pub(crate) enum Hint { Ignore, Migrate, Rejoin, Probe { client: bool, views: Vec<u64> } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Opened { Kept, Ended }
+pub(crate) enum Opened { Kept, Stale, Stopped }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict { Admission, Stream, Fault(Class) }
+pub(crate) enum Verdict { Admission, Gone, Stream, Refused, Fault(Class) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End { Gone, Fault(Class) }
@@ -240,8 +249,8 @@ impl Links {
 
     pub(crate) closed spec fn probe_result(&self, next: &Self, now: At, mismatch: bool, class: Class, probed: Probed) -> bool {
         if mismatch {
-            probed is Mismatch && next.client is Stopped
-                && next.views@ == self.views@ && self.stable_outage(next)
+            probed matches Probed::Mismatch { closed }
+                && Self::stopped_with(self.views@, next, closed@) && self.stable_outage(next)
         } else {
             probed matches Probed::Lost(lost) && self.outcome(self.views@, next, now, class, lost)
         }
@@ -252,7 +261,7 @@ impl Links {
                 next.client is Stopped && next.views@ == self.views@ && result is Ignore
             } else {
                 next.starts_join(now, self.limits)
-                    && Self::same_ids(self.views@, next.views@)
+                    && Self::reset(self.views@, next.views@, now)
                     && (result matches Rejoin::Rejoin { down } && down@ == Self::ids(self.views@, self.views@.len(), false))
             }
     }
@@ -265,12 +274,14 @@ impl Links {
     }
 
     pub(crate) closed spec fn deadline_is(&self, deadline: Option<At>) -> bool {
-        Self::time(deadline) == self.minimum(self.views@.len())
+        Self::time(deadline) == self.minimum(self.views@.len(), true)
             && (!(self.client is Stopped) ==> deadline is Some)
+            && (self.client is Up ==> forall|i: int| 0 <= i < self.views@.len()
+                ==> Self::before_waiting(#[trigger] self.views@[i], deadline))
     }
 
     pub(crate) closed spec fn due_is(&self, now: At, due: Due) -> bool {
-        ((due is None) <==> Self::future(self.minimum(self.views@.len()), now)) &&
+        ((due is None) <==> Self::future(self.minimum(self.views@.len(), false), now)) &&
             match due {
                 Due::Dial => self.client matches Client::Waiting { retry } && now.ns() >= retry.ns(),
                 Due::Join => self.client matches Client::Joining { due } && now.ns() >= due.ns(),
@@ -291,11 +302,9 @@ impl Links {
                 hint is Ignore && next.client == self.client && next.views@ == self.views@
             } else if carrier is Quic {
                 hint is Migrate && next.client == self.client && next.views@ == self.views@
-            } else if self.client is Waiting
-                || (self.client is Up && carrier == (Carrier::Stream { moved: true }))
-            {
+            } else if !(self.client is Up) || carrier == (Carrier::Stream { moved: true }) {
                 hint is Rejoin && next.client == self.client && next.views@ == self.views@
-            } else if self.client is Up {
+            } else {
                 let w = self.client->Up_0;
                 hint matches Hint::Probe { client, views } && client == (w.probe is None)
                     && (next.client matches Client::Up(p) && p.heard == w.heard
@@ -304,8 +313,6 @@ impl Links {
                     && next.views@.len() == self.views@.len()
                     && forall|i: int| 0 <= i < self.views@.len() ==>
                         #[trigger] Self::probed_view(self.views@[i], next.views@[i], now, self.limits)
-            } else {
-                hint is Ignore && next.client == self.client && next.views@ == self.views@
             }
     }
 
@@ -325,6 +332,19 @@ impl Links {
     closed spec fn same_ids(rows: Seq<ViewState>, next: Seq<ViewState>) -> bool {
         rows.len() == next.len() &&
             forall|i: int| 0 <= i < next.len() ==> (#[trigger] next[i]).id == rows[i].id
+    }
+
+    spec fn reset_row(v: ViewState, now: At) -> ViewState {
+        if v.wire is Waiting { v } else { ViewState { wire: Wire::Waiting { from: now }, ..v } }
+    }
+
+    spec fn reset(rows: Seq<ViewState>, next: Seq<ViewState>, now: At) -> bool {
+        rows.len() == next.len() &&
+            forall|i: int| 0 <= i < next.len() ==> #[trigger] next[i] == Self::reset_row(rows[i], now)
+    }
+
+    spec fn retries(rows: Seq<ViewState>) -> bool {
+        forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).retry.wf()
     }
 
     closed spec fn contains(rows: Seq<ViewState>, id: u64) -> bool {
@@ -364,7 +384,9 @@ impl Links {
 
     pub(crate) closed spec fn wf(&self) -> bool {
         self.backoff.wf() && (!(self.client is Up) ==> self.waiting_views())
+            && (self.client is Stopped ==> self.views@.len() == 0)
             && Self::distinct(self.views@) && Self::below(self.views@, self.floor)
+            && Self::retries(self.views@)
     }
 
     pub(crate) closed spec fn initial(&self) -> bool {
@@ -429,8 +451,9 @@ impl Links {
         ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).probe_result(final(self), now, mismatch, class, probed),
     {
         if mismatch {
+            let closed = self.reset_views(true, now);
             self.client = Client::Stopped;
-            Probed::Mismatch
+            Probed::Mismatch { closed }
         } else {
             Probed::Lost(self.lost(now, class))
         }
@@ -445,6 +468,10 @@ impl Links {
         }
     }
 
+    spec fn stopped_with(rows: Seq<ViewState>, next: &Self, closed: Seq<u64>) -> bool {
+        next.client is Stopped && next.views@.len() == 0 && closed == Self::ids(rows, rows.len(), true)
+    }
+
     spec fn outcome(&self, rows: Seq<ViewState>, next: &Self, now: At, class: Class, lost: Lost) -> bool {
         let report = class is Terminal || self.reported is Nothing
             || (class is NoServer && !(self.reported is NoServer));
@@ -452,13 +479,12 @@ impl Links {
             if class is NoServer { Reported::NoServer } else { Reported::Other }
         } else { self.reported }
         && if class is Terminal {
-            lost matches Lost::Stop { closed } && next.client is Stopped
-                && next.views@.len() == 0 && closed@ == Self::ids(rows, rows.len(), true)
+            lost matches Lost::Stop { closed } && Self::stopped_with(rows, next, closed@)
         } else {
             lost matches Lost::Outage { report: reported, down } && reported == report
                 && (next.client matches Client::Waiting { retry }
                 && retry.ns() == now.end(self.backoff.nanoseconds()))
-                && Self::same_ids(rows, next.views@)
+                && Self::reset(rows, next.views@, now)
                 && next.backoff.value() == self.backoff.next_value()
                 && down@ == Self::ids(rows, rows.len(), false)
         }
@@ -477,7 +503,7 @@ impl Links {
             self.reported = if matches!(class, Class::NoServer) { Reported::NoServer } else { Reported::Other };
         }
         let terminal = matches!(class, Class::Terminal);
-        let ids = self.reset_views(terminal);
+        let ids = self.reset_views(terminal, now);
         if terminal {
             self.client = Client::Stopped;
             Lost::Stop { closed: ids }
@@ -498,13 +524,13 @@ impl Links {
         }
     }
 
-    fn reset_views(&mut self, remove: bool) -> (ids: Vec<u64>)
+    fn reset_views(&mut self, remove: bool, now: At) -> (ids: Vec<u64>)
         requires old(self).wf(),
         ensures old(self).preserves_ids(final(self)),
             Self::distinct(final(self).views@), Self::below(final(self).views@, final(self).floor),
-            final(self).waiting_views(),
+            final(self).waiting_views(), Self::retries(final(self).views@),
             ids@ == Self::ids(old(self).views@, old(self).views@.len(), remove),
-            if remove { final(self).views@.len() == 0 } else { Self::same_ids(old(self).views@, final(self).views@) },
+            if remove { final(self).views@.len() == 0 } else { Self::reset(old(self).views@, final(self).views@, now) },
             old(self).stable_client(final(self)),
     {
         let ghost rows = self.views@;
@@ -517,20 +543,22 @@ impl Links {
                 forall|j: int| 0 <= j < rows.len() ==> (#[trigger] self.views@[j]).id == rows[j].id,
                 ids@ == Self::ids(rows, i as nat, remove),
                 forall|j: int| 0 <= j < i ==> (#[trigger] self.views@[j]).wire is Waiting,
+                forall|j: int| 0 <= j < i ==> #[trigger] self.views@[j] == Self::reset_row(rows[j], now),
                 forall|j: int| i <= j < rows.len() ==> #[trigger] self.views@[j] == rows[j],
                 old(self).stable_client(self),
             decreases rows.len() - i,
         {
             let v = &self.views[i];
-            if remove || !matches!(v.wire, Wire::Waiting) {
+            if remove || !matches!(v.wire, Wire::Waiting { .. }) {
                 ids.push(v.id);
             }
             assert(Self::ids(rows, (i + 1) as nat, remove) ==
                 if remove || !(rows[i as int].wire is Waiting) {
                     Self::ids(rows, i as nat, remove).push(rows[i as int].id)
                 } else { Self::ids(rows, i as nat, remove) });
-            let id = v.id;
-            self.views.set(i, ViewState { id, wire: Wire::Waiting });
+            if !matches!(v.wire, Wire::Waiting { .. }) {
+                self.views[i].wire = Wire::Waiting { from: now };
+            }
             i += 1;
         }
         if remove {
@@ -548,7 +576,7 @@ impl Links {
         if matches!(self.client, Client::Stopped) {
             return Rejoin::Ignore;
         }
-        let down = self.reset_views(false);
+        let down = self.reset_views(false, now);
         self.client = Client::Joining { due: now.after(self.limits.join) };
         Rejoin::Rejoin { down }
     }
@@ -596,10 +624,13 @@ impl Links {
         ensures final(self).wf(), old(self).stable_client(final(self)),
             old(self).open_step(final(self), id, opened),
     {
-        if id < self.floor || id == u64::MAX {
-            return Opened::Ended;
+        if matches!(self.client, Client::Stopped) {
+            return Opened::Stopped;
         }
-        self.views.push(ViewState { id, wire: Wire::Waiting });
+        if id < self.floor || id == u64::MAX {
+            return Opened::Stale;
+        }
+        self.views.push(ViewState { id, wire: Wire::Waiting { from: At(0) }, retry: Retry::Fresh, refused: false });
         self.floor = id + 1;
         proof {
             let rows = old(self).views@;
@@ -617,9 +648,10 @@ impl Links {
     }
 
     pub(crate) closed spec fn open_step(&self, next: &Self, id: u64, opened: Opened) -> bool {
-        self.floor <= next.floor && ((opened is Kept) <==> (self.floor <= id < u64::MAX)) &&
+        self.floor <= next.floor && ((opened is Kept) <==> (!(self.client is Stopped) && self.floor <= id < u64::MAX)) &&
+            ((opened is Stopped) <==> (self.client is Stopped)) &&
             if opened is Kept {
-                next.views@ == self.views@.push(ViewState { id, wire: Wire::Waiting })
+                next.views@ == self.views@.push(ViewState { id, wire: Wire::Waiting { from: At(0) }, retry: Retry::Fresh, refused: false })
                     && next.floor == id + 1
             } else {
                 next.views@ == self.views@ && next.floor == self.floor
@@ -678,23 +710,23 @@ impl Links {
         }
     }
 
-    spec fn waiting(rows: Seq<ViewState>, n: nat) -> Seq<u64>
+    spec fn waiting(rows: Seq<ViewState>, n: nat, now: At) -> Seq<u64>
         decreases n,
     {
         if n == 0 { Seq::empty() } else {
             let v = rows[n - 1];
-            let prefix = Self::waiting(rows, (n - 1) as nat);
-            if v.wire is Waiting { prefix.push(v.id) } else { prefix }
+            let prefix = Self::waiting(rows, (n - 1) as nat, now);
+            if v.wire matches Wire::Waiting { from } && from.ns() <= now.ns() { prefix.push(v.id) } else { prefix }
         }
     }
 
-    pub(crate) closed spec fn pending_ids(&self, ids: Seq<u64>) -> bool {
-        ids == if self.client is Up { Self::waiting(self.views@, self.views@.len()) } else { Seq::<u64>::empty() }
+    pub(crate) closed spec fn pending_ids(&self, now: At, ids: Seq<u64>) -> bool {
+        ids == if self.client is Up { Self::waiting(self.views@, self.views@.len(), now) } else { Seq::<u64>::empty() }
     }
 
-    pub(crate) fn pending(&self) -> (ids: Vec<u64>)
+    pub(crate) fn pending(&self, now: At) -> (ids: Vec<u64>)
         requires self.wf(),
-        ensures self.pending_ids(ids@),
+        ensures self.pending_ids(now, ids@),
     {
         let mut ids = Vec::new();
         if !matches!(self.client, Client::Up(_)) {
@@ -702,13 +734,13 @@ impl Links {
         }
         let mut i = 0;
         while i < self.views.len()
-            invariant i <= self.views@.len(), ids@ == Self::waiting(self.views@, i as nat),
+            invariant i <= self.views@.len(), ids@ == Self::waiting(self.views@, i as nat, now),
             decreases self.views@.len() - i,
         {
-            if matches!(self.views[i].wire, Wire::Waiting) {
+            if matches!(self.views[i].wire, Wire::Waiting { from } if from.0 <= now.0) {
                 ids.push(self.views[i].id);
             }
-            assert(ids@ == Self::waiting(self.views@, (i + 1) as nat));
+            assert(ids@ == Self::waiting(self.views@, (i + 1) as nat, now));
             i += 1;
         }
         ids
@@ -725,15 +757,17 @@ impl Links {
             old(self).view_dialing(final(self), id),
     {
         let Some(i) = self.index(id) else { return; };
-        if matches!(self.client, Client::Up(_)) && matches!(self.views[i].wire, Wire::Waiting) {
-            self.views.set(i, ViewState { id, wire: Wire::Connecting });
+        if matches!(self.client, Client::Up(_)) && matches!(self.views[i].wire, Wire::Waiting { .. }) {
+            self.views[i].wire = Wire::Connecting;
             proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
     pub(crate) closed spec fn view_upgraded(&self, next: &Self, id: u64, heard: At) -> bool {
-        self.view_updated(next, id, |wire: Wire|
-            if wire is Connecting { Wire::Open(Reads::Reading(Watch { heard, probe: None })) } else { wire })
+        self.row_updated(next, id, |row: ViewState|
+            if row.wire is Connecting {
+                ViewState { wire: Wire::Open(Reads::Reading(Watch { heard, probe: None })), refused: false, ..row }
+            } else { row })
     }
 
     pub(crate) fn upgraded(&mut self, id: u64, heard: At)
@@ -744,20 +778,66 @@ impl Links {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Connecting) {
             assert(self.client is Up);
-            self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Reading(Watch::new(heard))) });
+            self.views[i].wire = Wire::Open(Reads::Reading(Watch::new(heard)));
+            self.views[i].refused = false;
             proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
+    spec fn waited(v: ViewState, next: ViewState, now: At) -> bool {
+        v.id == next.id && v.refused == next.refused && match (next.wire, next.retry) {
+            (Wire::Waiting { from }, Retry::Again(backoff)) => match v.retry {
+                Retry::Fresh => from == now && backoff.value() == 100,
+                Retry::Again(prior) => from.ns() == now.end(prior.nanoseconds()) && backoff.value() == prior.next_value(),
+            },
+            _ => false,
+        }
+    }
+
+    spec fn waited_at(&self, next: &Self, id: u64, now: At) -> bool {
+        exists|i: int| #[trigger] self.first_at(id, i)
+            && Self::waited(self.views@[i], next.views@[i], now)
+            && next.views@ == self.views@.update(i, next.views@[i])
+    }
+
+    fn wait(&mut self, i: usize, now: At)
+        requires old(self).wf(), old(self).client is Up, i < old(self).views@.len(),
+            old(self).first_at(old(self).views@[i as int].id, i as int),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)),
+            old(self).waited_at(final(self), old(self).views@[i as int].id, now),
+    {
+        let (from, retry) = match self.views[i].retry {
+            Retry::Fresh => (now, Backoff::first()),
+            Retry::Again(backoff) => (now.after(backoff.nanos()), backoff.after()),
+        };
+        self.views[i].wire = Wire::Waiting { from };
+        self.views[i].retry = Retry::Again(retry);
+        proof {
+            let j = i as int;
+            let rows = old(self).views@;
+            let next = self.views@;
+            Self::id_invariants(rows, next, self.floor);
+            assert(next =~= rows.update(j, next[j]));
+            assert(Self::waited(rows[j], next[j], now));
+            assert(old(self).first_at(rows[j].id, j));
+        }
+    }
+
+    spec fn upgrade_reset(row: ViewState, now: At, verdict: Verdict) -> ViewState {
+        ViewState { wire: Wire::Waiting { from: now }, refused: row.refused || verdict is Refused, ..row }
+    }
+
     pub(crate) closed spec fn upgrade_step(&self, next: &Self, id: u64, now: At, verdict: Verdict, step: Step) -> bool {
         if exists|i: int| #[trigger] self.first_at(id, i) && self.views@[i].wire is Connecting {
+            let i = choose|i: int| #[trigger] self.first_at(id, i) && self.views@[i].wire is Connecting;
+            let row = self.views@[i];
             match verdict {
-                Verdict::Admission => step is End && self.stable_client(next) && self.removed(next, id),
-                Verdict::Stream => step is Retry && self.stable_client(next)
-                    && self.view_updated(next, id, |_wire: Wire| Wire::Waiting),
-                Verdict::Fault(class) => step matches Step::Client(lost) && exists|i: int|
-                    #[trigger] self.first_at(id, i)
-                        && self.outcome(self.views@.update(i, ViewState { id, wire: Wire::Waiting }), next, now, class, lost),
+                Verdict::Admission | Verdict::Gone => step is End && self.stable_client(next) && self.removed(next, id),
+                Verdict::Stream => step is Retry && self.stable_client(next) && self.waited_at(next, id, now),
+                Verdict::Refused if row.refused => step is End && self.stable_client(next) && self.removed(next, id),
+                _ => step matches Step::Client(lost) && self.outcome(
+                    self.views@.update(i, Self::upgrade_reset(row, now, verdict)), next, now,
+                    match verdict { Verdict::Fault(class) => class, _ => Class::Other }, lost),
             }
         } else {
             step is Ignore && self.stable_client(next) && next.views@ == self.views@
@@ -774,21 +854,41 @@ impl Links {
             return Step::Ignore;
         }
         assert(self.client is Up);
-        if matches!(verdict, Verdict::Admission) {
-            self.remove_at(i);
-            return Step::End;
-        }
-        self.views.set(i, ViewState { id, wire: Wire::Waiting });
-        proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
-        match verdict {
-            Verdict::Fault(class) => {
-                let ghost rows = self.views@;
-                let lost = self.lost(now, class);
-                proof { Self::retained_through(old(self).views@, rows, self.views@); }
-                Step::Client(lost)
+        let class = match verdict {
+            Verdict::Admission | Verdict::Gone => {
+                self.remove_at(i);
+                return Step::End;
             }
-            _ => Step::Retry,
+            Verdict::Stream => {
+                self.wait(i, now);
+                return Step::Retry;
+            }
+            Verdict::Refused if self.views[i].refused => {
+                self.remove_at(i);
+                return Step::End;
+            }
+            Verdict::Refused => {
+                self.views[i].refused = true;
+                Class::Other
+            }
+            Verdict::Fault(class) => class,
+        };
+        self.views[i].wire = Wire::Waiting { from: now };
+        let ghost prior = old(self).views@[i as int];
+        let ghost rows = self.views@;
+        proof {
+            Self::id_invariants(old(self).views@, rows, self.floor);
+            assert(rows =~= old(self).views@.update(i as int, Self::upgrade_reset(prior, now, verdict)));
         }
+        let ghost before = *self;
+        let lost = self.lost(now, class);
+        proof {
+            Self::retained_through(old(self).views@, rows, self.views@);
+            assert(before.outcome(rows, self, now, class, lost));
+            assert(old(self).outcome(rows, self, now, class, lost));
+            assert(old(self).first_at(id, i as int));
+        }
+        Step::Client(lost)
     }
 
     pub(crate) closed spec fn end_step(&self, next: &Self, id: u64, now: At, end: End, step: Step) -> bool {
@@ -797,8 +897,7 @@ impl Links {
                 End::Gone => step is End && self.stable_client(next) && self.removed(next, id),
                 End::Fault(Class::Terminal) => step matches Step::Client(lost)
                     && self.loss_step(next, now, Class::Terminal, lost),
-                End::Fault(_) => step is Down && self.stable_client(next)
-                    && self.view_updated(next, id, |_wire: Wire| Wire::Waiting),
+                End::Fault(_) => step is Down && self.stable_client(next) && self.waited_at(next, id, now),
             }
         } else {
             step is Ignore && self.stable_client(next) && next.views@ == self.views@
@@ -821,20 +920,20 @@ impl Links {
             }
             End::Fault(Class::Terminal) => Step::Client(self.lost(now, Class::Terminal)),
             End::Fault(_) => {
-                self.views.set(i, ViewState { id, wire: Wire::Waiting });
-                proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
+                assert(self.client is Up);
+                self.wait(i, now);
                 Step::Down
             }
         }
     }
 
     spec fn view_updated(&self, next: &Self, id: u64, update: spec_fn(Wire) -> Wire) -> bool {
+        self.row_updated(next, id, |row: ViewState| ViewState { wire: update(row.wire), ..row })
+    }
+
+    spec fn row_updated(&self, next: &Self, id: u64, update: spec_fn(ViewState) -> ViewState) -> bool {
         next.views@.len() == self.views@.len() && forall|i: int| 0 <= i < self.views@.len() ==>
-            #[trigger] next.views@[i] == if self.first_at(id, i) {
-                ViewState { id, wire: update(self.views@[i].wire) }
-            } else {
-                self.views@[i]
-            }
+            #[trigger] next.views@[i] == if self.first_at(id, i) { update(self.views@[i]) } else { self.views@[i] }
     }
 
     pub(crate) closed spec fn view_paused(&self, next: &Self, id: u64) -> bool {
@@ -851,10 +950,14 @@ impl Links {
         })
     }
 
-    pub(crate) closed spec fn view_heard_at(&self, next: &Self, id: u64, at: At) -> bool {
-        self.view_updated(next, id, |wire: Wire| match wire {
-            Wire::Open(Reads::Reading(watch)) => Wire::Open(Reads::Reading(watch.after_heard(at))),
-            _ => wire,
+    pub(crate) closed spec fn view_heard_at(&self, next: &Self, id: u64, at: At, fed: bool) -> bool {
+        self.row_updated(next, id, |row: ViewState| ViewState {
+            wire: match row.wire {
+                Wire::Open(Reads::Reading(watch)) => Wire::Open(Reads::Reading(watch.after_heard(at))),
+                wire => wire,
+            },
+            retry: if fed && row.wire is Open { Retry::Fresh } else { row.retry },
+            ..row
         })
     }
 
@@ -877,7 +980,7 @@ impl Links {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Open(Reads::Reading(_))) {
             assert(self.client is Up);
-            self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Paused) });
+            self.views[i].wire = Wire::Open(Reads::Paused);
             proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
@@ -889,21 +992,22 @@ impl Links {
         let Some(i) = self.index(id) else { return; };
         if matches!(self.views[i].wire, Wire::Open(Reads::Paused)) {
             assert(self.client is Up);
-            self.views.set(i, ViewState { id, wire: Wire::Open(Reads::Reading(Watch::new(now))) });
+            self.views[i].wire = Wire::Open(Reads::Reading(Watch::new(now)));
             proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
 
-    pub(crate) fn view_heard(&mut self, id: u64, at: At)
+    pub(crate) fn view_heard(&mut self, id: u64, at: At, fed: bool)
         requires old(self).wf(),
-        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)), old(self).view_heard_at(final(self), id, at),
+        ensures final(self).wf(), old(self).preserves_ids(final(self)), old(self).stable_client(final(self)), old(self).view_heard_at(final(self), id, at, fed),
     {
         let Some(i) = self.index(id) else { return; };
-        if matches!(self.views[i].wire, Wire::Open(Reads::Reading(_))) {
+        if matches!(self.views[i].wire, Wire::Open(_)) {
             assert(self.client is Up);
             if let Wire::Open(Reads::Reading(watch)) = &mut self.views[i].wire {
                 watch.heard(at);
             }
+            if fed { self.views[i].retry = Retry::Fresh; }
             proof { Self::id_invariants(old(self).views@, self.views@, self.floor); }
         }
     }
@@ -949,11 +1053,22 @@ impl Links {
         }
     }
 
-    spec fn minimum(&self, n: nat) -> Option<int>
+    spec fn view_wake(&self, v: ViewState, waiting: bool) -> Option<int> {
+        match v.wire {
+            Wire::Waiting { from } if waiting && self.client is Up => Some(from.ns() as int),
+            _ => Self::view_expiry(v, self.limits),
+        }
+    }
+
+    spec fn before_waiting(v: ViewState, deadline: Option<At>) -> bool {
+        v.wire matches Wire::Waiting { from } ==> deadline matches Some(at) && at.ns() <= from.ns()
+    }
+
+    spec fn minimum(&self, n: nat, waiting: bool) -> Option<int>
         decreases n,
     {
         if n == 0 { self.client_expiry() } else {
-            Self::earlier(self.minimum((n - 1) as nat), Self::view_expiry(self.views@[n - 1], self.limits))
+            Self::earlier(self.minimum((n - 1) as nat, waiting), self.view_wake(self.views@[n - 1], waiting))
         }
     }
 
@@ -971,22 +1086,28 @@ impl Links {
             Client::Up(watch) => Some(watch.deadline(self.limits)),
             Client::Stopped => None,
         };
-        assert(Self::time(next) == self.minimum(0));
+        assert(Self::time(next) == self.minimum(0, true));
         let mut i = 0;
         while i < self.views.len()
-            invariant i <= self.views@.len(), Self::time(next) == self.minimum(i as nat),
+            invariant i <= self.views@.len(), Self::time(next) == self.minimum(i as nat, true),
                 !(self.client is Stopped) ==> next is Some,
+                self.client is Up ==> forall|j: int| 0 <= j < i
+                    ==> Self::before_waiting(#[trigger] self.views@[j], next),
             decreases self.views@.len() - i,
         {
             let ghost prior = next;
-            if let Wire::Open(Reads::Reading(watch)) = &self.views[i].wire {
-                let at = watch.deadline(self.limits);
-                if !matches!(next, Some(earlier) if earlier.0 <= at.0) {
-                    next = Some(at);
-                }
-            }
+            let at = match &self.views[i].wire {
+                Wire::Open(Reads::Reading(watch)) => Some(watch.deadline(self.limits)),
+                Wire::Waiting { from } if matches!(self.client, Client::Up(_)) => Some(*from),
+                _ => None,
+            };
+            next = match (next, at) {
+                (None, at) => at,
+                (Some(earlier), Some(at)) if at.0 < earlier.0 => Some(at),
+                (next, _) => next,
+            };
             assert(Self::time(next) == Self::earlier(Self::time(prior),
-                Self::view_expiry(self.views@[i as int], self.limits)));
+                self.view_wake(self.views@[i as int], true)));
             i += 1;
         }
         next
@@ -1016,7 +1137,7 @@ impl Links {
         while i < self.views.len()
             invariant
                 i <= self.views@.len(), Self::future(self.client_expiry(), now),
-                Self::future(self.minimum(i as nat), now),
+                Self::future(self.minimum(i as nat, false), now),
                 forall|j: int| 0 <= j < i ==> Self::future(Self::view_expiry(#[trigger] self.views@[j], self.limits), now),
             decreases self.views@.len() - i,
         {
@@ -1030,15 +1151,15 @@ impl Links {
                 return Due::View(v.id);
             }
             assert(Self::future(Self::view_expiry(self.views@[i as int], self.limits), now));
-            assert(Self::future(self.minimum((i + 1) as nat), now));
+            assert(Self::future(self.minimum((i + 1) as nat, false), now));
             i += 1;
         }
         Due::None
     }
 
     proof fn past_minimum(&self, first: nat, now: At, n: nat)
-        requires first <= n, !Self::future(self.minimum(first), now),
-        ensures !Self::future(self.minimum(n), now),
+        requires first <= n, !Self::future(self.minimum(first, false), now),
+        ensures !Self::future(self.minimum(n, false), now),
         decreases n,
     {
         if first < n {
@@ -1047,7 +1168,7 @@ impl Links {
     }
 
     spec fn probed_view(old: ViewState, next: ViewState, now: At, limits: Limits) -> bool {
-        old.id == next.id && match old.wire {
+        old.id == next.id && old.retry == next.retry && old.refused == next.refused && match old.wire {
             Wire::Open(Reads::Reading(w)) => next.wire matches Wire::Open(Reads::Reading(p))
                 && p.heard == w.heard
                 && (p.probe matches Some(at) && at.ns() == w.probe_of(now, limits)),
@@ -1077,10 +1198,7 @@ impl Links {
         if matches!(carrier, Carrier::Quic) {
             return Hint::Migrate;
         }
-        if matches!(self.client, Client::Waiting { .. }) {
-            return Hint::Rejoin;
-        }
-        let Client::Up(watch) = &mut self.client else { return Hint::Ignore; };
+        let Client::Up(watch) = &mut self.client else { return Hint::Rejoin; };
         if matches!(carrier, Carrier::Stream { moved: true }) {
             return Hint::Rejoin;
         }
@@ -1094,6 +1212,7 @@ impl Links {
                 self.client == phase, phase is Up, self.floor == old(self).floor,
                 forall|j: int| 0 <= j < rows.len() ==> (#[trigger] self.views@[j]).id == rows[j].id,
                 self.limits == old(self).limits, self.backoff == old(self).backoff,
+                Self::retries(self.views@),
                 views@ == Self::ping_ids(rows, i as nat),
                 forall|j: int| 0 <= j < i ==> #[trigger] Self::probed_view(rows[j], self.views@[j], now, self.limits),
                 forall|j: int| i <= j < rows.len() ==> #[trigger] self.views@[j] == rows[j],
@@ -1203,14 +1322,17 @@ mod tests {
     }
 
     #[test]
-    fn mismatch_stops_retry_but_keeps_waiting_views() {
+    fn mismatch_stops_retry_and_closes_waiting_views() {
         let now = At::new(1);
         let mut links = Links::new(now, LIMITS);
         links.open(12);
         assert_eq!(links.join_failed(now, Class::Other), Failed::Probe);
-        assert_eq!(links.hint(now, STREAM), Hint::Ignore);
+        assert_eq!(links.hint(now, STREAM), Hint::Rejoin);
         assert_eq!(links.hint(now, Carrier::Quic), Hint::Migrate);
-        assert_eq!(links.probed(now, true, Class::Other), Probed::Mismatch);
+        assert_eq!(
+            links.probed(now, true, Class::Other),
+            Probed::Mismatch { closed: vec![12] }
+        );
         assert_eq!(links.hint(now, Carrier::Quic), Hint::Ignore);
         assert_eq!(links.hint(now, STREAM), Hint::Ignore);
         links.join(now);
@@ -1223,17 +1345,14 @@ mod tests {
             }
         );
         assert_eq!(links.due(At::new(u64::MAX)), Due::None);
-        assert_eq!(
-            links.views.iter().map(|view| view.id).collect::<Vec<_>>(),
-            vec![12]
-        );
+        assert_eq!(links.open(13), Opened::Stopped);
     }
 
     #[test]
     fn a_rejoin_drops_each_link_without_reporting_or_waiting() {
         let now = At::new(1);
         let mut links = Links::new(now, LIMITS);
-        assert_eq!(links.hint(now, STREAM), Hint::Ignore);
+        assert_eq!(links.hint(now, STREAM), Hint::Rejoin);
         assert_eq!(links.hint(now, Carrier::Quic), Hint::Migrate);
         links.greeted(now);
         links.open(10);
@@ -1297,6 +1416,8 @@ mod tests {
                 views: vec![]
             }
         );
+        assert_eq!(links.deadline(), Some(At::new(0)));
+        links.close(12);
         assert_eq!(links.deadline(), Some(At::new(13)));
         assert_eq!(links.due(At::new(12)), Due::None);
         assert_eq!(links.due(At::new(13)), Due::Silent);
@@ -1304,7 +1425,9 @@ mod tests {
         assert_eq!(links.due(At::new(13)), Due::View(8));
         links.view_ended(8, At::new(13), End::Fault(Class::Other));
         assert_eq!(links.due(At::new(13)), Due::View(10));
-        links.view_heard(10, At::new(14));
+        assert_eq!(links.deadline(), Some(At::new(13)));
+        links.close(8);
+        links.view_heard(10, At::new(14), false);
         assert_eq!(links.deadline(), Some(At::new(72)));
         links.resumed(9, At::new(15));
         assert_eq!(links.reads(9), Some(true));
@@ -1330,7 +1453,47 @@ mod tests {
             Step::Down
         );
         assert_eq!(links.due(expired), Due::None);
-        assert_eq!(links.pending(), vec![1]);
+        assert_eq!(links.pending(expired), vec![1]);
+    }
+
+    #[test]
+    fn a_view_that_fails_again_waits_for_its_backoff() {
+        let now = At::new(1);
+        let mut links = Links::new(
+            now,
+            Limits {
+                watchdog: u64::MAX,
+                ..LIMITS
+            },
+        );
+        links.greeted(now);
+        links.open(1);
+        links.dialing(1);
+        links.upgraded(1, now);
+        let fault = End::Fault(Class::Other);
+        assert_eq!(links.view_ended(1, now, fault), Step::Down);
+        assert_eq!(links.pending(now), vec![1]);
+
+        assert!(matches!(links.lost(now, Class::Other), Lost::Outage { .. }));
+        let mut ns = 100_000_001;
+        links.join(At::new(ns));
+        links.greeted(At::new(ns));
+        for delay in [100, 200, 400, 800, 1600, 2000, 2000] {
+            let at = At::new(ns);
+            links.dialing(1);
+            links.upgraded(1, at);
+            assert_eq!(links.view_ended(1, at, fault), Step::Down);
+            ns += delay * 1_000_000;
+            assert_eq!(links.pending(At::new(ns - 1)), Vec::<u64>::new());
+            assert_eq!(links.deadline(), Some(At::new(ns)));
+            assert_eq!(links.pending(At::new(ns)), vec![1]);
+        }
+        let at = At::new(ns);
+        links.dialing(1);
+        links.upgraded(1, at);
+        links.view_heard(1, at, true);
+        assert_eq!(links.view_ended(1, at, fault), Step::Down);
+        assert_eq!(links.pending(at), vec![1]);
     }
 
     #[test]
@@ -1340,14 +1503,14 @@ mod tests {
         links.greeted(now);
         links.open(1);
         links.dialing(1);
-        assert_eq!(links.pending(), Vec::<u64>::new());
+        assert_eq!(links.pending(now), Vec::<u64>::new());
         assert_eq!(links.deadline(), Some(At::new(61)));
         assert_eq!(links.due(At::new(61)), Due::Silent);
         assert_eq!(
             links.upgrade_failed(1, At::new(61), Verdict::Stream),
             Step::Retry
         );
-        assert_eq!(links.pending(), vec![1]);
+        assert_eq!(links.pending(At::new(61)), vec![1]);
     }
 
     #[test]
@@ -1368,11 +1531,11 @@ mod tests {
                 down: vec![1, 2]
             }
         );
-        assert_eq!(links.pending(), Vec::<u64>::new());
+        assert_eq!(links.pending(now), Vec::<u64>::new());
         let retry = At::new(100_000_001);
         links.join(retry);
         links.greeted(retry);
-        assert_eq!(links.pending(), vec![1, 2, 3]);
+        assert_eq!(links.pending(retry), vec![1, 2, 3]);
     }
 
     #[test]
@@ -1388,19 +1551,19 @@ mod tests {
         links.dialing(2);
         assert_eq!(links.upgrade_failed(2, now, Verdict::Admission), Step::End);
         for id in [1, 2] {
-            assert_eq!(links.open(id), Opened::Ended);
-            assert_eq!((links.close(id), links.pending()), (false, vec![]));
+            assert_eq!(links.open(id), Opened::Stale);
+            assert_eq!((links.close(id), links.pending(now)), (false, vec![]));
             assert_eq!(
                 links.upgrade_failed(id, now, Verdict::Admission),
                 Step::Ignore
             );
             assert_eq!(links.view_ended(id, now, End::Gone), Step::Ignore);
         }
-        assert_eq!(links.open(u64::MAX), Opened::Ended);
+        assert_eq!(links.open(u64::MAX), Opened::Stale);
         assert_eq!(links.open(3), Opened::Kept);
         assert_eq!(
             (links.close(3), links.close(3), links.open(3)),
-            (true, false, Opened::Ended)
+            (true, false, Opened::Stale)
         );
     }
 
@@ -1421,7 +1584,7 @@ mod tests {
                 down: vec![1],
             })
         );
-        assert_eq!(links.pending(), Vec::<u64>::new());
+        assert_eq!(links.pending(now), Vec::<u64>::new());
     }
 
     #[test]

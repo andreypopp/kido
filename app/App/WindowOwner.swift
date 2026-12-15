@@ -286,6 +286,10 @@ private class AlertEscape: NSView {
         set { histories[host]?.navigation = newValue }
     }
     private var editor: LayoutEditor?
+    private enum ReconnectBanner {
+        case waiting(Task<Void, Never>), shown
+    }
+    private var reconnectBanner: ReconnectBanner?
     private var welcomed: Bool { if case .welcomed = attachment { true } else { false } }
     struct InitialTarget: Equatable {
         var instance: ServerInstance
@@ -514,11 +518,12 @@ private class AlertEscape: NSView {
         case awaiting(KoClient)
         case welcomed(KoClient, checkedPreference: Bool)
         case failed(KoClient)
+        case retrying(KoClient, detail: String)
 
         var client: KoClient? {
             switch self {
             case .inactive, .absent: nil
-            case .awaiting(let client), .welcomed(let client, _), .failed(let client): client
+            case .awaiting(let client), .welcomed(let client, _), .failed(let client), .retrying(let client, _): client
             }
         }
     }
@@ -721,10 +726,50 @@ private class AlertEscape: NSView {
     }
 
     func down(_ title: String, _ detail: String, button: String?, action: Selector = #selector(WindowOwner.start)) {
+        cancelReconnectBanner()
+        showBanner(title, detail, button: button, action: action)
+    }
+
+    private func showBanner(_ title: String, _ detail: String, button: String?, action: Selector) {
         guard alive else { return }
         sidebar.list.leave()
         banner.show(title, detail, button: button, action: action)
         refreshSidebar()
+    }
+
+    private var retryingLoss: (title: String, detail: String)? {
+        switch connection.state {
+        case .down(_, .retrying): return connection.failurePresentation
+        case .up, .connecting(.directory):
+            if case .retrying(_, let detail) = attachment { return ("Disconnected from \(hostTitle)", detail) }
+            return nil
+        default: return nil
+        }
+    }
+
+    private func updateReconnectBanner() {
+        guard retryingLoss != nil else {
+            if case .shown = reconnectBanner { banner.isHidden = true; focusSelected() }
+            cancelReconnectBanner()
+            return
+        }
+        guard reconnectBanner == nil else { return }
+        var wait: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
+        #if KIDO_VISUAL
+        if let testReconnectWait { wait = testReconnectWait }
+        #endif
+        reconnectBanner = .waiting(Task { [weak self] in
+            do { try await wait() } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            guard let loss = retryingLoss else { return cancelReconnectBanner() }
+            reconnectBanner = .shown
+            showBanner(loss.title, loss.detail + "\nReconnecting…", button: host == .local ? "Start" : "Reconnect", action: #selector(start))
+        })
+    }
+
+    private func cancelReconnectBanner() {
+        if case .waiting(let task) = reconnectBanner { task.cancel() }
+        reconnectBanner = nil
     }
 
     @objc private func showConfigError() {
@@ -784,17 +829,19 @@ private class AlertEscape: NSView {
             }
         case .up(let endpoint):
             if attachment.client == nil {
+                updateReconnectBanner()
                 attachStart = .now
                 dial(endpoint, cause: dialCause)
-            } else if welcomed { ready() }
+            } else { ready() }
         case .down(let reason, let recovery):
             if let text = connection.failurePresentation {
                 let button: String
                 if case .restart = reason { button = "Reconnect" }
                 else { button = host == .local ? "Start" : "Reconnect" }
-                let suffix: String
-                if case .retrying = recovery { suffix = "\nReconnecting…" } else { suffix = "" }
-                down(text.title, text.detail + suffix, button: button)
+                switch recovery {
+                case .retrying: updateReconnectBanner()
+                case .stopped: down(text.title, text.detail, button: button)
+                }
             }
             if case .stopped = recovery { invalidate(keepingSnapshot: snapshot != nil) }
         case .mismatch:
@@ -1435,9 +1482,16 @@ private class AlertEscape: NSView {
                 openingSessions.greeting(session: session, name: entry.name)
             }
             navigationPhase = .idle
-            if let client = attachment.client { attachment = .failed(client) }
-            if case .down(_, .retrying) = connection.state { return }
-            down("Disconnected from \(hostTitle)", (code == KO_ERR_NO_SERVER ? "The connection to \(hostTitle) is down." : message) + "\nReconnecting…", button: host == .local ? "Start" : "Reconnect")
+            guard let client = attachment.client else { return }
+            let detail = code == KO_ERR_NO_SERVER ? "The connection to \(hostTitle) is down." : message
+            switch (connection.state, Connection.ClientFailure(code: code, detail: message)) {
+            case (.up, .retrying), (.connecting(.directory), .retrying), (.down(_, .retrying), .retrying):
+                attachment = .retrying(client, detail: detail)
+                updateReconnectBanner()
+            default:
+                attachment = .failed(client)
+                down("Disconnected from \(hostTitle)", detail, button: host == .local ? "Start" : "Reconnect")
+            }
         case .mismatch:
             down("Disconnected from \(hostTitle)", "The server version does not match this app.", button: "Reconnect")
         case .clipboardWrite(_, let contents):
@@ -1832,10 +1886,7 @@ private class AlertEscape: NSView {
     }
 
     private func connecting() {
-        guard alive else { return }
-        sidebar.list.leave()
-        banner.show("Connecting to \(hostTitle)…", "", button: nil, action: #selector(start))
-        refreshSidebar()
+        down("Connecting to \(hostTitle)…", "", button: nil)
     }
 
     @objc func ensureSession() {
@@ -2451,7 +2502,8 @@ private class AlertEscape: NSView {
 
     private func ready() {
         floatAnchorFrame = window.frame
-        guard welcomed, model.session != nil, let client = attachment.client, session?.client === client else { return }
+        updateReconnectBanner()
+        guard retryingLoss == nil, welcomed, model.session != nil, let client = attachment.client, session?.client === client else { return }
         if !banner.isHidden {
             banner.isHidden = true
             focusSelected()
@@ -2463,6 +2515,7 @@ private class AlertEscape: NSView {
     }
 
     private func invalidate(keepingSnapshot: Bool = false) {
+        cancelReconnectBanner()
         openingSessions = SessionOpening()
         focusTarget = nil
         navigationPhase = .idle
@@ -2484,11 +2537,11 @@ private class AlertEscape: NSView {
         editor = nil
         attachment.client?.close()
         attachment = .absent
-        if !keepingSnapshot {
+        if keepingSnapshot {
+            session?.retainedPanes.forEach { $0.detach() }
+        } else {
             session?.close()
             session = nil
-        }
-        if !keepingSnapshot {
             received = Received()
             updateTabs()
         }
@@ -2545,6 +2598,7 @@ private class AlertEscape: NSView {
     private(set) var testClientID: String?
     private(set) var testSelectedEvents = 0
     private(set) var testSelectedRequest: UInt64?
+    var testReconnectWait: (() async throws -> Void)?
     #endif
     var testBanner: Banner { banner }
     var testSession: SessionView? { session }

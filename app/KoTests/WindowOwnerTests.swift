@@ -9,6 +9,23 @@ import XCTest
 import KoModel
 @testable import Kido
 
+@MainActor private final class ReconnectClock {
+    private var deadline: CheckedContinuation<Void, Never>?
+    var waiting: Bool { deadline != nil }
+    private(set) var elapsed = 0
+
+    func wait() async {
+        await withCheckedContinuation { deadline = $0 }
+        elapsed += 1
+    }
+
+    func expire() {
+        let pending = deadline
+        deadline = nil
+        pending?.resume()
+    }
+}
+
 @MainActor final class WindowOwnerTests: KoTestCase {
     private func owner(_ dir: String, start: Bool = true) throws -> WindowOwner {
         let board = NSPasteboard(name: .init("ko-owner-" + UUID().uuidString))
@@ -778,9 +795,12 @@ import KoModel
         let dir = try stateDir()
         let server = try KoFakeServer(directory: dir, version: #"{"protocol":"\#(own.`protocol`)","vt":"abc","build":"theirs"}"#)
         addTeardownBlock { server.stop() }
-        let owner = try owner(dir)
+        let owner = try owner(dir, start: false)
+        owner.testReconnectWait = { XCTFail("a mismatch must not wait for the retry grace") }
+        owner.start()
         wait("the sheet") { owner.preparedAlert != nil }
         let alert = try XCTUnwrap(owner.preparedAlert).alert
+        XCTAssertEqual(owner.testBanner.testText.title, "Disconnected from Local")
         XCTAssertEqual(alert.messageText, "Restart the local ko server")
         XCTAssertTrue(alert.informativeText.contains("abc"), alert.informativeText)
         XCTAssertTrue(alert.informativeText.contains("theirs"), alert.informativeText)
@@ -793,6 +813,140 @@ import KoModel
         XCTAssertEqual(owner.testBanner.testText.button, "Reconnect")
         XCTAssertFalse(owner.testBanner.isHidden)
         XCTAssertFalse(owner.canNavigate)
+    }
+
+    func testMismatchClosesExistingViewsWithoutANoticeAndRestartOpensNewViews() throws {
+        let upstream = try serverWithWindows([2])
+        let dir = try stateDir()
+        let socket = dir + "/socket"
+        try FileManager.default.createSymbolicLink(atPath: socket, withDestinationPath: upstream + "/socket")
+        let owner = try owner(dir)
+        let ids = [PaneID(number: 1), PaneID(number: 2)]
+        wait("both panes have views") {
+            ids.allSatisfy { owner.testSession?.pane($0)?.koView != nil }
+        }
+        let panes = try ids.map { try XCTUnwrap(owner.testSession?.pane($0)) }
+        let notices = owner.notices.testTransients.entries.map(\.title)
+        let original = try XCTUnwrap(owner.testModel?.instance)
+        try FileManager.default.removeItem(atPath: socket)
+        _ = try mismatchServer(at: dir)
+        let own = KoClient.version
+        let incompatible = KoSchema.Version(build: "incompatible-test", protocol: own.protocol, vt: "abc")
+        owner.connection.testDirectoryEvent(
+            .mismatch(code: KO_ERR_VT_MISMATCH, server: incompatible, own: own),
+            generation: owner.connection.generation
+        )
+        wait("the mismatch presents a restart sheet") { owner.preparedAlert != nil }
+        wait("both old views close") { panes.allSatisfy { $0.koView == nil } }
+        XCTAssertEqual(owner.notices.testTransients.entries.map(\.title), notices)
+        owner.respondToAlert(.alertFirstButtonReturn)
+        wait("the fresh welcome opens a view") {
+            guard let instance = owner.testModel?.instance, instance != original,
+                  let pane = owner.testModel?.selection.pane else { return false }
+            return owner.testSession?.pane(pane)?.koView != nil
+        }
+    }
+
+    private func reconnectFixture() throws -> (WindowOwner, ViewUpgradeGate, ReconnectClock) {
+        let upstream = try serverWithWindows([1])
+        let dir = try stateDir()
+        let gate = try ViewUpgradeGate(path: dir + "/socket", upstream: upstream + "/socket")
+        addTeardownBlock { gate.stop() }
+        let owner = try owner(dir)
+        let clock = ReconnectClock()
+        owner.testReconnectWait = clock.wait
+        wait("the first welcome and held view") { owner.testBanner.isHidden && gate.isHolding }
+        return (owner, gate, clock)
+    }
+
+    func testARefusedViewUpgradeDoesNotFlashTheBannerBeforeTheNextWelcome() throws {
+        let (owner, gate, clock) = try reconnectFixture()
+        defer { clock.expire() }
+        let first = owner.testClientID
+        var shown = false
+        let changed = owner.testBanner.changed
+        owner.testBanner.changed = { [weak owner] in
+            changed()
+            if owner?.testBanner.isHidden == false { shown = true }
+        }
+        gate.holdClientJoins()
+        gate.refuse(.failed)
+        wait("the client retries before the banner deadline") { clock.waiting && gate.isHoldingJoin }
+        XCTAssertTrue(owner.testBanner.isHidden)
+        gate.releaseClientJoin()
+        wait("the next welcome and held view") { owner.testClientID != first && gate.isHolding }
+        clock.expire()
+        gate.release()
+        wait("the view restores after the retry") {
+            owner.testSession?.pane(PaneID(number: 1))?.visualRestores == 1
+        }
+        XCTAssertFalse(shown)
+    }
+
+    func testALostServerShowsTheBannerWhenTheRetryGraceEnds() throws {
+        let (owner, gate, clock) = try reconnectFixture()
+        defer { clock.expire() }
+        gate.release()
+        wait("the view restores") { owner.testSession?.pane(PaneID(number: 1))?.visualRestores == 1 }
+        gate.dropClients()
+        wait("the client retries before the banner deadline") { clock.waiting && gate.isHoldingJoin }
+        XCTAssertTrue(owner.testBanner.isHidden)
+        clock.expire()
+        wait("the banner after the retry grace") { !owner.testBanner.isHidden }
+        XCTAssertEqual(owner.testBanner.testText.title, "Disconnected from Local")
+        XCTAssertTrue(owner.testBanner.testText.detail.hasSuffix("Reconnecting…"))
+    }
+
+    func testADirectoryOnlyRecoveryCancelsAndResetsTheBanner() throws {
+        let (owner, gate, clock) = try reconnectFixture()
+        defer { clock.expire() }
+        gate.release()
+        let directory = owner.connection
+        let token = directory.generation
+        for expired in [false, true, true] {
+            directory.testDirectoryEvent(.failed(code: KO_ERR_CLOSED, message: "directory down"), generation: token)
+            wait("the directory starts its grace period") { clock.waiting }
+            XCTAssertTrue(owner.testBanner.isHidden)
+            if expired {
+                clock.expire()
+                wait("the banner deadline") { !owner.testBanner.isHidden }
+            }
+            directory.testDirectoryEvent(.welcome(client: "directory", fresh: false), generation: token)
+            if !expired {
+                clock.expire()
+                wait("the cancelled task resumed") { clock.elapsed == 1 }
+            }
+            XCTAssertTrue(owner.testBanner.isHidden)
+        }
+    }
+
+    func testTheBannerTracksBothRecoveryOrdersAndASecondWindowLoss() throws {
+        let (owner, gate, clock) = try reconnectFixture()
+        defer { clock.expire() }
+        gate.release()
+        let directory = owner.connection
+        let token = directory.generation
+        let window = try XCTUnwrap(owner.testClientID)
+        for directoryFirst in [true, false] {
+            let directoryDown = KoEvent.failed(code: KO_ERR_CLOSED, message: "directory down")
+            let windowDown = KoEvent.failed(code: KO_ERR_CLOSED, message: "window down")
+            let windowUp = KoEvent.welcome(client: window, fresh: false)
+            let directoryUp = KoEvent.welcome(client: "directory", fresh: false)
+            directory.testDirectoryEvent(directoryDown, generation: token)
+            wait("the directory starts its grace period") { clock.waiting }
+            owner.testReceive(windowDown)
+            owner.testReceive(windowUp)
+            owner.testReceive(windowDown)
+            XCTAssertTrue(owner.testBanner.isHidden)
+            clock.expire()
+            wait("the grace ends while the links are down") { !owner.testBanner.isHidden }
+            if directoryFirst { directory.testDirectoryEvent(directoryUp, generation: token) }
+            else { owner.testReceive(windowUp) }
+            XCTAssertFalse(owner.testBanner.isHidden)
+            if directoryFirst { owner.testReceive(windowUp) }
+            else { directory.testDirectoryEvent(directoryUp, generation: token) }
+            XCTAssertTrue(owner.testBanner.isHidden)
+        }
     }
 
     func testRestartReplacesAnIncompatibleProcessWithTheBundledServerAndCreatesTheFirstSession() throws {

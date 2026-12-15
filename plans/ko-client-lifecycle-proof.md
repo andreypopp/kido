@@ -495,6 +495,36 @@ section 5. Each test is written first and its failure quoted.
 | 5 | A resync on a link that is not `Open` clears the resume offset | `a_resync_during_an_outage_gets_a_snapshot` |
 | 7 | Decision 4 of section 5 | a `links.rs` unit test of the delay; `a_view_that_closes_at_once_each_time_opens_again_with_a_delay` |
 
+The shapes of unit 4, where they differ from the table and from
+section 5:
+
+- Fault 5: `ko_view_resync` already returns `KO_ERR_CLOSED` while
+  the link is down, so the fault is only a resync that was queued
+  while the link was up. The engine keeps it and sends it when the
+  link opens, as `ko_tui` does; the resume offset is not cleared.
+  The test gives the engine that input directly.
+- Decision 4: "a byte from the view" is a text or binary message
+  that the engine fed (`Links::fed`). `view_heard` cannot be the
+  signal, because the engine calls it in the turn of the upgrade.
+  A server that sends a snapshot and then closes, each time, still
+  gets a reopen with no delay.
+- A waiting view is not a case of `due`. `deadline()` includes its
+  time while the client is up, and the engine dials the views of
+  `pending(now)` at the end of each turn.
+- `open` on a stopped client returns `Opened::Stopped`; a stale id
+  returns `Opened::Stale`.
+- A 502 answer to a view upgrade stays a loss of the client: the
+  proxy has no server.
+- ko has no respawn: a pane id never gets a new program, and the
+  app opens a view only for a new `PaneView`. Unit 4 adds no rule
+  that opens a view again for a pane whose view ended (the
+  top-level session, 2026-12-15).
+- The design agent's rulings (2026-12-15): a key or paste into a
+  pane whose view ended beeps, at most once a second, with no
+  capsule; the window's reconnect banner waits 1 s and a welcome
+  cancels it, so a refused view's one loss of the client draws
+  nothing (docs/design-app.md).
+
 Unit 4 is not only `ko_client`: decisions 2 to 4 of section 5 add
 checks and changes in `app/` and one answer of `ko_server`. It
 changes the contract in `ko_client/include/ko_client.h`
@@ -654,8 +684,8 @@ changed decision 1 after the design agent's answer.
 
    The app, in the same unit: the slot of a pane whose view ended
    while the layout still has the pane keeps its last content and
-   its dead state, and is not blank; the app opens a view again when
-   that pane's row changes (a respawn). The unit first checks what
+   its dead state, and is not blank. The app does not open a view
+   again for it: ko has no respawn. The unit first checks what
    `PaneView` draws after `detach` (`app/App/PaneView.swift:332`),
    and adds a test in `KoViewTests`. The one loss of the client of
    the second rule must not show the window's banner; the unit

@@ -698,7 +698,8 @@ its input goes through the HTTP input route. A view that closes for
 any reason but `gone`, fails, or is silent past the watchdog or a
 probe (section 5, "Liveness probe") opens
 again at its resume offset, alone. An upgrade refused because the
-pane is missing ends the view as `gone` does; any other failed
+pane is missing (404) or its pane process ended (410) ends the view
+as `gone` does; any other failed
 upgrade, or one that does not complete within the read timeout, is
 an outage of the client. An
 outage of the `/client` link, a local one included, starts the
@@ -1496,7 +1497,10 @@ that is still in its handshake or already closing, and a client that
 waits to retry, rejoin at once, also on a unix endpoint. A rejoin is a reconnect without the
 retry delay that reports no failure to the app: the views open again
 at their offsets, as after any reconnect. A client that stopped
-(`Stopped`: a refused certificate, a mismatch) ignores hints. An app that was suspended finds, when it
+(`Stopped`: a refused certificate, a mismatch) ignores hints. A
+client that joins or probes the server's version on a stream
+carrier rejoins at once on a hint, because its join can wait on a
+dead path until the join deadline. An app that was suspended finds, when it
 resumes, that its connection's idle timer has passed (the server's
 also, 30 s on Caddy); the expired timer rejoins at once, with no
 failure reported.
@@ -1554,6 +1558,19 @@ and the client resumes a view at its offset only when the `Welcome`'s
 `instance` equals the one it saw; another instance drops the mirror
 and starts the model again. There is no event replay: every event kind
 is a state that the next welcome or layout event carries.
+
+In Kido.app's engine each view link has its own backoff of 100 ms
+to 2 s (`ko_client/src/links.rs`). The first reopen of a view after
+its link ended is immediate; a later reopen with no message fed
+from the view since the previous one waits for the backoff, so a
+server that accepts a view and closes it at once does not make a
+loop of link events. A fed text or binary message resets it, not
+any byte: the engine reads in the turn of the upgrade also. A
+refused view upgrade (not 404, 410 or a proxy's 502) is a loss of
+the client once, because the client id can be stale; the same
+view's refusal before it opened again ends the view. A resync that
+the engine takes while the view's link is not open is sent when the
+link opens.
 
 Compression (decided 2026-11-03, on a measured table): OpenSSH's 2 MiB
 channel window counts uncompressed bytes and limits a remote restore,

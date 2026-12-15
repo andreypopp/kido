@@ -113,6 +113,40 @@ final class Decoded: @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: typed), Data("abc".utf8))
     }
 
+    func testAGoneViewKeepsItsSnapshotWhileThePaneRemainsInTheLayout() throws {
+        let dir = try stateDir()
+        let typed = URL(fileURLWithPath: dir + "/typed")
+        _ = try serverWithPane("stty raw -echo; printf 'keep this snapshot'; exec cat > '\(typed.path)'", at: dir)
+        let path = try stateDir()
+        let gate = try ViewUpgradeGate(path: path + "/socket", upstream: dir + "/socket")
+        addTeardownBlock { gate.stop() }
+        let connection = try connect(path) { _ in }
+        let id = try leaf(connection).pane
+        let board = NSPasteboard(name: .init("ko-view-gone-" + UUID().uuidString))
+        addTeardownBlock { @MainActor in board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: id, font: 13))
+        addTeardownBlock { @MainActor in pane.dispose() }
+        pane.attach(connection)
+        wait("the first view upgrade") { gate.isHolding }
+        gate.release()
+        wait("the printed text") { pane.visualText.contains("keep this snapshot") }
+        let before = pane.visualText
+        gate.disconnectView()
+        wait("the view tries to reopen") { gate.isHolding }
+        gate.refuse(.gone)
+        wait("the gone view detaches") { pane.koView == nil }
+        XCTAssertEqual(pane.visualText, before)
+        XCTAssertEqual(try leaf(connection).pane, id)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                windowNumber: 0, context: nil, characters: "a",
+                                                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        pane.keyDown(with: key)
+        wait("the pane refuses the key") { pane.visualBeeps != 0 }
+        XCTAssertEqual(pane.visualBeeps, 1)
+        XCTAssertEqual(try Data(contentsOf: typed), Data())
+    }
+
     func testARealSnapshotRestoresOnTheViewsDecoderThreadAndTheSurfaceGoesOnLikeALiveOne() throws {
         let printed = "\u{1b}[2J\u{1b}[1;1H\u{1b}[38;2;255;100;0mAB\u{1b}[2;1Hhello\u{1b}(0\u{1b}[3;1H" + String(repeating: "q", count: 80)
         let dir = try serverWithPane(#"stty -echo; printf '\033[2J\033[1;1H\033[38;2;255;100;0mAB\033[2;1Hhello\033(0\033[3;1H'; printf 'q%.0s' $(seq 1 80); read go; printf 'qZ'; exec sleep 60"#)
@@ -243,12 +277,27 @@ final class Decoded: @unchecked Sendable {
     }
 }
 
-private final class ViewUpgradeGate: @unchecked Sendable {
+final class ViewUpgradeGate: @unchecked Sendable {
+    enum Refusal: String {
+        case gone = "410 Gone"
+        case failed = "500 Internal Server Error"
+    }
+
+    private struct HeldView {
+        var client: NWConnection
+        var forward: () -> Void
+    }
+
     private let queue = DispatchQueue(label: "ko-view-upgrade-test")
     private let listener: NWListener
     private var connections: [NWConnection] = []
-    private var held: (() -> Void)?
+    private var clients: [NWConnection] = []
+    private var view: NWConnection?
+    private var held: HeldView?
+    private var holdJoins = false
+    private var join: (() -> Void)?
     var isHolding: Bool { queue.sync { held != nil } }
+    var isHoldingJoin: Bool { queue.sync { join != nil } }
 
     init(path: String, upstream: String) throws {
         let parameters = NWParameters.tcp
@@ -296,19 +345,54 @@ private final class ViewUpgradeGate: @unchecked Sendable {
                 })
             }
             if request != nil, bytes.starts(with: "GET /panes/".utf8), bytes.range(of: Data("/view?".utf8)) != nil {
-                held = forward
+                view = source
+                held = HeldView(client: source, forward: forward)
+            } else if request != nil, bytes.starts(with: "GET /client ".utf8) {
+                clients.append(source)
+                if holdJoins { join = forward } else { forward() }
             } else { forward() }
         }
     }
 
-    func release() { queue.sync { let forward = held; held = nil; forward?() } }
+    func release() { queue.sync { let forward = held?.forward; held = nil; forward?() } }
+
+    func refuse(_ refusal: Refusal) {
+        queue.sync {
+            guard let client = held?.client else { return }
+            held = nil
+            let reply = Data("HTTP/1.1 \(refusal.rawValue)\r\nContent-Length: 0\r\n\r\n".utf8)
+            client.send(content: reply, completion: .contentProcessed { _ in client.cancel() })
+        }
+    }
+
+    fileprivate func disconnectView() { queue.sync { view?.cancel(); view = nil } }
+    func dropClients() {
+        queue.sync {
+            holdJoins = true
+            clients.forEach { $0.cancel() }
+            clients = []
+        }
+    }
+
+    func holdClientJoins() { queue.sync { holdJoins = true } }
+    func releaseClientJoin() {
+        queue.sync {
+            holdJoins = false
+            let forward = join
+            join = nil
+            forward?()
+        }
+    }
 
     func stop() {
         queue.sync {
             listener.cancel()
             connections.forEach { $0.cancel() }
             connections = []
+            clients = []
+            view = nil
             held = nil
+            join = nil
         }
     }
 }

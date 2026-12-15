@@ -35,6 +35,16 @@ import SidebarFeed
         }
     }
 
+    enum ClientFailure {
+        case security(TLSFailure), refused, retrying
+
+        init(code: ko_code, detail: String) {
+            if let failure = TLSFailure(code: code, detail: detail) { self = .security(failure) }
+            else if code == KO_ERR_REFUSED { self = .refused }
+            else { self = .retrying }
+        }
+    }
+
     var failurePresentation: (title: String, detail: String)? {
         let title = host.label
         switch state {
@@ -310,8 +320,11 @@ import SidebarFeed
                 receiveDirectoryModel(model)
             }
         case .failed(let code, let message):
-            if let failure = TLSFailure(code: code, detail: message) { return security(failure) }
-            if code == KO_ERR_REFUSED { return refused(message) }
+            switch ClientFailure(code: code, detail: message) {
+            case .security(let failure): return security(failure)
+            case .refused: return refused(message)
+            case .retrying: break
+            }
             if code == KO_ERR_NO_SERVER, !attemptedStart, host == .local || ssh != nil { return startServer() }
             if code == KO_ERR_SILENT { ssh?.master?.stop() }
             if let endpoint { publish(.down(reason: .disconnected(message), recovery: .retrying(endpoint))) }
