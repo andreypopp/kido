@@ -233,7 +233,8 @@ Conventions:
   fix a test that fails at 64: that test has a race or does too much
   work.
 - **Verus.** `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
-  `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch` and
+  `ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
+  the server's forward machine (`state/forward/machine.rs`) and
   `ko_client::forward` are verified with Verus (`make verus`; docs/verification.md, "Verus").
   Specs and proofs are in `verus!{}` beside the code.
   `#[verifier::external_body]` and `external_fn_specification` occur

@@ -332,7 +332,8 @@ is `#[should_panic]`. The models show the handshake on the Rust code:
 ## Verus
 
 `ko_pane_wire::ring`, `ko_pane_wire::frame::Req`,
-`ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch` and
+`ko_server::delivery`, `ko_server::view`, `conn.rs`'s `Batch`,
+the server's forward machine (`state/forward/machine.rs`) and
 `ko_client::forward` are verified with Verus (`make verus`, `scripts/verus.sh`, the pinned
 release archive in `build/verus/<release>/`). A verified crate has
 `[package.metadata.verus] verify = true` and builds with plain cargo,
@@ -416,6 +417,30 @@ not refuse the shutdown; only the end of the serials does. Each refused send giv
 The queue is a `Vec`, not a `VecDeque`, because Verus reasons about
 its removals; its order has no meaning, because the order on the wire
 is the order of the engine's commands.
+
+**The server's forward.** `ko_server/src/state/forward/machine.rs`
+holds the state machine of one forward on the server (`Machine`):
+the connect attempt, the deadline, and the two directions of an open
+forward. `state/forward.rs` is its adapter: it does the socket calls,
+the timers, the poll interest and the WebSocket sends in the order
+that the machine's actions name. The machine is generic over the
+socket, the deadline and the bytes, because these OS values cannot
+enter Verus without `external_body`; it moves them and never reads
+them. `ForwardClose` enters through a transparent type
+specification. So no function of the module is trusted. Verus proves the machine's
+decisions: that a forward is admitted only below the cap that the
+caller counts, that only a refused IPv4 attempt retries, once, on
+IPv6 and with the same deadline, that only the connect opens a
+forward and returns the deadline to free, that `dispose` returns the
+socket and, while connecting, the deadline, once, that each direction
+has one EOF and refuses data after it, that the WebSocket is not to
+be read while a write to TCP is pending, that a read takes no more
+than the output's room and an EOF only with room, and that a forward
+finishes only after both EOFs, when no output waits. The adapter is
+trusted to apply these decisions: to count the live forwards, to
+start only an admitted forward, to dispose on every close action, to
+read only what the machine allows, and for the byte counts and the
+socket results.
 
 **The script.** `scripts/verus.sh` cleans each verified crate first,
 so every run verifies, and it fails without a "verification results"

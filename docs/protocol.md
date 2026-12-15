@@ -1963,7 +1963,7 @@ and has no other meaning; the server never sends an empty data
 message. Each direction ends on its own, as a TCP half-close: an
 empty message from the client shuts down the server's write side
 after the data before it is written, and the end of the TCP stream
-sends one empty message. A message after the client's own end closes
+sends one empty message. A binary message after the client's own end closes
 with `after_eof`. When both directions have ended and the output is
 sent, the server closes normally (1000). A close or an error of
 either side closes the other: the WebSocket's close drops the TCP
