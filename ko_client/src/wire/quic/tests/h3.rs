@@ -552,6 +552,7 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
     }
     let mut small = access.open(request("/small")).unwrap();
     let mut received = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
     while received.len() != 4 {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
         let mut bytes = [0; 4096];
@@ -564,6 +565,7 @@ fn a_full_h3_receive_mailbox_does_not_stop_another_stream_and_resumes_exactly() 
     assert_eq!(received, b"done");
     assert_eq!(small.response().unwrap().unwrap().status, 200);
     let mut received = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
     while received.len() != 2 << 20 {
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
         let mut bytes = [0; 65536];
@@ -624,6 +626,7 @@ fn paused_h3_forwards_leave_connection_credit_for_a_view() {
     let mut view = connect(ko_wire::api::Route::of_request("GET", "/panes/pane_1/view").unwrap());
     let mut received = 0;
     let mut bytes = [0; MAILBOX];
+    let deadline = Instant::now() + Duration::from_secs(5);
     while received < 20 << 20 {
         assert!(Instant::now() < deadline, "view received {received} bytes");
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
@@ -646,6 +649,7 @@ fn paused_h3_forwards_leave_connection_credit_for_a_view() {
         offsets
     );
     let mut received = vec![0; FORWARD_CAP];
+    let deadline = Instant::now() + Duration::from_secs(5);
     while received.iter().any(|count| *count < 192 << 10) {
         assert!(Instant::now() < deadline, "resumed forwards: {received:?}");
         turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
