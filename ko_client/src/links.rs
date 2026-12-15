@@ -1588,6 +1588,40 @@ mod tests {
     }
 
     #[test]
+    fn a_view_costs_one_client_loss_by_refusal_between_two_upgrades() {
+        let mut now = At::new(1);
+        let mut links = Links::new(now, LIMITS);
+        links.greeted(now);
+        for id in [1, 2, 3] {
+            links.open(id);
+            links.dialing(id);
+        }
+        assert_eq!(links.upgrade_failed(3, now, Verdict::Gone), Step::End);
+        let loses = |links: &mut Links, id, now| {
+            matches!(
+                links.upgrade_failed(id, now, Verdict::Refused),
+                Step::Client(Lost::Outage { .. })
+            )
+        };
+        let rejoin = |links: &mut Links| {
+            let at = links.deadline().unwrap();
+            links.join(at);
+            links.greeted(at);
+            assert_eq!(links.pending(at), vec![1, 2]);
+            links.dialing(1);
+            links.dialing(2);
+            at
+        };
+        assert!(loses(&mut links, 1, now));
+        now = rejoin(&mut links);
+        links.upgraded(1, now);
+        assert!(loses(&mut links, 2, now));
+        now = rejoin(&mut links);
+        assert_eq!(links.upgrade_failed(2, now, Verdict::Refused), Step::End);
+        assert!(loses(&mut links, 1, now));
+    }
+
+    #[test]
     fn path_hints_watch_live_and_stalled_links() {
         let limits = LIMITS;
         let mut live = Watch::new(At::new(10));
