@@ -330,7 +330,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             invalidateIntrinsicContentSize()
             needsDisplay = true
         } }
-        private var hostFont: NSFont { .monospacedSystemFont(ofSize: detailFontSize + 1, weight: .regular) }
+        private var hostFont: NSFont { .systemFont(ofSize: detailFontSize + 1, weight: .regular) }
         private static let chevron = SidebarText("⌄", font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular))
         private final class TitleCell: NSButtonCell {
             override func titleRect(forBounds bounds: NSRect) -> NSRect {

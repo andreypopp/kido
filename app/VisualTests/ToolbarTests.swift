@@ -851,7 +851,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     XCTAssertEqual(sidebar.sessionTitle.theme, runtime.chromeTheme)
                     XCTAssertEqual(sidebar.sessionTitle.font, NSFont.systemFont(ofSize: 14, weight: .semibold))
                     let image = try croppedImage(root, to: NSRect(x: 0, y: root.bounds.maxY - 52, width: root.bounds.width, height: 52))
-                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity)-\(closed ? "closed-7B" : "current-3A")", record: false) { XCTFail(failure) }
+                    checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity)-\(closed ? "closed-7B" : "current-3A")", record: $0) }
                 }
             }
         }
