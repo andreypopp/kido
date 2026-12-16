@@ -2027,9 +2027,10 @@ mounts; its look is the designer's.
 ### Identity and entries
 
 A topic is an id, not a name: the user makes a topic before it has a
-name, and two topics can have one name. The page mints the id of a
-new topic: the composer of all topics mints one id for each prompt
-or `!` command that it submits. A built-in or registered extension
+name, and two topics can have one name. `koa/records.ts` defines the
+short random ids that koa mints for new topics. A saved UUID stays
+valid and continues to identify the same topic. The composer of all
+topics mints one id for each prompt or `!` command that it submits. A built-in or registered extension
 slash command does not need a topic. Any other slash input is a
 prompt, including one that expands a prompt template or skill.
 The composer sends slash input without an id first. If the server

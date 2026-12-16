@@ -1,6 +1,6 @@
 import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit, type SeenTime } from './koa-seen.ts';
 import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
-import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
+import { newTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -450,8 +450,8 @@ export function createView(options: ViewOptions) {
   const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>): TopicId => {
     if (ref.type === 'known') return ref.topic;
     if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
-    const topic = parseTopicId(randomUUID());
-    if (!topic) throw Error('Invalid minted topic id');
+    let topic = newTopicId();
+    while (hasTopic(topics, topic) || resolveTopic(topics, topic) !== topic) topic = newTopicId();
     ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
   };
   const notice = (id: TopicId, name: string, text: string) => {

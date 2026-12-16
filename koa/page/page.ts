@@ -19,7 +19,7 @@ import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
-import { sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
+import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import type { TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsURL, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
@@ -1514,6 +1514,11 @@ function selectSentTopic() {
   commandTopicSend = undefined;
   if (pending.slide) transcript.landSend(pending.room, { type: 'dock' });
 }
+function mintTopic(): TopicId {
+  let id = newTopicId();
+  while ('topics' in state && (state.topics.some(row => row.id === id) || state.merged.some(([from, into]) => from === id || into === id))) id = newTopicId();
+  return id;
+}
 async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const target = binding.target, text = binding.editor.text(), key = draftKey(target, binding.view, binding.session);
   writeDraft(key, text, binding.editor.selection());
@@ -1521,7 +1526,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
   const slash = /^\s*\//.test(text), probe = target.type === 'new' && slash;
-  let minted = target.type === 'new' && !probe ? parseTopicId(crypto.randomUUID()) : undefined;
+  let minted = target.type === 'new' && !probe ? mintTopic() : undefined;
   const sourceEditor = binding.editor, place = binding.place;
   const sendingSession = binding.session, origin = binding.view;
   const sendScope = { view: origin, sessionId: sendingSession };
@@ -1571,7 +1576,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const response = probe ? post(undefined).catch(error => {
     if (error?.status !== 400 || error.body?.kind !== 'topic_required' || !currentView()) throw error;
     transcript.sendResult(sendScope, 'failed', room);
-    minted = parseTopicId(crypto.randomUUID());
+    minted = mintTopic();
     track(minted);
     return post(minted);
   }) : post(topic);

@@ -26,7 +26,7 @@ import { keys, setKey } from './seq-index.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
 import { ATTACHMENT_LIMITS, pathArg, newestTopic, through } from "./koa-records.ts";
-import { jobEndText, sameRootSelection, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
+import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
@@ -321,6 +321,24 @@ for (const working of [false, true]) test(`an unknown slash prompt from all topi
     assert.equal(evaluate(`transcript.mounted.has('s'+${JSON.stringify(bodies[1].sendId)})`), false);
   }
 });
+test('a new topic send skips listed, archived and merged topic IDs', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  const alias = 'deadbeef', fresh = '1234abcd', ids = [A, B, alias, fresh];
+  Object.assign(app.context, { records: idleTopicRecords(), alias, newTopicId: () => {
+    const id = ids.shift(); assert.ok(id); return id;
+  } });
+  let sent: string | undefined;
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt');
+    sent = JSON.parse(init?.body ?? '{}').topic;
+    return { ok: true, json: async () => ({ disposition: 'started' }) };
+  };
+  evaluate(`for (const record of records) apply(record);
+    apply({...state, topics: state.topics.map(row => ({...row, archived: row.id === '${B}'})), merged: [[alias, '${A}']]});
+    renderDirty(); editor.setText('New topic')`);
+  await evaluate('send(activeBinding())');
+  assert.equal(sent, fresh);
+});
 test('a built-in from all topics neither mints nor selects a topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -411,6 +429,7 @@ test('a send while working lands without reading other topics', async () => {
   assert.equal(evaluate("isUnread(transcript.ledger,transcript.store.epoch,transcript.store.items.get(8))"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
   await evaluate('send(activeBinding())');
+  assert.match(minted, /^[0-9a-f]{8}$/);
   Object.assign(app.context, { minted });
   evaluate("apply({...state,topics:[...state.topics,{id:minted,colour:2,archived:false,at:9}]});renderDirty();renderDirty()");
   assert.equal(evaluate('activeTopic()'), minted);
@@ -976,7 +995,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const eventSources: { url: string; closed: boolean; onmessage?: (event: { data: string }) => void; onerror?: () => void }[] = [];
   Object.assign(context, { eventSources, EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; eventSources.push(this); } close() { this.closed = true; } } });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');

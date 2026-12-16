@@ -15,6 +15,12 @@ export type TopicId = string & { readonly [topicId]: true };
 const isTopicId = (value: string): value is TopicId => /^[0-9a-f-]{8,36}$/.test(value);
 export const parseTopicId = (value: unknown): TopicId | undefined => typeof value === 'string' && isTopicId(value) ? value : undefined;
 
+export function newTopicId(): TopicId {
+  const id = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, '0');
+  if (!isTopicId(id)) throw Error('Invalid minted topic id');
+  return id;
+}
+
 export type RootSelection = { type: 'all' } | { type: 'topic'; topic: TopicId };
 export const sameRootSelection = (a: RootSelection, b: RootSelection): boolean => a.type === 'all' ? b.type === 'all' : b.type === 'topic' && a.topic === b.topic;
 export const parseRootSelection = (value: unknown): RootSelection | undefined => {
