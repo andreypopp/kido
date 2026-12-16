@@ -156,6 +156,7 @@ import SidebarFeed
         if first, let value = shownRecords[key]?.value, model?.instance == instance.description {
             return record == nil ? value : nil
         }
+        if first, shownRecords[key]?.awaited != nil { return nil }
         if let record { show(record, instance: instance, pane: pane) }
         return nil
     }

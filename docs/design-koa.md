@@ -3324,7 +3324,13 @@ its document has loaded, which can be before the page shows a
 session. A held id replaces the restore from `history.state`, the
 URL and `record=`: a topic or the empty id applies in the frame of
 the first ready root state, and a child's record opens that child,
-with the restored topic kept for a return.
+with the restored topic kept for a return. A held or later id that
+the ready root state does not list yet stays pending for that
+session: the app's status can list a record before the page's state
+does. The first later root state of the session that lists it
+applies it. A newer hook call, the user's own switch in the page and
+a switch to another session cancel it; no timer does, because a
+record id is not reused, so an id that never appears never applies.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

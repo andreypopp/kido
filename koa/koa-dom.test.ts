@@ -1124,6 +1124,26 @@ test('the held native topic pick wins over the saved selection at the first read
   assert.deepEqual(JSON.parse(String(result)), { early: [], starting: [], ready: [], first: B, next: B });
 });
 
+test('an early native topic pick survives a ready state that does not list it yet', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const ready = {...records[0], sessionFile:'/saved'};
+    window.__koSelect('topic/bbbbbbbb');
+    apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
+    apply(ready); flushLocation()`);
+  assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb');
+});
+
+test('the user\'s own topic switch cancels a pending native pick', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  const result = evaluate(`const ready = records[0];
+    window.__koSelect('topic/bbbbbbbb');
+    apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
+    showTopic('all'); apply(ready); activeTopic()`);
+  assert.notEqual(result, B);
+});
+
 test('the last early native pick wins over a saved child and runs once', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw');
   app.context.location.search = '?record=stale';
@@ -1138,6 +1158,17 @@ test('the last early native pick wins over a saved child and runs once', async (
     source.onmessage({data:JSON.stringify(root)});`);
   assert.deepEqual(app.eventSources.map(source => new URL(source.url, 'http://ko').searchParams.get('view')), [null, 'agent']);
   assert.equal(evaluate('activeTopic()'), A);
+});
+
+test('a pending native pick wins over a ?record child', async () => {
+  const app = await page(null, 'raw');
+  app.context.location.search = '?record=topic/bbbbbbbb/a/child';
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  const evaluate = app.repl();
+  evaluate(`const ready = records[0];
+    window.__koSelect('topic/bbbbbbbb');
+    apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb')}); apply(ready)`);
+  assert.equal(evaluate('activeTopic()'), B);
 });
 
 test('picking the shown record cancels an uncommitted child', async () => {

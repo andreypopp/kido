@@ -140,6 +140,25 @@ import XCTest
         XCTAssertEqual(changes, [record, nil, record, nil, .root])
     }
 
+    func testFirstRootReportDoesNotReplaceAnAwaitedTopicPick() throws {
+        let id = "topic/00000001-bbbbbbbb"
+        let (owner, _) = try recordOwner(#"{"type":"set","id":"topic/00000001-bbbbbbbb","state":"idle","selectable":true}"#)
+        let connection = owner.connection
+        wait("the directory lists the topic") {
+            connection.model?.panes.contains { $0.status?.programStatus.records.contains { $0.id == id } == true } == true
+        }
+        let live = try XCTUnwrap(connection.model)
+        let index = try XCTUnwrap(live.panes.firstIndex { $0.status?.programStatus.records.contains { $0.id == id } == true })
+        let instance = ServerInstance(live.instance), pane = live.panes[index].id
+        var behind = live
+        behind.panes[index].status?.programStatus.records.removeAll { $0.id == id }
+        connection.testDirectoryModel = behind
+        connection.show(.record(id), instance: instance, pane: pane)
+        _ = connection.report(.root, first: true, instance: instance, pane: pane)
+        connection.testDirectoryModel = live
+        XCTAssertEqual(connection.shownRecords(in: instance)[pane], .record(id))
+    }
+
     func testRecordLocationDistinguishesRootRecordAndUnnamed() throws {
         for (query, expected) in [("topic=other", ShownRecord.unnamed), ("record=", .root), ("record=agent%2Fx%2By%26z", .record("agent/x+y&z"))] {
             XCTAssertEqual(WebviewPaneView.testRecordLocation(try XCTUnwrap(URL(string: "ko://pane_1/?"+query))), expected)

@@ -217,13 +217,16 @@ function previewFile(label: HTMLElement, url: string) {
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
-let nativeSelection: { type: 'waiting'; id?: string } | { type: 'ready' } = { type: 'waiting' };
+let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } = { type: 'waiting' };
 if (window.ko) {
   window.__koFind = (query, backwards) => finder.find(query, backwards);
   window.__koFindCancel = () => finder.cancel();
   window.__koSelect = id => {
     if (nativeSelection.type === 'waiting') nativeSelection.id = id;
-    else selectRecord(id);
+    else {
+      selectRecord(id);
+      if (widgetRoot?.sessionId && !listed(id, widgetRoot)) nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
+    }
   };
 }
 function rescope() {
@@ -808,10 +811,12 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const savedSelection = memory?.topics.find(([id]) => id === record.sessionId)?.[1];
   const root = record.view.type === 'root' && 'topics' in record ? record : undefined;
   let nativePick: string | undefined, restoreChild: string | undefined;
-  if (root?.life.type === 'ready' && nativeSelection.type === 'waiting') {
-    nativePick = nativeSelection.id;
-    nativeSelection = { type: 'ready' };
-    const id = nativePick ?? query.get('record');
+  if (root?.life.type === 'ready' && root.sessionId && nativeSelection.type !== 'ready') {
+    const pick = nativeSelection.id;
+    if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
+    else if (pick !== undefined && !listed(pick, root)) nativeSelection = { type: 'pending', id: pick, session: root.sessionId };
+    else { nativePick = pick; nativeSelection = { type: 'ready' }; }
+    const id = pick ?? query.get('record');
     restoreChild = root.children?.find(child => child.id === id)?.view;
     if (restoreChild) restoringChild = true;
   }
@@ -822,7 +827,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, root) : undefined;
   if (root?.life.type === 'ready' && root.sessionId) {
     const first = !restoredSelections.has(root.sessionId), picked = requestedRoot;
-    const requested = picked ?? (first ? nativeTopic ?? savedSelection ?? queryTopic : undefined);
+    const requested = picked ?? nativeTopic ?? (first ? savedSelection ?? queryTopic : undefined);
     if (requested) {
       const selection = resolveSelection(requested, root.topics, root.merged);
       moves.push(...topics.show(selection).moves);
@@ -956,6 +961,7 @@ function resizeTopics() {
 }
 let answerLanding: Scope | undefined;
 function showTopic(id: string, reason?: 'sent' | 'answer' | 'minted') {
+  if (nativeSelection.type === 'pending') nativeSelection = { type: 'ready' };
   if (reason !== 'sent' && reason !== 'minted') cancelTopicSend();
   const selection = parseRootSelection(id);
   const root = widgetRoot;
@@ -1072,6 +1078,9 @@ function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): R
   const topic = root?.topics.find(row => row.record === id)?.id;
   if (topic) return { type: 'topic', topic };
 }
+function listed(id: string, root: RootState) {
+  return id === '' || root.topics.some(row => row.record === id) || !!root.children?.some(child => child.id === id);
+}
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
   if (selection) showTopic(selection.type === 'all' ? 'all' : selection.topic);
@@ -1106,6 +1115,7 @@ function returnToRoot(selection?: RootSelection, minted = false) {
   writeLocation(); schedule();
 }
 function viewTo(id: string) {
+  if (nativeSelection.type === 'pending') nativeSelection = { type: 'ready' };
   pathRow.closeMenu(); topicsView.closeMenu(); cancelTopicSend();
   if (id === widgetRoot?.view.id) { returnToRoot(); return; }
   if (id === childStream?.view) return;

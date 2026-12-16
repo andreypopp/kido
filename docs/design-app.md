@@ -3071,7 +3071,10 @@ exist; no timer moves it. A write of a
 record that the pane does not list yet waits beside the value, which
 does not change: a page can show a new topic or child before ko's
 status reaches the directory. The directory model that lists it
-applies it, and a later write replaces the wait. At each directory
+applies it, and a later write replaces the wait. While a pick
+waits, the document's first report is not a write: the pick waits
+for its record,
+and a cold page reports its restore before the directory catches up. At each directory
 model, the entry of a gone pane is removed. When the value's record
 left the pane's records, `Connection` takes the first live report of
 the pane's mounted webviews, or removes the entry (the root), and only
