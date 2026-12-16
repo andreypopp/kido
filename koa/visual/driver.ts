@@ -914,8 +914,8 @@ if (context.fixture === 'TopicsWidget') {
     return;
   }
   await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')");
-  equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The wide transcript starts 14 px below the 36 px title');
-  equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===36&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
+  equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The wide transcript starts 14 px below the 40 px title');
+  equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===40&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),row=document.querySelector('#topics>.ko-topics .ko-topic').getBoundingClientRect();return Math.abs(title.top+title.height/2-row.top-row.height/2)<=1})()"),true,'The title and first widget row share a centre line');
   for (const width of [800, 1080]) {
     await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`); await ready(web);
@@ -971,7 +971,7 @@ if (context.fixture === 'TopicsWidget') {
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-all)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
   await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
   await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items .waiting')?.textContent.includes('Use the short form')");equal(await js(web,"document.querySelector('#topics .ko-dots,#topics .ko-dot-waiting')===null&&!document.querySelector('#dock').textContent.includes('Use the short form')"),true,'The queue belongs to this chat and the widget has no run status');await capture('waiting');
-  await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The narrow transcript uses the same title spacing');await capture('narrow');
+  await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The narrow transcript uses the same title spacing');await capture('narrow');
   await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-name').hover();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-act').waitFor({ state: 'visible' }); await capture('narrow-hover');
@@ -1290,7 +1290,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         case "views":
             const narrow = viewport().width < 750
             const root = key == "subagent-root"
-            const expectedPadding = root ? "50px" : (narrow ? "36px" : "40px")
+            const expectedPadding = root ? "54px" : (narrow ? "36px" : "40px")
             const padding = await webviewJS(web, "getComputedStyle(document.querySelector('#transcript')).paddingTop")
             equal(padding, expectedPadding, "View padding follows the current width")
             if (root) {
@@ -1523,7 +1523,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await resizeKoa(web, width, height)
         const rootDock = await dock()
         const rootPadding = await text("getComputedStyle(document.querySelector('#transcript')).paddingTop")
-        equal(rootPadding, "50px", "The root transcript clears the topic title in both forms")
+        equal(rootPadding, "54px", "The root transcript clears the topic title in both forms")
         const rootBar = await webviewJS(web, "document.querySelector('#path').hidden&&!document.body.classList.contains('viewing')&&document.querySelector('#prompt .cm-placeholder')?.textContent==='Message koa…'")
         equal(rootBar, true, "The root view shows no bar and the composer keeps koa")
         await click(".assistant a.ko-mention")
@@ -1552,7 +1552,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await webviewUntil(web, "document.querySelector('#path').hidden&&!document.body.classList.contains('viewing')&&document.querySelector('#prompt .cm-placeholder')?.textContent==='Message koa…'")
         await followed()
         const backPadding = await text("getComputedStyle(document.querySelector('#transcript')).paddingTop")
-        equal(backPadding, "50px", "Returning to the root restores topic title spacing")
+        equal(backPadding, "54px", "Returning to the root restores topic title spacing")
         const backDock = await dock()
         equal(backDock, rootDock, "The dock stays where it was")
         await capture(prefix + "root")

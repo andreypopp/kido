@@ -46,7 +46,7 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 
 .dock{position:absolute;left:0;right:0;bottom:0;pointer-events:none}.dock>*{pointer-events:auto}
 
-.ko-ui{--px:calc(var(--koa-font-size,var(--ko-font-size)) / 13);--code:var(--koa-font-family,var(--ko-font-family));font-size:var(--koa-font-size,var(--ko-font-size))}
+.ko-ui{--px:calc(var(--koa-font-size,var(--ko-font-size)) / 13);--h-title:40px;--code:var(--koa-font-family,var(--ko-font-family));font-size:var(--koa-font-size,var(--ko-font-size))}
 body::before{content:'';position:fixed;inset:0 0 auto;height:var(--ko-inset-top,0px);background:var(--ko-bg);z-index:5;pointer-events:none}
 #topics{position:fixed;inset:0;z-index:6;pointer-events:none}
 #topics[data-form=wide]>.ko-topics{position:absolute;top:calc((var(--h-title) - var(--h-path)) / 2 + var(--ko-inset-top,0px));left:calc(var(--measure) + var(--s-6));right:var(--s-4);max-width:round(calc(var(--px) * 300),1px);max-height:calc(100% - var(--s-6));overflow:auto;pointer-events:auto}
