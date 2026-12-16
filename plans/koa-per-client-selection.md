@@ -227,9 +227,18 @@ Rulings of @kido-app-design (its own, not the user's):
 - Before a click or a mount, the selection is the root: no record
   row is highlighted. A click on a record of a pane that was never
   shown sets it, and the pane shows that view when it gets focus.
-- The strong band and bar of the selected record, the pale tint of
-  its pane and sibling records, and the 1 s pending pick
-  (`SidebarView.swift:450`) stay.
+- The strong band and bar of the selected record and the pale tint
+  of its pane and sibling records stay.
+- The 1 s pending pick (`SidebarView.swift:450`) goes: it only
+  bridged koa's lag, and the click now sets the app's value at once.
+  No timer moves the highlight.
+- The highlight never names a record that does not exist. At each
+  record update, the app validates its value against the current
+  records: when the picked record leaves the record set (it
+  vanished, its job ended, its topic was archived), or koa refuses
+  the pick, the value falls back at that event to what the page
+  shows, and with no mounted page to the pane's root (no record
+  highlighted).
 - Topic rows exist and are selectable as agent and job rows are.
 
 Its proposal was that koa remembers the app's selection and that the
@@ -257,8 +266,24 @@ holds it:
   hook `window.__koSelect(id)` in each of its webviews of the pane,
   beside `__koFind` and `__koQuoteSelection`. The hook runs the
   page's own switch. With no mounted page the app keeps the value
-  and calls the hook when the document has loaded and its location
-  names another record.
+  and calls the hook when the document has finished loading and its
+  first report differs from the value. The app can call the hook
+  at any time after the load: a call before the page's first ready
+  state is held (the last id wins) and runs when that state is
+  applied.
+- The rules of the app's value (unit 2). It lives in the pane's
+  `Connection`, for each server instance and pane, as one of: the
+  root, a record id, or no record (an absent `record=`). No entry
+  means that the app does not know the view yet; the sidebar draws
+  it as the root. Its writers are a sidebar click and a webview
+  whose reported record changed. After each write, every other
+  webview of the pane whose reported record differs gets the hook.
+  The first report of a new document takes the stored value when
+  an entry exists and its record is live, else the store takes the
+  page's value, so a restored page keeps its own topic. An entry
+  whose record left the pane's records is removed.
+  `PendingRecordPick` goes: the click sets the value, so the
+  highlight is immediate without it.
 - The app sends no `select` message for a koa record. With
   `--browser` koa offers no selection on its records, because no
   app page can follow a click.
@@ -315,6 +340,8 @@ Page (`koa/koa-dom.test.ts`, `koa/koa-page.test.ts`):
   its URL, show the saved selection with no `/view` request.
 - `__koSelect` with a topic's record id, a child's and the empty id
   switches the view; the location names the shown record.
+- A `__koSelect` before the page's first ready state sends no
+  request then, and one `/view` request after that state (unit 2).
 - An editor result with another page's token changes no draft.
 
 App (unit tests of `SidebarFeed`; the VM tests of the webview):
@@ -336,7 +363,8 @@ branch installable when ko, koa and the app come from it.
    state. The hook calls today's `/view`. Nothing else changes.
 2. **Kido.app: the sidebar drives its own pages.** The app's value
    for each pane, the highlight, the click, the pending apply. It
-   needs unit 1's koa. @kido-app-design approves the screenshots.
+   needs unit 1's koa, and it adds the page's hold of an early
+   `__koSelect` (`koa/page/page.ts`, with koa's checks). @kido-app-design approves the screenshots.
 3. **koa: the root's topic is client state.** Rules 2, 9, 10 and
    11: no root form of `/view`, no `view.selection`, no topic in
    `Selection`, no `selected` on topic records. The phone's branch

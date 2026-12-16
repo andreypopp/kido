@@ -3,7 +3,7 @@ import KoModel
 import SidebarFeed
 
 struct SessionDestination: Equatable {
-    enum Selection: Equatable { case session, pane(Snapshot.Position, record: String?) }
+    enum Selection: Equatable { case session, pane(Snapshot.Position) }
     let target: SessionMenuRow.Target
     let selection: Selection
 }
@@ -114,11 +114,11 @@ enum SidebarContent {
             }
             return .recovering }
     }
-    func entries(folded: Set<SessionMenuRow.Target>, expanded: [SessionMenuRow.Target: Set<SidebarRow.ID>] = [:], pending: [SessionMenuRow.Target: PendingRecordPick] = [:], captions: (SessionMenuRow.Target, [SidebarRow]) -> [SidebarRow] = { _, rows in rows }) -> [SidebarEntry] {
+    func entries(folded: Set<SessionMenuRow.Target>, expanded: [SessionMenuRow.Target: Set<SidebarRow.ID>] = [:], shown: (SessionMenuRow.Target) -> [PaneID: ShownRecord] = { _ in [:] }, captions: (SessionMenuRow.Target, [SidebarRow]) -> [SidebarRow] = { _, rows in rows }) -> [SidebarEntry] {
         switch self {
         case .current(let current):
             guard let target = current.target else { return [] }
-            return captions(target, sidebarRows(current.snapshot, scope: current.scope, expanded: expanded[target] ?? [], pending: pending[target])).map { .pane(target, $0) }
+            return captions(target, sidebarRows(current.snapshot, scope: current.scope, expanded: expanded[target] ?? [], shown: shown(target))).map { .pane(target, $0) }
         case .all(let sections):
             return sections.flatMap { group -> [SidebarEntry] in
                 let prefix: [SidebarEntry]
@@ -138,7 +138,7 @@ enum SidebarContent {
                     case .open(_, let snapshot, let scope, _):
                         let isFolded = folded.contains(section.target)
                         disclosure = isFolded ? .folded(sidebarSessionSummary(snapshot, session: section.target.session)) : .open
-                        rows = isFolded ? [] : captions(section.target, sidebarRows(snapshot, scope: scope, expanded: expanded[section.target] ?? [], pending: pending[section.target]))
+                        rows = isFolded ? [] : captions(section.target, sidebarRows(snapshot, scope: scope, expanded: expanded[section.target] ?? [], shown: shown(section.target)))
                     }
                     let header = SessionHeader(target: section.target, name: section.name, place: section.place,
                                                presence: section.presence, availability: state, disclosure: disclosure)

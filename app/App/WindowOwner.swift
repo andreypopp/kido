@@ -294,11 +294,11 @@ private class AlertEscape: NSView {
     struct InitialTarget: Equatable {
         var instance: ServerInstance
         let session: SessionID
-        enum Intent: Equatable { case session(focus: SelectionFocus?), pane(Snapshot.Position, record: String?, focus: SelectionFocus?), newWindow(NewPaneProgram) }
+        enum Intent: Equatable { case session(focus: SelectionFocus?), pane(Snapshot.Position, focus: SelectionFocus?), newWindow(NewPaneProgram) }
         let intent: Intent
         init(instance: ServerInstance, session: SessionID, selection: SessionDestination.Selection = .session, focus: SelectionFocus? = .pane) {
             self.instance = instance; self.session = session
-            intent = switch selection { case .session: .session(focus: focus); case .pane(let position, let record): .pane(position, record: record, focus: focus) }
+            intent = switch selection { case .session: .session(focus: focus); case .pane(let position): .pane(position, focus: focus) }
         }
         init(instance: ServerInstance, session: SessionID, newWindow: NewPaneProgram) {
             self.instance = instance; self.session = session; intent = .newWindow(newWindow)
@@ -306,13 +306,13 @@ private class AlertEscape: NSView {
         func withoutFocus() -> Self {
             switch intent {
             case .session: .init(instance: instance, session: session, focus: nil)
-            case .pane(let position, let record, _): .init(instance: instance, session: session, selection: .pane(position, record: record), focus: nil)
+            case .pane(let position, _): .init(instance: instance, session: session, selection: .pane(position), focus: nil)
             case .newWindow: self
             }
         }
         func matches(_ selection: KoSchema.Selection) -> Bool {
             guard selection.session == session else { return false }
-            switch intent { case .session, .newWindow: return true; case .pane(let position, _, _): return selection.pane == position.pane }
+            switch intent { case .session, .newWindow: return true; case .pane(let position, _): return selection.pane == position.pane }
         }
     }
     private enum InitialSelection {
@@ -1310,6 +1310,10 @@ private class AlertEscape: NSView {
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
+        view.reportRecord = { [weak self] pane, record, first in
+            guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return nil }
+            return connection.report(record, first: first, instance: instance, pane: pane)
+        }
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
@@ -1589,7 +1593,7 @@ private class AlertEscape: NSView {
                     initialSelection = .requested(fallback)
                 } else { initialSelection = .automatic }
                 notice("The session is no longer available", "This window will use the first available session.")
-            } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
+            } else if case .pane(let position, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
                 notice("The pane is no longer available", "This window shows the session.")
                 initialSelection = .requested(.init(instance: target.instance, session: target.session))
             }
@@ -1602,7 +1606,7 @@ private class AlertEscape: NSView {
                 if let first = ko.layout.layout.openSessions.first {
                     initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: first.id))
                 } else { initialSelection = .automatic }
-            } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
+            } else if case .pane(let position, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
                 notice("The pane is no longer available", "This window shows the session.")
                 initialSelection = .restoring(.init(instance: target.instance, session: target.session))
             }
@@ -1633,7 +1637,7 @@ private class AlertEscape: NSView {
             case .session:
                 pane = histories[host]?.sessionPanes[target.session].flatMap { ko.layout.layout.locate($0)?.session.id == target.session ? $0 : nil }
             case .newWindow: pane = nil
-            case .pane(let position, _, _): pane = position.pane
+            case .pane(let position, _): pane = position.pane
             }
             if case .session = target.intent, target.matches(ko.selection), pane == nil || pane == ko.selection.pane {
                 completedInitial = (target, cause)
@@ -1745,8 +1749,7 @@ private class AlertEscape: NSView {
             case .session(let focus):
                 if focus == .pane { focusSelected() }
                 else if focus == .sidebar { sidebar.list.focus() }
-            case .pane(let position, let record, let focus):
-                if let record { sendRecord(.select, position.pane, record) }
+            case .pane(let position, let focus):
                 if focus == .pane {
                     if let current = projection.placements[position.pane] { focusTarget = .pane(current) }
                     sidebar.list.leave()
@@ -1757,6 +1760,11 @@ private class AlertEscape: NSView {
         #if KIDO_STRESS
         stressModelReceived?()
         #endif
+    }
+
+    func webview(_ key: Connection.PaneKey) -> WebviewPaneView? {
+        guard snapshot?.serverInstance == key.instance else { return nil }
+        return session?.views.lazy.compactMap { $0.webview(key.pane) }.first
     }
 
     private func adopt(_ snapshot: Snapshot) {
@@ -1952,33 +1960,6 @@ private class AlertEscape: NSView {
               let edit = koModel?.newWindow(in: id, after: placement?.window ?? model.window, runtime, from: pane ?? koModel?.selection.pane,
                                             running: program) else { return }
         create(edit)
-    }
-
-    nonisolated private let recordSelections = DispatchQueue(label: "kido.record-selections")
-
-    enum RecordAction { case select, close }
-
-    func sendRecord(_ action: RecordAction, _ pane: PaneID, _ id: String) {
-        let target = snapshot.flatMap { snapshot in projection.placements[pane].map { SessionMenuRow.Target(place: connection.id, instance: snapshot.serverInstance, session: $0.session) } }
-        guard let client = attachment.client else {
-            if action == .select, let target { sidebar.list.recordSelectionFailed(target, pane, id) }
-            return
-        }
-        let generation = generation
-        recordSelections.async { [weak self] in
-            do {
-                switch action {
-                case .select: try client.selectRecord(pane: pane, id: id)
-                case .close: _ = try client.closeRecord(pane: pane, id: id)
-                }
-            } catch {
-                Task { @MainActor in
-                    guard let self, self.accepts(generation) else { return }
-                    if action == .select, let target { self.sidebar.list.recordSelectionFailed(target, pane, id) }
-                    self.notice("Could not \(action == .select ? "select" : "close") \(id)", failureText(error))
-                }
-            }
-        }
     }
 
     enum PromptRequest: Equatable {
@@ -2214,7 +2195,7 @@ private class AlertEscape: NSView {
     func closeProgram(_ pane: PaneID, name: String, connection: Connection, projection: PaneProjection, destination: SessionMenuRow.Target, force: Bool) {
         guard alive, preparedAlert == nil, sheet == nil else { return }
         guard connection.validates(destination), let item = projection.items[pane]?.item else { return }
-        let key = Connection.CloseKey(instance: destination.instance, pane: pane)
+        let key = Connection.PaneKey(instance: destination.instance, pane: pane)
         let target = CloseTarget.pane(pane)
         let host: FloatWindow? = if self.connection === connection { session?.pane(pane)?.window as? FloatWindow } else { nil }
         let delete = { [weak self] in

@@ -105,6 +105,7 @@ import XCTest
                 window.contentView = list
                 list.layer?.backgroundColor = colors.background.cgColor
                 var snapshot = sidebarChildrenFixture(records: records)
+                var shown: [PaneID: ShownRecord] = [:]
                 switch scenario {
                 case .waitCleared:
                     snapshot.mapItems { if $0.id.number == 940 { $0.fixtureLifecycle = piLifecycle(); $0.pane.mark = .none_ } }
@@ -132,7 +133,8 @@ import XCTest
                     path += "/folded"
                     records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 360_000_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
                     records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
-                    records.append(.working(.init(id: selected, selection: .selected, title: "Selected record")))
+                    records.append(.working(.init(id: selected, selection: .offered, title: "Selected record")))
+                    shown[.init(number: 0)] = .record(selected)
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Parent", piLifecycle(), records: records)])])
                 case .directories:
                     let ssh = Lifecycle.live(.ssh(.init(destination: "dev@devbox", foreground: 1, pane: .terminal(.init(interactive: true, status: .init(phase: .idle(.init())))))))
@@ -157,10 +159,10 @@ import XCTest
                         .blocked(.init(id: "a/b", msg: "Approve command", title: "Waiting record"))
                     ])])])
                 case .recordOffered, .recordSelected:
-                    let second: KoSchema.RecordSelection = scenario == .recordSelected ? .selected : .offered
+                    shown[.init(number: 0)] = .record(scenario == .recordSelected ? "agents/b" : "agents/a")
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Claude Code", agentLifecycle(.running(.init())), records: [
-                        .working(.init(id: "agents/a", msg: "Reading the plan", selection: scenario == .recordSelected ? .offered : .selected, title: "Planner")),
-                        .idle(.init(id: "agents/b", msg: "Ready", selection: second, title: "Reviewer")),
+                        .working(.init(id: "agents/a", msg: "Reading the plan", selection: .offered, title: "Planner")),
+                        .idle(.init(id: "agents/b", msg: "Ready", selection: .offered, title: "Reviewer")),
                         .done(.init(id: "job/build", msg: "Built", title: "Build"))
                     ])])])
                 case .recordsCollapsed:
@@ -183,7 +185,7 @@ import XCTest
                         return true
                     })
                 }
-                list.showFixture(snapshot, expanded: expanded)
+                list.showFixture(snapshot, expanded: expanded, shown: shown)
                 if scenario == .recordsCollapsed {
                     XCTAssertEqual(list.visualRows.compactMap { if case .program = $0.id { $0.title } else { nil } }, ["Investigate sidebar layout", "Approve test command"])
                 }

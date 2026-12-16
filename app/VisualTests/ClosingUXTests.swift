@@ -48,7 +48,7 @@ import SnapshotTesting
         model.panes[index].status = .init(kind: .host(.init(pane: .program(.init()))), programStatus: .init(records: [.idle(.init(closeable: true, id: ""))], serial: 1), since: 0, title: "konfigure")
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         owner.window.orderFront(nil)
-        let key = Connection.CloseKey(instance: ServerInstance(model.instance), pane: root)
+        let key = Connection.PaneKey(instance: ServerInstance(model.instance), pane: root)
         for side in ["light", "dark"] {
             owner.window.appearance = NSAppearance(named: side == "light" ? .aqua : .darkAqua)
             for name in ["force", "force-children", "pending", "cross-window-child"] {
@@ -108,7 +108,7 @@ import SnapshotTesting
         owner.respondToAlert(.alertFirstButtonReturn)
         try await wait("close follows confirmation") { events == ["alert", "close"] }
         XCTAssertTrue(owner.connection.validates(target))
-        let key = Connection.CloseKey(instance: target.instance, pane: root)
+        let key = Connection.PaneKey(instance: target.instance, pane: root)
         try await wait("queued intent retained") { owner.connection.closeIntents[key] != nil }
         model.panes[index].status?.programStatus.records = []
         owner.connection.testReadyDirectory(model)
@@ -164,7 +164,7 @@ import SnapshotTesting
 
     func testPendingCloseIsNotResentAfterQueuedOrIO() throws {
         let connection = Connection(host: .local)
-        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let key = Connection.PaneKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
         let first = try XCTUnwrap(connection.beginClose(key))
         XCTAssertTrue(connection.finishClose(key, id: first, state: .queued))
         XCTAssertNil(connection.beginClose(key))
@@ -174,7 +174,7 @@ import SnapshotTesting
 
     func testLateAckCannotClearNewIntent() throws {
         let connection = Connection(host: .local)
-        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let key = Connection.PaneKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
         let old = try XCTUnwrap(connection.beginClose(key))
         XCTAssertTrue(connection.finishClose(key, id: old, state: .acked))
         let current = try XCTUnwrap(connection.beginClose(key))
@@ -184,7 +184,7 @@ import SnapshotTesting
 
     func testWaitKeepsPendingIntent() throws {
         let connection = Connection(host: .local)
-        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let key = Connection.PaneKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
         let intent = try XCTUnwrap(connection.beginClose(key))
         connection.finishClose(key, id: intent, state: .delivered)
         XCTAssertEqual(connection.closeIntents[key]?.id, intent)

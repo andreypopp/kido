@@ -487,7 +487,7 @@ import XCTest
         XCTAssertNil(directory.model?.selection.pane)
         directory.testDirectoryEvent(.failed(code: KO_ERR_REFUSED, message: "Blocked by test"), generation: directory.generation)
         XCTAssertEqual(app.sessionContextMenu(target, in: owner).items.map(\.isEnabled), [false, false])
-        app.activateSession(.init(target: target, selection: .pane(.init(session: session.id, window: window, pane: pane), record: nil)), in: owner)
+        app.activateSession(.init(target: target, selection: .pane(.init(session: session.id, window: window, pane: pane))), in: owner)
         XCTAssertTrue(owner.connection === directory)
         XCTAssertFalse(owner.testBanner.isHidden)
         app.locationAction(.reconnect(directory.id), in: owner)
@@ -501,7 +501,7 @@ import XCTest
         wait("existing local owner") { existing.snapshot != nil && existing.testBanner.isHidden }
         let localPane = try XCTUnwrap(localSession.windows.last?.panes.last)
         let localWindow = try XCTUnwrap(localModel.layout.layout.windows.first { $0.panes.contains(localPane) }?.id)
-        app.activateSession(.init(target: localTarget, selection: .pane(.init(session: localSession.id, window: localWindow, pane: localPane), record: nil)), in: owner)
+        app.activateSession(.init(target: localTarget, selection: .pane(.init(session: localSession.id, window: localWindow, pane: localPane))), in: owner)
         wait("other owner selects exact pane") { existing.snapshot?.client.pane == localPane }
         XCTAssertTrue(owner.connection === directory)
         XCTAssertEqual(owner.snapshot?.client.pane, pane)

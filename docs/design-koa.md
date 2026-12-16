@@ -3228,8 +3228,11 @@ the id of the shown record and an id that names no live view change
 nothing. The page reports the
 record of its shown view in its location (`record=`, "Views"), so
 the app reads what the page shows from the URL that it observes.
-The hook works once the page shows a session: the app calls it only
-after the location names a record.
+A call before the page's first state is held, the last id wins, and
+runs when that state is applied: the app calls the hook when its
+document has loaded, which can be before the page shows a session.
+A held call replaces the restore from `history.state` or the URL, so
+the page sends one `/view` request, for the held id.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

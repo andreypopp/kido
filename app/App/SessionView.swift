@@ -11,6 +11,7 @@ final class SessionView: NSView {
     var host = Host.local
     var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
     var paneTitle: (PaneID) -> String = { _ in "" }
+    var reportRecord: (PaneID, ShownRecord?, Bool) -> ShownRecord? = { _, _, _ in nil }
     private var hiddenWebview: [PaneID] = []
     private var webviewQueued = false
 

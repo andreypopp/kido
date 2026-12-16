@@ -520,7 +520,7 @@ import WebKit
             for selected in [true, false] {
                 let records: [KoSchema.ProgramRecord] = [
                     .working(.init(app: "koa", id: "")),
-                    .idle(.init(colour: 2, id: release, selection: selected ? .selected : .offered, title: "Release 0.32")),
+                    .idle(.init(colour: 2, id: release, selection: .offered, title: "Release 0.32")),
                     .idle(.init(colour: 0, id: stop, selection: .offered, title: "Stop the server only without clients")),
                     .working(.init(closeable: true, id: stop + "/a/VVVVVVVVVVVVVVVVVVVVVQ", msg: "reading stop.rs", promptable: true, selection: .offered, started: 48_000_000_000, title: "@planner")),
                     .working(.init(closeable: true, id: stop + "/j/abcdef12", selection: .offered, started: 235_000_000_000, title: "make e2e")),
@@ -533,7 +533,7 @@ import WebKit
                     fixtureNode(2001, "Terminal", shellLifecycle()),
                     fixtureNode(2002, "@docs", piLifecycle()),
                 ])])
-                list.showFixture(fixture, expanded: [pane, stopRow])
+                list.showFixture(fixture, expanded: [pane, stopRow], shown: selected ? [fixture.client.pane: .record(release)] : [:])
                 XCTAssertEqual(list.visualRows.filter { if case .program = $0.id { true } else { false } }.map(\.title),
                                ["Release 0.32", "Stop the server only without clients", "@planner", "make e2e", "The e2e flake on Linux", "Protocol docs, section 4", "@unfiled"])
                 let root = try XCTUnwrap(list.visualRows.first { $0.id == pane })
@@ -593,7 +593,7 @@ import WebKit
             .idle(.init(colour: 1, id: "labelled", label: "3", title: "Labelled topic")),
             .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
             .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
-            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .selected, title: "Selected topic")),
+            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .offered, title: "Selected topic")),
         ] + topics + [.idle(.init(id: "uncoloured", label: "12", title: "Uncoloured topic"))]
         let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [fixtureNode(2000, "Koa", piLifecycle(), records: records)])])
         for (dark, saturated) in [(false, false), (true, false), (false, true)] {
@@ -609,7 +609,7 @@ import WebKit
             list.theme = topicTheme
             list.terminalDark = dark
             list.layer?.backgroundColor = colors.background.cgColor
-            list.showFixture(fixture, expanded: [.pane(.init(number: 0), .init(number: 2000))])
+            list.showFixture(fixture, expanded: [.pane(.init(number: 0), .init(number: 2000))], shown: [fixture.client.pane: .record("selected")])
             for index in list.visualRows.indices where list.visualRows[index].label != nil {
                 let label = try XCTUnwrap(list.visualRows[index].label)
                 let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
@@ -702,7 +702,7 @@ import WebKit
         let programs = list.visualRows.indices.filter { if case .program = list.visualRows[$0].id { true } else { false } }
         XCTAssertEqual(programs.count, 4)
         var requests: [Navigation] = []
-        list.activateDestination = { destination, _ in if case .pane(let position, _) = destination.selection { requests.append(.jump(position)) } }
+        list.activateDestination = { destination, _ in if case .pane(let position) = destination.selection { requests.append(.jump(position)) } }
         for index in programs {
             XCTAssertEqual(list.tableView(list.visualTable, shouldSelectRow: index), list.visualRows[index].expandable)
             list.visualJump(list.visualRows[index])

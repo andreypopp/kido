@@ -3020,32 +3020,67 @@ act on; only its fold mark and its close control below can act. A record with a
 `selection` (docs/protocol.md, section 6), on a pane whose `inbox` is
 open, is a click and Return target in the arrow navigation, with the
 accessibility role of a button. Its activation selects the pane as a
-click on the pane row does, then sends `ko_client_select_record` off
-the main queue; every reply but an error is done, and the app changes
-no row from it. The program owns the mark: while the pane is the
-focused pane and one of its records is `selected` (the first in the
-published order when a program writes two), that record row is the focused row
-and the pane row is not; with no selected record the pane row is, as
-for every pane, and the path to the marked record shows ([Folded
-children](#folded-children)). The pane stays the focused pane: the tab
-and the title do not change. The program's mark arrives only after its
-round trip, so an activation first records a pending pick in
-`SidebarView` (`PendingRecordPick` in `SidebarFeed/Rows.swift`), before
-the pane is selected: while the pane is the focused pane, the picked
-row is marked as if the program had selected it, so the window switch
-and the mark show in the same frame. The pick is only an overlay on the
-program's mark and never outlives the round trip: it ends when the
-program selects the picked record, when the program's selected record
-changes from its value at the click (the program decided otherwise, and
-its mark wins), when the pane, the record or the server instance goes,
-when the send fails, at the next activation, and 1 s after the click,
-after which the program's mark governs. A snapshot that still shows
-another focused pane does not end it, because it can arrive before the
-window switch. While one of a pane's records is
-`selected` and its `inbox` is open, focused or not, a click or Return on
-the pane row selects the pane and then sends the select of the root
-record (the empty id), so the program shows the pane's own view again;
-its pending pick marks the pane row until the program's next status.
+click on the pane row does and shows the record in the app's own
+client of that pane; it sends no message to the program.
+
+The shown record is client state of the app, not of the program:
+another client of the same koa
+pane, such as a phone, shows its own view. `Connection` holds one
+value for each server instance and pane (`ShownRecord` in
+`SidebarFeed/Rows.swift`: the root, a record id, or no record), so
+every window of one place highlights the same record. No entry means
+that the app does not know the view yet, and the sidebar draws it as
+the root. While the pane is the focused pane and its value names one
+of its records, that record row is the focused row and the pane row
+is not; otherwise the pane row is, as for every pane, and the path to
+the marked record shows ([Folded children](#folded-children)). The
+pane stays the focused pane: the tab and the title do not change.
+While the value is not the root and the pane's `inbox` is open, a
+click or Return on the pane row shows the root again.
+
+The value has two writers: an activation, and a page that switches
+its own view. A page reports the record of its view in its location
+(`record=`, docs/design-koa.md, "Views"): absent is no record, the
+empty id is the root. `WebviewPaneView` reads it after the document
+has finished loading and on each later change of its URL; a location
+without `record=` at the load is not yet a report. After a write,
+each window calls the page's hook `window.__koSelect` in its webview
+of that pane, unless the webview already shows or has asked for that
+value. Each webview keeps the hook calls that no report has answered
+yet, in order. A report that one of them names answers the calls up
+to it and writes nothing: it is the echo of a pick, and a later pick
+may be in flight, so a fast second click is not undone by the first
+one's echo, and two windows do not send old values to each other. A
+report outside the list is the page's own switch: it clears the list
+and writes the value. A pick that koa refuses stays in the list and
+blocks nothing. A snapshot update never calls the hook: a second
+call for a pick in flight would switch again.
+
+When a document has finished loading and the pane has a value, the
+app sends the value through the hook even when the URL names the same
+record, because the URL at the load is not the view that the page
+restores; the page applies it in place of its restore, and the
+document's first report does not change the value. So an activation
+with no mounted page applies when the page loads. With no value, the
+document's first report becomes the value, so a restored page keeps
+its own view.
+
+`Connection` checks every write and every directory model against one
+model, its own, so the value never names a record that does not
+exist; no timer moves it. A write of a
+record that the pane does not list yet waits beside the value, which
+does not change: a page can show a new topic or child before ko's
+status reaches the directory. The directory model that lists it
+applies it, and a later write replaces the wait. At each directory
+model, the entry of a gone pane is removed. When the value's record
+left the pane's records, `Connection` takes the first live report of
+the pane's mounted webviews, or removes the entry (the root), and only
+then notifies the windows, once. A page that still reports the gone
+record (its `view_gone` has not arrived) does not write it back. A
+window whose snapshot is older than the connection's model can draw
+one frame of an older highlight; no hook follows from it. The hook
+returns nothing, so a pick that koa refuses while its record stays
+listed keeps its highlight until the page's next own switch.
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the
@@ -3429,8 +3464,8 @@ connection's directory model with an unselected scope
 fallback selection never marks a row. The entries
 (`SidebarEntry` in `app/App/SidebarSessions.swift`) are a session
 header or a pane row, each with the session's target (connection,
-server instance and session); the folds, the record disclosures, the
-pending picks and the closes are keyed by that target, because two
+server instance and session); the folds, the record disclosures and
+the closes are keyed by that target, because two
 places can have the same ids. A connection reports every model read of
 its directory client, so a status or a title of another session
 changes the list at once.

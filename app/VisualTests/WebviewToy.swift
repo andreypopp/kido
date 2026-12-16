@@ -137,7 +137,7 @@ final class WebviewToy: @unchecked Sendable {
                 connection.send(content: Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in connection.cancel() })
                 return
             }
-            if text.hasPrefix("GET /held ") { documents.append(connection); return }
+            if text.hasPrefix("GET /held ") || text.hasPrefix("GET /held?") { documents.append(connection); return }
             if text.hasPrefix("GET /encoded ") {
                 encodedHead = text
                 let body = Data(base64Encoded: "H4sIAAAAAAAA/0vNS85PSU1RKE7OSM1NVUjKT6kEAHcGrlsTAAAA")!
@@ -244,6 +244,17 @@ final class WebviewToy: @unchecked Sendable {
     const solid=new URLSearchParams(location.search).get('solid');
     if(solid){document.querySelector('.card').style.display='none';document.body.style.cssText='margin:0;padding:0;min-height:100vh;background:#'+solid}
     window.themeEvents=0;window.keys=[];window.ready=false;window.documentToken=Math.random();
+    if(location.pathname==='/held' && new URLSearchParams(location.search).has('record')){
+      window.selectCalls=[];
+      window.holdSelection=new URLSearchParams(location.search).has('hold');
+      let reports=0;
+      window.reportSelection=id=>history.replaceState(null,'','?record='+encodeURIComponent(id)+'&report='+ ++reports);
+      window.__koSelect=id=>{
+        if(!['','x','y'].includes(id))return;
+        selectCalls.push(id);
+        if(!holdSelection)reportSelection(id);
+      };
+    }
     window.httpsPolicy=new Promise(resolve=>addEventListener('securitypolicyviolation',e=>{if(e.blockedURI.startsWith('https://example.invalid'))resolve(e.violatedDirective)}));
     window.initialActivation=navigator.userActivation.isActive;
     if(new URLSearchParams(location.search).has('gates')){

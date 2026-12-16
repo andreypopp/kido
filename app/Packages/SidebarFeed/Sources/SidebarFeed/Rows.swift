@@ -126,7 +126,10 @@ public struct SidebarRow: Equatable, Sendable {
     }
     public var pick: Pick? { if case .program(let pick?) = kind, pick.actions.contains(.select) { pick } else { nil } }
     public var closing: Pick? { if case .program(let pick?) = kind, pick.actions.contains(.close) { pick } else { nil } }
-    public var rootPick: Pick? { if case .pane(let target, .record) = kind { Pick(pane: target, record: "") } else { nil } }
+    public var recordActivation: ShownRecord? {
+        if case .pane(_, .record) = kind { return .root }
+        return pick.map { .record($0.record) }
+    }
     public var clickTarget: Snapshot.Position? { target ?? pick?.pane }
 }
 
@@ -311,39 +314,11 @@ extension Item {
     }
 }
 
-private func selectedRecord(_ records: [KoSchema.ProgramRecord]) -> String? {
-    records.first { !$0.id.isEmpty && $0.selection == .selected }?.id
+public enum ShownRecord: Equatable, Sendable {
+    case root, record(String), unnamed
 }
 
-private func selectedRecords(_ records: [KoSchema.ProgramRecord]) -> Set<String> {
-    Set(records.filter { !$0.id.isEmpty && $0.selection == .selected }.map(\.id))
-}
-
-public struct PendingRecordPick: Equatable, Sendable {
-    public let pick: SidebarRow.Pick
-    private let before: Set<String>
-    private let serverInstance: ServerInstance?
-
-    public init(pick: SidebarRow.Pick, snapshot: Snapshot?) {
-        self.pick = pick
-        serverInstance = snapshot?.serverInstance
-        before = selectedRecords(Self.item(for: pick, in: snapshot)?.pane.status?.programStatus.records ?? [])
-    }
-
-    private static func item(for pick: SidebarRow.Pick, in snapshot: Snapshot?) -> Item? {
-        snapshot?.sessions.first { $0.id == pick.pane.session }?.items.first { $0.id == pick.pane.pane }
-    }
-
-    public func isLive(in snapshot: Snapshot?) -> Bool {
-        guard let snapshot, snapshot.serverInstance == serverInstance,
-              let item = Self.item(for: pick, in: snapshot) else { return false }
-        let records = item.pane.status?.programStatus.records ?? []
-        guard pick.record.isEmpty || records.contains(where: { $0.id == pick.record }) else { return false }
-        return selectedRecords(records) == before && selectedRecord(records) != (pick.record.isEmpty ? nil : pick.record)
-    }
-}
-
-public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>, pending: PendingRecordPick? = nil) -> [SidebarRow] {
+public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>, shown: [PaneID: ShownRecord] = [:]) -> [SidebarRow] {
     guard let snapshot, let scope, let session = snapshot.sessions.first(where: { $0.id == scope.session }) else { return [] }
     typealias Branch = (row: SidebarRow, following: [SidebarRow], forced: Bool, summary: SidebarRow.Status)
     func finish(_ raw: SidebarRow, children: [Branch]) -> Branch {
@@ -369,13 +344,9 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             case .unselected: isClient = false
             }
             let records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }
-            let shownRecord: String? = if isClient, let pending, pending.pick.pane == target, pending.isLive(in: snapshot) {
-                pending.pick.record.isEmpty ? nil : pending.pick.record
-            } else {
-                selectedRecord(records)
-            }
-            let markedRecord = isClient ? shownRecord : nil
-            let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shownRecord != nil && item.pane.inbox == true ? .record : .pane), indent: 0,
+            let shown = shown[item.id] ?? .root
+            let markedRecord: String? = if isClient, case .record(let id) = shown, records.contains(where: { $0.id == id }) { id } else { nil }
+            let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focus: isClient ? (markedRecord == nil ? .selected : .within) : .none,

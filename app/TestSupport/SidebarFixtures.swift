@@ -1,4 +1,5 @@
 import AppKit
+import KoModel
 import SidebarFeed
 @testable import Kido
 
@@ -19,7 +20,8 @@ func sidebarRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [S
     func press(_ id: SidebarRow.ID) { if let row = visualRows.first(where: { $0.id == id }) { visualJump(row) } }
     func beginClosing(_ row: SidebarRow) { if let target = visualTarget { beginClosing(target, row) } }
     func isClosing(_ id: SidebarRow.ID) -> Bool { visualTarget.map { isClosing($0, id) } ?? false }
-    func showFixture(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) {
+    func showFixture(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = [], shown: [PaneID: ShownRecord] = [:]) {
+        self.shown = { _ in shown }
         let target = snapshot.map { snapshot in
             SessionMenuRow.Target(place: visualTarget?.place ?? UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, instance: snapshot.serverInstance, session: snapshot.client.session)
         }

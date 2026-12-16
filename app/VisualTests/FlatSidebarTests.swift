@@ -86,14 +86,14 @@ import XCTest
                         .window(.init(id: WindowID(number: 1), children: [
                             fixtureItem(10, "Focused agent", piLifecycle(), records: [
                                 .working(.init(id: "agent", title: "Review layout")),
-                                .idle(.init(id: "agent/check", selection: selected ? .selected : .offered, title: "Check nested rows")),
+                                .idle(.init(id: "agent/check", selection: .offered, title: "Check nested rows")),
                                 .idle(.init(id: "job", title: "Preview service")),
                             ]),
                             fixtureItem(11, "Sibling pane", shellLifecycle()),
                         ])),
                         .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, "Other window", shellLifecycle())])),
                     ])])
-                    sidebar.list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
+                    sidebar.list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs, shown: selected ? [snapshot.client.pane: .record("agent/check")] : [:])
                     if floating { sidebar.focusSidebar(nil) }
                     owner.window.makeFirstResponder(nil)
                     try await settle()

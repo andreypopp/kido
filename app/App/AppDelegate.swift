@@ -225,6 +225,18 @@ import SidebarFeed
             default: break
             }
         }
+        connection.mountedReports = { [weak self, weak connection] key in
+            guard let self, let connection else { return [] }
+            return owners.filter { $0.alive && $0.connection === connection }.compactMap { $0.webview(key)?.reportedRecord }
+        }
+        connection.shownChanged = { [weak self, weak connection] key, record in
+            guard let self, let connection else { return }
+            for owner in owners where owner.alive && owner.connection === connection {
+                if owner.sidebar.sessions != .all { owner.sidebar.list.shownRecordsChanged() }
+                if let record { owner.webview(key)?.select(record) }
+            }
+            refreshSidebars()
+        }
         connection.programFailed = { [weak self, weak connection] failure in
             guard let self, let connection else { return }
             let candidates = owners.filter { $0.alive && $0.connection === connection && $0.currentSession?.id == failure.session }
@@ -343,6 +355,12 @@ import SidebarFeed
         owner.sidebar.list.sessionMenu = { [weak self, weak owner] target in
             guard let self, let owner else { return nil }
             return sessionContextMenu(target, in: owner)
+        }
+        owner.sidebar.list.shown = { [weak self] target in
+            self?.connections.first { $0.id == target.place }?.shownRecords(in: target.instance) ?? [:]
+        }
+        owner.sidebar.list.showRecord = { [weak self] target, pane, record in
+            self?.connections.first { $0.validates(target) }?.show(record, instance: target.instance, pane: pane)
         }
         owner.sidebar.list.closeRecord = { [weak self, weak owner] target, pane, record in if let owner { self?.closeSidebarRecord(target, pane: pane, record: record, in: owner) } }
         owner.sidebar.list.closePane = { [weak self, weak owner] target, row, force in if let owner { self?.closeSidebarPane(target, row, in: owner, force: force) } }
@@ -729,7 +747,7 @@ import SidebarFeed
               connection.model?.layout.layout.sessionEntry(target.session) != nil else {
             return owner.notice("The session is no longer available", "This window has not changed.")
         }
-        if case .pane(let position, _) = destination.selection,
+        if case .pane(let position) = destination.selection,
            connection.model?.layout.layout.locate(position.pane)?.session.id != target.session {
             return owner.notice("The pane is no longer available", "This window has not changed.")
         }

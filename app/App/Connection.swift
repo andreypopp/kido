@@ -126,29 +126,73 @@ import SidebarFeed
         setSheetDelivery(dismissed ? .dismissed : .pending)
     }
 
-    struct CloseKey: Hashable {
+    struct PaneKey: Hashable {
         let instance: ServerInstance
         let pane: PaneID
     }
+
+    private struct Shown {
+        var value: ShownRecord?
+        var awaited: String?
+    }
+    private var shownRecords: [PaneKey: Shown] = [:]
+    var shownChanged: (PaneKey, ShownRecord?) -> Void = { _, _ in }
+    var mountedReports: (PaneKey) -> [ShownRecord] = { _ in [] }
+
+    func show(_ record: ShownRecord, instance: ServerInstance, pane: PaneID) {
+        let key = PaneKey(instance: instance, pane: pane)
+        guard model?.instance == instance.description, let pane = model?.pane(pane) else { return }
+        let before = shownRecords[key]?.value
+        if case .record(let id) = record, !live(record, in: pane) {
+            shownRecords[key] = Shown(value: before, awaited: id)
+            return
+        }
+        shownRecords[key] = Shown(value: record)
+        if before != record { shownChanged(key, record) }
+    }
+
+    func report(_ record: ShownRecord?, first: Bool, instance: ServerInstance, pane: PaneID) -> ShownRecord? {
+        let key = PaneKey(instance: instance, pane: pane)
+        if first, let value = shownRecords[key]?.value, model?.instance == instance.description {
+            return record == nil ? value : nil
+        }
+        if let record { show(record, instance: instance, pane: pane) }
+        return nil
+    }
+
+    private func live(_ record: ShownRecord, in pane: KoSchema.PaneJson) -> Bool {
+        if case .record(let id) = record {
+            return pane.status?.programStatus.records.contains { $0.id == id } == true
+        }
+        return true
+    }
+
+    func shownRecords(in instance: ServerInstance) -> [PaneID: ShownRecord] {
+        Dictionary(uniqueKeysWithValues: shownRecords.compactMap { key, shown in
+            guard key.instance == instance, let record = shown.value else { return nil }
+            return (key.pane, record)
+        })
+    }
+
     struct CloseIntent {
         let id = UUID()
     }
-    private(set) var closeIntents: [CloseKey: CloseIntent] = [:]
+    private(set) var closeIntents: [PaneKey: CloseIntent] = [:]
 
-    func beginClose(_ key: CloseKey) -> UUID? {
+    func beginClose(_ key: PaneKey) -> UUID? {
         guard closeIntents[key] == nil else { return nil }
         let intent = CloseIntent()
         closeIntents[key] = intent
         return intent.id
     }
 
-    @discardableResult func finishClose(_ key: CloseKey, id: UUID, state: KoSchema.MessageState?) -> Bool {
+    @discardableResult func finishClose(_ key: PaneKey, id: UUID, state: KoSchema.MessageState?) -> Bool {
         guard closeIntents[key]?.id == id else { return false }
         if state == .acked { closeIntents.removeValue(forKey: key) }
         return true
     }
 
-    func refuseClose(_ key: CloseKey, id: UUID) -> Bool {
+    func refuseClose(_ key: PaneKey, id: UUID) -> Bool {
         guard closeIntents[key]?.id == id else { return false }
         closeIntents.removeValue(forKey: key)
         return true
@@ -339,11 +383,24 @@ import SidebarFeed
 
     private func receiveDirectoryModel(_ model: KoModel) {
         let previous = self.model
-        closeIntents = closeIntents.filter { key, _ in
-            key.instance.description == model.instance && model.panes.contains { $0.id == key.pane }
-        }
         let becameGroup = isHostAttempt
         presentation = .listed(model)
+        if !closeIntents.isEmpty || !shownRecords.isEmpty {
+            let panes = Dictionary(uniqueKeysWithValues: model.panes.map { ($0.id, $0) })
+            closeIntents = closeIntents.filter { key, _ in key.instance.description == model.instance && panes[key.pane] != nil }
+            for (key, before) in shownRecords {
+                var next = before
+                if key.instance.description == model.instance, let pane = panes[key.pane] {
+                    if let id = next.awaited, live(.record(id), in: pane) {
+                        next = Shown(value: .record(id))
+                    } else if let value = next.value, !live(value, in: pane) {
+                        next.value = mountedReports(key).first { live($0, in: pane) }
+                    }
+                } else { next = Shown() }
+                shownRecords[key] = next.value == nil && next.awaited == nil ? nil : next
+                if before.value != next.value { shownChanged(key, next.value) }
+            }
+        }
         if previous?.instance != model.instance || sessionEditor == nil, let directory { sessionEditor = LayoutEditor(perform: { try directory.edit($0) }) }
         sessionEditor?.layoutChanged(revision: model.layout.revision)
         Notifier.shared.update(host: host)

@@ -209,7 +209,15 @@ function previewFile(label: HTMLElement, url: string) {
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
-if (window.ko) { window.__koFind = (query, backwards) => finder.find(query, backwards); window.__koFindCancel = () => finder.cancel(); window.__koSelect = id => { if (id !== shownRecord()) viewTo(id); }; }
+let nativeSelection: { type: 'waiting'; id?: string } | { type: 'ready' } = { type: 'waiting' };
+if (window.ko) {
+  window.__koFind = (query, backwards) => finder.find(query, backwards);
+  window.__koFindCancel = () => finder.cancel();
+  window.__koSelect = id => {
+    if (nativeSelection.type === 'waiting') nativeSelection.id = id;
+    else if (id !== shownRecord()) viewTo(id);
+  };
+}
 function rescope() {
   const scope = currentScope();
   transcript.scope(scope);
@@ -836,6 +844,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
   const previous = topics.aliases(record.sessionId);
   let restore = false;
   let restoreSend: typeof restoration;
+  const nativePick = record.life.type === 'ready' && nativeSelection.type === 'waiting' ? nativeSelection.id : undefined;
   const queryTopic = queryRestore && record.sessionFile === query.get('session') ? parseRootSelection(query.get('topic')) : undefined;
   const savedSelection = memory?.topics.find(([id]) => id === record.sessionId)?.[1];
   const beforeTopic = topics.shown();
@@ -849,7 +858,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
   }
   if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && !restoredSelections.has(record.sessionId)) {
     restoredSelections.add(record.sessionId);
-    const requested = savedSelection ?? queryTopic;
+    const requested = nativePick === undefined ? savedSelection ?? queryTopic : undefined;
     if (requested) {
       const target = requested.type === 'topic' ? topics.resolveTopic(record.sessionId, requested.topic) : undefined;
       restoration = { sessionId: record.sessionId, selection: target ? { type: 'topic', topic: target } : requested, ...(queryTopic && sameRootSelection(requested, queryTopic) && queryAnchor ? { anchor: queryAnchor } : {}) };
@@ -923,6 +932,8 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
     void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
   }
   if (wasEditing && !state.edit) focusComposer();
+  if (record.life.type === 'ready' && nativeSelection.type === 'waiting') nativeSelection = { type: 'ready' };
+  if (nativePick !== undefined) viewTo(nativePick);
   if (restoreSend) {
     const sent = restoreSend;
     void fetchJSON('/view', { type: 'root', sessionId: sent.sessionId, selection: sent.selection }).catch(error => { if (restoration === sent) { restoration = undefined; schedule(); } if (error?.status !== 409) reportError(error); });

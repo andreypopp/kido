@@ -54,14 +54,9 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             NSRect(x: 8.5, y: bounds.midY - 1, width: max(0, bounds.width - 10.5), height: 2).fill()
         }
     }
-    private struct Pending {
-        let selection: PendingRecordPick
-        let until: TimeInterval
-    }
     private struct State {
         var expanded: Set<SidebarRow.ID> = []
         var captions = SidebarCaptions()
-        var pending: Pending?
         var closing: [SidebarRow.ID: TimeInterval] = [:]
     }
     private var states: [SessionMenuRow.Target: State] = [:]
@@ -112,6 +107,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var locationMenu: (LocationCell.Content) -> NSMenu? = { _ in nil }
     var sessionAction: (SessionMenuRow.Target, SessionAction) -> Void = { _, _ in }
     var sessionMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
+    var shown: (SessionMenuRow.Target) -> [PaneID: ShownRecord] = { _ in [:] }
+    var showRecord: (SessionMenuRow.Target, PaneID, ShownRecord) -> Void = { _, _, _ in }
     var closeRecord: (SessionMenuRow.Target, PaneID, String) -> Void = { _, _, _ in }
     var closePane: (SessionMenuRow.Target, SidebarRow, Bool) -> Void = { _, _, _ in }
     var releaseFocus: () -> Void = {}
@@ -333,11 +330,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             else { valid = snapshot.sidebarRowIDs; directoryIDs[target.place] = valid }
             var state = states[target] ?? State()
             state.expanded.formIntersection(valid)
-            if state.pending?.selection.isLive(in: snapshot) == false { state.pending = nil }
             state.closing = state.closing.filter { valid.contains($0.key) }
             states[target] = state
         }
-        items = content.entries(folded: folded, expanded: states.mapValues(\.expanded), pending: states.compactMapValues { $0.pending?.selection }) { target, rows in
+        items = content.entries(folded: folded, expanded: states.mapValues(\.expanded), shown: shown) { target, rows in
             var state = states[target] ?? State()
             let rendered = state.captions.apply(rows, now: uptime(), delay: captionDelay)
             states[target] = state
@@ -387,15 +383,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private func scheduleTimer() {
         timer?.invalidate()
         let targets = content.targets
-        let deadlines = states.map { target, state in [targets.contains(target) ? state.captions.deadline : nil, state.pending?.until] + state.closing.values.map(Optional.some) }.flatMap { $0 }.compactMap { $0 }
+        let deadlines = states.map { target, state in [targets.contains(target) ? state.captions.deadline : nil] + state.closing.values.map(Optional.some) }.flatMap { $0 }.compactMap { $0 }
         guard let next = deadlines.min() else { timer = nil; return }
         timer = Timer(timeInterval: max(0, next - uptime()), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.expireClosing()
-                for key in self.states.keys {
-                    if let until = self.states[key]?.pending?.until, until <= self.uptime() { self.states[key]?.pending = nil }
-                }
                 self.render()
             }
         }
@@ -445,18 +438,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             return
         }
         guard let (target, row) = pane(index), let position = row.clickTarget else { return }
-        let pick = row.rootPick ?? row.pick
-        if let pick {
-            states[target, default: State()].pending = Pending(selection: PendingRecordPick(pick: pick, snapshot: content.snapshot(for: target)), until: uptime() + 1)
-        }
-        activateDestination(.init(target: target, selection: .pane(position, record: pick?.record)), focus)
-        render()
+        if let record = row.recordActivation { showRecord(target, position.pane, record) }
+        activateDestination(.init(target: target, selection: .pane(position)), focus)
     }
-    func recordSelectionFailed(_ target: SessionMenuRow.Target, _ pane: PaneID, _ record: String) {
-        guard let pending = states[target]?.pending, pending.selection.pick.pane.pane == pane, pending.selection.pick.record == record else { return }
-        states[target]?.pending = nil
-        render()
-    }
+    func shownRecordsChanged() { render() }
     func isClosing(_ target: SessionMenuRow.Target, _ id: SidebarRow.ID) -> Bool { states[target]?.closing[id] != nil }
     func beginClosing(_ target: SessionMenuRow.Target, _ row: SidebarRow) {
         guard let pick = row.closing, !isClosing(target, row.id), content.availability(for: target) == .ready else { return }
@@ -483,7 +468,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard CommandScope(item).isAvailable else { return false }
         switch item.action {
-        case #selector(showRecord(_:)): return recordRow(item)?.1.pick != nil
+        case #selector(showRecordItem(_:)): return recordRow(item)?.1.pick != nil
         case #selector(closeRecordItem(_:)): return recordRow(item).map { $0.1.closing != nil && !isClosing($0.0, $0.1.id) && content.availability(for: $0.0) == .ready } ?? false
         case #selector(runCommand(_:)): return (window?.firstResponder === table || window?.firstResponder === runtimeSection) && commandTarget()?.validateMenuItem(item) == true
         default: return false
@@ -506,13 +491,13 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         case .pane(_, let row):
             guard case .program = row.kind, row.pick != nil || row.closing != nil else { return nil }
             let menu = NSMenu()
-            if row.pick != nil { let item = menu.addItem(withTitle: "Show", action: #selector(showRecord(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
+            if row.pick != nil { let item = menu.addItem(withTitle: "Show", action: #selector(showRecordItem(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
             if row.closing != nil { let item = menu.addItem(withTitle: "Close", action: #selector(closeRecordItem(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
             return menu
         case .newSession, nil: return nil
         }
     }
-    @objc private func showRecord(_ item: NSMenuItem) { if let id = item.representedObject as? SidebarEntry.ID, let index = items.firstIndex(where: { $0.id == id }) { activate(index, focus: .pane) } }
+    @objc private func showRecordItem(_ item: NSMenuItem) { if let id = item.representedObject as? SidebarEntry.ID, let index = items.firstIndex(where: { $0.id == id }) { activate(index, focus: .pane) } }
     @objc private func closeRecordItem(_ item: NSMenuItem) { if let (target, row) = recordRow(item) { beginClosing(target, row) } }
     func select(_ position: Snapshot.Position) {
         guard let target = content.selected else { return }

@@ -84,33 +84,65 @@ import XCTest
         let log = dir + "-messages"
         let script = "printf '\\033]7501;state=idle:app=koa\\007'; \(ko) api --stream \"/panes/$KO_PANE/messages\" </dev/null >\(log) & "
             + "echo '\(status)' | \(ko) api --input - \"/panes/$KO_PANE/status\" >/dev/null; " + cat
-        let (_, owner) = try shown("[{\"name\":\"w\",\"tree\":\(shell(script, vars: #"{"koa.session":"s1","koa.name":"Worker"}"#))}]", at: dir)
+        let agent = shell(script, vars: #"{"koa.session":"s1","koa.name":"Worker"}"#)
+        let (_, owner) = try shown(#"[{"name":"w","tree":{"split":"h","children":[\#(shell(cat)),\#(agent)]}}]"#, at: dir)
         return (owner, log)
     }
 
-    func testPressingARecordRowFocusesItsPaneAndSendsASelectMessage() throws {
+    func testPressingARecordRowFocusesItsPaneWithoutSendingASelectMessage() throws {
         let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered"}"#)
         let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.pick != nil } }
         wait("the offered record, clickable once the message stream is open") { row() != nil }
         let pick = try XCTUnwrap(row()?.pick)
+        wait("the directory lists the offered record") {
+            owner.connection.model?.pane(pick.pane.pane)?.status?.programStatus.records.contains { $0.id == pick.record } == true
+        }
+        XCTAssertNotEqual(owner.testModel?.selection.pane, pick.pane.pane)
         owner.sidebar.list.setExpanded(.pane(pick.pane.session, pick.pane.pane), true)
         owner.sidebar.list.press(try XCTUnwrap(row()).id)
         wait("the record's pane is focused") { owner.testModel?.selection.pane == pick.pane.pane }
-        wait("the select message reaches the program") {
-            let text = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
-            return text.contains("\"select\"") && text.contains("agents/a-b")
-        }
+        let instance = try XCTUnwrap(owner.snapshot?.serverInstance)
+        XCTAssertEqual(owner.connection.shownRecords(in: instance)[pick.pane.pane], .record("agents/a-b"))
+        owner.sidebar.list.press(.pane(pick.pane.session, pick.pane.pane))
+        XCTAssertEqual(owner.connection.shownRecords(in: instance)[pick.pane.pane], .root)
+        XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "")
     }
 
-    func testPressingThePaneRowOfAShownRecordSendsTheRootSelect() throws {
-        let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"selected"}"#)
-        let rows = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []) }
-        wait("the shown record, once the message stream is open") { rows().contains { $0.pick != nil } }
-        let pane = try XCTUnwrap(rows().first { $0.target != nil })
-        owner.sidebar.list.press(pane.id)
-        wait("the select message of the root reaches the program") {
-            let text = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
-            return text.contains("\"select\"") && text.contains("\"text\":\"\"")
+    func testDirectoryRecordRemovalAndAwaitedReport() throws {
+        let (owner, _) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered"}"#)
+        let connection = owner.connection
+        let record = ShownRecord.record("agents/a-b")
+        wait("the directory lists the record") {
+            connection.model?.panes.contains { $0.status?.programStatus.records.contains { $0.id == "agents/a-b" } == true } == true
+        }
+        let live = try XCTUnwrap(connection.model)
+        let index = try XCTUnwrap(live.panes.firstIndex { $0.status?.programStatus.records.contains { $0.id == "agents/a-b" } == true })
+        let key = Connection.PaneKey(instance: .init(live.instance), pane: live.panes[index].id)
+        var changes: [ShownRecord?] = []
+        connection.shownChanged = { _, value in changes.append(value) }
+        connection.show(record, instance: key.instance, pane: key.pane)
+
+        var removed = live
+        removed.panes[index].status?.programStatus.records.removeAll { $0.id == "agents/a-b" }
+        connection.testDirectoryModel = removed
+        XCTAssertNil(connection.shownRecords(in: key.instance)[key.pane])
+        _ = connection.report(record, first: false, instance: key.instance, pane: key.pane)
+        XCTAssertEqual(changes, [record, nil])
+        connection.testDirectoryModel = live
+        XCTAssertEqual(connection.shownRecords(in: key.instance)[key.pane], record)
+        XCTAssertEqual(changes, [record, nil, record])
+
+        connection.testDirectoryModel = removed
+        _ = connection.report(record, first: false, instance: key.instance, pane: key.pane)
+        connection.show(.root, instance: key.instance, pane: key.pane)
+        connection.testDirectoryModel = live
+        XCTAssertEqual(connection.shownRecords(in: key.instance)[key.pane], .root)
+        XCTAssertEqual(changes, [record, nil, record, nil, .root])
+    }
+
+    func testRecordLocationDistinguishesRootRecordAndUnnamed() throws {
+        for (query, expected) in [("topic=other", ShownRecord.unnamed), ("record=", .root), ("record=agent%2Fx%2By%26z", .record("agent/x+y&z"))] {
+            XCTAssertEqual(WebviewPaneView.testRecordLocation(try XCTUnwrap(URL(string: "ko://pane_1/?"+query))), expected)
         }
     }
 

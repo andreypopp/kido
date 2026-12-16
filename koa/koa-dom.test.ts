@@ -1063,13 +1063,34 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
 test('the native selection hook sends record view requests', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   const ids = ['topic/00000001-bbbbbbbb', 'topic/00000001-bbbbbbbb/a/child', ''];
-  Object.assign(app.context, { ids });
-  const requests = evaluate(`state={...state,sessionId:'root-session',view:{...state.view,type:'job',record:'shown-job'}};const requests=[];
+  Object.assign(app.context, { ids, records: idleTopicRecords() });
+  const requests = evaluate(`stateRecord(records.find(record=>record.type==='state'));
+    state={...state,sessionId:'root-session',view:{...state.view,type:'job',record:'shown-job'}};const requests=[];
     fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
     window.__koSelect('shown-job');
     for(const id of ids)window.__koSelect(id);
     JSON.stringify(requests)`);
   assert.deepEqual(JSON.parse(String(requests)), ids.map(id => ['/view', { type: 'record', sessionId: 'root-session', id }]));
+});
+
+test('the native selection hook waits for the first ready state and keeps the last pick', async () => {
+  const app = await page(null, 'raw');
+  app.context.location.search = new URLSearchParams({ session: '/saved', topic: B }).toString();
+  const evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  const result = evaluate(`const ready={...records.find(record=>record.type==='state'),sessionFile:'/saved',sessionId:'root-session'};const requests=[];
+    fetchJSON=async(path,body)=>{if(path==='/view')requests.push(body);return {}};
+    window.__koSelect('agent/a');window.__koSelect('agent/b');
+    const early=requests.splice(0);
+    stateRecord({...ready,life:{type:'starting'}});
+    const starting=requests.splice(0);
+    stateRecord(ready);frame();const first=topics.shown();
+    stateRecord(ready);frame();
+    JSON.stringify({early,starting,ready:requests,first,next:topics.shown()})`);
+  assert.deepEqual(JSON.parse(String(result)), {
+    early: [], starting: [], ready: [{ type: 'record', sessionId: 'root-session', id: 'agent/b' }],
+    first: { type: 'all' }, next: { type: 'all' },
+  });
 });
 
 test('the location names the applied record and keeps the root location in child views', async () => {

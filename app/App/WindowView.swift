@@ -58,6 +58,7 @@ final class WindowView: NSView {
     private func displayed(_ id: PaneID) -> RetainedPane? { displayedPaneIDs.contains(id) ? retainedPaneViews[id] : nil }
     var retainedCount: Int { retainedPaneViews.count }
     var retainedPanes: [PaneView] { retainedPaneViews.values.map(\.view) }
+    func webview(_ id: PaneID) -> WebviewPaneView? { retainedPaneViews[id]?.view.webviewView }
     func contains(_ pane: PaneView) -> Bool { retainedPaneViews[pane.pane]?.view === pane }
     var hostWindows: [FloatWindow] { retainedPaneViews.values.compactMap(\.host) }
     private var floatWindows: [PaneID: FloatWindow] { Dictionary(uniqueKeysWithValues: displayedPaneIDs.compactMap { id in retainedPaneViews[id]?.host.map { (id, $0) } }) }
@@ -638,6 +639,7 @@ final class WindowView: NSView {
     private func bindPane(_ view: PaneView) {
         let id = view.pane
         view.onURL = { [weak self] in self?.session?.onURL($0) }
+        view.reportRecord = { [weak self] record, first in self?.session?.reportRecord(id, record, first) }
         view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
         view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
         view.onSelect = { [weak self] in
