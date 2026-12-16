@@ -1156,6 +1156,28 @@ decision). A waiting row that leaves (the "×", a take-back, a
 refusal, a stop) goes, and the rows under it move up; that is the
 user's own act.
 
+**The local row.** A send is a row of the chat in the frame after
+the Enter, with no wait for the server (user decision, after a report
+of a delay). The page mounts it from its own text and attachments
+(`LocalSend` in `koa/page/transcript/rows.ts`): while the session
+works it is the waiting row above, and in an idle session it is the
+delivered user row at once, in the topic's band and ink with the
+local clock as its time, because the agent takes it at once (design
+ruling). The local row has the final row's geometry, so the server's
+row, with the same key, takes its place and moves nothing; only the
+time's text and, for a new topic, the colour can change. The page
+mounts a local row only when a user row is sure to follow: a `/`
+text gets none and waits for the answer, and a `!` command keeps its
+card. A refusal or a failed request removes the row with no fade and
+gives the text and the attachments back to the draft, after any text
+typed since, with the alert of that cause. An input that a pi
+extension's input hook consumes (`handled` with no row) cannot be
+known before the answer: its row shows for one round trip and goes,
+the draft stays empty, the position stays where the landing put it
+as far as the content allows, and no unread line and no Latest
+change come from it (design ruling). The local row is never unread,
+is the landing's row, and find and copy read it as the final row.
+
 ### Windowing, scrolling, find and copy
 
 The transcript is one data flow, in `koa/page/transcript/`. Records
@@ -1292,8 +1314,8 @@ a group of a wide all topics stands under the group's stuck name
 while the first is worked on lands again. The landing paints in the
 row's first frame ("Painting"): the page inserts the row, measures
 it, sets the room and writes the position before the browser paints;
-for an idle send the target is set before the request, so the feed
-row lands when it comes. A send that fails or that a command handles
+the row is the page's own local row, so the landing needs no answer
+("The local row"). A send that fails or that a command handles
 without a row cancels its landing, and so does a queued send that
 leaves before its delivery. Under the content an empty *room* fills
 the view below the sent row while what follows it is shorter than
@@ -1345,15 +1367,12 @@ cannot fight the reader.
   `--send-slide-*` in `koa/page/page.css` hold the bounds and the
   curve; the formula is in `engine.ts`, because it needs the
   distance.
-- One slide for one send, in the frame of the row's first mount: the
-  waiting row's mount for a send while working (its delivery starts
-  nothing), the feed row's for an idle send, and the switch's frame
-  for every new-topic send (user decision). A new-topic send first
-  switches, then slides: its row is held out of all topics until the
-  switch, in every order of the answer and the feed row, so the
-  switch frame is the row's first mount, and the slide starts above
-  the topic chat's own composer, with the distance and the duration
-  of that view. A topic that the send mints, other than the first,
+- One slide for one send, in the frame of the local row's first
+  mount, which is the frame after the Enter (user decision, after a
+  report of a delay). The server's row takes the local row's place
+  and starts nothing. A new-topic send switches to its topic in that
+  frame and slides there, above the topic chat's own composer, with
+  the distance and the duration of that view. A topic that the send mints, other than the first,
   has no earlier history, so its view requests none and shows no
   "Load earlier" row: an empty answer that removed the row after the
   switch moved the scroll and ended the slide (user report, a large
@@ -2547,19 +2566,24 @@ projection reads, so a name, a field and a run cannot disagree
 about a group. The bottom composer is neutral and
 makes a new topic with each send, a prompt or a `!` command, and the
 view goes to that topic (the user's rule; a reply field and a known
-slash command make no topic and stay). The switch is a selection switch
-that waits for the send's answer, the topic in the state and its
-first feed row, so no empty chat shows; the sent row then lands in
-the topic's chat as in "The send", and all topics keeps its own
-place and unread state. A `queued` send switches too (user decision,
-after the demo of the slide). The sent row, waiting or delivered, is
-held out of all topics while the switch is pending, as an input of the projection,
-so the old view stays and the editor keeps the text until the row
-can land in the topic's chat, and the first frame that shows the
-row is the switch's. A take-back, a failure or the user's own
-selection switch drops the pending switch, and the row then shows
-where it belongs, with no slide. The pending switch is
-`newTopicSend` in `koa/page/page.ts`.
+slash command make no topic and stay). A prompt's switch is a
+selection switch in the frame after the Enter, to the topic id that
+the page minted (`made` in `koa/page/topics.ts`), before the state
+lists it: the local row ("The local row") lands in the topic's chat
+as in "The send", and all topics keeps its own place and unread
+state. The server picks the topic's colour from rows that the page
+does not see, so until the state lists the topic its chat, its
+title "New topic" and its composer have the neutral ink of the
+new-topic composer, with the same geometry, and take the colour in
+place (design ruling). The topic list and the popup show the topic
+only from the state. A refused send stays in the minted topic's view
+with the text in its composer; when the user leaves it unlisted, the
+minted id goes and the draft goes to the new-topic draft of all
+topics. A `!` command still switches after its answer, the
+topic in the state and its card (`commandTopicSend` in
+`koa/page/page.ts`): its card is held out of all topics until then,
+and a take-back, a failure or the user's own selection switch drops
+the pending switch.
 
 The name of the group at the top stays in sight while the user
 scrolls ("All topics: the group's title sticks" in
@@ -2626,8 +2650,9 @@ answer. So the answer and the state can come in either order. A
 send clears only the draft revision that it submitted, so text typed
 while it is in flight stays. The editor that sent empties in the
 frame that mounts the sent row (user decision), so the text is in
-one place in every frame; an answer that comes first empties it, and
-a failure gives the text back. The dock or the field takes its new
+one place in every frame: for a prompt the frame after the Enter
+("The local row"), for a command its answer or its row; a failure
+gives the text back. The dock or the field takes its new
 height in that frame, which moves no row: the dock covers the chat
 and the field is in the slide's tail. A draft whose topic has a send in
 flight does not move until that send ends. Sends are independent per

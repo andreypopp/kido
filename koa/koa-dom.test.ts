@@ -153,20 +153,21 @@ test('review E1 text-only streaming preserves projection and unrelated extent ca
   assert.equal(evaluate("transcript.heights.get('t3.0')===savedHeight"),true);
   assert.equal(evaluate("transcript.ctx.item(1).blocks[0].text"),'Streaming Alpha text');
 });
-test('unit3 all sends mint distinct topics without navigation', async () => {
+test('ordinary sends from All topics mint distinct topics', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: { topic: string }[] = [];
+  Object.assign(app.context, { records: idleTopicRecords() });
   app.context.fetch = async (path?: string, init?: { body?: string }) => {
     if (path === '/prompt') requests.push(JSON.parse(init?.body ?? '{}'));
     return { ok: true, json: async () => ({ disposition: 'started' }) };
   };
-  evaluate("state={...state,view:{type:'root',id:'root',path:[]},sessionId:'s',life:{type:'ready'}};refreshComposer();editor.setText('First')");
-  await evaluate('send(activeBinding())'); evaluate("editor.setText('Second')"); await evaluate('send(activeBinding())');
+  evaluate("for(const record of records)apply(record);renderDirty();editor.setText('First')");
+  await evaluate('send(activeBinding())'); evaluate("renderDirty();showTopic('all');editor.setText('Second')"); await evaluate('send(activeBinding())');
   assert.equal(requests.length, 2);
   assert.ok(requests[0].topic);
   assert.notEqual(requests[0].topic, requests[1].topic);
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(topics.shown())'))), { type: 'all' });
+  assert.equal(evaluate('activeTopic()'), requests[1].topic);
 });
-for (const command of [false, true]) test(`a new ${command ? '! command' : 'prompt'} selects its topic only after the send answer and first row`, async () => {
+test('a new ! command selects its topic only after the send answer and first row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   let release: ((response: { ok: boolean; json: () => Promise<object> }) => void) | undefined, topic = '', sendId = '';
@@ -174,133 +175,109 @@ for (const command of [false, true]) test(`a new ${command ? '! command' : 'prom
     assert.equal(path, '/prompt'); ({ topic, sendId } = JSON.parse(init?.body ?? '{}'));
     return new Promise(resolve => { release = resolve; });
   };
-  evaluate("for(const record of records)apply(record);renderDirty();transcript.scroll.mode={kind:'reader',anchor:{key:'t3.0',seq:3,offset:19}};editor.setText('" + (command ? '! pwd' : 'New question') + "')");
+  evaluate("for(const record of records)apply(record);renderDirty();editor.setText('! pwd')");
   const sent = evaluate('send(activeBinding())');
   Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'" + (command ? 'bash' : 'user') + "',topic:mintedTopic,sendId:mintedSendId," + (command ? "command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}" : "text:'New question',images:[],attachments:[]") + "}})");
-  evaluate('renderDirty()');
+  evaluate(`apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});
+    apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'bash',topic:mintedTopic,sendId:mintedSendId,
+      command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}}});renderDirty()`);
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
-  assert.equal(evaluate('bottomEditor.text()'), command ? '! pwd' : 'New question');
-  assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
+  assert.equal(evaluate('bottomEditor.text()'), '! pwd');
+  assert.ok(release); release({ ok: true, json: async () => ({ disposition: 'handled', row: true, action: { type: 'none' } }) }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
-  assert.equal(evaluate("transcript.scroll.mode.anchor?.seq"), 9, String(evaluate(
-    'JSON.stringify({mode:transcript.scroll.mode,pending:[...transcript.scroll.pending??[]],sends:[...transcript.view.sends],mintedSendId})')));
+  assert.equal(evaluate('transcript.scroll.mode.anchor?.seq'), 9);
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
 });
-test('a sent topic paints its dock and heading in the frame that mounts its first row', async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords() });
+for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local waiting row when reported (' + mode + ')', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Queued new question';
+  Object.assign(app.context, { records: idleTopicRecords(), text, mode });
   let topic = '', id = '';
   app.context.fetch = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt');
-    ({ topic, sendId: id } = JSON.parse(init?.body ?? '{}'));
+    const body = JSON.parse(init?.body ?? '{}'); ({ topic, sendId: id } = body);
+    assert.equal(body.mode, mode);
     return { ok: true, json: async () => ({ disposition: 'queued' }) };
   };
-  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();bottomEditor.setText('Queued new topic')`);
-  await evaluate('send(activeBinding())');
-  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
-  const result = evaluate(`const dock=element('dock'), title=element('transcript');
-    const paint=()=>[dock.dataset.selection,title.dataset.topicColour??null,!!transcript.rowEl('s'+mintedSendId)];
-    applyRecord({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}],queue:{steering:[{id:mintedSendId,topic:mintedTopic,text:'Queued new topic',attachments:[]}],followUp:[]}});
-    const before=paint();renderDirty();JSON.stringify([before,paint()])`);
-  assert.deepEqual(JSON.parse(String(result)), [['all', null, false], ['topic', '2', true]]);
-});
-for (const kind of ['steer', 'follow_up', 'retry', 'reported']) test(`a queued new topic selects with its waiting row (${kind})`, async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl(), working = kind !== 'reported';
-  Object.assign(app.context, { records: idleTopicRecords(), working });
-  let topic = '', sendId = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    assert.equal(path, '/prompt'); ({ topic, sendId } = JSON.parse(init?.body ?? '{}'));
-    if (kind === 'retry' && !topic) return { ok: false, status: 400, json: async () => ({ kind: 'topic_required' }) };
-    return { ok: true, json: async () => ({ disposition: 'queued' }) };
-  };
-  evaluate(`for(const record of records)apply(record);if(working)apply({...state,turn:{since:1,from:6}});renderDirty();
-    editor.setText(${JSON.stringify(kind === 'retry' ? '/x' : 'Queued new question')})`);
-  await evaluate(`send(activeBinding(),${JSON.stringify(kind === 'follow_up' ? 'follow_up' : 'prompt')})`);
-  evaluate('renderDirty()');
-  assert.equal(evaluate('topics.shown().type'), 'all', 'the topic does not exist in the catalogue yet');
-  assert.equal(evaluate('bottomEditor.text()'), kind === 'retry' ? '/x' : 'Queued new question', 'the held send keeps its draft');
-  Object.assign(app.context, { mintedTopic: topic, mintedSendId: sendId });
-  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined, 'no waiting row paints on all topics');
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});renderDirty()");
-  if (!working) {
-    assert.equal(evaluate('topics.shown().type'), 'all', 'the reported row is not ready');
-    evaluate("apply({...state,queue:{steering:[{id:mintedSendId,topic:mintedTopic,text:'Queued new question',attachments:[]}],followUp:[]}});renderDirty()");
-  }
+  evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)");
+  await evaluate('send(activeBinding(),mode)');
+  const prompt = { id, topic, text, attachments: [] };
+  const queue = { steering: mode === 'prompt' ? [prompt] : [], followUp: mode === 'prompt' ? [] : [prompt] };
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id, queue });
+  evaluate("renderDirty();window.localRow=transcript.rowEl('s'+mintedSendId)");
   assert.equal(evaluate('activeTopic()'), topic);
-  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.classList.contains('waiting')"), true);
-  assert.equal(evaluate("transcript.scroll.mode.anchor?.key"), 's' + sendId);
-  assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
-  if (kind === 'steer' || kind === 'reported') {
-    const queue = { steering: [{ id: sendId, topic, text: 'Queued new question', attachments: [] }], followUp: [] };
-    Object.assign(app.context, { reportedQueue: queue });
-    evaluate('apply({...state,queue:reportedQueue});renderDirty()');
-    const drop = () => evaluate('apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()');
-    app.context.fetch = async (path?: string, init?: { body?: string }) => {
-      assert.equal(path, '/queue/clear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
-      if (kind === 'steer') drop();
-      return { ok: true, json: async () => queue };
-    };
-    await evaluate('takeBack()');
-    if (kind === 'reported') drop();
-    evaluate('renderDirty()');
-    assert.equal(evaluate('topics.shown().type'), 'all', 'take-back drops the empty topic');
-    assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
-    assert.equal(evaluate("transcript.scroll.room"), undefined);
-    assert.equal(evaluate('bottomEditor.text()'), queue.steering[0].text);
-  }
-});
-for (const action of ['take-back', 'selection']) test(`a held new-topic send cancels the automatic switch on ${action}`, async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Take this back';
-  Object.assign(app.context, { records: idleTopicRecords(), text });
-  let topic = '', id = '';
+  assert.equal(evaluate("element('transcript').dataset.topicColour"), 'new');
+  assert.equal(evaluate('window.localRow?.classList.contains("waiting")'), true);
+  assert.equal(evaluate('bottomEditor.text()'), '');
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}],queue});renderDirty()");
+  assert.equal(evaluate("element('transcript').dataset.topicColour"), '2');
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)===window.localRow"), true);
+  assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').mode"), mode === 'prompt' ? 'steer' : 'follow-up');
   app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    const body = JSON.parse(init?.body ?? '{}');
-    if (path === '/prompt') { ({ topic, sendId: id } = body); return { ok: true, json: async () => ({ disposition: 'queued' }) }; }
-    assert.equal(path, '/queue/clear');
-    assert.equal(body.topic, undefined);
-    return { ok: true, json: async () => ({ steering: [{ id, topic, text, attachments: [] }], followUp: [] }) };
+    assert.equal(path, '/queue/clear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
+    evaluate("apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()");
+    return { ok: true, json: async () => queue };
   };
-  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)`);
-  await evaluate('send(activeBinding())');
-  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
+  await evaluate('takeBack()'); evaluate('renderDirty()');
   assert.equal(evaluate('topics.shown().type'), 'all');
-  assert.equal(evaluate('bottomEditor.text()'), text);
-  if (action === 'take-back') await evaluate('takeBack()');
-  else evaluate("showTopic('bbbbbbbb');showTopic('all')");
-  evaluate(`apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}],queue:{steering:${action === 'take-back' ? '[]' : '[{id:mintedSendId,topic:mintedTopic,text,attachments:[]}]'},followUp:[]}});renderDirty()`);
-  assert.equal(evaluate('topics.shown().type'), 'all');
-  assert.equal(evaluate('newTopicSend'), undefined);
-  assert.equal(evaluate('transcript.scroll.room'), undefined);
-  assert.equal(evaluate('bottomEditor.text()'), action === 'take-back' ? text : '');
-});
-test('manual selection releases a held waiting row before its topic is listed', async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Wait for the catalogue';
-  Object.assign(app.context, { records: idleTopicRecords(), text });
-  let topic = '', id = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    assert.equal(path, '/prompt');
-    ({ topic, sendId: id } = JSON.parse(init?.body ?? '{}'));
-    return { ok: true, json: async () => ({ disposition: 'queued' }) };
-  };
-  evaluate('for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)');
-  await evaluate('send(activeBinding())');
-  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
-  evaluate('renderDirty()');
-  assert.equal(evaluate('state.topics.some(row=>row.id===mintedTopic)'), false);
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
   assert.equal(evaluate('bottomEditor.text()'), text);
-  app.windowListeners.get('blur')?.();
-  app.listeners.get('keydown')?.({ key: 'Shift', target: app.context.document.activeElement, preventDefault() {} });
-  assert.equal(evaluate('newTopicSend?.room.sendId'), id, 'blur and a key keep the automatic switch pending');
-  evaluate("showTopic('bbbbbbbb');renderDirty();showTopic('all');renderDirty()");
-  assert.equal(evaluate('topics.shown().type'), 'all');
-  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.classList.contains('waiting')"), true);
-  assert.equal(evaluate("element('items').dataset.sendSlide"), undefined);
-  assert.equal(evaluate('bottomEditor.text()'), '');
+});
+test('the first feed row does not switch back to a new topic after a manual selection', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'New question';
+  Object.assign(app.context, { records: idleTopicRecords(), text });
+  let release: (() => void) | undefined, topic = '', id = '';
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt'); ({ topic, sendId: id } = JSON.parse(init?.body ?? '{}'));
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ok: true, json: async () => ({ disposition: 'started' }) };
+  };
+  evaluate("for(const record of records)apply(record);renderDirty();editor.setText(text)");
+  const send = evaluate('send(activeBinding())');
+  Object.assign(app.context, { mintedTopic: topic, mintedSendId: id });
+  evaluate("renderDirty();showTopic('bbbbbbbb');renderDirty()");
+  evaluate(`apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});
+    apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',text,sendId:mintedSendId,topic:mintedTopic,images:[],attachments:[]}});renderDirty()`);
+  assert.ok(release); release(); await send;
+  assert.equal(evaluate('activeTopic()'), B);
+  evaluate('showTopic(mintedTopic);renderDirty()');
+  assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)?.dataset.seq"), '9');
+});
+
+test('a refused new topic keeps the newer draft and restores the sent text and attachment', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  const file = { id: 'sent-file', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', size: 2 };
+  Object.assign(app.context, { records: idleTopicRecords(), file });
+  let release: (() => void) | undefined, topic = '', id = '';
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt'); const prompt = JSON.parse(init?.body ?? '{}');
+    ({ topic, sendId: id } = prompt); assert.deepEqual(prompt.attachments, [file.id]);
+    await new Promise<void>(resolve => { release = resolve; });
+    return { ok: false, status: 409, json: async () => ({ error: 'Test refusal' }) };
+  };
+  evaluate("for(const record of records)apply(record);renderDirty();editor.setText('Send this');draft.restore([file])");
+  const sent = evaluate('send(activeBinding())');
+  Object.assign(app.context, { id, mintedTopic: topic });
+  evaluate('renderDirty()');
+  assert.equal(evaluate('activeTopic()'), topic);
+  assert.equal(evaluate('editor.text()'), '');
+  assert.equal(evaluate('draft.count'), 0);
+  assert.equal(evaluate("transcript.rowEl('s'+id).querySelector('.paths')?.querySelectorAll('div>code')[0]?.textContent"), file.path);
+  assert.match(String(await evaluate('finder.text()')), /Send this/);
+  evaluate("editor.setText('Keep this first')");
+  assert.ok(release); release(); await sent;
+  evaluate('renderDirty()');
+  assert.equal(evaluate('activeTopic()'), topic);
+  assert.equal(evaluate('editor.text()'), 'Keep this first\n\nSend this');
+  assert.equal(evaluate('draft.files[0]?.id'), file.id);
+  assert.equal(evaluate("transcript.rowEl('s'+id)"), undefined);
+  assert.match(String(evaluate('window.dockShown.alert')), /Test refusal/);
+  evaluate("showTopic('all');renderDirty()");
+  assert.equal(evaluate('topics.resolveTopic(state.sessionId,mintedTopic)'), undefined);
+  assert.equal(evaluate('editor.text()'), 'Keep this first\n\nSend this');
+  assert.equal(evaluate('draft.files[0]?.id'), file.id);
 });
 for (const working of [false, true]) test(`an unknown slash prompt from all topics retries once (${working ? 'working' : 'idle'})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -402,7 +379,8 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
   assert.equal(evaluate('inline.hasFocus()'), true);
   assert.equal(evaluate('inline.text()'), '');
 });
-for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working lands without reading other topics (${text})`, async () => {
+test('a send while working lands without reading other topics', async () => {
+  const text = 'Check the result';
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
   let minted = '';
@@ -1394,7 +1372,7 @@ test('each stream reconnects with its own cursor and a pending child reconnects 
 });
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const list = <')) + '\nreturn callbacks; }';
+  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const provisionalName =')) + '\nreturn callbacks; }';
   for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
     const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
     let focused = 0;
@@ -1420,7 +1398,7 @@ test('a pending Alpha send cannot move Beta after a widget switch and another se
   const alpha=evaluate('send(activeBinding())');evaluate('window.topicsShown.onShow("bbbbbbbb");editor.setText("Beta pending")');const beta=evaluate('send(activeBinding())');
   assert.deepEqual(calls,[A,B]);evaluate('renderDirty();window.betaMode=JSON.stringify(transcript.scroll.mode)');
   answers[0]({ok:true,json:async()=>({disposition:'started'})});await alpha;
-  assert.equal(evaluate('activeTopic()'),B);assert.equal(evaluate('editor.text()'),'Beta pending');evaluate('renderDirty()');assert.equal(evaluate('JSON.stringify(transcript.scroll.mode)===window.betaMode'),true);
+  assert.equal(evaluate('activeTopic()'),B);assert.equal(evaluate('editor.text()'),'');evaluate('renderDirty()');assert.equal(evaluate('JSON.stringify(transcript.scroll.mode)===window.betaMode'),true);
   answers[1]({ok:true,json:async()=>({disposition:'queued'})});await beta;
 });
 test('Control Tab cycles live topics and new topic without opening or focusing the widget',async()=>{
@@ -5092,7 +5070,8 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
   if (length > 1) page.reader(0);
   page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('mine');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())'); page.step(0);
-  assert.equal(page.evaluate("transcript.scroll.mode.target?.at"), 'sent');
+  assert.equal(page.evaluate("transcript.scroll.mode.anchor?.key"), page.evaluate("'s'+window.sent.sendId"));
+  assert.equal(page.evaluate("transcript.rowEl('s'+window.sent.sendId)?.getBoundingClientRect().top"), 14);
   page.deliver({ type: 'item', item: { ...page.own(length), sendId: page.evaluate('window.sent.sendId') } }); page.settle();
   assert.equal(page.offset(length), 14);
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
@@ -5108,13 +5087,13 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
   assert.ok(page.bottom() > before);
 });
 
-test('identical idle sends land only when the latest send ID arrives', async () => {
+test('identical idle sends land the latest local send and answers keep its anchor', async () => {
   const page = await flowPage();
   page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
   page.evaluate("window.ids=[];fetchJSON=async(_path,body)=>{window.ids.push(body.sendId);return {disposition:'started'}};state={...state,life:{type:'ready'}}");
   for (let i = 0; i < 2; i++) { page.evaluate("editor.setText('mine')"); await page.evaluate('send(activeBinding())'); }
   page.deliver({ type: 'item', item: { ...page.own(10), sendId: page.evaluate('window.ids[0]') } }); page.settle();
-  assert.equal(page.evaluate('transcript.scroll.mode.target?.at'), 'sent');
+  assert.equal(page.evaluate('transcript.scroll.mode.anchor?.key'), page.evaluate("'s'+window.ids[1]"));
   page.deliver({ type: 'item', item: { ...page.own(11), sendId: page.evaluate('window.ids[1]') } }); page.settle();
   assert.equal(page.offset(11), 14);
 });

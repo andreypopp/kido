@@ -36,7 +36,9 @@ export function groupAt(view: View, at: number): Group | undefined {
 }
 export type Work = { topic?: TopicId; steps: readonly Source[] };
 export type Scope = { type: 'agent' } | { type: 'root'; selection: RootSelection };
-export type SendPlacement = { after: number; work: readonly Source[] };
+export type LocalSend = { type: 'idle'; prompt: QueuedPrompt; at: number }
+  | { type: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
+export type SendPlacement = { after: number; work: readonly Source[]; local?: LocalSend };
 export type Projection = {
   items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
   live: ReadonlySet<TopicId>; first: boolean; covered: number;
@@ -63,7 +65,7 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
 export const decoration = (row: Row) => row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
 export function project(input: Projection): View {
-  const placed = new Map<number, WireItem[]>(), pending = new Map<number, Extract<Row, { kind: 'waiting' }>>();
+  const placed = new Map<number, WireItem[]>(), pending = new Map<number, LocalSend>();
   const delivered = new Set<string>();
   const cardsHere = input.heldSend === undefined ? input.cards : input.cards.filter(card => card.sendId !== input.heldSend);
   const ended = cardsHere.length ? Math.max(...cardsHere.map(card => card.ended)) : undefined;
@@ -94,18 +96,19 @@ export function project(input: Projection): View {
     delivered.add(item.sendId);
     if (input.placements?.has(item.sendId)) moved.set(item.sendId, item);
   }
-  const queue = new Map<string, Extract<Row, { kind: 'waiting' }>>();
+  const queue = new Map<string, LocalSend>();
   if (!input.job) for (const [mode, prompts] of [['steer', input.queue.steering], ['follow-up', input.queue.followUp]] as const) {
-    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { kind: 'waiting', key: keyForSend(prompt.id), prompt, mode });
+    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { type: 'waiting', prompt, mode });
   }
   for (const id of new Set([...(input.placements?.keys() ?? []), ...queue.keys()])) {
     if (id === input.heldSend) continue;
-    const item = moved.get(id), waiting = queue.get(id);
+    const item = moved.get(id), local = queue.get(id) ?? input.placements?.get(id)?.local;
     if (item) place(id, item);
-    else if (waiting) {
-      const seq = -pending.size - 1, { topic, text, attachments } = waiting.prompt;
-      pending.set(seq, waiting);
-      place(id, { seq, kind: 'user', sendId: id, topic, text, attachments, images: [], at: Infinity, revision: 0, final: true });
+    else if (local) {
+      const seq = -pending.size - 1, { topic, text, attachments } = local.prompt;
+      pending.set(seq, local);
+      const at = local.type === 'idle' ? local.at : Infinity;
+      place(id, { seq, kind: 'user', sendId: id, topic, text, attachments, images: [], at, revision: 0, final: true });
     }
     for (const work of workAfter.get(id) ?? []) place(id, work);
   }
@@ -127,7 +130,7 @@ export function project(input: Projection): View {
     list = result.rows.map(item => shownInTopic(item, selection.type === 'topic' ? selection.topic : input.live));
     groups = result.groups; breaks = result.breaks;
   }
-  const items = new Map(list.filter(item => !pending.has(item.seq)).map(item => [item.seq, item]));
+  const items = new Map(list.filter(item => pending.get(item.seq)?.type !== 'waiting').map(item => [item.seq, item]));
   const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
   const cards = cardsHere.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
@@ -258,7 +261,7 @@ export function project(input: Projection): View {
       if (owner && sourceKey(owner) === sourceKey(source)) runRow(owner, seq);
     };
     const counted = countedMessage(item), keys: RowKey[] = [];
-    if (waiting) push(waiting);
+    if (waiting?.type === 'waiting') push({ kind: 'waiting', key: keyForSend(waiting.prompt.id), prompt: waiting.prompt, mode: waiting.mode });
     else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; push({ kind: 'user', key, seq }); keys.push(key); }
     else if (item.kind === 'assistant') {
       item.blocks.forEach((block, index) => {

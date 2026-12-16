@@ -233,6 +233,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
           mode = { kind: 'reader', anchor: { key: row.key, seq: row.seq ?? seq, offset: rowTop(held) - position } };
         }
         else if (!target && key !== anchor.key) { top = undefined; mode = { kind: 'reader', anchor: { key, seq, offset: rowTop(at) - g.top } }; }
+        else if (!target && seq !== anchor.seq) mode = { kind: 'reader', anchor: { ...anchor, seq } };
       } else if (at === 'unloaded') load = anchor?.seq;
       else if (mode.kind === 'landing') { top = max; if (g.settled) mode = { kind: 'following' }; }
       else if (anchor) top = max;

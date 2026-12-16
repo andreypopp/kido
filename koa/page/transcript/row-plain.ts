@@ -8,7 +8,7 @@ import type { Done, Row } from './rows.ts';
 
 type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
 const colour = (ctx: Ctx, topic: string | undefined) => { const state = ctx.host.state(); return String('topics' in state ? state.topics.find(row =>
-  row.id === topic)?.colour ?? 0 : 0); };
+  row.id === topic)?.colour ?? (topic === undefined ? 0 : 'new') : 0); };
 
 export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?: (handle: ReturnType<typeof fold>) => void): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
@@ -110,7 +110,7 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
   const sent = 'seq' in item ? item : undefined;
   band.className = 'row msg user ko-band ko-band-width-measure ' + (sent ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   band.dataset.topicColour = colour(ctx, item.topic);
-  const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
+  const message = prose(ctx, sent && sent.seq >= 0 ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
   const text = node('div', undefined, 't');
   let first = message.firstElementChild ? message : undefined;
   if (first) text.append(message);
@@ -210,7 +210,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     update(next) {
       if (next.kind === 'text' || next.kind === 'run') return;
       row = next;
-      if (row.seq !== undefined) el.dataset.seq = String(row.seq);
+      if (row.seq !== undefined && row.seq >= 0) el.dataset.seq = String(row.seq);
       if (render()) ctx.mark(el);
     },
     dispose() { notice?.dispose(); },

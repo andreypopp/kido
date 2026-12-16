@@ -1592,14 +1592,16 @@ async function testKoaSendSlide() {
   const web = await scrollPage('scroll-follow', 'SendSlide');
   const push = pushFollow.bind(undefined, web);
   const newTopicFaults: string[] = [];
-  for (const kind of ['new-large', 'new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip', 'short-strip']) {
+  for (const kind of ['new-large', 'new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip',
+    'short-strip', 'handled', 'slash', 'new-refused']) {
     await web.emulateMedia({ reducedMotion: kind === 'reduce' ? 'reduce' : 'no-preference' });
     const newTopic = kind.startsWith('new'), child = kind !== 'inline' && !newTopic, strip = kind.endsWith('-strip'), far = kind.startsWith('far');
     const queuedTopic = kind === 'new-queued';
     const large = kind === 'new-large';
     const count = large ? 2000 : kind.startsWith('short') ? 1 : far ? 160 : 20;
     const start = large ? 1000 : 0;
-    const text = 'Slide check: ' + kind;
+    const text = kind === 'slash' ? '/unknown-slide-check' : 'Slide check: ' + kind;
+    const firstSlide = !['slash', 'reduce'].includes(kind);
     const state = child
       ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
       : `view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
@@ -1613,6 +1615,7 @@ async function testKoaSendSlide() {
     const field = kind === 'inline' ? '#items .ko-reply' : '#prompt';
     const editor = web.locator(field + ' .cm-content');
     if (kind === 'inline') await web.locator(field).click({ timeout: 5000 });
+    if (kind === 'slash') await web.route('**/complete', route => route.fulfill({ json: { type: 'prompt', from: 0, to: text.length, options: [] } }));
     await editor.fill(text, { timeout: 5000 });
     if (far) {
       await push('moveTo(200)');
@@ -1621,10 +1624,10 @@ async function testKoaSendSlide() {
     let sentState = state;
     await web.route('**/prompt', async route => {
       const { topic, sendId } = route.request().postDataJSON();
-      if (large) await web.route(url => url.pathname === '/items' && url.searchParams.get('topic') === topic, async history => {
-        await webviewUntil(web, 'window.slideFrames.length>=2');
-        await history.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } });
-      }, { times: 1 });
+      await webviewUntil(web, '!!window.firstSendPaint');
+      if (kind === 'handled') await webviewUntil(web, 'window.releaseHandled===true');
+      if (kind === 'slash' || kind === 'handled') { await route.fulfill({ json: { disposition: 'handled', action: { type: 'none' } } }); return; }
+      if (kind === 'new-refused') { await route.fulfill({ status: 409, json: { error: 'Test refusal' } }); return; }
       if (newTopic) sentState = `({...${state},topics:[...${state}.topics,{id:${JSON.stringify(topic)},colour:2,archived:false,at:1700000012020}]})`;
       if (queuedTopic) {
         const prompt = JSON.stringify({ id: sendId, text, topic, attachments: [] });
@@ -1654,6 +1657,15 @@ async function testKoaSendSlide() {
       const frames=window.slideFrames=[];let frame,timer;
       window.stripSlide=undefined;
       window.slideFinished=window.emptyNewTopic=window.promptAnswered=false;
+      window.firstSendPaint=undefined;
+      window.releaseHandled=false;
+      document.addEventListener('keydown',()=>requestAnimationFrame(()=>setTimeout(()=>{
+        const row=[...list.children].find(r=>r.matches('.user,.waiting')&&r.textContent.includes(text));
+        const editor=document.querySelector(field+' .cm-content')?.cloneNode(true);
+        editor?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
+        window.firstSendPaint={row:!!row,slide:list.getAnimations().some(animation=>animation.playState==='running'),empty:!editor?.textContent,
+          selection:document.querySelector('#dock').dataset.selection,earlier:!document.querySelector('#older').hidden};
+      },0)),{capture:true,once:true});
       if(${kind === 'new'}){
         const fetchPrompt=window.fetch;
         window.fetch=async(url,options)=>{
@@ -1685,7 +1697,9 @@ async function testKoaSendSlide() {
             firstAnimation=animation;
             animation.finished.then(()=>{window.slideFinished=true},()=>{window.slideFinished=true});
           }
-          frames.push({scroll:s.scrollTop,height:s.clientHeight,row:rowBox(row),before:rowBox(before),
+          const title=document.querySelector('#topics>.ko-topics-line');
+          frames.push({scroll:s.scrollTop,underline:title&&getComputedStyle(title,'::after').opacity,height:s.clientHeight,row:rowBox(row),before:rowBox(before),
+            seq:row.dataset.seq, rect:[box(row).x,box(row).width,box(row).height],
             firstTop:Math.min(...[...list.children].filter(r=>box(r).bottom>box(s).top).map(r=>box(r).top)),
             edge:Math.min(...stack.map(r=>r.top)),reply:box(close())?.top,draft:draft?.textContent??'',chrome:chrome(),
             selection,lead:parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop),
@@ -1705,6 +1719,36 @@ async function testKoaSendSlide() {
       return {scroll:s.scrollTop,field:box(close())?.top};
     })()`);
     await editor.press('Enter', { timeout: 5000 });
+    await webviewUntil(web, '!!window.firstSendPaint');
+    const firstPaint = await webviewJS<{ row: boolean; slide: boolean; empty: boolean; selection?: string; earlier: boolean }>(web, 'window.firstSendPaint');
+    equal([firstPaint.row, firstPaint.slide, firstPaint.empty], [kind !== 'slash', firstSlide, kind !== 'slash'], kind + ': first painted frame');
+    if (newTopic) equal([firstPaint.selection, firstPaint.earlier], ['topic', false], kind + ': switches without earlier history');
+    if (kind === 'slash') { await webviewUntil(web, 'window.composer.text()===""'); await webviewJS(web, 'window.stopSlide()'); continue; }
+    if (kind === 'handled') {
+      const landed = await webviewJS<{ top: number; latest: boolean; room: number }>(web, `(()=>{
+        const scroll=document.querySelector('#scroll'),latest=document.querySelector('#latest'),room=document.querySelector('#room');
+        window.releaseHandled=true;
+        return {top:scroll.scrollTop,latest:latest.classList.contains('show'),room:room.getBoundingClientRect().height};
+      })()`);
+      require(landed.room > 0, 'the local row makes room before the answer');
+      await webviewUntil(web, `!document.querySelector('#items').textContent.includes(${JSON.stringify(text)})`);
+      const after = await webviewJS<number[][]>(web, `(async()=>{const scroll=document.querySelector('#scroll'),frames=[];
+        for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(()=>{
+          frames.push([scroll.scrollTop,scroll.scrollHeight-scroll.clientHeight,document.querySelector('#room').getBoundingClientRect().height,
+            +document.querySelector('#latest').classList.contains('show'),document.querySelectorAll('.new-messages').length,
+            document.querySelector('#items').getAnimations().length,+!!window.composer.text()]);resolve();
+        }));return frames;})()`);
+      for (const [top, end, room, latest, unread, animation, draft] of after) {
+        near(top, Math.min(landed.top, end), 1, 'a handled send clamps the landed position');
+        equal([room, latest, unread, animation, draft], [0, +landed.latest, 0, 0, 0], 'a handled send removes only the local row and its room');
+      }
+      await webviewJS(web, 'window.stopSlide()'); continue;
+    }
+    if (kind === 'new-refused') {
+      await webviewUntil(web, `window.composer.text()===${JSON.stringify(text)}&&document.querySelector('#dock').dataset.selection==='topic'` +
+        `&&!document.querySelector('#items').textContent.includes(${JSON.stringify(text)})`);
+      await webviewJS(web, 'window.stopSlide()'); continue;
+    }
     if (strip) {
       await webviewUntil(web, '!!window.stripSlide');
       const images: Record<'light' | 'dark', Pixels[]> = { light: [], dark: [] };
@@ -1730,10 +1774,11 @@ async function testKoaSendSlide() {
       await push('push({type:"reset",epoch:"strip-end",more:false,items:[]})');
       continue;
     }
-    const settled = kind === 'reduce' || kind === 'reset' ? 'window.slideFrames.length>=3'
+    const settled = kind === 'reduce' ? 'window.slideFrames.length>=3'
+      : kind === 'reset' ? `window.slideFrames.some(frame=>frame.seq==='${start + count}'&&!frame.marker)`
       : 'window.slideFinished&&window.slideFrames.at(-1)?.left===0';
     await webviewUntil(web, settled + (newTopic ? "&&window.slideFrames.at(-1).selection==='topic'" : ''));
-    const frames = await webviewJS<{ scroll: number; height: number; row: number[]; before?: number[];
+    const frames = await webviewJS<{ scroll: number; underline?: string; height: number; row: number[]; before?: number[]; seq?: string; rect: number[];
       firstTop: number; edge: number; reply?: number; draft: string; chrome: unknown[];
       selection?: string; lead: number; clock?: boolean; waiting: boolean; left: number;
       marker: boolean; currentTime?: number; playState?: string; count: number }[]>(web, 'window.stopSlide()');
@@ -1741,8 +1786,15 @@ async function testKoaSendSlide() {
     const distance = offset(first.row);
     equal(first.draft, '', kind + ': the first frame clears the submitting editor');
     if (kind === 'reset') {
-      for (const frame of frames) near(offset(frame.row), 0, 1, 'reset does not slide');
+      for (const frame of frames.filter(frame => frame.seq === String(start + count))) near(offset(frame.row), 0, 1, 'reset does not restart the slide');
       continue;
+    }
+    if (kind === 'idle' || kind === 'new' || kind === 'new-feed' || large) {
+      const delivered = requireValue(frames.find(frame => frame.seq === String(start + count)));
+      equal(first.seq, undefined, kind + ': starts with the local user row');
+      for (const [i, edge] of first.rect.entries()) near(delivered.rect[i], edge, .5, kind + ': replacement keeps the row rect');
+      near(delivered.row[0], first.row[0], .5, kind + ': replacement keeps the row layout top');
+      if (newTopic) equal([delivered.scroll, delivered.underline, first.underline], [first.scroll, '0', '0'], kind + ': no title underline at the top');
     }
     if (kind === 'working') {
       const delivered = requireValue(frames.find(frame => !frame.waiting));
@@ -2463,16 +2515,18 @@ async function testKoaWebviewSendFollows() {
   await webviewUntil(web, "document.querySelector('#items').textContent.includes('Short history.')&&" + koaIdle);
   await submit('A short turn.');
   await capture('short', lead(1) + "&&parseFloat(document.querySelector('#room').style.height)>100");
-  const second = await watchSentPaint(web, 'document.querySelector("#items>[data-seq=\\"2\\"]")');
-  const before = await webviewJS<number[]>(web, "[document.querySelector('#scroll').scrollTop,document.querySelector('#room').getBoundingClientRect().height]");
+  const second = await watchSentPaint(web, '[...document.querySelectorAll("#items>.user")].find(row=>row.textContent.includes("One more turn."))');
+  const position = () => webviewJS<number[]>(web, "[document.querySelector('#scroll').scrollTop,document.querySelector('#room').getBoundingClientRect().height]");
+  const before = await position();
   await webviewJS(web, "window.composer.setText('One more turn.')");
   await web.keyboard.press('Enter');
   await webviewUntil(web, "window.composer.text()===''&&" + koaIdle);
-  const held = await webviewJS<number[][]>(web, `(async()=>{const frames=[];for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(()=>{
-    frames.push([document.querySelector('#scroll').scrollTop,document.querySelector('#room').getBoundingClientRect().height]);resolve()}));return frames})()`);
-  require(held.every(([top, room])=>top===before[0]&&room===before[1]), 'The old position and room stay until the new message mounts: '+JSON.stringify(held));
-  await advanceReplay(web);
   await second();
+  const landed = await position();
+  require(landed[0] > before[0] && landed[1] > 100, 'The local row lands and makes room before the feed row');
+  await advanceReplay(web);
+  await webviewUntil(web, '!!document.querySelector(\'#items>[data-seq="2"]\')');
+  equal(await position(), landed, 'The feed row keeps the landed scroll position and room');
   const frames = await webviewJS<number[]>(web, '(async()=>{' + followHelpers + `
     pick('paint-job');await until(()=>!document.querySelector('#jobv').hidden,3000);
     const heights=[];for(let n=0;n<4;n++)heights.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(
