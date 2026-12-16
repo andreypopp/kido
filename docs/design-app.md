@@ -3697,9 +3697,11 @@ child never hides in `+N` behind idle ones. A circle summarises the
 child record's whole subtree: the record and its descendant records,
 reduced by the order error > running > idle
 (`SidebarRow.Status.folded`). A circle has no done: a clean end
-(done) is idle, the row indicator's gray dot; a failed end is error. So
+(done) is idle, the gray dot; a failed end is error. So
 an idle child with a running grandchild shows a running circle. Only the circles summarise; a
-row's own indicator is its own status.
+row's own indicator is its own status. An idle pane row draws no indicator but keeps
+its slot, so the title and the clock do not move when the pane starts work; a record
+row keeps its gray dot.
 After six, the cluster shows `+N` in the code font, faint, 4pt after the
 last circle, its digits' middle on the circles' middle. A hidden child is never named, also when it is the only
 one. When the title line is short, circles go into `+N` from the end,

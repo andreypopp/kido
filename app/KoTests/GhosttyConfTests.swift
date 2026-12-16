@@ -293,6 +293,51 @@ import XCTest
         }
     }
 
+    func testQuietPaneMarkSlot() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let session = SessionID(number: 0)
+        let pane = PaneID(number: 0)
+        let root = WindowID(number: 0)
+        let target = Snapshot.Position(session: session, window: root, pane: pane)
+        func cell(_ row: SidebarRow) -> SidebarCell {
+            let cell = SidebarCell(metrics)
+            cell.frame = NSRect(x: 0, y: 0, width: 180, height: metrics.height(row))
+            cell.configure(row, now: 65_000_000_000)
+            cell.layoutSubtreeIfNeeded()
+            return cell
+        }
+        func paneCell(_ status: SidebarRow.Status) -> SidebarCell {
+            var row = SidebarRow(id: .pane(session, pane), kind: .pane(target, .pane), indent: 0,
+                                 title: "A terminal title long enough to truncate", second: .none, status: status, focus: .none, root: root, started: 0)
+            row.disclosure = .branch(expanded: false, hidden: [.init(status: .quiet)])
+            row.indicatorDescription = status == .quiet ? "idle" : "working"
+            return cell(row)
+        }
+        func slotHasInk(_ cell: SidebarCell) throws -> Bool {
+            let bitmap = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+            cell.cacheDisplay(in: cell.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / cell.bounds.width
+            let center = cell.visualMarkCenter.x
+            let columns = Int((center - 3) * scale)..<Int((center + 3) * scale)
+            return columns.contains { x in
+                (0..<bitmap.pixelsHigh).contains { y in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0 }
+            }
+        }
+        let quiet = paneCell(.quiet)
+        let working = paneCell(.working)
+        XCTAssertEqual(quiet.visualTitleRect, working.visualTitleRect)
+        XCTAssertGreaterThan(quiet.clockRect.width, 0)
+        XCTAssertEqual(quiet.clockRect, working.clockRect)
+        XCTAssertEqual(quiet.accessibilityLabel(), "A terminal title long enough to truncate, 1 folded children, idle")
+        XCTAssertGreaterThan(quiet.children.frame.width, 0)
+        XCTAssertEqual(quiet.children.frame, working.children.frame)
+        XCTAssertFalse(try slotHasInk(quiet))
+        XCTAssertTrue(try slotHasInk(working))
+        let record = cell(SidebarRow(id: .program(session, pane, Data("record".utf8)), kind: .program(nil), indent: 1,
+                                     title: "Record", second: .none, status: .quiet, focus: .none, root: root))
+        XCTAssertTrue(try slotHasInk(record))
+    }
+
     func testFoldMarksFitAtMaximumDetailSize() throws {
         let metrics = SidebarMetrics(.init(detailFontSize: 16, fontSize: 20, sessions: .current))
         let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
