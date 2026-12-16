@@ -550,6 +550,22 @@ before transcript data, since links and image requests need the new
 identity. A switch does not rebuild an agent's feed, interrupt its
 work or cancel the external editor.
 
+A map in the host from a connection to its selection was rejected.
+The client must hold its selection anyway, to restore it after a
+reconnect or a reload, so the host's copy would be a second store;
+one state record serves every subscriber of a feed and would need a
+part for each subscriber; and each request would need a connection
+identity, which the view name already is. What stays one for the
+pane is what belongs to the session or to an agent, not to a
+viewer: the feeds and their epochs, the topics, the read state
+("Unread"), the queue, the turn, the status records, the one
+external editor and the close dialog. A dialog belongs to its agent:
+every client that shows the agent sees it and can answer, and the
+first answer removes it for all; a client that shows another view
+sees the agent's `blocked` record. The location that ko keeps is
+one for the pane and is read only at a restore, so the client that
+reported last decides it.
+
 The composer, abort, queue, dialogs, pickers, user shell commands and
 session-local commands act on the agent that the request names. The
 page binds each request to the view and the session of the state
