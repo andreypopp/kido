@@ -2,19 +2,24 @@ import { newestActivityFirst, type Topic, type TopicChild } from '../koa-records
 import type { TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
+const all: RootSelection = { type: 'all' };
+export function resolveSelection(selection: RootSelection, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): RootSelection {
+  if (selection.type === 'all') return all;
+  const topic = merged.find(([from]) => from === selection.topic)?.[1] ?? selection.topic;
+  return topics.some(row => row.id === topic) ? { type: 'topic', topic } : all;
+}
+
 export function createTopics(deps: { changed(): void }) {
   let session: string | undefined;
-  const all: RootSelection = { type: 'all' };
   const sessions = new Map<string | undefined, { shown: RootSelection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
-  const shown = () => sessions.get(session)?.shown ?? all;
+  const shownIn = (id: string | undefined) => sessions.get(id)?.shown ?? all;
+  const shown = () => shownIn(session);
   return {
-    shown,
-    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][], saved: RootSelection | undefined): { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] } {
+    shown, shownIn,
+    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] } {
       const from = shown(), sameSession = sessions.has(session) && session === id, before = sessions.get(id);
       const known = new Map(topics.map(topic => [topic.id, topic])), aliases = new Map(merged);
-      const remembered = before?.shown ?? saved ?? all;
-      const resolved = remembered.type === 'topic' ? aliases.get(remembered.topic) ?? remembered.topic : undefined;
-      const target: RootSelection = resolved && known.has(resolved) ? { type: 'topic', topic: resolved } : all;
+      const target = resolveSelection(before?.shown ?? all, topics, merged);
       const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
       session = id; sessions.set(id, { shown: target, known, aliases });
       if (!sameRootSelection(from, target)) deps.changed();

@@ -8,12 +8,12 @@ import { sessionDir } from "./koa-session-dir.ts";
 import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
-import type { AgentEnd, JobPlace, InProcessMessage, TopicId, RootSelection } from "./records.ts";
+import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
-import { createPublisher, deriveRecords, jobRecord, liveRecords, lookupTopicAddress } from "./koa-status.ts";
+import { createPublisher, deriveRecords, jobRecord, liveRecords } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
-import { hasTopic, resolveTopic, type Small } from './koa-topics.ts';
+import { type Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -89,7 +89,7 @@ export type Agent = {
 type Relationship = "own" | "peer" | "parent" | "relative";
 type Scoped = { agent: Agent; relationship: Relationship };
 
-export type Selection = { type: "root"; agent: Agent; root: RootSelection } | { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
+export type Selection = { type: "root"; agent: Agent } | { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
 
 export type JobsView = {
   output(job: BackgroundJob): void;
@@ -128,7 +128,6 @@ export type Tree = {
   selected(): Agent;
   view(): Selection;
   resolveView(id: string): Selection | undefined;
-  resolveRoot(selection: RootSelection): Selection | undefined;
   select(selection: Selection): void;
   changed(): void;
   retry(agent: Agent): Promise<void>;
@@ -328,28 +327,13 @@ export function createTree(options: TreeOptions): Tree {
     return [...rows].map(([agent, relationship]) => ({ agent, relationship }));
   };
 
-  const view = (): Selection => {
-    selection ??= { type: "root", agent: root, root: { type: "all" } };
-    if (selection.type === "root" && selection.root.type === "topic") {
-      const topic = resolveTopic(root.view.topics, selection.root.topic);
-      if (!hasTopic(root.view.topics, topic)) selection = { type: "root", agent: root, root: { type: "all" } };
-      else if (topic !== selection.root.topic) selection = { type: "root", agent: root, root: { type: "topic", topic } };
-    }
-    return selection;
-  };
+  const view = (): Selection => selection ??= { type: "root", agent: root };
   const select = (next: Selection): void => {
     selection = next;
     records.changed();
   };
-  const resolveRoot = (selection: RootSelection): Selection | undefined => {
-    if (selection.type === "all") return { type: "root", agent: root, root: selection };
-    const topic = resolveTopic(root.view.topics, selection.topic);
-    if (hasTopic(root.view.topics, topic)) return { type: "root", agent: root, root: { type: "topic", topic } };
-  };
   const resolveView = (id: string): Selection | undefined => {
-    if (id === "" || id === root.id) return { type: "root", agent: root, root: { type: "all" } };
-    const topic = lookupTopicAddress(root, view(), id);
-    if (topic.type === 'topic') return topic.id ? resolveRoot({ type: 'topic', topic: topic.id }) : undefined;
+    if (id === "" || id === root.id) return { type: "root", agent: root };
     const agent = tree.byRecord(id) ?? find(id);
     if (agent) return { type: "agent", agent };
     for (const owner of all()) {
@@ -645,7 +629,7 @@ export function createTree(options: TreeOptions): Tree {
   records = createPublisher({ active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(root, view(), budget, bytes) });
   records.changed(true);
   const tree: Tree = {
-    root, records, all, find, selected: () => view().agent, view, resolveView, resolveRoot, select, changed: () => records?.changed(), retry, stop,
+    root, records, all, find, selected: () => view().agent, view, resolveView, select, changed: () => records?.changed(), retry, stop,
     byRecord: id => { const entry = liveRecords(root, view()).children.find(entry => entry.kind === 'agent' && entry.record.id === id); return entry?.kind === 'agent' ? entry.agent : undefined; },
     openInbox: () => {
       if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }

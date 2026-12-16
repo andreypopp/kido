@@ -1,7 +1,7 @@
 import type { RunsReply, RunsRequest, ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
 
 
-import type { TopicId, RootSelection } from '../records.ts';
+import type { TopicId } from '../records.ts';
 
 type Session =  { sessionId: string | undefined } & ViewRequest;
 type Empty = Record<string, never>;
@@ -32,7 +32,7 @@ export type Routes = {
   '/queue/remove': { request: Session & { id: string; topic?: TopicId }; response: Empty };
   '/agent/start': { request: Session; response: Empty };
   '/quit': { request: Session; response: Empty };
-  '/view': { request: Session & ({ type: 'root'; selection: RootSelection } | { type: 'record'; id: string }); response: Empty };
+  '/view': { request: Session & { type: 'record'; id: string }; response: Empty };
   '/job/earlier': { request: Session & { id: string; epoch: string; before: number }; response: LogChunk };
   '/job/stop': { request: Session & { id: string }; response: Empty };
   '/attachments': { request: { name: string; type: string; size: number }; response: { id: string; path: string } };

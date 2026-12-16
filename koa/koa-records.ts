@@ -1,5 +1,5 @@
 import type { components } from "../webview/ko-api.d.ts";
-import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId, RootSelection } from "./records.ts";
+import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId } from "./records.ts";
 
 export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
 export type Topic = { id: TopicId; record?: string; name?: string; archived: boolean; at?: number; colour: Colour };
@@ -87,7 +87,7 @@ export type BashResult = { output: Text; exit?: number; cancelled: boolean; trun
 export type Bash = { sendId?: string; topic?: TopicId; id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });
 export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
-export type View = { id: string; path: ViewEntry[] } & ({ type: "root"; selection: RootSelection } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
+export type View = { id: string; path: ViewEntry[] } & ({ type: "root" } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
 export type StateData = { builtinCommands?: readonly string[]; jobs: string[]; pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; turn?: { since: number; from: number }; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { pane: string; editor: string }; life: Life };
 export type RecordState = components["schemas"]["StatusRecord"]["state"];
 export type TopicChild = { id: string; view: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; state: RecordState; started?: number };

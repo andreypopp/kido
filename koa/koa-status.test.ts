@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPublisher, deriveRecords, agentPath, lookupTopicAddress } from "./koa-status.ts";
+import { createPublisher, deriveRecords, agentPath } from "./koa-status.ts";
 import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import type { Reply } from "./runtime-exec.ts";
@@ -13,27 +13,15 @@ test('only visible topics get sidebar records', () => {
   const empty = parseTopicId('00000000'), held = parseTopicId('00000001'), parent = parseTopicId('00000002');
   assert.ok(empty && held && parent);
   for (const topic of [empty, held, parent]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
-  Object.assign(root.view, { topics, keepsTopic: (id: TopicId) => id === held, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
+  Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
   Object.assign(root, { extension: { childTopic: () => parent } });
-  const topicIds = (selection: Parameters<typeof deriveRecords>[1]) => deriveRecords(root, selection, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
-  const all = { type: 'root' as const, agent: root, root: { type: 'all' as const } };
-  assert.deepEqual(topicIds(all), ['topic/00000001-00000001', 'topic/00000002-00000002']);
-  assert.deepEqual(topicIds({ ...all, root: { type: 'topic', topic: empty } }), ['topic/00000001-00000001', 'topic/00000000-00000000', 'topic/00000002-00000002']);
-  const lookup = (address: string, selection: Parameters<typeof deriveRecords>[1] = all) => lookupTopicAddress(root, selection, address);
-  assert.deepEqual(lookup('topic/00000000-00000000'), { type: 'topic' });
-  assert.deepEqual(lookup('topic/00000000-00000000', { ...all, root: { type: 'topic', topic: empty } }), { type: 'topic', id: empty });
-  assert.deepEqual(lookup('topic/00000001-00000001'), { type: 'topic', id: held });
-  assert.deepEqual(lookup('topic/00000002-00000002'), { type: 'topic', id: parent });
-  assert.deepEqual(lookup('topic/00000001-00000002'), { type: 'topic' });
-  assert.deepEqual(lookup('topic/00000001-00000001/a/child'), { type: 'other' });
+  const topicIds = () => deriveRecords(root, { type: 'root', agent: root }, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
+  assert.deepEqual(topicIds(), ['topic/00000001-00000001', 'topic/00000002-00000002']);
   child.stopping = true;
-  assert.deepEqual(topicIds(all), ['topic/00000001-00000001']);
-  assert.deepEqual(lookup('topic/00000002-00000002'), { type: 'topic' });
-  stepTopics(topics, { type: 'custom', id: 'archive', parentId: null, timestamp: '', customType: TOPIC, data: { topic: held, change: { type: 'archive', archived: true } } });
-  assert.deepEqual(lookup('topic/00000001-00000001'), { type: 'topic' });
+  assert.deepEqual(topicIds(), ['topic/00000001-00000001']);
 });
 
-test('topic records retain creation order, colour and stable child addresses', () => {
+test('topic records are offered, retain unread labels and have stable child addresses', () => {
   const topics = noTopics(), first = parseTopicId('11111111-1111-4111-8111-111111111111'), second = parseTopicId('22222222-2222-4222-8222-222222222222');
   assert.ok(first && second);
   for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
@@ -41,13 +29,11 @@ test('topic records retain creation order, colour and stable child addresses', (
   Object.assign(root.view, { topics, unreadCounts: () => new Map([[first, 100], [second, 3]]), topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, 100], [second, 100]]), keep) });
   Object.assign(root, { extension: { childTopic: () => first } });
   Object.assign(child, { id: '00000000-0000-4000-8000-000000000001' });
-  const records = deriveRecords(root, { type: 'agent', agent: root }, 200).records;
+  const records = deriveRecords(root, { type: 'root', agent: root }, 200).records;
   const prefix = 'topic/00000000-uERERERERQRGBEREREREREQ';
-  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label]), [[prefix, 'idle', 0, '99+'], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3']]);
+  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selection]), [[prefix, 'idle', 0, '99+', 'offered'], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', 'offered']]);
   assert.equal(agentPath(child), `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ`);
   assert.ok(records.some(record => record.id === agentPath(child)));
-  const selected = deriveRecords(root, { type: 'root', agent: root, root: { type: 'topic', topic: first } }, 200).records.find(record => record.id === prefix);
-  assert.equal(selected?.selection, 'selected'); assert.equal(selected?.label, undefined);
   const grandchild = member('grandchild', child);
   Object.assign(grandchild, { id: '00000000000040008000000000000001' });
   job(grandchild, 'j1234567');
@@ -98,7 +84,7 @@ test('more than64 topics keep their child subtree and obey the byte allowance', 
   }
   Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, activity, keep) });
   Object.assign(root, { extension: { childTopic: () => parseTopicId('00000000') } }); job(child, 'j1234567');
-  const selection = { type: 'root' as const, agent: root, root: { type: 'all' as const } };
+  const selection = { type: 'root' as const, agent: root };
   const records = deriveRecords(root, selection, 1000).records;
   assert.equal(records.length, 102); closedTree(records.map(record => record.id));
   const reserved = Buffer.byteLength(JSON.stringify(records.map(record => ({ ...record, started: '18446744073709551615' })))) - 2 * records.length;

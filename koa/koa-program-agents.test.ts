@@ -96,13 +96,9 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
   const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id.includes('/a/')) ?? [];
   assert.deepEqual(current.children?.map(row => [row.id, row.state]).sort(), published.map(record => [record.id, record.state]).sort());
-  assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic } })).status, 200);
-  await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic));
   const departure = app.count();
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
-  const arrived = await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
-  const outgoing = app.records().slice(departure, app.records().indexOf(arrived)).filter(ofType('state'));
-  assert.ok(outgoing.every(record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic), 'the selected stream must not render an outgoing all-topics state before the child');
+  await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
   const cursor = app.count(), revisions = (await app.statusRevisions()).length;
   await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
   const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.view === kid || child.view === parent.view)), cursor);

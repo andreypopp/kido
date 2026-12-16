@@ -5,6 +5,7 @@ import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } f
 import { js, ready, snapshot, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { decode, encode, type Pixels } from "./pixels.ts";
+import { oldReleaseRecord } from '../testdata/scenarios/topics-widget.ts';
 import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
@@ -438,11 +439,6 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     await go('100');
     await push(`push({...topicsState,turn:undefined,topics:topicsState.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,name:'All topics'}:topic)})`);
     await context.until(web, `document.querySelector('${line} .ko-topics-line-name')?.textContent==='Release 0.32'`);
-    await web.route('**/view', async route => {
-      const { selection } = route.request().postDataJSON();
-      await route.fulfill({ json: {} });
-      await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(selection)}}})`);
-    });
     await web.locator(line).click();
     await web.locator('.ko-popup .ko-topic[data-topic-colour="1"]').click();
     await context.until(web, `document.querySelector('${line}:not(.ko-topics-line-all)')?.dataset.topicColour==='1'&&!document.querySelector('#presentation')`);
@@ -459,7 +455,6 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')&&!!document.querySelector('#items .ko-unread')");
     const unreadLabel = requireValue(await box('#items .ko-unread')), unreadTitle = requireValue(await box(title));
     check(unreadLabel.top >= unreadTitle.bottom, `The unread label at ${unreadLabel.top} px overlaps the title ending at ${unreadTitle.bottom} px`);
-    await web.unroute('**/view');
     equal(failures, [], 'Sticky topics geometry');
     context.captured.add('sticky');
     return;
@@ -593,20 +588,10 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   const unread = await js<{ height: number; above: number; middle: number; below: number }>(web, "(()=>{const row=document.querySelector('#items>[data-key=\"new\"]'),rows=[...document.querySelectorAll('#items>.row')].filter(other=>other!==row).map(other=>other.getBoundingClientRect()).sort((a,b)=>a.top-b.top),box=row.getBoundingClientRect(),line=row.firstElementChild.getBoundingClientRect(),above=rows.filter(other=>other.bottom<=box.top+.5).at(-1),below=rows.find(other=>other.top>=box.top-.5);return {height:box.height,above:above.bottom,middle:(line.top+line.bottom)/2,below:below.top}})()");
   equal(unread.height, 0, 'The new-messages line has no height');
   near(unread.middle, (unread.above + unread.below) / 2, 1, 'The new-messages line is drawn in the middle of the gap');
-  const expectedViews: object[] = [];
-  await web.route('**/view', async route => {
-    const request = JSON.parse(route.request().postData() ?? '{}');
-    const expected = expectedViews.shift();
-    require(expected !== undefined, 'An unexpected view request');
-    equal(JSON.stringify(request), JSON.stringify(expected), 'The send selects its topic, then returns to all topics');
-    await route.fulfill({ json: {} });
-    await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(request.selection)}}})`);
-  });
   await web.route('**/prompt', async route => {
     const request = JSON.parse(route.request().postData() ?? '{}');
     require(typeof request.topic === 'string' && typeof request.sendId === 'string');
     equal(request.sessionId, 'topics-session', 'The send belongs to the shown session');
-    expectedViews.push({ type: 'root', sessionId: 'topics-session', selection: { type: 'topic', topic: request.topic } }, { type: 'root', sessionId: 'topics-session', selection: { type: 'all' } });
     await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},sendId:${JSON.stringify(request.sendId)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
     await route.fulfill({ json: { disposition: 'started' } });
   });
@@ -619,8 +604,6 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   await web.setViewportSize({ width: 1080, height: 700 });
   await web.locator('#topics .ko-topic-all').click();
   await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
-  equal(expectedViews.length, 0, 'Both expected view requests were received');
-  await web.unroute('**/view');
   await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'all-long',more:false,items:rows})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
   await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
@@ -664,8 +647,8 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
 }
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
 if (context.fixture === 'ChildWidget') {
-  const initial = topicClock + `const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);if(new URL(url,location.href).searchParams.has('view'))this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.namedSelection=record.view.selection.type})}};`;
-  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial]);
+  const initial = topicClock + `const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);if(new URL(url,location.href).searchParams.has('view'))this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.namedRoot=record.view.type==='root' && !Object.hasOwn(record.view,'selection')})}};`;
+  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');`]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
   const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
@@ -681,8 +664,8 @@ if (context.fixture === 'ChildWidget') {
     check();return true;
   })()`);
   await select('@planner');
-  await context.until(web, "window.namedSelection==='all'&&document.querySelector('#scroll').inert"); await ready(web);
-  equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'An outgoing all-topics state cannot change the visible widget before child commit');
+  await context.until(web, "window.namedRoot&&document.querySelector('#scroll').inert"); await ready(web);
+  equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'The named root state cannot change the visible widget before child commit');
   await advanceReplay(web); await selected('@planner'); await capture('agent');
   await select('@planner');
   await select('make e2e'); await selected('make e2e');
@@ -772,7 +755,7 @@ if (context.fixture === 'ArchivedTopics') {
   await key(' '); await mark('show 3 more');
   await wide.dispatchEvent('focusout', { relatedTarget: null });
   await web.locator('#prompt .cm-content').focus();
-  equal(await js(web, "fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:'widget-session',selection:{type:'topic',topic:'ddddddd6'}})}).then(r=>r.status)"), 200);
+  await js(web, `window.__koSelect(${JSON.stringify(oldReleaseRecord)})`);
   await wide.locator('.ko-topic-current.ko-topic-archived', { hasText: 'Old release' }).waitFor();
   await control(wide, 'show 2 more').waitFor();
   equal(await wide.locator('.ko-topic-archive-control.ko-topic-marked').count(), 0);
@@ -821,7 +804,6 @@ if (context.fixture === 'TopicsWidget') {
   const advance = () => advanceReplay(web);
   const capture = async (name: string) => { for (const theme of ['light','dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme,'testKoaTopicsWidget()'); } };
   await context.until(web,"document.querySelectorAll('#topics .ko-topic').length===7&&!document.querySelector('#presentation')");
-  equal(await js(web, "fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:'widget-session',selection:{type:'topic',topic:'aaaaaaaa'}})}).then(r=>r.status)"),200);
   await context.until(web,"document.querySelector('#dock').dataset.topicColour==='0'&&!document.querySelector('#presentation')");
   if (context.selection?.has('drag-merge') || context.selection?.has('drag-move')) {
     for (const name of ['drag-merge', 'drag-move']) {
@@ -874,6 +856,7 @@ if (context.fixture === 'TopicsWidget') {
   }
   context.captured.add('geometry');await web.setViewportSize({width:1080,height:800});await ready(web);
   await web.locator('#topics .ko-topic-all').click();await context.until(web,"document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+  await ready(web);
   equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
   await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
   await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
@@ -952,7 +935,7 @@ if (context.fixture === 'TopicMessages') {
   const resetTrailing = async (kind: Parameters<typeof trailingRows>[0]) => {
     const offset = 1794177125000;
     const rows = trailingRows(kind).map(item => ({ ...item, at: item.at + offset, ...(item.kind === 'assistant' ? { ended: item.ended === undefined ? undefined : item.ended + offset, blocks: item.blocks.map(block => ({ ...block, started: block.started === undefined ? undefined : block.started + offset, ended: block.ended === undefined ? undefined : block.ended + offset })) } : {}) }));
-    await js(web, `(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({...trailingState,turn:${kind === 'running' ? `{since:${offset + 1000},from:0}` : 'undefined'},view:{...trailingState.view,selection:{type:'topic',topic:'aaaaaaaa'}}});push({type:'reset',epoch:'trailing-${kind}',more:false,items:${JSON.stringify(rows)}});return true})()`);
+    await js(web, `(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({...trailingState,turn:${kind === 'running' ? `{since:${offset + 1000},from:0}` : 'undefined'}});push({type:'reset',epoch:'trailing-${kind}',more:false,items:${JSON.stringify(rows)}});return true})()`);
     await ready(web);
   };
   const cropTrailing = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await ready(web); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()', '#items', { top: 8, right: 8, bottom: 8, left: 20 }); } };
@@ -981,14 +964,12 @@ if (context.fixture === 'Topics') {
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
-  equal(await js(web, `fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:${JSON.stringify(session)},selection:{type:'topic',topic:${JSON.stringify(A)}}})}).then(r=>r.status)`), 200);
   await context.until(web, "document.querySelector('#dock').dataset.topicColour==='0'&&!document.querySelector('#presentation')");
   equal(await js(web, "document.querySelector('#items').textContent.includes('A reply about Beta.')"), false, "Beta's segment stays out of Alpha's chat");
   await capture('alpha');
   const url = new URL(web.url()); url.searchParams.set('beta', '1');
   await web.goto(url.href, { waitUntil: 'load', timeout: 15000 });
   await context.until(web, "!!document.querySelector('#dialogs .koa-question')");
-  equal(await js(web, `fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:${JSON.stringify(session)},selection:{type:'topic',topic:${JSON.stringify(B)}}})}).then(r=>r.status)`), 200);
   await context.until(web, "document.querySelector('#dock').dataset.topicColour==='1'&&document.querySelector('#items').textContent.includes('A reply about Beta.')&&!document.querySelector('#presentation')");
   equal(await js(web, "document.querySelector('#items').textContent.includes('Work on Alpha')"), false);
   await capture('beta');
@@ -1616,8 +1597,8 @@ async function testKoaSendSlide() {
     const text = 'Slide check: ' + kind;
     const state = child
       ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
-      : `({...view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
-        ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}}),view:{...view(root,[root]).view,selection:{type:'all'}}})`;
+      : `view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
+        ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}})`;
     const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:${start}+i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
     if (large) await web.route('**/items?before=1000&topic=all&sessionId=s1', route =>
       route.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } }), { times: 1 });
@@ -1633,20 +1614,12 @@ async function testKoaSendSlide() {
       await webviewUntil(web, "document.querySelector('#scroll').scrollTop===200");
     }
     let sentState = state;
-    const select = async (route: import('playwright').Route) => {
-      const { selection } = route.request().postDataJSON();
-      const held = await webviewJS(web, 'window.composer.text()');
-      if (held !== text) newTopicFaults.push(kind + ': the composer cleared before the switch');
-      if (large) await web.route(url => url.pathname === '/items' && url.searchParams.get('topic') === selection.topic, async history => {
+    await web.route('**/prompt', async route => {
+      const { topic, sendId } = route.request().postDataJSON();
+      if (large) await web.route(url => url.pathname === '/items' && url.searchParams.get('topic') === topic, async history => {
         await webviewUntil(web, 'window.slideFrames.length>=2');
         await history.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } });
       }, { times: 1 });
-      await route.fulfill({ json: {} });
-      await push(`const selected=${sentState};push({...selected,view:{...selected.view,selection:${JSON.stringify(selection)}}})`);
-    };
-    if (newTopic) await web.route('**/view', select);
-    await web.route('**/prompt', async route => {
-      const { topic, sendId } = route.request().postDataJSON();
       if (newTopic) sentState = `({...${state},topics:[...${state}.topics,{id:${JSON.stringify(topic)},colour:2,archived:false,at:1700000012020}]})`;
       if (queuedTopic) {
         const prompt = JSON.stringify({ id: sendId, text, topic, attachments: [] });
@@ -1760,7 +1733,6 @@ async function testKoaSendSlide() {
       firstTop: number; edge: number; reply?: number; draft: string; chrome: unknown[];
       selection?: string; lead: number; duration?: number; clock?: boolean; waiting: boolean; left: number;
       timestamp: number; marker: boolean; currentTime?: number; playState?: string; count: number }[]>(web, 'window.stopSlide()');
-    if (newTopic) await web.unroute('**/view', select);
     const first = frames[0], last = requireValue(frames.at(-1)), offset = ([top, painted, , origin]: number[]) => painted - origin - top;
     const distance = offset(first.row);
     equal(first.draft, '', kind + ': the first frame clears the submitting editor');
@@ -1980,7 +1952,7 @@ async function testKoaWebviewPending() {
   await web.setViewportSize({ width: 680, height: 620 });
   const topics = [{ id: a, name: 'Release notes', colour: 0, archived: false }, { id: b, name: 'Protocol', colour: 1, archived: false }];
   const raw = 'record=>scrollSource.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(record)}))';
-  const allState = (steering: readonly object[] = []) => `send(view(root,[root],{topics:${JSON.stringify(topics)},view:{type:'root',id:root.id,path:[root],selection:{type:'all'}},
+  const allState = (steering: readonly object[] = []) => `send(view(root,[root],{topics:${JSON.stringify(topics)},
     turn:{since:${at},from:99},queue:{steering:${JSON.stringify(steering)},followUp:[]}}))`;
   await push(`const send=${raw};${allState()};send({type:'reset',epoch:'pending-all',more:false,items:${JSON.stringify([
     user(0, 'Start with the changelog.', undefined, a), user(1, 'Check the protocol.', undefined, b),
@@ -2319,7 +2291,7 @@ async function testKoaWebviewWorkLine() {
     post: { type: 'name', name: alias }, state: { type: 'running' } };
   const topics = [{ id: target, name: 'Protocol', colour: 1, archived: false }];
   const posted = [{ ...items[3], seq: 0, topic: target }, item(1, [postStep], { final: false, stop: '' })];
-  await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},view:{type:'root',id:root.id,path:[root],selection:{type:'all'}},turn:{since:${start},from:0}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
+  await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},turn:{since:${start},from:0}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
   await capture('post', "document.querySelector('.koa-work-line .koa-work-summary')?.textContent==='Protocol'");
 }
 async function testKoaWebviewQuoteSelection() {
@@ -2543,21 +2515,20 @@ async function testKoaWebviewPaintRestore() {
   const setup = `history.replaceState(${JSON.stringify(memory)},'');
     Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(()=>{})});
     window.restoreFrames=[];let frame;const originalFetch=window.fetch;
-    const gates=new Map([['/view',Promise.withResolvers()],['/items',Promise.withResolvers()]]);
-    window.restoreRequests={};window.releaseRestore=path=>gates.get(path).resolve();
-    window.fetch=async(path,options)=>{const url=new URL(path,location.href),gate=gates.get(url.pathname);
-      if(gate){window.restoreRequests[url.pathname]=true;await gate.promise}return originalFetch(path,options)};
+    const historyGate=Promise.withResolvers();window.releaseHistory=historyGate.resolve;
+    window.restoreRequests=[];
+    window.fetch=async(path,options)=>{const {pathname}=new URL(path,location.href);window.restoreRequests.push(pathname);
+      if(pathname==='/items')await historyGate.promise;return originalFetch(path,options)};
     function sample(){const items=document.querySelector('#items'),s=document.querySelector('#scroll'),target=document.querySelector('#items>[data-key="u6"]');
       if(items?.querySelector('[data-seq]')&&getComputedStyle(items).visibility!=='hidden')restoreFrames.push([document.querySelector('#transcript').dataset.topicColour,
         target?target.getBoundingClientRect().top-s.getBoundingClientRect().top:null]);frame=requestAnimationFrame(sample)}
     window.stopRestoreFrames=()=>{cancelAnimationFrame(frame);return restoreFrames};frame=requestAnimationFrame(sample)`;
   const web = await context.start(browser, 'scroll-follow', 'PaintRestore', replayRoot(), { width: 1080, height: 620 }, [paneFocus, setup]);
-  for (const path of ['/view', '/items']) {
-    await webviewUntil(web, `restoreRequests[${JSON.stringify(path)}]===true`);
-    await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-    equal(await webviewJS(web, 'JSON.stringify(restoreFrames)'), '[]', 'No message paints while ' + path + ' is held');
-    await webviewJS(web, `releaseRestore(${JSON.stringify(path)})`);
-  }
+  await webviewUntil(web, 'restoreRequests.includes("/items")');
+  await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  equal(await webviewJS(web, 'restoreRequests.includes("/view")'), false, 'The topic restores without a view request');
+  equal(await webviewJS(web, 'JSON.stringify(restoreFrames)'), '[]', 'No message paints before its anchor loads');
+  await webviewJS(web, 'releaseHistory()');
   await webviewUntil(web, 'restoreFrames.length>=2');
   const frames = await webviewJS<[string, number | null][]>(web, 'stopRestoreFrames()');
   require(frames.every(([topic, top]) => topic === '1' && top !== null && Math.abs(top - anchor.offset) <= 1),
@@ -2569,13 +2540,13 @@ async function testKoaWebviewPaintAtomic() {
   const faults = await webviewJS<string[]>(web, '(async()=>{' + followHelpers + `
     const faults=[],frames=async sample=>{const values=[];for(let n=0;n<5;n++)values.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(sample()))));return values};
     const check=(name,samples,bad,ready=()=>true)=>{if(samples.some(bad)||!samples.some(ready))faults.push(name+': '+JSON.stringify(samples))};
-    const a='aaaaaaaa',b='bbbbbbbb',topics=[{id:a,name:'Alpha',colour:0,archived:false},{id:b,name:'Beta',colour:1,archived:false}];
-    const topic=selection=>view(root,[root],{topics,view:{type:'root',id:root.id,path:[root],selection}});
+    const a='aaaaaaaa',b='bbbbbbbb',topics=[{id:a,record:'topic/00000000-aaaaaaaa',name:'Alpha',colour:0,archived:false},{id:b,record:'topic/00000001-bbbbbbbb',name:'Beta',colour:1,archived:false}];
+    const choose=colour=>window.__koSelect(colour==='all'?'':topics[Number(colour)].record);
     const rows=Array.from({length:64},(_,seq)=>({kind:'user',seq,revision:0,at:1,final:true,topic:seq>=42?b:a,text:'Row '+seq,images:[],attachments:[]}));
     const reset=more=>push({type:'reset',epoch:'paint-audit',items:rows,more});
-    push(topic({type:'topic',topic:a}));reset(false);
+    push(view(root,[root],{topics}));reset(false);await frames(gap);choose('0');
     await frames(gap);document.querySelector('#latest').click();await frames(gap);
-    push(topic({type:'all'}));
+    choose('all');
     check('title removal while following',await frames(()=>[document.querySelector('#dock').dataset.selection,gap(),!!document.querySelector('#topics>.ko-topics-line')]),
       x=>x[0]==='all'&&(x[1]>1||x[2]),x=>x[0]==='all');
     reset(true);
@@ -2600,14 +2571,14 @@ async function testKoaWebviewPaintAtomic() {
     moveTo(s.scrollTop-210);await frames(gap);
     const allKey=[...document.querySelectorAll('#items>[data-seq]')].find(row=>row.getBoundingClientRect().bottom>s.getBoundingClientRect().top)?.dataset.key;
     const allOffset=offset(allKey);
-    push(topic({type:'topic',topic:a}));await frames(gap);
-    push(topic({type:'all'}));
+    choose('0');await frames(gap);
+    choose('all');
     check('saved position without wide title',await frames(()=>[document.querySelector('#dock').dataset.selection,offset(allKey)]),
       x=>x[0]==='all'&&(x[1]===null||Math.abs(x[1]-allOffset)>1),x=>x[0]==='all'&&x[1]!==null);
-    push(topic({type:'topic',topic:b}));await frames(gap);moveTo(30);await frames(gap);
+    choose('1');await frames(gap);moveTo(30);await frames(gap);
     const shortOffset=offset('u42');
-    push(topic({type:'topic',topic:a}));await frames(gap);document.querySelector('#latest').click();await frames(gap);
-    push(topic({type:'topic',topic:b}));
+    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
+    choose('1');
     check('shorter destination saved position',await frames(()=>[document.querySelector('#transcript').dataset.topicColour,offset('u42')]),
       x=>x[0]==='1'&&(x[1]===null||Math.abs(x[1]-shortOffset)>1),x=>x[0]==='1'&&x[1]!==null);
     return faults;

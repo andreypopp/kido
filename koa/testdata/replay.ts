@@ -52,8 +52,8 @@ const topicHost = createTopicHost();
 let queued: import('../koa-records.ts').QueuedPrompt[] = [];
 
 const push = (records: PageRecord[]) => {
-  for (const input of records) {
-    const record = topicHost.accept(input);
+  for (const record of records) {
+    topicHost.accept(record);
     if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
     else if (record.type === "state") queued = [...record.queue.steering, ...record.queue.followUp];
     else if (record.type === "item") items.set(record.item.seq, record.item);
@@ -90,10 +90,9 @@ const events = (url: URL, response: ServerResponse) => {
   if (view !== null) {
     const root = topicHost.root;
     if (root?.view.id === view) {
-      const state = topicHost.selectedRoot ? root : { ...root, view: { ...root.view, selection: { type: 'all' } } };
       const reset = topicHost.reset(), after = Number(url.searchParams.get('after') ?? -1);
       const records = url.searchParams.get('epoch') === reset.epoch ? reset.items.filter(item => item.seq > after).map(item => ({ type: 'item', item })) : [reset];
-      for (const record of [state, ...topicHost.unread(), ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
+      for (const record of [root, ...topicHost.unread(), ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
     } else response.write(':\n\n');
   } else if (url.searchParams.get("epoch")) response.write(":\n\n");
   else for (const record of open) {

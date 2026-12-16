@@ -1399,7 +1399,7 @@ test("identical image partials emit no patch and changed bytes advance the wire 
 
 test("rebuild sends reset then exactly one caller-supplied state and keeps the epoch format", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } }, life: { type: "ready" as const } };
+  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   view.state(state);
   const lines = request(view, "/events");
   assert.deepEqual(lines.map(record).map(record => record.type), ['state', 'reset']);
@@ -1496,9 +1496,9 @@ test("an aborted turn shows no provider error text and a real error still shows"
 
 test("show moves the open pages and sends state before a reset without changing the feed epoch", t => {
   const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } }, life: { type: "ready" as const } };
+  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   before.state(state);
-  after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } } });
+  after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const } });
   after.message(assistant("from b"), "end");
   const lines = request(before, "/events");
   const firstEpoch = record(lines[1]).epoch, targetEpoch = after.epoch;
@@ -1520,7 +1520,7 @@ test("show moves the open pages and sends state before a reset without changing 
 test('returning pages resume the same epoch and reset after a rebuild', t => {
   const root = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, topicSeenAt: () => undefined });
   const child = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  root.state({ jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle', name: 'root', aborted: false, levels: [], cwd: '/tmp', home: '/tmp', dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: 'root', path: [{ id: 'root', name: 'root', type: 'agent' }], type: 'root', selection: { type: 'all' } }, life: { type: 'ready' } });
+  root.state({ jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle', name: 'root', aborted: false, levels: [], cwd: '/tmp', home: '/tmp', dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: 'root', path: [{ id: 'root', name: 'root', type: 'agent' }], type: 'root' }, life: { type: 'ready' } });
   const before = assistant('before', 'error');
   before.content.push({ type: 'toolCall', id: 'tool', name: 'read', arguments: { path: 'file' } });
   root.message(before, 'end');

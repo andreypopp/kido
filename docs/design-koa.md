@@ -405,7 +405,7 @@ selection and anchor, "Load earlier", a wide title, an inline reply
 that changes height, a font change, a job view, Latest, and the load
 of a run's details from the click to the open, a failure and a
 retry, in a short and a scrolled chat. In koa,
-the transcript stays hidden while a restored selection or anchor is
+the transcript stays hidden while a restored anchor is
 not ready, the old typography stays until the new font is ready, and
 a row's size change is measured and placed before the paint.
 
@@ -518,17 +518,21 @@ is the session gate for them.
 
 ### Views
 
-Each agent has a feed. The pane selects one agent or job view, and
-in the root view all topics or one topic. `switchView` in `koa/koa.ts`
-is the selection owner, also of the root's topic, so a sidebar click
-works without a mounted page. The page asks for a change through
-`/view`, with a root selection (all or a topic) or a record id, and
-follows the selection that the host reports in the root's state. A
-topic must exist; an archived topic is selectable, and a merged topic
-resolves to its target. A change of only the root's topic keeps the
-feed. A saved or URL selection of the page is input to one restoring
-request, not a second store. Sidebar record
-actions, page links and the view bar use it. The view bar is the
+Each agent has a feed. The pane selects the root, one agent or one
+job view; `switchView` in `koa/koa.ts` is the owner of that
+selection. The page asks for a change through `/view` with a record
+id, the empty id or the root's view id for the root, and follows the
+view of the state that its stream gets. Sidebar record actions, page
+links and the view bar use it. The root's topic (all topics or one
+topic) is client state: the host has no topic selection, and its
+root state names none. Each client shows the topic that it chose, so
+a topic change on one device does not move another. In the page,
+`koa/page/topics.ts` owns it, and a topic switch is one frame with
+no request. A topic's status record is not a view: `/view` refuses
+it, and the page maps it to its topic through the `record` of its
+topic rows. An archived topic is selectable, and a merged topic
+resolves to its target. A saved or URL selection of the page applies
+at the session's first ready root state, with no request. The view bar is the
 library's path row (`koa/page/path.tsx`): when the names do not fit,
 the middle ancestors go into one "…" whose popup lists them; a
 change of the row's layout closes that popup, and Escape gives the
@@ -571,9 +575,10 @@ applies the state, installs the reset and its records and runs one
 frame, which mounts and measures the rows in the view and places
 them before paint. So the user never sees old rows with new chrome,
 estimated row heights or an interim position. A second switch
-replaces the pending one, and so does a state that changes the
-selection, the root's topic listing or its merges, because the
-prepared history coverage depends on them. A history failure ends the preparation as
+replaces the pending one, and so do a state that changes the
+root's topic listing or its merges and a topic pick while the
+root's switch is pending, because the prepared history coverage
+depends on them. A history failure ends the preparation as
 an anchor that is not loaded, so a switch never stays pending.
 
 A return to the root view does not rebuild the root (the user's
@@ -592,8 +597,8 @@ cursor at or past the departure cursor; then it applies the catch-up
 to the parked store and restores the presentation, and the saved
 anchor loads only the history that the parked coverage lacks. Any
 other case, and a connection that the host did not see leave the
-root, takes a reset. A child's or a job's view, and a switch between
-root selections, keep the reset or state-only rules above.
+root, takes a reset. A child's or a job's view keeps the reset or
+state-only rules above.
 `pagehide` during a switch saves the memory of the view that still
 shows. A selection switch resets no feed: it is one frame.
 
@@ -2026,7 +2031,11 @@ else stores a topic. The rules that a change can break:
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
   and its activity is the newest time of its messages and rows. The
-  list also keeps the shown topic and topics with live child rows.
+  list also keeps topics with live child rows. The host does not know
+  which topic a client shows, so an empty topic that a client shows is
+  dropped too (user decision): when the only prompt of a new topic is
+  taken back, the page that showed it shows all topics, with the text
+  in the neutral composer's draft.
   Other empty topics are hidden, not deleted. When a move empties a
   topic, the state can name the topic that received its last message.
   Hiding a topic does not free its place in creation order, so a
@@ -2465,10 +2474,15 @@ The root's selection (`RootSelection` in `koa/records.ts`) is all
 topics or one topic; all topics is never a topic id. A new session,
 and a session with no saved selection and no `topic=` in its URL,
 opens on all topics. A selection switch is a view switch with no
-feed reset: the page posts the selection to the host (`/view`), which
-changes the pane's selection and keeps the feed, and the page draws
-one frame with the new projection, the landing and one write ("The
-scroll contract"). `koa/page/topics.ts` keeps, for each session, the
+feed reset and no request: the page draws one frame with the new
+projection, the landing and one write ("The scroll contract"). From a
+child's or a job's view, a topic pick asks `/view` for the root and
+holds the topic as the one pending return (`pendingRoot` in
+`koa/page/page.ts`), which the root's commit applies. A later pick
+while it waits replaces its topic and sends no second request. Only
+the failure of its request or the commit of another session's root
+drops it, and the saved selection of the session stays for a later
+return. `koa/page/topics.ts` keeps, for each session, the
 selection, the topics of its last state and the aliases of merged
 topics, and it is the one owner of the aliases. All topics stays
 selected through a merge, a move, an archive and a send that makes
@@ -2695,7 +2709,8 @@ returns to the root view with that topic, a child row shows that
 child, and the shown child's row does nothing. Control-Tab from a
 child goes to the next topic in the root view, also from a job view,
 which has no composer. Rename, archive and merge name the root's view
-and session; a selection goes through `/view` as in the root.
+and session; a topic row or "all topics" asks `/view` for the root
+and the root commits on that topic ("The page").
 In the narrow form the path row carries the title line's marks at
 its right (the waiting dot, the count and "N topics"), and a click
 opens the same popup with the child marked; the crumbs take the room
@@ -3040,12 +3055,13 @@ sidebar's order (design-program-status.md, "The record set"): the
 topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
 the `z` records. A topic whose id has no key (an id that is neither
-koa's own nor a short imported pi entry id) has no record. A topic record is selectable, not
-promptable or closeable; a select of it shows the topic, and a
-select of the empty record shows all topics. The shown topic is
-`selected`; on all topics or a child's view no topic is. The label is
-the topic's count of unread replies, capped, absent at zero and on
-the shown topic. The counts come from the host's read state
+koa's own nor a short imported pi entry id) has no record. A topic
+record is `offered`, not promptable or closeable, and never
+`selected`: no topic is the pane's shown topic, because each client
+shows its own. A client maps a pick of it to its own topic
+switch; the host does not resolve it to a view. The label is the
+topic's count of unread replies, capped, absent at zero, whatever a
+client shows. The counts come from the host's read state
 ("Unread"), so a label is correct also while no page is open. A
 falling count is published at once; a rising count waits 300 ms,
 and each rise starts the wait again, so a reply that an attentive
@@ -3228,11 +3244,16 @@ the id of the shown record and an id that names no live view change
 nothing. The page reports the
 record of its shown view in its location (`record=`, "Views"), so
 the app reads what the page shows from the URL that it observes.
-A call before the page's first state is held, the last id wins, and
-runs when that state is applied: the app calls the hook when its
-document has loaded, which can be before the page shows a session.
-A held call replaces the restore from `history.state` or the URL, so
-the page sends one `/view` request, for the held id.
+The empty id and a topic's record switch the root's topic in the
+page, with no request, also from a child's view, which asks `/view`
+only for the root. A call is held until the page has applied a
+ready state and has the root's topic rows (in a child's view, from
+the first state of the root's stream); the last id wins. The app
+calls the hook when its document has loaded, which can be before the
+page shows a session. A held topic or empty id replaces the root's
+restore from `history.state` or the URL and applies in the frame of
+the first ready root state. Another held record sends one `/view`
+request, and the restored topic stays the root's for a return.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

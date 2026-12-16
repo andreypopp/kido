@@ -268,9 +268,9 @@ test('unit3 decorations have independent row identities', () => {
 test('unit3 root selection defaults to all and survives topic changes', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });
-  topics.state('s', [{ id: A, colour: 0, archived: false, at: 1 }], [], undefined);
+  topics.state('s', [{ id: A, colour: 0, archived: false, at: 1 }], []);
   assert.deepEqual(topics.shown(), { type: 'all' });
-  topics.state('s', [{ id: B, colour: 1, archived: false, at: 2 }], [[A, B]], undefined);
+  topics.state('s', [{ id: B, colour: 1, archived: false, at: 2 }], [[A, B]]);
   assert.deepEqual(topics.shown(), { type: 'all' });
 });
 test('all projection preserves A/B/A groups across session notices', () => {
@@ -483,19 +483,19 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });
   const rows = [A, B].map((id, at) => ({ id, colour: 0 as const, archived: false, at }));
-  topics.state('one', rows, [], undefined);
+  topics.state('one', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });
   const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
   assert.equal(topicMark({ ...undated, working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
   assert.deepEqual(topics.ordered([undated, ...rows]).map(row => row.id), [B, A, undated.id]);
   topics.show({ type: 'topic', topic: A });
-  topics.state('two', rows, [], undefined);
+  topics.state('two', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });
-  topics.state('one', rows, [], undefined);
+  topics.state('one', rows, []);
   assert.deepEqual(topics.shown(), { type: 'topic', topic: A });
-  assert.deepEqual(topics.state('one', rows.slice(1), [[A, B]], undefined), { selection: { from: { type: 'topic', topic: A }, to: { type: 'topic', topic: B } }, moves: [{ from: A, to: B }] });
+  assert.deepEqual(topics.state('one', rows.slice(1), [[A, B]]), { selection: { from: { type: 'topic', topic: A }, to: { type: 'topic', topic: B } }, moves: [{ from: A, to: B }] });
   assert.deepEqual(topics.memory(), [['one', { type: 'topic', topic: B }], ['two', { type: 'all' }]]);
-  assert.deepEqual(topics.state('one', [], [], undefined), { selection: { from: { type: 'topic', topic: B }, to: { type: 'all' } }, moves: [{ from: B, to: undefined }] });
+  assert.deepEqual(topics.state('one', [], []), { selection: { from: { type: 'topic', topic: B }, to: { type: 'all' } }, moves: [{ from: B, to: undefined }] });
 });
 for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
   const A=topicId('aaaaaaaa');let calls=0;

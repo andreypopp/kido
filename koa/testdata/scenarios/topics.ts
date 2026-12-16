@@ -60,7 +60,7 @@ export const scenarios: Scenarios = {
   },
   ChildWidget: dir => {
     const base = stateIdle(dir), path = [{ id: base.view.id, name: 'kido-main', type: 'agent' as const }];
-    const root: typeof base = { ...base, sessionId: session, view: { ...base.view, path, selection: { type: 'topic', topic: A } }, topics: [
+    const root: typeof base = { ...base, sessionId: session, view: { ...base.view, path }, topics: [
       { id: A, name: 'Stop the server only without clients', colour: 0, archived: false, at: since },
       { id: B, name: 'Protocol docs, section 4', colour: 1, archived: false, at: since - 1 },
       { id: C, name: 'Release 0.32', colour: 2, archived: false, at: since - 2 },
@@ -81,18 +81,21 @@ export const scenarios: Scenarios = {
     const unfiled: PageRecord = { ...common, sessionId: 'unfiled-session', view: { id: 'unfiled', type: 'subagent', path: [...path, { id: 'unfiled', name: 'unfiled', type: 'agent' }] } };
     const log = Buffer.from('test server_keeps_clients ... ok\ntest client_reconnect_keeps_scroll ... running\n');
     const plannerReset = reset('widget-agent', [user('Plan the refusal and the force flag.'), reply('The stop path needs one guard. @explore-router is checking the request boundary.')]);
+    const initial = [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A }));
+    const posts = ['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index): WireItem =>
+      ({ ...reply(text), seq: index + 2, topic: B, post: { call: 'docs' + index } }));
+    const unread: PageRecord = { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2 }] };
+    const returnToRoot = [root, unread, reset('widget-root', [...initial, ...posts])];
     return {
-      open: [root, reset('widget-root', [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A })))],
+      open: [root, reset('widget-root', initial)],
       steps: [
-        next([
-          ...['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index): PageRecord =>
-            ({ type: 'item', item: { ...reply(text), seq: index + 2, topic: B, post: { call: 'docs' + index } } })),
-          { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2 }] },
-        ]),
+        next([...posts.map((item): PageRecord => ({ type: 'item', item })), unread]),
         choose(session, 'planner', [planner]),
         next([plannerReset]),
         choose('planner-session', 'build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
+        choose(session, root.view.id, returnToRoot),
         choose(session, 'unfiled', [unfiled, reset('widget-unfiled', [user('Check which clients are attached.'), reply('The terminal client and the app both count.')])]),
+        choose('unfiled-session', root.view.id, returnToRoot),
         choose(session, 'planner', [planner, plannerReset]),
       ], files: {},
     };

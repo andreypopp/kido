@@ -23,7 +23,7 @@ const viewState = (dir: string, path: Node[], extra: Partial<StateData> = {}): P
   const { view: _view, ...base } = stateIdle(dir);
   const common = { ...base, sessionId: viewed.id, name: viewed === root ? 'koa reference' : viewed.name, ...extra, type: 'state' as const };
   const view = { id: viewed.id, path: path.map(node => ({ id: node.id, name: node.name, type: 'agent' as const })) };
-  if (viewed === root) return { ...common, view: { ...view, type: 'root' as const, selection: { type: 'all' as const } } };
+  if (viewed === root) return { ...common, view: { ...view, type: 'root' as const } };
   return { ...common, view: { ...view, type: 'subagent' } };
 };
 const switchTo = (dir: string, from: Node, to: Node, path: Node[], epoch: string, items: WireItem[], extra: Partial<StateData> = {}): Step => expect({

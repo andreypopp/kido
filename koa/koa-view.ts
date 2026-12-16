@@ -563,7 +563,6 @@ export function createView(options: ViewOptions) {
     },
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
-    keepsTopic: (id: TopicId) => feed.hasTopicActivity(id) || pendingPrompts.topics().has(id),
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },

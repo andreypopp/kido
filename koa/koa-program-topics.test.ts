@@ -19,7 +19,8 @@ const bashUpdate = (record: PageRecord): record is Extract<PageRecord, { type: '
 const reminder = 'You ended your turn without post_message';
 const noPost = { when: reminder, text: '' };
 const silent = (text: string) => [{ text }, noPost];
-test('a selected child-only topic stays readable without activity after archive and restore', async t => {
+
+test('a child-only topic stays readable while its child is live', async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: 'wait', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'started' }, { when: 'wait', gate: 'child', text: 'done' }, { when: 'message from', text: 'noted' },
@@ -37,15 +38,12 @@ test('a selected child-only topic stays readable without activity after archive 
     const childState = await app.until(ofType('state', record => record.view.type === 'subagent'));
     assert.equal((await app.post('seen', { sessionId: root.sessionId, topics: [] })).status, 200);
     assert.equal(state(app).view.id, childState.view.id, 'a root read report does not navigate away from a child');
-    await app.feed({ id: 'select-child-topic', kind: 'select', text: address });
-    await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic.id));
+    assert.equal((await app.post('view', { type: 'record', id: root.view.id })).status, 200);
+    await app.until(ofType('state', record => record.view.type === 'root'), app.records().indexOf(childState) + 1);
     const items = await (await fetch(app.url(`items?before=10000&topic=${topic.id}`))).json();
     assert.deepEqual(items.items, []);
-    await app.feed({ id: 'close-child-topic', kind: 'close', text: child.id });
-    await app.until(ofType('state', record => 'topics' in record && record.view.type === 'root' && record.view.selection.type === 'topic' && !record.children?.length && record.topics.some(row => row.id === topic.id)));
     assert.equal((await app.post('topics/archive', { topic: topic.id, archived: true })).status, 200);
     await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === topic.id && row.archived)));
-    assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: topic.id } })).status, 200);
     const cursor = app.count();
     assert.equal((await app.post('topics/archive', { topic: topic.id, archived: false })).status, 200);
     const restored = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === topic.id && !row.archived)), cursor);
@@ -93,6 +91,14 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
   await send(app, 'A working', A);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'working request');
   try {
+    const discardedId = 'c68885a6-1fe6-47ff-8177-a43f4099bfbb', discardedTopic = 'cccccccc', from = app.count();
+    assert.deepEqual(await (await app.post('prompt', { topic: discardedTopic, text: 'New topic', mode: 'prompt', attachments: [], sendId: discardedId })).json(), { disposition: 'queued' });
+    await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === discardedTopic) && record.queue.steering.some(row => row.id === discardedId)), from);
+    const removed = app.count();
+    assert.equal((await app.post('queue/remove', { id: discardedId, topic: discardedTopic })).status, 200);
+    const next = await app.until(ofType('state', record => 'topics' in record && !record.queue.steering.some(row => row.id === discardedId)), removed);
+    assert.ok('topics' in next);
+    assert.equal(next.topics.some(row => row.id === discardedTopic), false);
     assert.deepEqual(await (await app.post('prompt', { topic: B, text: 'B steer', mode: 'prompt', attachments: [], sendId })).json(), { disposition: 'queued' });
     assert.deepEqual(await (await app.post('prompt', { topic: A, text: 'A follow', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
     const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'B steer') && record.queue.followUp.some(row => row.text === 'A follow')));
@@ -108,6 +114,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
   assert.deepEqual(app.provider.violations, []);
 });
+
 test('archive notices enter context without a turn or a page row', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     ...posted(A, 'initial'), ...silent('next'),
@@ -117,6 +124,19 @@ test('archive notices enter context without a turn or a page row', async t => {
   await app.post('topics/name', { topic: A, name: 'Archive subject' });
   const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
   const before = await pageItems(app), cursor = app.count();
+  const root = state(app);
+  assert.ok('topics' in root);
+  const address = root.topics.find(topic => topic.id === A)?.record;
+  assert.ok(address);
+  const peer = await app.subscribe(state(app).view.id);
+  await peer.until(ofType('reset'));
+  const count = peer.records().filter(ofType('state')).length;
+  assert.deepEqual([
+    Object.hasOwn(root.view, 'selection'),
+    (await app.post('view', { type: 'root', sessionId: root.sessionId, selection: { type: 'all' } })).status,
+    (await app.post('view', { type: 'record', sessionId: root.sessionId, id: address })).status,
+    peer.records().filter(ofType('state')).length,
+  ], [false, 400, 409, count]);
   assert.equal((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
   assert.equal(notices().length, 2);
   assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
@@ -127,15 +147,14 @@ test('archive notices enter context without a turn or a page row', async t => {
   assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
   await app.post('topics/archive', { topic: A, archived: true });
   assert.equal(notices().length, 2);
-  assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: A } })).status, 200);
-  const peer = await app.subscribe(state(app).view.id);
-  await peer.until(ofType('reset'));
+
+  const archived = await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && row.archived)));
   await finished(app, 'Next request', A, true);
   const after = state(app); assert.ok('topics' in after);
   assert.ok(after.view.type === 'root');
-  assert.deepEqual(after.view.selection, { type: 'topic', topic: A });
+
   assert.equal(after.topics.find(row => row.id === A)?.archived, false, 'a delivered user prompt restores its topic');
-  await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && !row.archived)));
+  await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && !row.archived)), peer.records().indexOf(archived) + 1);
   assert.equal(notices().length, 2);
   assert.match(JSON.stringify(app.provider.requests[2].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
   await app.post('topics/archive', { topic: A, archived: true });

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { resolveTopic, topicAt, topicListing, topicPosition, type Topics } from "./koa-topics.ts";
+import { resolveTopic, liveTopicPosition, type Topics } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
 import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
@@ -16,26 +16,12 @@ function statusKey(id: string): string {
   if (!/^[0-9a-f]{32}$/i.test(hex)) throw Error("invalid status identity");
   return Buffer.from(hex, "hex").toString("base64url");
 }
-function topicAddress(id: TopicId, index: number): string | undefined {
+function addressOf(topics: Topics, id: TopicId): string | undefined {
+  const position = liveTopicPosition(topics, id);
+  if (position === undefined) return;
   const hex = id.replaceAll("-", "");
   const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(id)}` : id.length <= 23 ? id : undefined;
-  if (key !== undefined) return `topic/${index.toString(16).padStart(8, "0")}-${key}`;
-}
-function addressOf(topics: Topics, topic: TopicId): string | undefined {
-  const position = topicPosition(topics, topic);
-  if (position !== undefined && topicAt(topics, position) === topic) return topicAddress(topic, position);
-}
-export function lookupTopicAddress(root: Agent, selection: Selection, address: string): { type: 'other' } | { type: 'topic'; id?: TopicId } {
-  if (!/^topic\/[^/]*$/.test(address)) return { type: 'other' };
-  const parsed = /^topic\/([0-9a-f]{8})-/.exec(address);
-  const position = parsed && Number.parseInt(parsed[1], 16), topics = root.view.topics;
-  const id = position === null ? undefined : topicAt(topics, position);
-  if (!id || position === null || topicAddress(id, position) !== address) return { type: 'topic' };
-  if (topicListing(topics, id) === 'live' || selection.type === 'root' && selection.root.type === 'topic' && selection.root.topic === id || root.view.keepsTopic(id)) return { type: 'topic', id };
-  if (root.stopping) return { type: 'topic' };
-  if (root.children.some(child => !child.stopping && childTopic(child) === id)) return { type: 'topic', id };
-  for (const job of root.host.jobs.registry.jobs.values()) if (job.mode.type === 'job' && job.state.type === 'running' && childTopic(root, { ...job, mode: job.mode }) === id) return { type: 'topic', id };
-  return { type: 'topic' };
+  if (key !== undefined) return `topic/${position.toString(16).padStart(8, "0")}-${key}`;
 }
 function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   const root = rootOf(agent);
@@ -77,16 +63,14 @@ export function liveRecords(root: Agent, selection: Selection) {
     for (const child of agent.children) walk(child, agent.parent ? top : undefined);
   };
   walk(root);
-  const selectedTopic = selection.type === "root" && selection.root.type === "topic" ? selection.root.topic : undefined;
   const keep = new Set(children.flatMap(child => child.topic ? [child.topic] : []));
-  if (selectedTopic) keep.add(selectedTopic);
   const snapshot = root.view.topicsState(keep), counts = root.view.unreadCounts();
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
     const address = addressOf(root.view.topics, topic.id);
     if (!address) continue;
-    const selected = selectedTopic === topic.id, unread = counts.get(topic.id) ?? 0;
-    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, selection: selected ? "selected" : "offered", ...(!selected && unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });
+    const unread = counts.get(topic.id) ?? 0;
+    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, selection: "offered", ...(unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });
   }
   return { children, topics, snapshot, keep };
 }

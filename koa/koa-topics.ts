@@ -117,10 +117,9 @@ export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()
   return rows.filter(row => occupied.has(row.id));
 }
 export function allTopics(topics: Topics): Topic[] { return topicRows(topics).rows; }
-export function topicPosition(topics: Topics, id: TopicId): number | undefined { return topics[state].rows.get(id)?.position; }
-export function topicAt(topics: Topics, position: number): TopicId | undefined {
-  const row = topics[state].positions[position];
-  if (row && !row.dropped && !row.archived && !topics[state].merges.has(row.id)) return row.id;
+export function liveTopicPosition(topics: Topics, id: TopicId): number | undefined {
+  const data = topics[state], row = data.rows.get(id);
+  if (row && !row.dropped && !row.archived && !data.merges.has(id)) return row.position;
 }
 export function topicRow(topics: Topics, resolved: TopicId): Topic | undefined {
   const data = topics[state], row = data.rows.get(resolved);

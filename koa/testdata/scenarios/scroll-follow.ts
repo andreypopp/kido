@@ -9,7 +9,7 @@ const open: PageRecord[] = [
     { seq: 0, revision: 0, at: stamp, final: true, kind: "user", text: Array(80).fill("Earlier message").join("\n\n"), images: [], attachments: [] },
     { seq: 1, revision: 0, at: stamp + 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(40).fill("Earlier reply").join("\n\n") }], stop: "stop", error: "" },
   ] },
-  { type: "state", jobs: [], topics: [], merged: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, agents: [], bash: [], aborted: false, name: "trace", levels: [], cwd: "/work", home: "/home", sessionId: "s1", queue: { steering: [], followUp: [] }, dialogs: [], statuses: {}, life: { type: "ready" } },
+  { type: "state", jobs: [], topics: [], merged: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' as const }, agents: [], bash: [], aborted: false, name: "trace", levels: [], cwd: "/work", home: "/home", sessionId: "s1", queue: { steering: [], followUp: [] }, dialogs: [], statuses: {}, life: { type: "ready" } },
 ];
 const shortUser = { seq: 1, revision: 0, at: stamp + 1, final: true, kind: 'user' as const, text: 'A short turn.', images: [], attachments: [] };
 const shortOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, epoch: 'short', items: [{ seq: 0, revision: 0, at: stamp, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'Short history.' }], stop: 'stop', error: '' }] } : record);
@@ -35,11 +35,11 @@ export const scenarios: Scenarios = {
     const a = parseTopicId('aaaaaaaa'), b = parseTopicId('bbbbbbbb');
     const base = open.find(record => record.type === 'state');
     if (!a || !b || base?.view.type !== 'root' || !('topics' in base)) throw Error('Invalid restore fixture');
-    const state = (topic: typeof a): RootState & { type: 'state' } => ({ ...base, topics: [{ id: a, name: 'Alpha', colour: 0, archived: false },
-      { id: b, name: 'Beta', colour: 1, archived: false }], view: { ...base.view, selection: { type: 'topic', topic } } });
+    const state: RootState & { type: 'state' } = { ...base, topics: [{ id: a, name: 'Alpha', colour: 0, archived: false },
+      { id: b, name: 'Beta', colour: 1, archived: false }] };
     const row = (seq: number): WireItem => ({ seq, at: stamp, revision: 0, kind: 'user', final: true,
       text: (seq < 30 ? 'Restored ' : 'Recent ') + seq, topic: seq % 2 ? a : b, images: [], attachments: [] });
-    return { open: [state(a), { type: 'reset', epoch: 'paint-restore', more: true, items: Array.from({ length: 60 }, (_, i) => row(i + 30)) }],
+    return { open: [state, { type: 'reset', epoch: 'paint-restore', more: true, items: Array.from({ length: 60 }, (_, i) => row(i + 30)) }],
       steps: [
         expect({ on: { method: 'GET', path: '/items', body: value => value !== null && typeof value === 'object' && 'topic' in value && value.topic === b },
           reply: { status: 200, json: {

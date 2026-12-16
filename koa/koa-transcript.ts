@@ -909,7 +909,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     unreadTopics: () => unreadRecord?.topics ?? [],
     seenChanged() { unreadDirty = true; flush(); },
     topicActivity,
-    hasTopicActivity: (id: TopicId) => history?.maxima.has(id) ?? false,
     lastAssistantText(topic?: TopicId): string | undefined {
       flush();
       const target = bound && topic ? resolveTopic(bound, topic) : topic;

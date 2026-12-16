@@ -49,12 +49,8 @@ test('topic side channels validate their scope without consuming replay steps', 
   assert.equal((await app.json('seen', seen)).status, 200);
   assert.equal((await app.json('seen', { ...seen, sessionId: 'stale' })).status, 409);
   assert.equal((await app.json('seen', { ...seen, topics: [{ topic: fixtureTopic, at: -1 }] })).status, 400);
-  assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: 'deadbeef' } })).status, 409);
-  assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: fixtureTopic } })).status, 200);
-  await feed.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic'));
-  assert.equal(feed.state.records.filter(ofType('reset')).length, 1);
-  const reconnect = await app.events(), selected = await reconnect.until(ofType('state'));
-  assert.deepEqual(selected.view.type === 'root' && selected.view.selection, { type: 'topic', topic: fixtureTopic });
+  const reconnect = await app.events(), root = await reconnect.until(ofType('state'));
+  assert.equal(Object.hasOwn(root.view, 'selection'), false);
   assert.deepEqual((await app.status()).body, { step: 0, total: 2, mismatches: 0, pending: [] });
 });
 

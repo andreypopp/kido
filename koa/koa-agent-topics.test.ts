@@ -51,7 +51,7 @@ test('warm child lookups and discovery read only new branch entries', async () =
     Object.assign(root, { extension });
     assert.equal(extension.childTopic(id), A);
     Object.assign(s.registryReads, { branch: 0, entry: 0 });
-    for (const selection of [{ type: 'agent', agent: kid } as const, { type: 'root', agent: root, root: { type: 'all' } } as const]) {
+    for (const selection of [{ type: 'agent', agent: kid } as const, { type: 'root', agent: root } as const]) {
       await extension.scope(1000);
       const [entry] = liveRecords(root, selection).children;
       assert.equal(entry?.topic, A);
