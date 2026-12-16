@@ -2218,13 +2218,13 @@ public enum KoSchema {
             case .error(let value): value.promptable
             }
         }
-        public var selection: RecordSelection? {
+        public var selectable: Bool? {
             switch self {
-            case .idle(let value): value.selection
-            case .working(let value): value.selection
-            case .done(let value): value.selection
-            case .blocked(let value): value.selection
-            case .error(let value): value.selection
+            case .idle(let value): value.selectable
+            case .working(let value): value.selectable
+            case .done(let value): value.selectable
+            case .blocked(let value): value.selectable
+            case .error(let value): value.selectable
             }
         }
         public var started: Int? {
@@ -2257,10 +2257,10 @@ public enum KoSchema {
         public var msg: String?
         public var progress: StatusProgress?
         public var promptable: Bool?
-        public var selection: RecordSelection?
+        public var selectable: Bool?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, kind: ProgramKind? = nil, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, kind: ProgramKind? = nil, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selectable: Bool? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
             self.colour = colour
@@ -2270,7 +2270,7 @@ public enum KoSchema {
             self.msg = msg
             self.progress = progress
             self.promptable = promptable
-            self.selection = selection
+            self.selectable = selectable
             self.started = started
             self.title = title
         }
@@ -2285,7 +2285,7 @@ public enum KoSchema {
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.progress = try container.decodeIfPresent(StatusProgress.self, forKey: .progress)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
-            self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
+            self.selectable = try container.decodeIfPresent(Bool.self, forKey: .selectable)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
             if let value = self.colour {
@@ -2308,7 +2308,7 @@ public enum KoSchema {
             case msg
             case progress
             case promptable
-            case selection
+            case selectable
             case started
             case title
         }
@@ -2322,10 +2322,10 @@ public enum KoSchema {
         public var label: String?
         public var msg: String?
         public var promptable: Bool?
-        public var selection: RecordSelection?
+        public var selectable: Bool?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selectable: Bool? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
             self.colour = colour
@@ -2333,7 +2333,7 @@ public enum KoSchema {
             self.label = label
             self.msg = msg
             self.promptable = promptable
-            self.selection = selection
+            self.selectable = selectable
             self.started = started
             self.title = title
         }
@@ -2346,7 +2346,7 @@ public enum KoSchema {
             self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
-            self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
+            self.selectable = try container.decodeIfPresent(Bool.self, forKey: .selectable)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
             if let value = self.colour {
@@ -2364,7 +2364,7 @@ public enum KoSchema {
             case label
             case msg
             case promptable
-            case selection
+            case selectable
             case started
             case title
         }
@@ -2378,10 +2378,10 @@ public enum KoSchema {
         public var label: String?
         public var msg: String?
         public var promptable: Bool?
-        public var selection: RecordSelection?
+        public var selectable: Bool?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selectable: Bool? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
             self.colour = colour
@@ -2389,7 +2389,7 @@ public enum KoSchema {
             self.label = label
             self.msg = msg
             self.promptable = promptable
-            self.selection = selection
+            self.selectable = selectable
             self.started = started
             self.title = title
         }
@@ -2402,7 +2402,7 @@ public enum KoSchema {
             self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
-            self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
+            self.selectable = try container.decodeIfPresent(Bool.self, forKey: .selectable)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
             if let value = self.colour {
@@ -2420,7 +2420,7 @@ public enum KoSchema {
             case label
             case msg
             case promptable
-            case selection
+            case selectable
             case started
             case title
         }
@@ -2434,10 +2434,10 @@ public enum KoSchema {
         public var label: String?
         public var msg: String?
         public var promptable: Bool?
-        public var selection: RecordSelection?
+        public var selectable: Bool?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selectable: Bool? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
             self.colour = colour
@@ -2445,7 +2445,7 @@ public enum KoSchema {
             self.label = label
             self.msg = msg
             self.promptable = promptable
-            self.selection = selection
+            self.selectable = selectable
             self.started = started
             self.title = title
         }
@@ -2458,7 +2458,7 @@ public enum KoSchema {
             self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
-            self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
+            self.selectable = try container.decodeIfPresent(Bool.self, forKey: .selectable)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
             if let value = self.colour {
@@ -2476,7 +2476,7 @@ public enum KoSchema {
             case label
             case msg
             case promptable
-            case selection
+            case selectable
             case started
             case title
         }
@@ -2491,10 +2491,10 @@ public enum KoSchema {
         public var msg: String?
         public var progress: StatusProgress?
         public var promptable: Bool?
-        public var selection: RecordSelection?
+        public var selectable: Bool?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selectable: Bool? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
             self.colour = colour
@@ -2503,7 +2503,7 @@ public enum KoSchema {
             self.msg = msg
             self.progress = progress
             self.promptable = promptable
-            self.selection = selection
+            self.selectable = selectable
             self.started = started
             self.title = title
         }
@@ -2517,7 +2517,7 @@ public enum KoSchema {
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.progress = try container.decodeIfPresent(StatusProgress.self, forKey: .progress)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
-            self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
+            self.selectable = try container.decodeIfPresent(Bool.self, forKey: .selectable)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
             if let value = self.colour {
@@ -2539,7 +2539,7 @@ public enum KoSchema {
             case msg
             case progress
             case promptable
-            case selection
+            case selectable
             case started
             case title
         }
@@ -2602,11 +2602,6 @@ public enum KoSchema {
     }
 
     public typealias RecordColour = Int
-
-    public enum RecordSelection: String, Codable, Equatable, Sendable {
-        case offered
-        case selected
-    }
 
     public enum Remote: Codable, Equatable, Sendable {
         case terminal(RemoteTerminal)

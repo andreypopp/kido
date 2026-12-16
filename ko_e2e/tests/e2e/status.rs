@@ -197,7 +197,7 @@ fn status_route_replaces_subtrees_atomically() {
     );
     let before = probe.next();
     let body = json!({"type":"replace_subtrees","roots":["agents","jobs"],"records":[
-        {"id":"agents/a","state":"working","selection":"offered","colour":2},
+        {"id":"agents/a","state":"working","selectable":true,"colour":2},
         {"id":"agents/a/jobs/b","state":"working","title":"build"}
     ]});
     assert_eq!(
@@ -221,10 +221,9 @@ fn status_route_replaces_subtrees_atomically() {
             .collect::<Vec<_>>(),
         ["", "outside", "agents/a", "agents/a/jobs/b"]
     );
-    let mut selected = body.clone();
-    selected["records"].as_array_mut().unwrap().reverse();
-    selected["records"][1]["selection"] = json!("selected");
-    crate::panes::post(&s, None, &path, &selected);
+    let mut reordered = body.clone();
+    reordered["records"].as_array_mut().unwrap().reverse();
+    crate::panes::post(&s, None, &path, &reordered);
     let second = probe.next();
     assert_eq!(serial(&second), serial(&first) + 1);
     assert_eq!(
@@ -242,7 +241,7 @@ fn status_route_replaces_subtrees_atomically() {
         record(&second, "agents/a/jobs/b")["started"],
         record(&first, "agents/a/jobs/b")["started"]
     );
-    crate::panes::post(&s, None, &path, &selected);
+    crate::panes::post(&s, None, &path, &reordered);
     assert_eq!(
         s.row(&pane)["status"]["program_status"],
         second["program_status"]
@@ -403,23 +402,16 @@ fn status_route_shares_records_and_restricts_the_caller() {
         &s,
         None,
         &path,
-        &json!({"type":"set", "id":"agents/a-b", "state":"idle", "selection":"offered", "promptable":true}),
+        &json!({"type":"set", "id":"agents/a-b", "state":"idle", "selectable":true, "promptable":true}),
     );
     let offered = probe.next();
-    assert_eq!(record(&offered, "agents/a-b")["selection"], "offered");
+    assert_eq!(record(&offered, "agents/a-b")["selectable"], true);
     assert_eq!(record(&offered, "agents/a-b")["promptable"], true);
-    assert_eq!(record(&offered, "job/build").get("selection"), None);
+    assert_eq!(record(&offered, "job/build").get("selectable"), None);
     assert_eq!(
         s.row(&pane)["status"]["program_status"],
         offered["program_status"]
     );
-    crate::panes::post(
-        &s,
-        None,
-        &path,
-        &json!({"type":"set", "id":"agents/a-b", "state":"idle", "selection":"selected"}),
-    );
-    assert_eq!(record(&probe.next(), "agents/a-b")["selection"], "selected");
     crate::panes::post(&s, None, &path, &json!({"type":"clear", "id":"agents"}));
     let status = probe.next();
     crate::panes::refused(
@@ -428,7 +420,7 @@ fn status_route_shares_records_and_restricts_the_caller() {
             None,
             "POST",
             &path,
-            &json!({"type":"set", "id":"", "state":"idle", "selection":"both"}),
+            &json!({"type":"set", "id":"", "state":"idle", "selectable":"offered"}),
         ),
         400,
         "invalid",
@@ -455,7 +447,7 @@ fn status_route_shares_records_and_restricts_the_caller() {
     crate::panes::post(&s, None, &path, &body);
     probe.next();
     let osc = probe.osc("id=o1:state=idle");
-    assert_eq!(record(&osc, "o1").get("selection"), None);
+    assert_eq!(record(&osc, "o1").get("selectable"), None);
     assert!(records(&probe.osc("state=clear")).is_empty());
     for invalid in [
         json!({"type":"set", "id":"bad//id", "state":"idle"}),

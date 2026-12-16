@@ -448,8 +448,8 @@ fn a_prompt_targets_only_published_promptable_records() {
     rooted(&s, &pane);
     let headers = as_pane(&s, &pane);
     for record in [
-        json!({"type":"set", "id":"agents/kid", "state":"idle", "selection":"offered", "promptable":true}),
-        json!({"type":"set", "id":"agents/kid/jobs/j1", "state":"working", "selection":"offered"}),
+        json!({"type":"set", "id":"agents/kid", "state":"idle", "selectable":true, "promptable":true}),
+        json!({"type":"set", "id":"agents/kid/jobs/j1", "state":"working", "selectable":true}),
     ] {
         assert_eq!(
             s.exchange(

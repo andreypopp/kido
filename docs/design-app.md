@@ -3013,11 +3013,11 @@ row (title or full id, message as the second line, state mapped
 working→running, blocked→waiting, error→failed, done→done, idle after the
 parent's seen suppression for done/error) and drawn through the same row
 path as every other row; there is no separate record view. A record
-row has no @ prefix and no pane actions. The body of a record without a
-`selection` is never a navigation or click target, and arrow
+row has no @ prefix and no pane actions. The body of a record without
+`selectable` is never a navigation or click target, and arrow
 navigation skips it unless it has a fold mark, which only Right and Left
-act on; only its fold mark and its close control below can act. A record with a
-`selection` (docs/protocol.md, section 6), on a pane whose `inbox` is
+act on; only its fold mark and its close control below can act. A `selectable`
+record (docs/protocol.md, section 6), on a pane whose `inbox` is
 open, is a click and Return target in the arrow navigation, with the
 accessibility role of a button. Its activation selects the pane as a
 click on the pane row does and shows the record in the app's own
@@ -3093,8 +3093,9 @@ row that still exists 5 s later is a closable row again. The pending set
 lives in `SidebarView`, keyed by row, and ends when the row goes. In
 sidebar focus, Delete and Command-W close a selected closable record
 row and do nothing, without a beep, on any other record row. A record
-row's context menu has "Show" (the select) when it has a `selection`
-and "Close" when it is closable; a record with neither has no menu. The
+row's context menu, on a pane whose `inbox` is open, has "Show" when
+the record is `selectable` and "Close" when it is closable; a record
+with neither, or on a pane whose `inbox` is closed, has no menu. The
 × has no tooltip; its accessibility label is the record's title and its
 action is "Close".
 

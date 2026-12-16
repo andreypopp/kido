@@ -85,19 +85,23 @@ fn child(s: &Server, parent: &str) -> String {
 }
 
 #[test]
-fn a_select_message_is_delivered_with_its_record_id_untouched() {
+fn a_select_is_rejected_and_a_close_keeps_its_record_id() {
     let s = start(&[]);
     let a = s.token_pane("exec cat");
     let id = "agents/a b/agents/\u{fc}";
-    let select = json!({"id": "msg-0001", "kind": "select", "text": id});
+    let select = json!({"id": "msg-0000", "kind": "select", "text": id});
+    let (status, error) = send(&s, &s.headers(), &a, &select);
+    assert_eq!(status, 400);
+    assert_eq!(error["kind"], "invalid");
+    let close = json!({"id": "msg-0001", "kind": "close", "text": id});
     assert_eq!(
-        send(&s, &s.headers(), &a, &select),
+        send(&s, &s.headers(), &a, &close),
         (200, json!({"state": "queued", "seq": 1}))
     );
     let mut stream = open(&s, &a);
     assert_eq!(
         received(&mut stream),
-        json!({"seq": 1, "id": "msg-0001", "from": {"type": "user"}, "kind": "select", "text": id})
+        json!({"seq": 1, "id": "msg-0001", "from": {"type": "user"}, "kind": "close", "text": id})
     );
 }
 

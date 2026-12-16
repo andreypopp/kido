@@ -115,7 +115,7 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 
 @Test func markedRecordRevealsOnlyItsPath() {
     let records: [KoSchema.ProgramRecord] = [
-        .working(.init(id: "a")), .working(.init(id: "a/b", selection: .selected)),
+        .working(.init(id: "a")), .working(.init(id: "a/b", selectable: true)),
         .working(.init(id: "a/b/c")), .working(.init(id: "other"))
     ]
     let rows = sidebarRows(makeSnapshot([pane(0, records: records)], client: 0), shown: [.init(number: 0): .record("a/b")])
@@ -142,7 +142,7 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     #expect(forced[1].disclosure == .branch(expanded: false, hidden: []))
     #expect(forced[2].hidden == [.init(status: .running)])
     #expect(programs(sidebarRows(snapshot)).isEmpty)
-    let marked = makeSnapshot([pane(0, records: [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b")), .working(.init(id: "other"))])])
+    let marked = makeSnapshot([pane(0, records: [.working(.init(id: "a", selectable: true)), .working(.init(id: "a/b")), .working(.init(id: "other"))])])
     let shown: [PaneID: ShownRecord] = [marked.client.pane: .record("a")]
     #expect(programs(sidebarRows(marked, shown: shown)) == ["a"])
     #expect(programs(sidebarRows(marked, expanded: [branch], shown: shown)) == ["a", "a/b"])
@@ -153,9 +153,8 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .working(.init(id: "a/b"))]
     let session = SessionID(number: 0)
     let leaf = SidebarRow.ID.program(session, PaneID(number: 0), Data("a/b".utf8))
-    let open = makeSnapshot([pane(0, records: [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b"))] )], client: 0)
     let viewed = makeSnapshot([pane(0, records: records)], client: 0)
-    #expect(sidebarRows(open, expanded: [rootID, .program(.init(number: 0), .init(number: 0), Data("a".utf8))]).contains { $0.id == leaf })
+    #expect(sidebarRows(viewed, expanded: [rootID, .program(.init(number: 0), .init(number: 0), Data("a".utf8))]).contains { $0.id == leaf })
     #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(viewed, expanded: [rootID]), projection: PaneProjection(viewed)) == 1)
     let elsewhere = makeSnapshot([pane(0, records: records)], client: away)
     #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(elsewhere), projection: PaneProjection(elsewhere)) == 0)
@@ -520,25 +519,25 @@ private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecy
 }
 
 @Test func recordsWithASelectionOnAnOpenInboxAreClickTargets() {
-    let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selection: .selected)), .idle(.init(id: "b", selection: .offered)), .done(.init(id: "c"))]
+    let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selectable: true)), .idle(.init(id: "b", selectable: true)), .done(.init(id: "c"))]
     let rows = recordRows(records, client: 0)
     #expect(rows.map { $0.clickTarget != nil } == [true, true, true, false])
     #expect(rows.map(\.pick) == [nil, .init(pane: rows[0].target!, record: "a"), .init(pane: rows[0].target!, record: "b"), nil])
 }
 
 @Test func thePaneRowOfAShownRecordOnAnOpenInboxCarriesTheRootPick() {
-    let shown: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selection: .selected)), .idle(.init(id: "b", selection: .offered))]
+    let shown: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selectable: true)), .idle(.init(id: "b", selectable: true))]
     let own = recordRows(shown, client: 0, shown: .record("a"))
     #expect(own[0].recordActivation == .root)
     #expect(own[0].pick == nil)
     let other = sidebarRows(makeSnapshot([pane(0, lifecycle: koaAgent(), records: shown), pane(1)], client: 1), shown: [.init(number: 0): .record("a")]).filter { $0.target != nil }
     #expect(other[0].recordActivation == .root)
-    #expect(recordRows([.idle(.init(id: "b", selection: .offered))], client: 0)[0].recordActivation == nil)
+    #expect(recordRows([.idle(.init(id: "b", selectable: true))], client: 0)[0].recordActivation == nil)
     #expect(recordRows(shown, client: 0, lifecycle: agent(), shown: .record("a"))[0].recordActivation == nil)
 }
 
 @Test func onlyACloseableRecordOnAnOpenInboxOffersAClose() {
-    let records: [KoSchema.ProgramRecord] = [.working(.init(closeable: true, id: "a", selection: .offered)), .idle(.init(closeable: true, id: "c")), .done(.init(id: "d", selection: .offered))]
+    let records: [KoSchema.ProgramRecord] = [.working(.init(closeable: true, id: "a", selectable: true)), .idle(.init(closeable: true, id: "c")), .done(.init(id: "d", selectable: true))]
     let rows = recordRows(records, client: 0)
     #expect(rows.map { $0.closing?.record } == [nil, "a", "c", nil])
     #expect(rows.map { $0.pick?.record } == [nil, "a", nil, "d"])
@@ -548,16 +547,16 @@ private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecy
 }
 
 @Test func aSelectionOnAClosedInboxMarksButIsNoClickTarget() {
-    let rows = recordRows([.working(.init(id: "a", selection: .selected)), .idle(.init(id: "b", selection: .offered))], client: 0, lifecycle: agent(), shown: .record("a"))
+    let rows = recordRows([.working(.init(id: "a", selectable: true)), .idle(.init(id: "b", selectable: true))], client: 0, lifecycle: agent(), shown: .record("a"))
     #expect(rows.map { $0.clickTarget != nil } == [true, false, false])
     #expect(rows.map(\.focused) == [false, true, false])
 }
 
 @Test func theMarkMovesToTheSelectedRecordOnlyWhileThePaneIsFocused() {
-    let selected: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .idle(.init(id: "b", selection: .selected))]
+    let selected: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .idle(.init(id: "b", selectable: true))]
     #expect(recordRows(selected, client: 0, shown: .record("b")).map(\.focused) == [false, false, true])
     #expect(recordRows(selected, client: away, shown: .record("b")).map(\.focused) == [false])
-    #expect(recordRows([.working(.init(id: "a")), .idle(.init(id: "b", selection: .offered))], client: 0).map(\.focused) == [true, false, false])
+    #expect(recordRows(selected, client: 0).map(\.focused) == [true, false, false])
 }
 
 @Test func focusedPaneTintsItsVisibleRecordBlockAtEveryDepth() {
@@ -565,7 +564,7 @@ private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecy
     for selected in [false, true] {
         let records: [KoSchema.ProgramRecord] = [
             .working(.init(id: "a")),
-            .idle(.init(id: "a/b", selection: selected ? .selected : .offered)),
+            .idle(.init(id: "a/b", selectable: true)),
             .idle(.init(id: "c")),
         ]
         let snapshot = makeSnapshot([

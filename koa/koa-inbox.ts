@@ -23,7 +23,7 @@ function isSender(value: unknown): value is Api["Sender"] {
   return isRecord(value) && (value.type === "user" || (value.type === "pane" && isString(value.pane)));
 }
 
-const MESSAGE_KINDS = ["message", "steer", "interrupt", "stop", "notice", "select", "close", "user"];
+const MESSAGE_KINDS = ["message", "steer", "interrupt", "stop", "notice", "close", "user"];
 
 function isMessage(value: unknown): value is Api["Message"] {
   if (!isRecord(value) || typeof value.seq !== "number" || !isString(value.id) || !isSender(value.from)) return false;
@@ -68,8 +68,6 @@ export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Prom
     case "stop":
       if (data.to !== undefined) return "refuse";
       dispatch.stop();
-      return "ack";
-    case "select":
       return "ack";
     case "close":
       return m.from.type === "user" ? dispatch.close(m.text) : "refuse";

@@ -179,7 +179,7 @@ impl Set {
                         app: None,
                         title: None,
                         msg: None,
-                        selection: None,
+                        selectable: false,
                         colour: None,
                         label: None,
                         closeable: false,
@@ -239,7 +239,7 @@ mod tests {
                 app: (!app.is_empty()).then(|| app.to_owned().try_into().unwrap()),
                 title: None,
                 msg: None,
-                selection: None,
+                selectable: false,
                 closeable: false,
                 promptable: false,
             },
@@ -618,7 +618,7 @@ mod tests {
             .apply(
                 StatusReport::Set {
                     record: ko_wire::protocol::StatusRecord {
-                        selection: Some(ko_wire::protocol::RecordSelection::Offered),
+                        selectable: true,
                         ..match working("sel", 0) {
                             StatusReport::Set { record } => record,
                             StatusReport::Clear { .. } | StatusReport::ReplaceSubtrees { .. } => {

@@ -31,14 +31,12 @@ test("data.to picks the agent, data.from names the sender with its return addres
   assert.deepEqual(r.log[1]?.message, { kind: "message", text: "hello", agent: { name: "reviewer", session: "0123456789abcdef", pane: "pane_2" }, relation: "sibling", runtime: "dev", returnTo: { session: "0123456789abcdef", pane: "pane_2" } });
 });
 
-test("a user text is plain, a select is acknowledged and a close acts only for the user, and a stop with a target is refused", async () => {
+test("a user text is plain, only a user can close a record, and a stop with a target is refused", async () => {
   const r = recorder();
   const user = { type: "user" } as const;
   assert.equal(await handleMessage(api({ seq: 1, id: "user-id-0001", kind: "user", text: "typed", record: "agents/kid", from: user }), r.dispatch), "ack");
   assert.deepEqual(r.log[0], { to: "agents/kid", message: { kind: "user", text: "typed" } });
   assert.equal(await handleMessage(api({ seq: 2, id: "user-no-record", kind: "user", text: "lost", from: user }), r.dispatch), "refuse");
-  assert.equal(await handleMessage(api({ seq: 2, id: "select-id-01", kind: "select", text: "agents/kid", from: user }), r.dispatch), "ack");
-  assert.equal(await handleMessage(api({ seq: 3, id: "select-id-02", kind: "select", text: "agents/kid", from: pane, relation: "sibling" }), r.dispatch), "ack");
   assert.equal(await handleMessage(api({ seq: 6, id: "close-id-001", kind: "close", text: "agents/kid", from: user }), r.dispatch), "ack");
   assert.equal(await handleMessage(api({ seq: 7, id: "close-id-002", kind: "close", text: "agents/kid", from: pane, relation: "sibling" }), r.dispatch), "refuse");
   assert.deepEqual(r.closes, ["agents/kid"]);

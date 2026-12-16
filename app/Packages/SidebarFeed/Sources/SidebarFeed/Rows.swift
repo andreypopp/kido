@@ -160,15 +160,6 @@ extension KoSchema.ProgramRecord {
         case .error(let r): r.promptable == true
         }
     }
-    fileprivate var selection: KoSchema.RecordSelection? {
-        switch self {
-        case .idle(let r): r.selection
-        case .working(let r): r.selection
-        case .done(let r): r.selection
-        case .blocked(let r): r.selection
-        case .error(let r): r.selection
-        }
-    }
     fileprivate var closeable: Bool {
         switch self {
         case .idle(let r): r.closeable == true
@@ -365,7 +356,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             }
             func offered(_ record: KoSchema.ProgramRecord, on pane: Snapshot.Position) -> SidebarRow.Pick? {
                 var actions: SidebarRow.Pick.Actions = []
-                if record.selection != nil { actions.insert(.select) }
+                if record.selectable == true { actions.insert(.select) }
                 if record.closeable { actions.insert(.close) }
                 return actions.isEmpty ? nil : .init(pane: pane, record: record.id, actions: actions)
             }

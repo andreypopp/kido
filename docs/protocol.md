@@ -689,17 +689,13 @@ keeps them in that order, as one block, and the same records in
 another order are a change. A client draws siblings in the published
 order (design-program-status.md, "The record set").
 
-A record of the route can carry `selection` (`RecordSelection` in
-`ko_wire/src/protocol.rs`); Ghostty's OSC 7501 parser has no such
-option, so an OSC record never has one. It is the program's own fact,
-and the program is its only writer: absent, a selection of the record
-means nothing to the program; `offered`, the program acts on a
-`select` message that names the record (section 7, "Messages");
-`selected`, it is the record that the program shows now. A client
-never sets or clears it from its own click or from the reply of a
-`select`, because another client or the program itself can change
-the selection: it follows the `status` events. Clients ignore it on
-the root record, which is the pane itself.
+A record of the route can carry `selectable: true`; Ghostty's OSC
+7501 parser has no such option, so an OSC record never has one. It is
+the program's own fact, and the program is its only writer: a client
+that shows the pane's page can show the record in that page. Which
+record a client shows is that client's own state; no message follows
+from it, and ko keeps none. Clients ignore it on the root record,
+which is the pane itself.
 
 A record of the route can also carry `closeable: true`, again never
 from OSC 7501: the program acts on a `close` message that names the
@@ -1009,18 +1005,13 @@ bodies (`SendMessage`, `Message`, `StreamRequest`, `Posted`);
 routes. The server does not read a message's `kind` or `text`: it
 stamps the sender, enforces the scope and carries the bytes.
 
-- **`select`.** A client that shows a pane's records offers the
-  selection of a record while its `selection` is set and the pane's
-  `inbox` is open. It sends kind `select` with the record id as
-  `text` (the empty id names the root record) and no `data`. The
-  server treats it as every kind; the receiver decides what a
-  `select` is and from which senders it accepts one. The record id
-  is opaque to ko and its clients: they read only its `/` nesting.
-  `ko_client_select_record` (`ko_client/include/ko_client.h`) sends
-  it as the user, and refuses an id that is not a status id.
-- **`close`.** The same shape for a record with `closeable`: kind
-  `close`, the record id as `text`, no `data`, sent as the user by
-  `ko_client_close_record`. The receiver decides what a close is;
+- **`close`.** A client that shows a pane's records offers the close
+  of a record while it has `closeable` and the pane's `inbox` is
+  open. It sends kind `close` with the record id as `text` (the empty
+  id names the root record) and no `data`, as the user, through
+  `ko_client_close_record` (`ko_client/include/ko_client.h`), which
+  refuses an id that is not a status id. The record id is opaque to
+  ko and its clients: they read only its `/` nesting. The receiver decides what a close is;
   a client sends it without a confirmation of its own. With the empty
   id it asks the program to close its own pane, which a program
   offers with `closeable` on its root record. The program decides
@@ -1288,8 +1279,7 @@ since server rows move with output.
 `from` and reports how it went (`ko_server/src/state/prompt.rs`). A
 pane identity may name only itself as `from`; the user (`ko` outside
 a pane, Kido.app) names any pane. A target (`PromptTarget`) is a
-pane and a record of it, the same address that `select` and `close`
-use; the root record is the pane's own agent, so one target has one
+pane and a record of it, the same address that `close` uses; the root record is the pane's own agent, so one target has one
 spelling. The pane is an agent pane: `Kind::is_agent` and not dead
 (design-program-status.md, "Pane kinds"). A non-root record must be
 a published record of that pane with `promptable`: its program says

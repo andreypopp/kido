@@ -31,15 +31,19 @@ test('topic records are offered, retain unread labels and have stable child addr
   Object.assign(child, { id: '00000000-0000-4000-8000-000000000001' });
   const records = deriveRecords(root, 200).records;
   const prefix = 'topic/00000000-uERERERERQRGBEREREREREQ';
-  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selection]), [[prefix, 'idle', 0, '99+', 'offered'], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', 'offered']]);
+  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selectable]), [[prefix, 'idle', 0, '99+', true], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', true]]);
   assert.equal(agentPath(child), `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ`);
   assert.ok(records.some(record => record.id === agentPath(child)));
   const grandchild = member('grandchild', child);
   Object.assign(grandchild, { id: '00000000000040008000000000000001' });
   job(grandchild, 'j1234567');
-  assert.equal(deriveRecords(root, 200).records.find(record => record.id === agentPath(child))?.selection, 'offered');
-  const jobRecord = deriveRecords(root, 200).records.find(record => record.id.endsWith('/j/j1234567'));
-  assert.equal(jobRecord?.selection, 'offered');
+  const native = deriveRecords(root, 200).records;
+  assert.equal(native.find(record => record.id === agentPath(child))?.selectable, true);
+  const jobRecord = native.find(record => record.id.endsWith('/j/j1234567'));
+  assert.equal(jobRecord?.selectable, true);
+  Object.assign(root.host, { browser: true });
+  assert.deepEqual(deriveRecords(root, 200).records, native.map(({ selectable, ...record }) => record));
+  Object.assign(root.host, { browser: false });
   const longest = jobRecord?.id;
   assert.equal(longest, `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ/a/AAAAAAAAQACAAAAAAAAAAQ/j/j1234567`);
   assert.ok(longest.length <= 128); assert.equal(longest.split('/').length, 8); assert.ok(longest.split('/').every(segment => segment.length <= 32));
@@ -201,7 +205,7 @@ test("capacity refusal refreshes preserved records and inactive mode makes no ca
 });
 
 function member(name: string, parent?: Agent): Agent {
-  const agent = stubAgent({ name, parent, children: [], stopping: false, view: { life: { type: "ready" }, state: { dialogs: [] }, root: { value: "done", message: name } }, host: { jobs: { selectable: true, registry: { jobs: new Map<string, BackgroundJob>() } } } });
+  const agent = stubAgent({ name, parent, children: [], stopping: false, view: { life: { type: "ready" }, state: { dialogs: [] }, root: { value: "done", message: name } }, host: { browser: false, jobs: { selectable: true, registry: { jobs: new Map<string, BackgroundJob>() } } } });
   parent?.children.push(agent);
   return agent;
 }

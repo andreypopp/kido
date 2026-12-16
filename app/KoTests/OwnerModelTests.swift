@@ -90,7 +90,7 @@ import XCTest
     }
 
     func testPressingARecordRowFocusesItsPaneWithoutSendingASelectMessage() throws {
-        let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered"}"#)
+        let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selectable":true}"#)
         let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.pick != nil } }
         wait("the offered record, clickable once the message stream is open") { row() != nil }
         let pick = try XCTUnwrap(row()?.pick)
@@ -109,7 +109,7 @@ import XCTest
     }
 
     func testDirectoryRecordRemovalAndAwaitedReport() throws {
-        let (owner, _) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered"}"#)
+        let (owner, _) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selectable":true}"#)
         let connection = owner.connection
         let record = ShownRecord.record("agents/a-b")
         wait("the directory lists the record") {
@@ -147,7 +147,7 @@ import XCTest
     }
 
     func testClosingARecordRowSendsAClose() throws {
-        let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered","closeable":true}"#)
+        let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selectable":true,"closeable":true}"#)
         let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.closing != nil } }
         wait("the closeable record, once the message stream is open") { row() != nil }
         let record = try XCTUnwrap(row())

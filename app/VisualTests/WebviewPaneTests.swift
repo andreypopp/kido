@@ -53,7 +53,7 @@ import PaneGeometry
         let ko = "'\(tools.ko)'"
         let script = "printf '\\033]7501;state=idle:app=koa\\007'; \(ko) api --stream \"/panes/$KO_PANE/messages\" </dev/null >/dev/null & "
             + ["x", "y"].map { id in
-                "echo '{\"type\":\"set\",\"id\":\"\(id)\",\"state\":\"idle\",\"selection\":\"offered\"}' | \(ko) api --input - \"/panes/$KO_PANE/status\" >/dev/null; "
+                "echo '{\"type\":\"set\",\"id\":\"\(id)\",\"state\":\"idle\",\"selectable\":true}' | \(ko) api --input - \"/panes/$KO_PANE/status\" >/dev/null; "
             }.joined()
             + "\(ko) webview enter --path '/held?record=\(initial)'; exec \(ko) webview serve --socket '\(toy.path)'"
         try loadRuntime()

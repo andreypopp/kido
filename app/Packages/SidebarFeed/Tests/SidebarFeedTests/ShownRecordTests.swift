@@ -2,10 +2,10 @@ import Testing
 import KoModel
 @testable import SidebarFeed
 
-@Test func serverSelectionDoesNotMarkRecord() {
+@Test func onlyTheClientsShownRecordIsMarked() {
     let snapshot = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [
-        .idle(.init(id: "a", selection: .selected)),
-        .idle(.init(id: "b", selection: .offered))
+        .idle(.init(id: "a", selectable: true)),
+        .idle(.init(id: "b", selectable: true))
     ])])
     let id = SidebarRow.ID.pane(snapshot.client.session, snapshot.client.pane)
     let rows = sidebarRows(snapshot, expanded: [id])
@@ -16,7 +16,7 @@ import KoModel
     #expect(unnamed.filter(\.focused).map(\.id) == [id])
     #expect(unnamed.first?.recordActivation == .root)
 
-    let removed = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [.idle(.init(id: "a", selection: .selected))])])
+    let removed = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [.idle(.init(id: "a", selectable: true))])])
     let stale = sidebarRows(removed, expanded: [id], shown: [snapshot.client.pane: .record("b")])
     #expect(stale.filter(\.focused).map(\.id) == [id])
 }

@@ -118,7 +118,7 @@ route set.
   stays in bytewise id order. The server does not sort: the program
   owns the order of its rows, such as koa's topics in their activity
   order. A working record
-  with progress 0 and no app, title, message, selection, colour or label is dropped
+  with progress 0 and no app, title, message, colour or label and not selectable is dropped
   from the published set, not from the stored one.
 
 The records supply:
@@ -132,9 +132,8 @@ The records supply:
   error produce outcomes (below).
 - `msg` and `progress`: the message and the progress.
 - `title`: a terminal's title.
-- `selection`: only from the route. Whether the program acts on a
-  `select` message of the record, and whether the record is the one
-  that it shows now (protocol.md, section 6). The set stores it as
+- `selectable`: only from the route. Whether a client that shows the
+  pane's page can show the record in it (protocol.md, section 6). The set stores it as
   any other field: a change of it alone is a change of the record.
   The reduction and the outcomes do not read it.
 - `colour`: only from the route. The index of a koa topic colour

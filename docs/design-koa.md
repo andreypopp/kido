@@ -2862,7 +2862,7 @@ The extension never pastes model text into another pane.
 
 The host dispatches user prompts by status-record address. User
 close actions stop subagents and jobs; a pane-sent close is ignored.
-koa acknowledges a `select` message and does nothing: each client
+koa takes no `select` message: each client
 keeps its own view ("Views"), and Kido.app drives its pages through
 the selection hook. Closing a child from the sidebar stops
 its subtree and informs its parent. Closing an unknown agent record
@@ -3077,9 +3077,8 @@ topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
 the `z` records. A topic whose id has no key (an id that is neither
 koa's own nor a short imported pi entry id) has no record. A topic
-record is `offered`, not promptable or closeable, and never
-`selected`: no topic is the pane's shown topic, because each client
-shows its own. A client maps a pick of it to its own topic
+record is selectable, not promptable or closeable. No topic is
+the pane's shown topic, because each client shows its own. A client maps a pick of it to its own topic
 switch; the host does not resolve it to a view. The label is the
 topic's count of unread replies, capped, absent at zero, whatever a
 client shows. The counts come from the host's read state
@@ -3104,7 +3103,9 @@ construction: a record of a stopped or stopping agent's subtree is
 not in it, so no job completion can restore that subtree. A report
 does not remove an agent's record; the agent stays a live member that
 can take another turn. Subagent records are selectable, closeable and
-promptable; job records are selectable and closeable. Paths encode
+promptable; job records are selectable and closeable. With
+`--browser` no record is selectable: no Kido.app page of the pane
+can show it. Paths encode
 tree nesting, but only the harness interprets their agent/job
 meaning. Root status is not part of the derivation ("Surfaces"
 gives its edge); it continues to name the root while the user views

@@ -569,12 +569,6 @@ private final class UploadReader: @unchecked Sendable {
         _ = try handle.call { try take(ko_client_prompt($0, from.description, address, bytes, bytes.count, &buffer), &buffer) }
     }
 
-    // Blocks until the server answered: run it off the main queue. Every answer but an error is done.
-    nonisolated public func selectRecord(pane: PaneID, id: String) throws {
-        var buffer = ko_buffer()
-        _ = try handle.call { try take(ko_client_select_record($0, pane.description, id, &buffer), &buffer) }
-    }
-
     // Blocks until the server answered: run it off the main queue.
     nonisolated public func closeRecord(pane: PaneID, id: String) throws -> KoSchema.Posted {
         var buffer = ko_buffer()

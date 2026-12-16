@@ -1308,9 +1308,6 @@ export interface components {
             kind: "notice";
         } & components["schemas"]["Payload"]) | ({
             /** @constant */
-            kind: "select";
-        } & components["schemas"]["Payload"]) | ({
-            /** @constant */
             kind: "close";
         } & components["schemas"]["Payload"]) | ({
             /** @constant */
@@ -1524,7 +1521,11 @@ export interface components {
             msg?: string;
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
-            selection?: components["schemas"]["RecordSelection"];
+            /**
+             * @description False: the record has no view in the pane's page. True: a client that shows this pane's
+             *     page can show this record in it.
+             */
+            selectable?: boolean;
             /** @description The server's monotonic start time in nanoseconds for a child record; absent on the root. */
             started?: number;
             title?: string;
@@ -1575,11 +1576,6 @@ export interface components {
         };
         /** @description Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css). */
         RecordColour: number;
-        /**
-         * @description Whether selecting a record means something to the program that reports it.
-         * @enum {string}
-         */
-        RecordSelection: "offered" | "selected";
         /**
          * @description What the sender of a message is to its receiver, from the `parent` edges of the panes.
          * @enum {string}
@@ -1700,7 +1696,7 @@ export interface components {
          * @description The kinds that a sender may give. The server reads none of them.
          * @enum {string}
          */
-        SendKind: "message" | "steer" | "interrupt" | "stop" | "notice" | "select" | "close";
+        SendKind: "message" | "steer" | "interrupt" | "stop" | "notice" | "close";
         /** @description A message to the pane in the path. The server stamps the sender. */
         SendMessage: {
             data?: components["schemas"]["Data"];
@@ -1894,7 +1890,11 @@ export interface components {
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
-            selection?: components["schemas"]["RecordSelection"];
+            /**
+             * @description False: the record has no view in the pane's page. True: a client that shows this pane's
+             *     page can show this record in it.
+             */
+            selectable?: boolean;
             title?: components["schemas"]["StatusText192"];
         } & ({
             /** @constant */
@@ -1928,7 +1928,11 @@ export interface components {
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
-            selection?: components["schemas"]["RecordSelection"];
+            /**
+             * @description False: the record has no view in the pane's page. True: a client that shows this pane's
+             *     page can show this record in it.
+             */
+            selectable?: boolean;
             title?: components["schemas"]["StatusText192"];
             /** @constant */
             type: "set";

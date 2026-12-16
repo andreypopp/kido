@@ -624,14 +624,6 @@ impl StatusReplacement {
     }
 }
 
-/// Whether selecting a record means something to the program that reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RecordSelection {
-    Offered,
-    Selected,
-}
-
 /// Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
@@ -681,10 +673,10 @@ pub struct StatusRecord {
     pub title: Option<StatusText<MAX_STATUS_TITLE>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg: Option<StatusText<MAX_STATUS_MESSAGE>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    /// Absent: selecting the record means nothing to the program. Offered: the program acts on a
-    /// `select` message of this record. Selected: the record that the program shows now.
-    pub selection: Option<RecordSelection>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// False: the record has no view in the pane's page. True: a client that shows this pane's
+    /// page can show this record in it.
+    pub selectable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     /// False: the program offers no close of the record. True: the program acts on a `close`
     /// message of this record.
@@ -713,10 +705,10 @@ pub struct ProgramRecord {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    /// Absent: selecting the record means nothing to the program. Offered: the program acts on a
-    /// `select` message of this record. Selected: the record that the program shows now.
-    pub selection: Option<RecordSelection>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// False: the record has no view in the pane's page. True: a client that shows this pane's
+    /// page can show this record in it.
+    pub selectable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     /// False: the program offers no close of the record. True: the program acts on a `close`
     /// message of this record.
@@ -737,7 +729,7 @@ impl From<StatusRecord> for ProgramRecord {
             title: record.title.map(String::from),
             msg: record.msg.map(String::from),
             started: None,
-            selection: record.selection,
+            selectable: record.selectable,
             closeable: record.closeable,
             promptable: record.promptable,
         }
@@ -2905,7 +2897,6 @@ pub enum SendKind {
     Interrupt,
     Stop,
     Notice,
-    Select,
     Close,
 }
 
@@ -2950,7 +2941,6 @@ pub enum Content {
     Interrupt(Payload),
     Stop(Payload),
     Notice(Payload),
-    Select(Payload),
     Close(Payload),
     User(UserPrompt),
 }
@@ -2970,7 +2960,6 @@ impl Content {
             SendKind::Interrupt => Content::Interrupt(payload),
             SendKind::Stop => Content::Stop(payload),
             SendKind::Notice => Content::Notice(payload),
-            SendKind::Select => Content::Select(payload),
             SendKind::Close => Content::Close(payload),
         }
     }

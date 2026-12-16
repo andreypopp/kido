@@ -210,33 +210,24 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
 
 const acked = (app: App, id: string) => app.acks().then(list => list.filter(entry => entry.id === id).map(entry => entry.type));
 
-test("the pane's one queue reaches the agent that data.to names; a select is acknowledged without changing views", async t => {
+test("the pane's one queue reaches the agent that data.to names", async t => {
   const replies = [...kidScript, { when: "hello kid", text: "hi" }, { when: "message from @external", text: "reply" }];
   const app = await realFixture(t, { panes: [selfPane()], replies });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
-  const rootId = state(app).view.id;
-  const view = () => state(app).view.id;
-  await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.selection === "offered" && post.promptable === true), 5000, "the promptable child record before selection");
-  await app.feed({ id: "select-user-1", kind: "select", text: sidebarId(app, 'kid') });
-  await pollUntil(async () => (await acked(app, 'select-user-1')).length > 0);
-  assert.deepEqual(await acked(app, 'select-user-1'), ['ack']);
-  assert.equal(view(), rootId);
-  assert.ok((await statusRecords(app)).every(post => post.selection !== 'selected'));
-  await app.feed({ id: 'select-user-2', kind: 'select', text: '' });
-  await app.feed({ id: "select-pane-3", kind: "select", text: sidebarId(app, 'kid'), from: { type: "pane", pane: "pane_2", session: "other", name: "other" } });
-  await app.feed({ id: "select-none-4", kind: "select", text: "agents/nobody" });
-  await pollUntil(async () => (await acked(app, "select-none-4")).length > 0, 5000, "the last select ack");
-  assert.equal(view(), rootId);
-  assert.deepEqual(await acked(app, "select-pane-3"), ["ack"]);
-  await app.feed({ id: "user-to-kid-5", kind: "user", text: "hello kid", record: sidebarId(app, 'kid') });
+  const recordId = sidebarId(app, 'kid');
+  await pollUntil(async () => (await statusRecords(app)).some(post => post.id === recordId && post.promptable === true), 5000, "the promptable child record");
+  await app.feed({ id: "user-to-kid-5", kind: "user", text: "hello kid", record: recordId });
   await app.feed({ id: "message-kid-6", kind: "message", text: "ping", data: { to: kid, from: { session: "0123456789abcdef", name: "external" } }, from: { type: "pane", pane: "pane_2", session: "other", name: "root-of-pane-2" } });
   await app.feed({ id: "unknown-to-7", kind: "message", text: "lost", data: { to: "no-such-session" }, from: { type: "pane", pane: "pane_2", session: "other", name: "x" } });
   await app.feed({ id: "stop-to-8", kind: "stop", text: "", data: { to: kid } });
-  await pollUntil(async () => (await app.acks()).length >= 8, 5000, "all acks");
-  assert.deepEqual(await acked(app, "unknown-to-7"), ["refuse"]);
-  assert.deepEqual(await acked(app, "stop-to-8"), ["refuse"]);
-  assert.deepEqual(await acked(app, "user-to-kid-5"), ["ack"]);
+  await pollUntil(async () => (await acked(app, "stop-to-8")).length > 0, 5000, "the last inbox reply");
+  assert.deepEqual(await app.acks(), [
+    { type: "ack", id: "user-to-kid-5" },
+    { type: "ack", id: "message-kid-6" },
+    { type: "refuse", id: "unknown-to-7" },
+    { type: "refuse", id: "stop-to-8" },
+  ]);
   const headers = () => app.provider.requests.map(request => JSON.stringify(request.body.messages.at(-1)));
   await pollUntil(() => headers().some(text => text.includes("message from @external")), 5000, "the message that names its sender");
   assert.ok(headers().some(text => text.includes("message from @external (session 0123456789abcdef in pane_2; another agent in this session, not the user):")), headers().join("\n"));
@@ -350,7 +341,7 @@ test("a tree of three levels refuses a fourth, offers a record for each agent, a
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.state === "done"), 10000, "the kid's record to settle");
   const posts = await statusRecords(app);
   assert.ok(posts.some(post => post.id === sidebarId(app, 'gk') && post.title === "gk"));
-  assert.ok(posts.every(post => post.selection === "offered"), "no record is selected while the root is viewed");
+  assert.ok(posts.every(post => post.selectable === undefined), "browser records offer no selection");
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("refusing to spawn at depth 3: maximum nesting is 2")));
   await app.feed({ id: "user-stop-2", kind: "user", text: "stop it", record: "" });
   await pollUntil(() => state(app).view.path.length === 1 && !state(app).agents.some(agent => agent.name === "kid"), 10000, "the root to drop the kid");

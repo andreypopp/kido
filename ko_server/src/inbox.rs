@@ -200,7 +200,6 @@ fn size(content: &Content) -> usize {
         | Content::Interrupt(payload)
         | Content::Stop(payload)
         | Content::Notice(payload)
-        | Content::Select(payload)
         | Content::Close(payload) => payload
             .text
             .len()

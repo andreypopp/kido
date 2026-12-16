@@ -133,7 +133,7 @@ import XCTest
                     path += "/folded"
                     records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 360_000_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
                     records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
-                    records.append(.working(.init(id: selected, selection: .offered, title: "Selected record")))
+                    records.append(.working(.init(id: selected, selectable: true, title: "Selected record")))
                     shown[.init(number: 0)] = .record(selected)
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Parent", piLifecycle(), records: records)])])
                 case .directories:
@@ -161,8 +161,8 @@ import XCTest
                 case .recordOffered, .recordSelected:
                     shown[.init(number: 0)] = .record(scenario == .recordSelected ? "agents/b" : "agents/a")
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Claude Code", agentLifecycle(.running(.init())), records: [
-                        .working(.init(id: "agents/a", msg: "Reading the plan", selection: .offered, title: "Planner")),
-                        .idle(.init(id: "agents/b", msg: "Ready", selection: .offered, title: "Reviewer")),
+                        .working(.init(id: "agents/a", msg: "Reading the plan", selectable: true, title: "Planner")),
+                        .idle(.init(id: "agents/b", msg: "Ready", selectable: true, title: "Reviewer")),
                         .done(.init(id: "job/build", msg: "Built", title: "Build"))
                     ])])])
                 case .recordsCollapsed:

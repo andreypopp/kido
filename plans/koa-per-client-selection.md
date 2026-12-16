@@ -401,7 +401,8 @@ branch installable when ko, koa and the app come from it.
    program fixture runs with `--browser` and expects `offered`, so
    its tests change with it). koa's inbox `select` kind, which
    unit 4 left as an ack with no effect; then, if koa was the only
-   program that used it, `RecordSelection::Selected`, the `select` message
+   program that used it, `RecordSelection` (the record's field
+   becomes `selectable: bool`, beside `closeable`), the `select` message
    rule of docs/protocol.md and `ko_client_select_record`
    (`ko_client.h`, `ffi.rs`, `exports.txt`). The second part is a
    coordinated release of ko and Kido.app.

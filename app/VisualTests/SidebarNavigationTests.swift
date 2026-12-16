@@ -520,13 +520,13 @@ import WebKit
             for selected in [true, false] {
                 let records: [KoSchema.ProgramRecord] = [
                     .working(.init(app: "koa", id: "")),
-                    .idle(.init(colour: 2, id: release, selection: .offered, title: "Release 0.32")),
-                    .idle(.init(colour: 0, id: stop, selection: .offered, title: "Stop the server only without clients")),
-                    .working(.init(closeable: true, id: stop + "/a/VVVVVVVVVVVVVVVVVVVVVQ", msg: "reading stop.rs", promptable: true, selection: .offered, started: 48_000_000_000, title: "@planner")),
-                    .working(.init(closeable: true, id: stop + "/j/abcdef12", selection: .offered, started: 235_000_000_000, title: "make e2e")),
-                    .idle(.init(colour: 3, id: flake, label: "99+", selection: .offered, title: "The e2e flake on Linux")),
-                    .idle(.init(colour: 1, id: docs, label: "3", selection: .offered, title: "Protocol docs, section 4")),
-                    .working(.init(closeable: true, id: "z/a/ZmZmZmZmZmZmZmZmZmZmZg", promptable: true, selection: .offered, started: 180_000_000_000, title: "@unfiled")),
+                    .idle(.init(colour: 2, id: release, selectable: true, title: "Release 0.32")),
+                    .idle(.init(colour: 0, id: stop, selectable: true, title: "Stop the server only without clients")),
+                    .working(.init(closeable: true, id: stop + "/a/VVVVVVVVVVVVVVVVVVVVVQ", msg: "reading stop.rs", promptable: true, selectable: true, started: 48_000_000_000, title: "@planner")),
+                    .working(.init(closeable: true, id: stop + "/j/abcdef12", selectable: true, started: 235_000_000_000, title: "make e2e")),
+                    .idle(.init(colour: 3, id: flake, label: "99+", selectable: true, title: "The e2e flake on Linux")),
+                    .idle(.init(colour: 1, id: docs, label: "3", selectable: true, title: "Protocol docs, section 4")),
+                    .working(.init(closeable: true, id: "z/a/ZmZmZmZmZmZmZmZmZmZmZg", promptable: true, selectable: true, started: 180_000_000_000, title: "@unfiled")),
                 ]
                 let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("main", [
                     fixtureNode(2000, "@ko", piLifecycle(.running(.init())), records: records),
@@ -593,7 +593,7 @@ import WebKit
             .idle(.init(colour: 1, id: "labelled", label: "3", title: "Labelled topic")),
             .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
             .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
-            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .offered, title: "Selected topic")),
+            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selectable: true, title: "Selected topic")),
         ] + topics + [.idle(.init(id: "uncoloured", label: "12", title: "Uncoloured topic"))]
         let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [fixtureNode(2000, "Koa", piLifecycle(), records: records)])])
         for (dark, saturated) in [(false, false), (true, false), (false, true)] {

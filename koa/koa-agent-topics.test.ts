@@ -54,7 +54,7 @@ test('warm child lookups and discovery read only new branch entries', async () =
     await extension.scope(1000);
     const [entry] = liveRecords(root).children;
     assert.equal(entry?.topic, A);
-    assert.equal(deriveRecords(root, 10).records.find(row => row.title === 'kid')?.selection, 'offered');
+    assert.equal(deriveRecords(root, 10).records.find(row => row.title === 'kid')?.selectable, true);
     assert.equal(extension.childTopic(id), A);
     assert.deepEqual(s.registryReads, { branch: 0, entry: 0 });
     const B = 'bbbbbbbb';

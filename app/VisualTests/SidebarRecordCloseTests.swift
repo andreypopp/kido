@@ -17,8 +17,8 @@ import XCTest
     }
 
     private let records: [KoSchema.ProgramRecord] = [
-        .idle(.init(id: "agents/planner", selection: .offered, title: "planner")),
-        .working(.init(closeable: true, id: "agents/reviewer", selection: .offered, title: "reviewer")),
+        .idle(.init(id: "agents/planner", selectable: true, title: "planner")),
+        .working(.init(closeable: true, id: "agents/reviewer", selectable: true, title: "reviewer")),
         .done(.init(id: "job/1", title: "build")),
     ]
 

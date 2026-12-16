@@ -2858,23 +2858,6 @@
             ],
             "properties": {
               "kind": {
-                "const": "select",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Payload"
-              }
-            ],
-            "properties": {
-              "kind": {
                 "const": "close",
                 "type": "string"
               }
@@ -3679,8 +3662,9 @@
             "description": "True: the program delivers a user message for this non-root record to its agent.",
             "type": "boolean"
           },
-          "selection": {
-            "$ref": "#/components/schemas/RecordSelection"
+          "selectable": {
+            "description": "False: the record has no view in the pane's page. True: a client that shows this pane's\npage can show this record in it.",
+            "type": "boolean"
           },
           "started": {
             "description": "The server's monotonic start time in nanoseconds for a child record; absent on the root.",
@@ -3792,14 +3776,6 @@
         "maximum": 5,
         "minimum": 0,
         "type": "integer"
-      },
-      "RecordSelection": {
-        "description": "Whether selecting a record means something to the program that reports it.",
-        "enum": [
-          "offered",
-          "selected"
-        ],
-        "type": "string"
       },
       "Relation": {
         "description": "What the sender of a message is to its receiver, from the `parent` edges of the panes.",
@@ -4222,7 +4198,6 @@
           "interrupt",
           "stop",
           "notice",
-          "select",
           "close"
         ],
         "type": "string"
@@ -5038,8 +5013,9 @@
             "description": "True: the program delivers a user message for this non-root record to its agent.",
             "type": "boolean"
           },
-          "selection": {
-            "$ref": "#/components/schemas/RecordSelection"
+          "selectable": {
+            "description": "False: the record has no view in the pane's page. True: a client that shows this pane's\npage can show this record in it.",
+            "type": "boolean"
           },
           "title": {
             "$ref": "#/components/schemas/StatusText192"
@@ -5148,8 +5124,9 @@
                 "description": "True: the program delivers a user message for this non-root record to its agent.",
                 "type": "boolean"
               },
-              "selection": {
-                "$ref": "#/components/schemas/RecordSelection"
+              "selectable": {
+                "description": "False: the record has no view in the pane's page. True: a client that shows this pane's\npage can show this record in it.",
+                "type": "boolean"
               },
               "title": {
                 "$ref": "#/components/schemas/StatusText192"

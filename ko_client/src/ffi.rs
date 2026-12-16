@@ -5097,12 +5097,7 @@ mod tests {
         let mut out = empty_buffer();
         // SAFETY: the client is live, the strings are valid and out is writable.
         let code = unsafe {
-            ko_client_select_record(
-                client,
-                c"pane_3".as_ptr(),
-                c"agents/a/agents/b".as_ptr(),
-                &mut out,
-            )
+            ko_client_close_record(client, c"pane_3".as_ptr(), c"agents/a".as_ptr(), &mut out)
         };
         assert_eq!(
             (
@@ -5114,64 +5109,54 @@ mod tests {
         );
         // SAFETY: out owns a core allocation that is not freed yet.
         unsafe { freed_once(&mut out) };
+        let sent = server.bodies("POST", "/panes/pane_3/messages");
+        assert_eq!(sent.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+        assert_eq!(
+            (body["kind"].as_str(), body["text"].as_str()),
+            (Some("close"), Some("agents/a"))
+        );
         let mut out = empty_buffer();
-        // SAFETY: the client is live, the strings are valid and out is writable.
+        // SAFETY: the client is live, the strings are NUL-terminated and out is writable.
         let code =
-            unsafe { ko_client_select_record(client, c"pane_3".as_ptr(), c"".as_ptr(), &mut out) };
+            unsafe { ko_client_close_record(client, c"pane_3".as_ptr(), c"".as_ptr(), &mut out) };
         assert_eq!(code, Code::Ok);
         // SAFETY: out owns a core allocation that is not freed yet.
         unsafe { freed_once(&mut out) };
-        let mut out = empty_buffer();
-        // SAFETY: the client is live, the strings are valid and out is writable.
+        // SAFETY: the client is live, the strings are NUL-terminated and out is writable.
         let code = unsafe {
-            ko_client_select_record(client, c"pane_3".as_ptr(), c"a b".as_ptr(), &mut out)
+            ko_client_close_record(client, c"pane_3".as_ptr(), c"a b".as_ptr(), &mut out)
         };
         assert_eq!(code, Code::Argument);
-        let mut out = empty_buffer();
-        // SAFETY: the client is live, the strings are valid and out is writable.
-        let code = unsafe {
-            ko_client_close_record(client, c"pane_3".as_ptr(), c"agents/a".as_ptr(), &mut out)
-        };
-        assert_eq!(code, Code::Ok);
-        // SAFETY: out owns a core allocation that is not freed yet.
-        unsafe { freed_once(&mut out) };
-        let sent: Vec<serde_json::Value> = server
-            .bodies("POST", "/panes/pane_3/messages")
-            .iter()
-            .map(|body| serde_json::from_str(body).unwrap())
-            .collect();
+        let sent = server.bodies("POST", "/panes/pane_3/messages");
+        assert_eq!(sent.len(), 2);
+        let body: serde_json::Value = serde_json::from_str(&sent[1]).unwrap();
         assert_eq!(
-            sent.iter()
-                .map(|body| (body["kind"].as_str(), body["text"].as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (Some("select"), Some("agents/a/agents/b")),
-                (Some("select"), Some("")),
-                (Some("close"), Some("agents/a"))
-            ]
+            (body["kind"].as_str(), body["text"].as_str()),
+            (Some("close"), Some(""))
         );
         // SAFETY: the null arguments are the point of this call.
         let nulls = unsafe {
             (
-                ko_client_select_record(
+                ko_client_close_record(
                     std::ptr::null(),
                     c"pane_3".as_ptr(),
                     c"".as_ptr(),
                     &mut empty_buffer(),
                 ),
-                ko_client_select_record(
+                ko_client_close_record(
                     client,
                     c"pane_3".as_ptr(),
                     c"".as_ptr(),
                     std::ptr::null_mut(),
                 ),
-                ko_client_select_record(
+                ko_client_close_record(
                     client,
                     c"window_1".as_ptr(),
                     c"".as_ptr(),
                     &mut empty_buffer(),
                 ),
-                ko_client_select_record(
+                ko_client_close_record(
                     client,
                     c"pane_3".as_ptr(),
                     std::ptr::null(),

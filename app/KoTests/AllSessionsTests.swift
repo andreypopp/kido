@@ -475,7 +475,7 @@ import XCTest
         let first = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
         let second = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
         let value = KoSchema.PaneJson(command: [], cwd: "/tmp", id: pane, inbox: true, label: "Pane", mark: .running, recordsSeen: false, started: 0,
-            status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(since: 0, state: .idle(.init())))))), programStatus: .init(records: [.idle(.init(closeable: true, id: "record", selection: .offered))], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
+            status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(since: 0, state: .idle(.init())))))), programStatus: .init(records: [.idle(.init(closeable: true, id: "record", selectable: true))], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
         let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: instance,
                                 sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value), root)])])
         let selected = SidebarScope(session: session, presentation: .selected(window: root, pane: snapshot.client), windows: [root])
