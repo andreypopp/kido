@@ -3171,11 +3171,12 @@ test('an ended shell command shows its end clock time', async () => {
 });
 
 test('run duration includes a five second tool gap and three seconds to its closing post', async () => {
-  const app = await page();
+  const app = await page(null, 'raw');
   const result = app.run(`(()=>{
+    apply({...state,type:'state',topics:[{id:fixtureTopic,colour:0,archived:false,at:0}]});
     const tool=(id,started,ended)=>({type:'tool',id,name:'read',args:{text:'{}'},state:{type:'done',error:false},started,ended});
     put({seq:0,revision:0,at:1000,final:true,kind:'assistant',stop:'toolUse',error:'',blocks:[tool('a',1000,3000),tool('b',8000,10000)]});
-    put({seq:1,revision:0,at:13000,final:true,kind:'assistant',post:{call:'post'},stop:'stop',error:'',blocks:[{type:'text',text:'Done'}]});
+    put({seq:1,revision:0,at:13000,final:true,kind:'assistant',topic:fixtureTopic,post:{call:'post'},stop:'stop',error:'',blocks:[{type:'text',text:'Done'}]});
     return runAt(0).firstElementChild.querySelector('.dur').textContent;
   })()`);
   assert.equal(result, '12s');

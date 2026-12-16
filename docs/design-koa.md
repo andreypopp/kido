@@ -877,6 +877,18 @@ when a first block is hidden, and the live and the sealed run have
 the same key, so its fold and its measured height survive every new
 projection, a seal and a reset of the same epoch.
 
+Filing can cut the work into several runs: a break at each unfiled
+item, at each input and where a hidden input of another topic lies
+between two shown rows. The projection then merges runs that are
+adjacent rows, with nothing shown between them (a message, a notice,
+a card, a group's header or reply line, the unread line, an unloaded
+gap), into one row (the user's rule: one "Worked for" for work with
+nothing between it). The merged row keeps the key of its first run;
+the owners of the other runs resolve to it for find and reveal, its
+steps keep their order, and it opens with the refs of all its runs
+through the one detail reader. Filing, the history and the wire do
+not change.
+
 The grouping is independent of turn boundaries. A report received
 while idle can join the last run. Fold state is
 page-local. `koa/page/steps.ts` supplies labels and detail text to
@@ -895,14 +907,20 @@ A tool's start plus its duration supplies an end when needed; a
 moment step uses its item's time. Thus gaps between steps count.
 While live, the end is now. If the closing time has not loaded, the
 last known step end supplies the end. The feed's existing timestamps
-supply these times; missing timestamps are not invented. The host
+supply these times; missing timestamps are not invented. The end
+looks forward only inside the run's own segment: it stops at a run
+break or a later segment, and only the post that closes the run's
+segment is its closing post, so a later post of other work never
+stretches it. A merged row says the union of its runs' spans: an
+overlap counts once, and the idle time between two runs does not
+count. The host
 computes the span of a sealed stretch with the same rules
 (`summarize` and `combine` in `koa/runs.ts`), and the page applies
 the closing edge, so a full and a compact run give the same line. A
 run of only moment steps reads "Worked for 1s"; a run with no known
 time reads "Worked". The line reads
 "Worked for", in the error colour when a step of
-its own turn failed (a failed tool, an errored reply) and with
+its own turn (of any of its runs, when merged) failed (a failed tool, an errored reply) and with
 "· aborted" after an abort. A session-wide notice inside the run
 keeps its own colour and does not colour the run. A tool that the user's stop
 cancelled ends as a tool with an error, so it is a failed step. A notice as a step has the chevron and opens only when it

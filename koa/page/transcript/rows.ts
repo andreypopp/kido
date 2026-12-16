@@ -1,16 +1,18 @@
-import { projectRows, fileSegments, listedPlace, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage, runParts, summarize,
+import { projectRows, fileSegments, listedPlace, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage, isInput, runParts, summarize,
   type Source } from '../../runs.ts';
 import { noticeOf } from '../steps.ts';
 import { through, type Bash, type Ref, type State, type Summary, type QueuedPrompt, type WireItem } from '../../koa-records.ts';
 import type { RootSelection, TopicId } from '../../records.ts';
 
 export type RowKey = string;
+export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
+  { span?: Summary['span']; elapsed?: never } | { span?: never; elapsed: number });
 const keyForSend = (id: string) => 's' + id;
 export type Row =
   | { kind: 'user'; key: RowKey; seq: number }
   | { kind: 'waiting'; key: RowKey; seq?: undefined; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
   | { kind: 'text'; key: RowKey; seq: number; index: number; trail?: { open: boolean; kept?: true; refs: readonly Ref[] } }
-  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: Summary; refs: readonly Ref[]; trailing: boolean }
+  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[]; trailing: boolean }
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
   | { kind: 'bash'; key: RowKey; seq: number }
   | { kind: 'card'; key: RowKey; seq?: undefined; id: string }
@@ -126,7 +128,26 @@ export function project(input: Projection): View {
   const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
   const cards = input.cards.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
-  const { owners: filedOwners, trailing, steps } = runs(list, breaks, filing, open);
+  type Section = { island: number; hiddenInput: number | undefined };
+  const sections = new Map<number, Section>();
+  let island = 0, loaded = -1, hiddenInput: number | undefined;
+  for (const item of input.items) {
+    if (input.scope.type === 'agent' && item.seq > loaded + 1) island++;
+    if (!items.has(item.seq) && isInput(item)) hiddenInput = item.seq;
+    sections.set(item.seq, { island, hiddenInput }); loaded = through(item);
+  }
+  const gaps = new Set<number>(), runBreaks = new Set(breaks);
+  let previous: Section | undefined;
+  for (const item of list) {
+    const current = sections.get(item.seq);
+    if (current && previous) {
+      if (current.island !== previous.island) { gaps.add(item.seq); runBreaks.add(item.seq); }
+      if (current.hiddenInput !== previous.hiddenInput) runBreaks.add(item.seq);
+    }
+    previous = current ?? previous;
+    if (isInput(item)) runBreaks.add(item.seq);
+  }
+  const { owners: filedOwners, trailing, steps } = runs(list, runBreaks, filing, open);
   const normalized = new Map<string, Source>();
   const normalize = (source: Source): Source => {
     if (source.kind === 'item') return source;
@@ -154,34 +175,70 @@ export function project(input: Projection): View {
   const refsOf = (sources: readonly Source[]) => [...new Map(sources.flatMap(source => {
     const ref = sourceRef(items.get(source.seq), source); return ref ? [[refKey(ref), ref] as const] : [];
   })).values()];
+  const mergedOwners = new Map<string, Source>();
+  let adjacent: Extract<Row, { kind: 'run' }>[] = [];
+  const flushRuns = () => {
+    if (!adjacent.length) return;
+    const first = adjacent[0];
+    if (adjacent.length === 1) rows.push(first);
+    else {
+      const spans = adjacent.flatMap(row => row.summary.span ?? []).sort((a, b) => a.start - b.start);
+      let elapsed = 0, end = -Infinity;
+      for (const span of spans) {
+        elapsed += Math.max(0, span.end - Math.max(end, span.start));
+        end = Math.max(end, span.end);
+      }
+      for (const row of adjacent.slice(1)) mergedOwners.set(sourceKey(row.owner), first.owner);
+      const sources = adjacent.flatMap(row => row.steps).sort((a, b) => (positions.get(a.seq) ?? 0) - (positions.get(b.seq) ?? 0)
+        || (a.kind === 'block' ? a.index : Infinity) - (b.kind === 'block' ? b.index : Infinity));
+      rows.push({ ...first, steps: sources, refs: refsOf(sources), summary: { ...(spans.length && { elapsed }),
+        failed: adjacent.some(row => row.summary.failed), aborted: adjacent.some(row => row.summary.aborted) } });
+    }
+    adjacent = [];
+  };
+  const push = (row: Row) => { flushRuns(); rows.push(row); };
   const runRow = (owner: Source, seq: number, trailingRun = false) => {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
     const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
-    if (summary.span && at !== undefined) for (let i = at; i < list.length; i++) {
-      const item = list[i];
-      if (item.kind === 'assistant' && item.post) {
-        if (summary.span.start !== summary.span.end) summary.span = { ...summary.span, end: Math.max(summary.span.end, item.at) };
-        break;
+    if (summary.span && last && at !== undefined) {
+      summary.span = { ...summary.span };
+      const filed = sources.findLast(source => filing.segments.has(source.seq));
+      const segment = filed && filing.segments.get(filed.seq);
+      const closingPost = segment?.end.type === 'posts' ? segment.end.messages[0].seq : undefined;
+      const tail = list[at];
+      if ('ended' in tail && tail.ended !== undefined) summary.span.end = Math.max(summary.span.end, tail.ended);
+      const proseAfter = last.kind === 'block' && (tail.kind === 'assistant' && tail.blocks.some((block, index) => index > last.index && visibleText(block))
+        || tail.kind === 'work' && tail.role === 'mixed' && tail.parts.some(part => part.index > last.index && part.type === 'text'));
+      if (!proseAfter) for (let i = at + 1; i < list.length; i++) {
+        const item = list[i], next = filing.segments.get(item.seq);
+        if (runBreaks.has(item.seq) || next && next !== segment) break;
+        if (item.kind === 'assistant' && item.post) {
+          if (item.seq === closingPost && summary.span.start !== summary.span.end) summary.span.end = Math.max(summary.span.end, item.at);
+          break;
+        }
+        if (runParts(item).some(part => part.kind === 'boundary' || filedOwners.get(sourceKey(part.source)) !== owner)) break;
+        if ('ended' in item && item.ended !== undefined) summary.span.end = Math.max(summary.span.end, item.ended);
       }
-      if ('ended' in item && item.ended !== undefined) summary.span = { ...summary.span, end: Math.max(summary.span.end, item.ended) };
-      if (i !== at && runParts(item).some(part => part.kind === 'boundary')) break;
     }
     const placed = normalize(owner);
-    rows.push({ kind: 'run', key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(sources), summary, trailing: trailingRun });
+    const row = { kind: 'run' as const, key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(sources), summary, trailing: trailingRun };
+    if (trailingRun) push(row);
+    else adjacent.push(row);
   };
   for (const item of list) {
     while (cards.length && !pending.has(item.seq) && cards[0].ended <= item.at) {
       const card = cards.shift();
-      if (card) rows.push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
+      if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
     }
+    if (gaps.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, waiting = pending.get(seq), owning = firsts.get(seq), closing = lasts.get(seq);
-    if (input.scope.type === 'root' && input.line === seq) rows.push({ kind: 'unread', key: 'new', seq });
+    if (input.scope.type === 'root' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     if (owning) {
-      title = rows.length;
+      flushRuns(); title = rows.length;
       const id = groupKey(seq);
-      rows.push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
+      push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
     }
     const trail = trailing.get(seq), alone = trail?.owner.kind === 'item' && trail.owner.seq === seq ? trail : undefined;
     const refs = alone ? refsOf(steps.get(sourceKey(alone.owner)) ?? []) : [];
@@ -189,7 +246,7 @@ export function project(input: Projection): View {
     if (alone && (alone.failed || open)) runRow(alone.owner, seq, true);
     const text = (index: number) => {
       const key = 't' + seq + '.' + index;
-      rows.push({ kind: 'text', key, seq, index, ...(alone && !alone.failed && !keys.length
+      push({ kind: 'text', key, seq, index, ...(alone && !alone.failed && !keys.length
         ? { trail: { open: !!open, refs, ...(kept && { kept: true as const }) } } : {}) });
       keys.push(key);
     };
@@ -198,35 +255,40 @@ export function project(input: Projection): View {
       if (owner && sourceKey(owner) === sourceKey(source)) runRow(owner, seq);
     };
     const counted = countedMessage(item), keys: RowKey[] = [];
-    if (waiting) rows.push(waiting);
-    else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; rows.push({ kind: 'user', key, seq }); keys.push(key); }
+    if (waiting) push(waiting);
+    else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; push({ kind: 'user', key, seq }); keys.push(key); }
     else if (item.kind === 'assistant') {
       item.blocks.forEach((block, index) => {
         const source: Source = { kind: 'block', seq, index };
         if (block.type === 'text') { if (visibleText(block)) text(index); }
         else addRun(source);
       });
-      if (shownNotice(item)) rows.push({ kind: 'notice', key: 'n' + seq, seq });
+      if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
     } else if (item.kind === 'work') {
       if (item.role === 'mixed') for (const part of item.parts) {
         if (part.type === 'text') text(part.index);
         else addRun({ kind: 'block', seq, index: part.index });
       } else for (const part of runParts(item)) if (part.kind === 'step') addRun(part.source);
-      if (shownNotice(item)) rows.push({ kind: 'notice', key: 'n' + seq, seq });
+      if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
     } else if (item.kind === 'agent' || item.kind === 'job') { addRun({ kind: 'item', seq }); }
-    else if (item.kind === 'bash') rows.push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
-    else if (shownNotice(item)) rows.push({ kind: 'notice', key: 'n' + seq, seq });
-    if (input.warnings.has(seq)) rows.push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
+    else if (item.kind === 'bash') push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
+    else if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+    if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
     if (closing) {
-      ranges.push({ title, reply: rows.length, topic: closing.topic });
+      flushRuns(); ranges.push({ title, reply: rows.length, topic: closing.topic });
       const id = groupKey(closing.first);
-      rows.push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: waiting ? undefined : seq, topic: closing.topic,
+      push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: waiting ? undefined : seq, topic: closing.topic,
         newest: newest.get(closing.topic) === closing.first });
     }
   }
-  for (const card of cards) rows.push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
-  if (!input.job) rows.push({ kind: 'ending', key: 'end' });
+  for (const card of cards) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
+  if (!input.job) push({ kind: 'ending', key: 'end' });
+  flushRuns();
+  for (const [key, owner] of owners) {
+    const merged = mergedOwners.get(sourceKey(owner));
+    if (merged) owners.set(key, merged);
+  }
   const moving = new Set(list.flatMap(item => item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction'
     && item.result.state.type === 'running' ? [item.seq] : []));
   if ((work || input.cards.length) && list.length) moving.add(list[list.length - 1].seq);

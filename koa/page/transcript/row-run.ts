@@ -1,13 +1,13 @@
 import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../steps.ts';
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
-import { pathArg, type Attachment, type Ref, type Summary, type WireItem } from '../../koa-records.ts';
+import { pathArg, type Attachment, type Ref, type WireItem } from '../../koa-records.ts';
 import { failedBlock, runParts, sourceKey, type Source } from '../../runs.ts';
 import { scoped } from '../http.ts';
 import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
-import { refKey, runFold, sourceRef, type Row } from './rows.ts';
+import { refKey, runFold, sourceRef, type Row, type RunSummary } from './rows.ts';
 
 type ImageRef = NonNullable<Extract<Extract<WireItem, { kind: 'assistant' }>['blocks'][number], { type: 'tool' }>['state'] extends infer S
   ? S extends { result?: { images: infer I } } ? I : never : never>[number];
@@ -277,9 +277,10 @@ export function entries(ctx: Ctx, input: Step[]): Entry[] {
       ctx.host.topicName(id)) }; });
 }
 
-function patchRunLine(marks: RunMarks, summary: Summary) {
+function patchRunLine(marks: RunMarks, summary: RunSummary) {
   marks.names.className = 'names worked' + (summary.failed ? ' ko-run-error' : '');
-  const duration = summary.span && worked(summary.span.end - summary.span.start);
+  const elapsed = summary.elapsed ?? (summary.span && summary.span.end - summary.span.start);
+  const duration = elapsed === undefined ? undefined : worked(elapsed);
   const label = (duration ? 'Worked for ' + duration : 'Worked') + (summary.aborted ? ' · aborted' : '');
   if (label === marks.label) return;
   marks.label = label;
@@ -319,7 +320,7 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
     ctx.texts.delete(record.key); ctx.texts.delete(record.key + ':post');
     record.child.remove();
   };
-  const patch = (summary: Summary, steps: () => Step[], relayout: boolean) => {
+  const patch = (summary: RunSummary, steps: () => Step[], relayout: boolean) => {
     patchRunLine(marks, summary);
     if (!opened.update()) {
       for (const record of marks.steps) remove(record);

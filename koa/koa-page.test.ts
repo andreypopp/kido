@@ -86,9 +86,66 @@ test('standalone digests never open work but embedded digests follow its owner',
   const row = rows[1]; assert.equal(row.kind, 'run');
   assert.deepEqual(row.refs, [{ seq: 1, revision: 1 }, { seq: 2, revision: 1 }]);
   assert.deepEqual(row.summary.span, { start: 30, end: 40 });
+  const post: FullItem = { kind: 'assistant', seq: 3, at: 100, revision: 1, final: true, stop: 'stop', error: '',
+    topic: trailingTopic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
+  assert.deepEqual(agentView([moment, embedded, post]).rows.find(row => row.kind === 'run')?.summary.span, { start: 30, end: 100 });
 });
 
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+const timedWork = (seq: number, start: number, end: number) => ({ kind: 'work', seq, through: seq, id: seq, revision: 1,
+  at: start, final: true, role: 'terminal', summary: { span: { start, end }, failed: false, aborted: false } } satisfies Work);
+const allTopics = { type: 'root', selection: { type: 'all' } } as const;
+
+test('run timing stops at a later run and includes only its own closing post', () => {
+  const topic = topicId('aaaaaaaa');
+  const input: Work = { ...timedWork(3, 10_000, 11_000), role: 'input' };
+  const later: FullItem = { kind: 'assistant', seq: 4, revision: 1, at: 12_000, ended: 13_000, final: true, stop: 'toolUse', error: '',
+    blocks: [{ type: 'thinking', text: 'Work before the post', started: 12_000, ended: 13_000 }] };
+  const post: FullItem = { ...later, seq: 5, at: 30_000, ended: 31_000, topic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
+  const view = agentView([timedWork(1, 100, 800), timedWork(2, 1000, 1800), input, later, post],
+    { scope: allTopics, listed: new Set([topic]), live: new Set([topic]), warnings: new Set([1]) });
+  assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.summary.span]] : []), [
+    ['r1', { start: 100, end: 800 }], ['r2', { start: 1000, end: 1800 }], ['r3', { start: 10_000, end: 30_000 }],
+  ]);
+});
+
+test('projecting a closing post does not alter the stored work time', () => {
+  const work = timedWork(1, 100, 800);
+  const post: FullItem = { kind: 'assistant', seq: 2, at: 3000, revision: 1, final: true, stop: 'stop', error: '',
+    topic: trailingTopic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
+  assert.equal(agentView([work, post]).rows.find(row => row.kind === 'run')?.summary.span?.end, 3000);
+  assert.equal(agentView([work]).rows.find(row => row.kind === 'run')?.summary.span?.end, 800);
+});
+
+test('adjacent work rows share a key, sources, lazy refs and the union of their time', () => {
+  const failed = timedWork(2, 700, 1100), aborted = timedWork(3, 5000, 5400);
+  const first = timedWork(1, 100, 900), second: Work = { ...failed, role: 'input', summary: { ...failed.summary, failed: true } },
+    third = { ...aborted, summary: { ...aborted.summary, aborted: true } };
+  const view = agentView([first, second, third], { scope: allTopics });
+  assert.deepEqual(view.rows.map(row => row.key), ['r1', 'end']);
+  const row = view.rows[0]; assert.equal(row.kind, 'run');
+  assert.deepEqual(row.steps.map(sourceKey), ['1:item', '2:item', '3:item']);
+  assert.deepEqual(row.refs, [1, 2, 3].map(seq => ({ seq, revision: 1 })));
+  assert.deepEqual(row.summary, { elapsed: 1400, failed: true, aborted: true });
+  assert.deepEqual([...view.owners.values()].map(sourceKey), ['1:item', '1:item', '1:item']);
+  assert.deepEqual(agentView([first, second], { scope: allTopics, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r2', 'end']);
+  assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r3', 'end']);
+  const topic = topicId('aaaaaaaa');
+  const hidden: WireItem = { kind: 'user', seq: 2, at: 4000, revision: 1, final: true, topic: topicId('bbbbbbbb'),
+    text: 'Other topic', images: [], attachments: [] };
+  const topicView = agentView([{ ...first, role: 'report', topic }, hidden, { ...third, role: 'report', topic }],
+    { scope: { type: 'root', selection: { type: 'topic', topic } }, listed: new Set([topic]) });
+  assert.deepEqual(topicView.rows.map(row => row.key), ['r1', 'end']);
+  assert.equal(topicView.rows.find(row => row.kind === 'run')?.summary.elapsed, 1200);
+});
+
+test('eleven unfiled work records fold into one row before the final prose', () => {
+  const records = Array.from({ length: 11 }, (_, i) => timedWork(i + 1, i * 1000, i * 1000 + 500));
+  const prose: FullItem = { kind: 'assistant', seq: 12, revision: 1, at: 12_000, final: true, stop: 'stop', error: '',
+    blocks: [{ type: 'text', text: 'Done' }] };
+  assert.deepEqual(agentView([...records, prose], { scope: allTopics }).rows.map(row => row.key), ['r1', 't12.0', 'end']);
+});
+
 test('post buckets open work only in projections that hide their destination', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const work: Work = { kind: 'work', seq: 1, through: 1, id: 0, revision: 1, at: 1, final: true, role: 'work',
@@ -149,6 +206,13 @@ test('closed compact tails stay hidden until disclosed, except when the tail fai
   const failed = agentView([user, post, { ...tail, summary: { failed: true, aborted: false } }]);
   assert.equal(failed.rows.find(row => row.kind === 'run')?.summary.failed, true);
   assert.equal(failed.rows.find(row => row.kind === 'text')?.trail, undefined);
+});
+
+test('a disclosed post tail keeps its row beside a report', () => {
+  const [user, post, tail] = trailingRows('only');
+  const report: Work = { ...timedWork(1, 1000, 1500), role: 'report', topic: trailingTopic };
+  const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }], { listed: new Set([trailingTopic]), open: () => true });
+  assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.trailing]] : []), [['r1', false], ['r2', true]]);
 });
 
 test('sealing stops the live suffix without dropping a tool that still runs', () => {
