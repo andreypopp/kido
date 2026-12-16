@@ -19,7 +19,7 @@ import { plainRow } from './row-plain.ts';
 
 type Env = Host & {
   scope(): Scope;
-  projection(): Omit<Projection, 'items' | 'line' | 'open'>;
+  projection(): Omit<Projection, 'items' | 'line' | 'open' | 'live' | 'listed'> & { live: Set<TopicId>; listed: Set<TopicId> };
   history: { readonly pending: boolean; unloaded(seq: number): boolean; fill(): void; anchor(seq: number, generation: number): void };
   job: { rows(): ArrayLike<HTMLElement>; start(): number; earlier(): Promise<boolean> };
   settled(): boolean;
@@ -36,7 +36,7 @@ type Env = Host & {
   rendered(reading?: TopicId): void;
 };
 type Mounted = { row: Row; view: RowView };
-type Send = { clear?: () => void; placed?: { placement: SendPlacement; reported?: true; delivered?: true } };
+type Send = { clear?: () => void; placed?: SendPlacement & { phase: 'pending' | 'reported' | 'delivered' } };
 
 const lines = (text: string) => { let count = 1; for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) count++; return count; };
 
@@ -74,6 +74,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   function sendOwner(origin: Pick<Scope, 'view' | 'sessionId'>) {
     if (origin.view === bound.view && origin.sessionId === bound.sessionId) return sends;
     if (root?.ledger.view === origin.view && root.ledger.sessionId === origin.sessionId) return root.presentation?.sends;
+  }
+  function invalidateSendView(owner: Map<string, Send>) {
+    if (owner === sends) viewKey = '';
+    else if (root?.presentation) root.presentation.viewKey = '';
   }
   function clearSentDraft(id: string) {
     const send = sends.get(id), clear = send?.clear;
@@ -164,7 +168,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     texts: new Map(), tails: new Set<HTMLElement>(), removals: new Map() });
   const ctx: Ctx = {
     host: env,
-    item(seq) { const scope = view.items.get(seq); if (!scope || seq < 0) return scope;
+    item(seq) { const scope = view.items.get(seq); if (!scope) return;
       const item = store.items.get(seq); return scope === item || !item ? item : shown(item); },
     next(seq) { let order = orders.get(view); if (!order) { order = { seqs: [...view.items.keys()], at: new Map() }; order.seqs.forEach((value, at) =>
       order?.at.set(value, at)); orders.set(view, order); } const at = order.at.get(seq); return at === undefined ? undefined : order.seqs[at + 1]; },
@@ -237,11 +241,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     }
   };
   const estimate = (row: Row) => {
-    const lh = metrics.lh || 20, item = row.seq === undefined ? undefined : ctx.item(row.seq);
+    const lh = metrics.lh || 20;
     switch (row.kind) {
-      case 'waiting': return lines(row.prompt.text) * lh + 12;
-      case 'user': return (item?.kind === 'user' ? lines(item.text) : 1) * lh + 12;
-      case 'text': { const text = indexedProse(item, row.index); return (text !== undefined ? lines(text) : 1) * lh; }
+      case 'local-user': case 'waiting': return lines(row.prompt.text) * lh + 12;
+      case 'user': { const item = store.items.get(row.seq); return (item?.kind === 'user' ? lines(item.text) : 1) * lh + 12; }
+      case 'text': { const text = indexedProse(ctx.item(row.seq), row.index); return (text !== undefined ? lines(text) : 1) * lh; }
       case 'title': return metrics.title;
       case 'reply': return lh + 12;
       case 'ending': return metrics.ending || lh;
@@ -256,10 +260,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       input.turn, input.job, input.queue, heldSend, [...input.warnings], line(), opened]);
     if (key === viewKey) return false;
     viewKey = key;
-    const placements = new Map([...sends].flatMap(([id, send]) => send.placed ? [[id, send.placed.placement]] : []));
-    const live = new Set(input.live), listed = new Set(input.listed);
-    for (const { local } of placements.values()) if (local?.prompt.topic) { live.add(local.prompt.topic); listed.add(local.prompt.topic); }
-    view = project({ ...input, live, listed, heldSend, placements, items: sorted(store), line: line(),
+    const placements = new Map([...sends].flatMap(([id, send]) => send.placed ? [[id, send.placed]] : []));
+    for (const { local } of placements.values()) if (local?.prompt.topic) { input.live.add(local.prompt.topic); input.listed.add(local.prompt.topic); }
+    view = project({ ...input, heldSend, placements, items: sorted(store), line: line(),
       open: (fold, refs) => ctx.folds.get(fold) === true && (!refs || refs.every(ref => ctx.details(ref))) });
     return true;
   }
@@ -637,7 +640,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   }
   function delivered(item: WireItem, local: typeof sends | undefined) {
     const placed = item.kind === 'user' && item.sendId ? local?.get(item.sendId)?.placed : undefined;
-    if (placed) { placed.delivered = true; delete placed.placement.local; }
+    if (placed) { placed.phase = 'delivered'; delete placed.local; }
   }
   function clearParked() {
     if (!root?.presentation) return;
@@ -732,10 +735,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         }
       }
       installStore(store, epoch, rows);
-      const deliveredIds = new Set(rows.flatMap(item => item.kind === 'user' && item.sendId ? [item.sendId] : []));
+      if (sends.size) for (const item of rows) delivered(item, sends);
       for (const [id, send] of sends) {
-        const placement = send.placed?.placement;
-        if (placement?.local && !deliveredIds.has(id)) {
+        const placement = send.placed;
+        if (placement?.local) {
           if (!sameEpoch) { placement.after = store.after; placement.work = []; }
         } else { delete send.placed; pruneSend(sends, id, send); }
       }
@@ -802,8 +805,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       input({ type: 'scope', scope: next });
     },
     submit(send: { topic?: TopicId; land: boolean }, room: Room, clear: () => void, source: EditorPlace, local?: SendPlacement['local']) {
-      const work = local?.type === 'waiting' ? view.work?.steps ?? [] : [];
-      sends.set(room.sendId, { clear, ...(local && { placed: { placement: { after: room.after, work, local } } }) });
+      const work = local?.kind === 'waiting' ? view.work?.steps ?? [] : [];
+      sends.set(room.sendId, { clear, ...(local && { placed: { after: room.after, work, local, phase: 'pending' } }) });
       if (send.land) {
         landSend(room, source);
         if (ledger.type === 'root') {
@@ -811,29 +814,30 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
           if (ledger.line.type === 'at') ledger.line = { type: 'cleared' };
         } else read();
       } else schedule();
-      viewKey = '';
+      if (local) invalidateSendView(sends);
     },
     takeBackSend(origin: Pick<Scope, 'view' | 'sessionId'>, id: string) {
       const owner = sendOwner(origin), send = owner?.get(id);
       if (!owner || !send) return;
       owner.delete(id); send.clear?.();
-      if (owner === sends) viewKey = ''; else if (root?.presentation) root.presentation.viewKey = '';
+      if (send.placed) invalidateSendView(owner);
       input({ type: 'cancel-sent', sendId: id });
     },
     sendResult(origin: Pick<Scope, 'view' | 'sessionId'>, result: PromptResult['disposition'] | 'row' | 'failed', room: Room) {
       const owner = sendOwner(origin);
       const send = owner?.get(room.sendId);
       if (owner && send) {
+        const before = send.placed;
         if (result === 'row' || result === 'failed' || result === 'handled') {
           if (room.sendId !== env.heldSend() || result !== 'row') delete send.clear;
           delete send.placed;
-        } else if (result === 'queued' && !send.placed) {
+        } else if (result === 'queued' && !before) {
           const { steering, followUp } = env.state().queue;
           const reported = owner === sends && [...steering, ...followUp].some(prompt => prompt.id === room.sendId);
-          send.placed = { placement: { after: room.after, work: view.work?.steps ?? [] }, ...(reported && { reported: true }) };
+          send.placed = { after: room.after, work: view.work?.steps ?? [], phase: reported ? 'reported' : 'pending' };
         }
         pruneSend(owner, room.sendId, send);
-        if (owner === sends) viewKey = ''; else if (root?.presentation) root.presentation.viewKey = '';
+        if (before !== send.placed) invalidateSendView(owner);
       }
       if (result === 'failed' || result === 'handled') input({ type: 'cancel-sent', sendId: room.sendId });
       else schedule();
@@ -842,18 +846,18 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const ids = new Set([...queue.steering, ...queue.followUp].map(prompt => prompt.id));
       for (const [id, send] of sends) {
         const placed = send.placed;
-        if (!placed) continue;
-        if (ids.has(id)) { placed.reported = true; delete placed.placement.local; }
-        else if (placed.reported && !placed.delivered) {
+        if (!placed || placed.phase === 'delivered') continue;
+        if (ids.has(id)) { placed.phase = 'reported'; delete placed.local; }
+        else if (placed.phase === 'reported') {
           delete send.placed; pruneSend(sends, id, send);
-          viewKey = '';
+          invalidateSendView(sends);
           input({ type: 'cancel-sent', sendId: id });
         }
       }
     },
     merged(aliases: ReadonlyMap<string, TopicId>) {
       for (const send of sends.values()) {
-        const pending = send.placed?.placement.local, topic = pending?.prompt.topic && aliases.get(pending.prompt.topic);
+        const pending = send.placed?.local, topic = pending?.prompt.topic && aliases.get(pending.prompt.topic);
         if (pending && topic) { pending.prompt = { ...pending.prompt, topic }; viewKey = ''; }
       }
       schedule();

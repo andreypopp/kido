@@ -10,7 +10,7 @@ export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
 const keyForSend = (id: string) => 's' + id;
 export type Row =
   | { kind: 'user'; key: RowKey; seq: number }
-  | { kind: 'waiting'; key: RowKey; seq?: undefined; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
+  | (LocalSend & { key: RowKey; seq?: undefined })
   | { kind: 'text'; key: RowKey; seq: number; index: number; trail?: { open: boolean; kept?: true; refs: readonly Ref[] } }
   | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[]; trailing: boolean }
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
@@ -36,8 +36,8 @@ export function groupAt(view: View, at: number): Group | undefined {
 }
 export type Work = { topic?: TopicId; steps: readonly Source[] };
 export type Scope = { type: 'agent' } | { type: 'root'; selection: RootSelection };
-export type LocalSend = { type: 'idle'; prompt: QueuedPrompt; at: number }
-  | { type: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
+type LocalSend = { kind: 'local-user'; prompt: QueuedPrompt; at: number }
+  | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
 export type SendPlacement = { after: number; work: readonly Source[]; local?: LocalSend };
 export type Projection = {
   items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
@@ -65,7 +65,9 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
 export const decoration = (row: Row) => row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
 export function project(input: Projection): View {
-  const placed = new Map<number, WireItem[]>(), pending = new Map<number, LocalSend>();
+  type Input = WireItem | { kind: 'user'; seq: number; topic?: TopicId; local: LocalSend };
+  const placed = new Map<number, Input[]>();
+  let slotId = -1;
   const delivered = new Set<string>();
   const cardsHere = input.heldSend === undefined ? input.cards : input.cards.filter(card => card.sendId !== input.heldSend);
   const ended = cardsHere.length ? Math.max(...cardsHere.map(card => card.ended)) : undefined;
@@ -85,7 +87,7 @@ export function project(input: Projection): View {
     if (rows) rows.push(item);
     else workAfter.set(id, [item]);
   }
-  const place = (id: string, item: WireItem) => {
+  const place = (id: string, item: Input) => {
     const after = input.placements?.get(id)?.after ?? Infinity;
     const rows = placed.get(after);
     if (rows) rows.push(item);
@@ -98,22 +100,17 @@ export function project(input: Projection): View {
   }
   const queue = new Map<string, LocalSend>();
   if (!input.job) for (const [mode, prompts] of [['steer', input.queue.steering], ['follow-up', input.queue.followUp]] as const) {
-    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { type: 'waiting', prompt, mode });
+    for (const prompt of prompts) if (!delivered.has(prompt.id)) queue.set(prompt.id, { kind: 'waiting', prompt, mode });
   }
   for (const id of new Set([...(input.placements?.keys() ?? []), ...queue.keys()])) {
     if (id === input.heldSend) continue;
     const item = moved.get(id), local = queue.get(id) ?? input.placements?.get(id)?.local;
     if (item) place(id, item);
-    else if (local) {
-      const seq = -pending.size - 1, { topic, text, attachments } = local.prompt;
-      pending.set(seq, local);
-      const at = local.type === 'idle' ? local.at : Infinity;
-      place(id, { seq, kind: 'user', sendId: id, topic, text, attachments, images: [], at, revision: 0, final: true });
-    }
+    else if (local) place(id, { seq: slotId--, kind: 'user', topic: local.prompt.topic, local });
     for (const work of workAfter.get(id) ?? []) place(id, work);
   }
   const slots = [...placed].sort(([a], [b]) => a - b);
-  const display: WireItem[] = [];
+  const display: Input[] = [];
   let slot = 0;
   for (const item of input.items) {
     while (slot < slots.length && slots[slot][0] < item.seq) display.push(...slots[slot++][1]);
@@ -122,15 +119,16 @@ export function project(input: Projection): View {
   }
   while (slot < slots.length) display.push(...slots[slot++][1]);
   const filing = fileSegments(input.items, item => listedPlace(item, input.listed));
-  let list: readonly WireItem[] = display, groups: { topic: TopicId; first: number; last: number }[] = [], breaks: ReadonlySet<number> = new Set<number>();
+  let list: readonly Input[] = display, groups: { topic: TopicId; first: number; last: number }[] = [], breaks: ReadonlySet<number> = new Set<number>();
   if (input.scope.type === 'root') {
     const selection = input.scope.selection;
-    const result = projectRows(display.filter(item => through(item) >= input.covered || pending.has(item.seq)), item => listedPlace(item, input.listed), item =>
+    const result = projectRows(display.filter(item => 'local' in item || through(item) >= input.covered), item => listedPlace(item, input.listed), item =>
       item.kind === 'annotations' ? item.reply.seq : undefined, selection, input.live, input.first ? 0 : undefined, filing);
-    list = result.rows.map(item => shownInTopic(item, selection.type === 'topic' ? selection.topic : input.live));
+    list = result.rows.map(item => 'local' in item ? item : shownInTopic(item, selection.type === 'topic' ? selection.topic : input.live));
     groups = result.groups; breaks = result.breaks;
   }
-  const items = new Map(list.filter(item => pending.get(item.seq)?.type !== 'waiting').map(item => [item.seq, item]));
+  const wire = list.filter((item): item is WireItem => !('local' in item));
+  const items = new Map(wire.map(item => [item.seq, item]));
   const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
   const cards = cardsHere.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
@@ -143,8 +141,10 @@ export function project(input: Projection): View {
     sections.set(item.seq, { island, hiddenInput }); loaded = through(item);
   }
   const gaps = new Set<number>(), runBreaks = new Set(breaks);
-  let previous: Section | undefined;
+  let previous: Section | undefined, afterLocal = false;
   for (const item of list) {
+    if ('local' in item) { afterLocal = true; continue; }
+    if (afterLocal) { runBreaks.add(item.seq); afterLocal = false; }
     const current = sections.get(item.seq);
     if (current && previous) {
       if (current.island !== previous.island) { gaps.add(item.seq); runBreaks.add(item.seq); }
@@ -153,7 +153,7 @@ export function project(input: Projection): View {
     previous = current ?? previous;
     if (isInput(item)) runBreaks.add(item.seq);
   }
-  const { owners: filedOwners, trailing, steps } = runs(list, runBreaks, filing, open);
+  const { owners: filedOwners, trailing, steps } = runs(wire, runBreaks, filing, open);
   const normalized = new Map<string, Source>();
   const normalize = (source: Source): Source => {
     if (source.kind === 'item') return source;
@@ -171,10 +171,10 @@ export function project(input: Projection): View {
   for (const group of groups) newest.set(group.topic, group.first);
   const firsts = new Map(groups.map(group => [group.first, group])), lasts = new Map(groups.map(group => [group.last, group]));
   const groupKey = (seq: number) => {
-    const item = items.get(seq);
-    return pending.get(seq)?.prompt.id ?? (item?.kind === 'user' ? item.sendId : undefined);
+    const item = list[positions.get(seq) ?? -1];
+    return item && ('local' in item ? item.local.prompt.id : item.kind === 'user' ? item.sendId : undefined);
   };
-  const shared = new Set([...breaks].filter(seq => !firsts.has(seq)));
+  const shared = new Set([...breaks].filter(seq => items.has(seq) && !firsts.has(seq)));
   const rows: Row[] = [], ranges: Group[] = [], messages = new Map<number, RowKey[]>();
   let title = 0;
   const positions = new Map(list.map((item, index) => [item.seq, index]));
@@ -218,7 +218,7 @@ export function project(input: Projection): View {
         || tail.kind === 'work' && tail.role === 'mixed' && tail.parts.some(part => part.index > last.index && part.type === 'text'));
       if (!proseAfter) for (let i = at + 1; i < list.length; i++) {
         const item = list[i], next = filing.segments.get(item.seq);
-        if (runBreaks.has(item.seq) || next && next !== segment) break;
+        if ('local' in item || runBreaks.has(item.seq) || next && next !== segment) break;
         if (item.kind === 'assistant' && item.post) {
           if (item.seq === closingPost && summary.span.start !== summary.span.end) summary.span.end = Math.max(summary.span.end, item.at);
           break;
@@ -233,18 +233,18 @@ export function project(input: Projection): View {
     else adjacent.push(row);
   };
   for (const item of list) {
-    while (cards.length && !pending.has(item.seq) && cards[0].ended <= item.at) {
+    while (cards.length && !('local' in item) && cards[0].ended <= item.at) {
       const card = cards.shift();
       if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
     }
     if (gaps.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
-    const seq = item.seq, waiting = pending.get(seq), owning = firsts.get(seq), closing = lasts.get(seq);
+    const seq = item.seq, local = 'local' in item, owning = firsts.get(seq), closing = lasts.get(seq);
     if (input.scope.type === 'root' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     if (owning) {
       flushRuns(); title = rows.length;
       const id = groupKey(seq);
-      push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: waiting ? undefined : seq, topic: owning.topic });
+      push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: local ? undefined : seq, topic: owning.topic });
     }
     const trail = trailing.get(seq), alone = trail?.owner.kind === 'item' && trail.owner.seq === seq ? trail : undefined;
     const refs = alone ? refsOf(steps.get(sourceKey(alone.owner)) ?? []) : [];
@@ -260,8 +260,8 @@ export function project(input: Projection): View {
       const owner = filedOwners.get(sourceKey(source));
       if (owner && sourceKey(owner) === sourceKey(source)) runRow(owner, seq);
     };
-    const counted = countedMessage(item), keys: RowKey[] = [];
-    if (waiting?.type === 'waiting') push({ kind: 'waiting', key: keyForSend(waiting.prompt.id), prompt: waiting.prompt, mode: waiting.mode });
+    const counted = !local && countedMessage(item), keys: RowKey[] = [];
+    if (local) push({ ...item.local, key: keyForSend(item.local.prompt.id) });
     else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; push({ kind: 'user', key, seq }); keys.push(key); }
     else if (item.kind === 'assistant') {
       item.blocks.forEach((block, index) => {
@@ -284,7 +284,7 @@ export function project(input: Projection): View {
     if (closing) {
       flushRuns(); ranges.push({ title, reply: rows.length, topic: closing.topic });
       const id = groupKey(closing.first);
-      push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: waiting ? undefined : seq, topic: closing.topic,
+      push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: local ? undefined : seq, topic: closing.topic,
         newest: newest.get(closing.topic) === closing.first });
     }
   }
@@ -297,9 +297,11 @@ export function project(input: Projection): View {
   }
   const moving = new Set(list.flatMap(item => item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction'
     && item.result.state.type === 'running' ? [item.seq] : []));
-  if ((work || cardsHere.length) && list.length) moving.add(list[list.length - 1].seq);
-  let liveFrom = rows.findIndex(row => row.kind === 'card' || row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(
-    step => moving.has(step.seq)));
+  const last = work || cardsHere.length ? list.at(-1) : undefined;
+  if (last && !('local' in last)) moving.add(last.seq);
+  const localLive = last && 'local' in last && last.local.kind === 'local-user' ? keyForSend(last.local.prompt.id) : undefined;
+  let liveFrom = rows.findIndex(row => row.kind === 'card' || row.key === localLive || row.seq !== undefined && moving.has(row.seq)
+    || row.kind === 'run' && row.steps.some(step => moving.has(step.seq)));
   if (liveFrom < 0) liveFrom = rows.length;
   const sendId = (item: WireItem | undefined) => item && 'sendId' in item ? item.sendId : undefined;
   const sends = new Map<string, RowKey>(), cardIds = new Map(input.cards.map(card => [card.id, card.sendId]));
@@ -308,7 +310,8 @@ export function project(input: Projection): View {
     if (row.kind === 'run') {
       for (const step of row.steps) { const id = sendId(items.get(step.seq)); if (id) sends.set(id, row.key); }
     } else {
-      const id = row.kind === 'waiting' ? row.prompt.id : row.kind === 'card' ? cardIds.get(row.id) : sendId(items.get(row.seq));
+      const id = row.kind === 'waiting' || row.kind === 'local-user' ? row.prompt.id : row.kind === 'card' ? cardIds.get(row.id)
+        : sendId(items.get(row.seq));
       if (id) sends.set(id, row.key);
     }
   }

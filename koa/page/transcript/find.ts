@@ -2,11 +2,12 @@ import { exportParts, findSegments, lowered, matchesIn, type Segment } from '../
 import { runParts, sourceKey, type Source } from '../../runs.ts';
 import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
-import { FOLD } from '../markdown.ts';
+import { FOLD, markdownPlain } from '../markdown.ts';
 import { decoration, refKey, runKey, sourceRef, type Row } from './rows.ts';
 import type { Transcript } from './engine.ts';
 
-type Match = { seq: number; segment: number; start: number };
+type Match = { segment: number; start: number };
+type Location = { type: 'wire'; seq: number } | { type: 'row'; row: Row; segments: Segment[] };
 type Search = { query: string; backwards: boolean; started: boolean; loadedFrom: number | undefined; cursor: { key: string; offset: number } | undefined };
 type Referenced = { row: Row; ref: Ref; at: number };
 export type FindAnswer = { index: number; count: number; loading: boolean } | { cancelled: true } | null;
@@ -63,7 +64,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
   }
   const segmentsOf = (seq: number) => { const item = transcript.ctx.item(seq); return item ? cached(item).segments : []; };
   function allMatches(needle: string) {
-    const list: Match[] = [];
+    const list: (Match & { seq: number })[] = [];
     for (const item of items()) {
       const entry = cached(item);
       if (entry.needle !== needle) { entry.starts = entry.segments.map(segment => matchesIn(segment, needle)); entry.needle = needle; }
@@ -88,22 +89,23 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     const key = target(seq, segment);
     return key === undefined ? Infinity : transcript.view.index.get(key) ?? Infinity;
   }
-  function collapseAt(match: Match, needle: string, backwards: boolean, segments = segmentsOf(match.seq), key?: string) {
+  function collapseAt(match: Match, needle: string, backwards: boolean, segments: Segment[], location: Location) {
     const segment = segments[match.segment], step = segment.step && transcript.ctx.openers.get(segment.step)?.view;
     const roots = step ? [segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.ko-run-body') ?? step : step]
-      : key !== undefined ? [transcript.rowEl(key)].filter((el): el is HTMLElement => !!el)
-      : transcript.view.rows.filter(row => row.seq === match.seq && !decoration(row) && (segment.block === undefined || row.kind === 'text'
+      : location.type === 'row' ? [transcript.rowEl(location.row.key)].filter((el): el is HTMLElement => !!el)
+      : transcript.view.rows.filter(row => row.seq === location.seq && !decoration(row) && (segment.block === undefined || row.kind === 'text'
         && row.index === segment.block)).flatMap(row => { const el = transcript.rowEl(row.key); return el ? [el] : []; });
     for (const root of roots) {
       const found = locate(root, segments, match, needle.length);
       if (found) { getSelection()?.collapse(backwards ? found.end.node : found.start.node, backwards ? found.end.offset : found.start.offset); return; }
     }
   }
-  async function reveal(mine: Search, match: Match, needle: string, backwards: boolean, remote?: { row: Row; segments: Segment[] }) {
-    const binding = transcript.ctx.detailScope(), seq = match.seq, segments = remote?.segments ?? segmentsOf(seq), segment = segments[match.segment];
-    const alive = () => search === mine && transcript.ctx.detailScope() === binding && (remote ? transcript.view.index.has(remote.row.key)
-      : segmentsOf(seq)[match.segment]?.text === segment.text && segmentsOf(seq)[match.segment]?.folds.join() === segment.folds.join());
-    const key = remote?.row.key ?? target(seq, segment);
+  async function reveal(mine: Search, match: Match, needle: string, backwards: boolean, location: Location) {
+    const binding = transcript.ctx.detailScope(), segments = location.type === 'row' ? location.segments : segmentsOf(location.seq);
+    const segment = segments[match.segment];
+    const alive = () => search === mine && transcript.ctx.detailScope() === binding && (location.type === 'row' ? transcript.view.index.has(location.row.key)
+      : segmentsOf(location.seq)[match.segment]?.text === segment.text && segmentsOf(location.seq)[match.segment]?.folds.join() === segment.folds.join());
+    const key = location.type === 'row' ? location.row.key : target(location.seq, segment);
     if (key === undefined) return false;
     const view = transcript.view, row = view.rows[view.index.get(key) ?? -1];
     if (row?.kind === 'run' && row.refs.some(ref => !transcript.ctx.details(ref))) {
@@ -113,13 +115,14 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     for (const fold of segment.folds) transcript.ctx.folds.set(fold, true);
     for (const fence of segment.fences) transcript.ctx.fences.add(fence);
     transcript.refresh();
-    transcript.navigate({ key, seq: remote?.row.seq ?? seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
+    const seq = location.type === 'row' ? location.row.seq ?? transcript.store.after : location.seq;
+    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
     for (let turn = 0; turn < 8; turn++) { await transcript.rendered(); if (!alive()) return false; if (transcript.rowEl(key)
       && transcript.scroll.mode.kind !== 'landing') break; }
     for (const fold of segment.folds) transcript.ctx.openers.get(fold)?.open();
     for (const fence of segment.fences) transcript.ctx.fenceOpeners.get(fence)?.open();
     if (!alive()) return false;
-    collapseAt(match, needle, backwards, segments, remote?.row.key);
+    collapseAt(match, needle, backwards, segments, location);
     return true;
   }
   const references = (view: Transcript['view']): Referenced[] => view.rows.flatMap<Referenced>((row, at) => {
@@ -167,7 +170,14 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       if (result.type !== 'find' || result.counts.length !== refs.length) throw Error('Invalid find response');
       refs.forEach((ref, index) => counts.set(refKey(ref), result.counts[index]));
     }
-    const count = list.length + referenced.reduce((total, part) => total + (counts.get(refKey(part.ref)) ?? 0), 0);
+    const localSends = view.rows.flatMap((row, at) => {
+      if (row.kind !== 'local-user') return [];
+      const segments = markdownPlain(row.prompt.text, FOLD, true).map(({ text }) => ({ text, lowered: lowered(text), folds: [], fences: [] }));
+      const hits = segments.flatMap((segment, index) => matchesIn(segment, needle).map(start => ({ segment: index, start })));
+      return [{ at, row, segments, hits, key: row.key, type: 'send' as const, count: hits.length }];
+    });
+    const count = list.length + localSends.reduce((total, part) => total + part.count, 0)
+      + referenced.reduce((total, part) => total + (counts.get(refKey(part.ref)) ?? 0), 0);
     if ((deps.history.more || deps.history.stopped) && !deps.history.pending && mine.started && mine.loadedFrom === deps.history.covered) {
       search = undefined; throw Error('Could not load earlier messages');
     }
@@ -184,7 +194,8 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       ...list.map(match => ({ at: rowOrder(match.seq, segmentsOf(match.seq)[match.segment]), seq: match.seq, type: 'local' as const,
         key: JSON.stringify(match), match, count: 1 })),
       ...referenced.map(part => ({ ...part, seq: part.ref.seq, type: 'remote' as const, key: refKey(part.ref), count: counts.get(refKey(part.ref)) ?? 0 })),
-    ].sort((a, b) => a.at - b.at || a.seq - b.seq);
+      ...localSends,
+    ].sort((a, b) => a.at - b.at || ('seq' in a && 'seq' in b ? a.seq - b.seq : 0));
     if (!count) { mine.cursor = undefined; return { index: 0, count: 0, loading: false }; }
     let prior = 0, current = -1;
     for (const part of order) {
@@ -195,21 +206,22 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     let left = index;
     for (const part of order) {
       if (left >= part.count) { left -= part.count; continue; }
-      let hit: Match | undefined, remote: { row: Row; segments: Segment[] } | undefined;
-      if (part.type === 'local') hit = part.match;
+      let hit: Match | undefined, location: Location;
+      if (part.type === 'local') { hit = part.match; location = { type: 'wire', seq: part.seq }; }
+      else if (part.type === 'send') { hit = part.hits[left]; location = { type: 'row', row: part.row, segments: part.segments }; }
       else {
         await transcript.ctx.load(part.row.kind === 'run' ? part.row.refs : [part.ref]);
         if (!alive()) return { cancelled: true };
         const segments = detailSegments(part);
-        remote = { row: part.row, segments };
+        location = { type: 'row', row: part.row, segments };
         let within = left;
         for (const [segment, text] of segments.entries()) {
           const starts = matchesIn(text, needle);
-          if (within < starts.length) { hit = { seq: part.ref.seq, segment, start: starts[within] }; break; }
+          if (within < starts.length) { hit = { segment, start: starts[within] }; break; }
           within -= starts.length;
         }
       }
-      if (!hit || !await reveal(mine, hit, needle, direction, remote)) return { cancelled: true };
+      if (!hit || !await reveal(mine, hit, needle, direction, location)) return { cancelled: true };
       mine.cursor = { key: part.key, offset: left };
       return { index: index + 1, count, loading: false };
     }
@@ -222,7 +234,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     text: () => {
       const parts = items().flatMap(item => exportParts(item, context()).filter(part => part.text).map(part =>
         ({ at: rowOrder(item.seq, part), seq: item.seq, text: part.text })));
-      const waiting = transcript.view.rows.flatMap((row, at) => row.kind === 'waiting' && row.prompt.text
+      const local = transcript.view.rows.flatMap((row, at) => (row.kind === 'waiting' || row.kind === 'local-user') && row.prompt.text
         ? [{ at, seq: undefined, text: row.prompt.text }] : []);
       const view = transcript.view, referenced = references(view).filter(({ ref, at }) => {
         const details = transcript.ctx.details(ref);
@@ -232,7 +244,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
         }
         return false;
       }), binding = transcript.ctx.detailScope();
-      const ordered = () => joined([...parts, ...waiting].sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0)));
+      const ordered = () => joined([...parts, ...local].sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0)));
       if (!referenced.length) return ordered();
       return (async () => {
         for (let at = 0; at < referenced.length; at += 1000) {

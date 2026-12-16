@@ -486,7 +486,7 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   topics.state('one', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });
   const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
-  assert.equal(topicMark({ ...undated, working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
+  assert.equal(topicMark({ ...undated, type: 'listed', working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
   assert.deepEqual(topics.ordered([undated, ...rows]).map(row => row.id), [B, A, undated.id]);
   topics.show({ type: 'topic', topic: A });
   topics.state('two', rows, []);

@@ -348,7 +348,6 @@ Everything after -- is message text.
       const { children, topics, snapshot } = topicProjection(agent);
       return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root' } };
     };
-    const builtinCommands = catalog.map(command => command.name);
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
       return createView({
@@ -363,7 +362,7 @@ Everything after -- is message text.
             const { editor: _editor, ...jobState } = own;
             open.feed.state({ ...jobState, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, jobs: state.jobs, view: jobViewOf(open.view, state.view.path), type: 'state' });
           }
-          return { ...state, builtinCommands };
+          return state;
         },
         status: (value, message, dialog) => {
           if (first) {

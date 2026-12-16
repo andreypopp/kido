@@ -88,6 +88,6 @@ export function createTranscriptHistory(deps: {
     anchor(seq: number, generation: number) { if (read(key()).stopped === read(key()).covered) { deps.failed(generation); return; } void earlier(); if (request) request.anchor = { seq, generation }; else deps.failed(generation); },
     buffer(record: Buffered) { request?.patches.push(record); },
     outside(seq: number) { return seq < read(key()).covered; },
-    unloaded(seq: number) { const range = read(key()); return seq >= 0 && range.more && range.stopped !== range.covered && seq < range.covered; },
+    unloaded(seq: number) { const range = read(key()); return range.more && range.stopped !== range.covered && seq < range.covered; },
   };
 }

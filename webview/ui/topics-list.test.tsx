@@ -6,7 +6,7 @@ import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
 const now = new Date(2026, 11, 11, 15, 0);
-const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
+const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> = {}): Extract<TopicRow, { type: 'listed' }> => ({ type: 'listed', id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
 const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[], order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
@@ -142,7 +142,7 @@ test('a held list gives a provisional topic its slot before the server lists it'
   const order = createTopicOrder(), popup = {};
   const old = [row('a'), row('b')];
   order.rows(old); order.hold(popup, true);
-  order.rows([row('new-topic', { colour: 'new' }), ...old]);
+  order.rows([{ type: 'provisional', id: 'new-topic' }, ...old]);
   assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);
   order.rows([row('new-topic'), ...old]);
   assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);

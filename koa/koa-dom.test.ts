@@ -212,7 +212,7 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   assert.equal(evaluate('window.localRow?.classList.contains("waiting")'), true);
   assert.equal(evaluate('bottomEditor.text()'), '');
   assert.equal(evaluate('window.topicsShown.rows[0]?.id'), topic, 'the unlisted topic is first in the widget');
-  assert.equal(evaluate('window.topicsShown.rows[0]?.colour'), 'new');
+  assert.equal(evaluate('window.topicsShown.rows[0]?.type'), 'provisional');
   const order = evaluate('JSON.stringify(window.topicsShown.rows.map(row => row.id))');
   evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:Date.now()}],queue});renderDirty()");
   assert.equal(evaluate('JSON.stringify(window.topicsShown.rows.map(row => row.id))'), order);
@@ -229,6 +229,18 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
   assert.equal(evaluate('bottomEditor.text()'), text);
+});
+test('a minted topic draft follows an alias in its first state', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for (const record of records) apply(record);renderDirty();
+    fetchJSON=async()=>({disposition:'started'});bottomEditor.setText('new prompt')`);
+  await evaluate('send(activeBinding())');
+  evaluate(`renderDirty();const minted=activeTopic(), target=state.topics[0].id;
+    bottomEditor.setText('draft for the merged topic');
+    apply({...state,merged:[[minted,target]]});renderDirty()`);
+  assert.equal(evaluate('activeTopic()===state.topics[0].id'), true);
+  assert.equal(evaluate('bottomEditor.text()'), 'draft for the merged topic');
 });
 test('the first feed row does not switch back to a new topic after a manual selection', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'New question';
@@ -394,7 +406,7 @@ test('a send while working lands without reading other topics', async () => {
     return minted ? { ok: true, json: async () => ({ disposition: 'queued' }) }
       : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
   };
-  evaluate(`for(const record of records)apply(record);apply({...state,builtinCommands:['model'],turn:{since:1,from:0}});renderDirty();
+  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
   assert.equal(evaluate("isUnread(transcript.ledger,transcript.store.epoch,transcript.store.items.get(8))"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
@@ -1195,7 +1207,7 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
   const compiled = await build({
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
-      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
+      const host={},topics=mountTopics(host),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
       const model={rows:[row],current:row.id,allId:'all',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
       topics.render({...model,current:model.allId});const fresh=host.html;
@@ -1331,6 +1343,31 @@ test('removing a queued prompt while parked clears its root request', async () =
   evaluate('window.back();window.remove().onclick()');
   assert.equal(requests, 2);
   release({ok:true,json:async()=>({})});
+});
+test('removing a local queued prompt before its queue report clears it while parked', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
+  app.context.fetch = async (path?: string) => {
+    if (path === '/prompt') return { ok: true, json: async () => ({ disposition: 'queued' }) };
+    assert.equal(path, '/queue/remove');
+    requests++;
+    return new Promise(resolve => { release = resolve; });
+  };
+  await evaluate(`const [initial]=records, root={...initial,turn:{since:1,from:0}};
+    for(const record of records)apply(record);apply(root);renderDirty();
+    window.__koSelect('aaaaaaaa');bottomEditor.setText('discard this');send(activeBinding())`);
+  evaluate(`renderDirty();element('items').querySelector('.waiting-remove').onclick();
+    window.removed=[...transcript.ctx.removals.values()][0];
+    openView({...state,sessionId:'child',view:{id:'agent',type:'subagent',path:[...state.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    viewRecord({type:'reset',epoch:'child',items:[],more:false});
+    window.back=()=>{returnToRoot();renderDirty();}`);
+  assert.equal(requests, 1);
+  assert.ok(release); release({ok:true,json:async()=>({})});
+  await evaluate('window.removed');
+  evaluate('window.back()');
+  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting')"), false);
+  assert.equal(evaluate('bottomEditor.text()'), '');
 });
 test('returning from a finished job hides the Open link in a retained row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -2169,6 +2206,19 @@ test('an extension-handled prompt retains its attachments with a none action', a
     send(activeBinding()).then(()=>[draft.count,editor.text(),window.dockShown.alert]);
   `);
   assert.deepEqual(Array.from(result), [1, '', '']);
+});
+
+for (const frameFirst of [true, false]) test(`a handled ordinary prompt clears attachments (frame first: ${frameFirst})`, async () => {
+  const f = await page(), evaluate = f.repl();
+  evaluate(`state={...state,life:{type:'ready'}};
+    draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
+    editor.setText('consumed prompt');
+    fetchJSON=()=>new Promise(resolve=>{window.answer=resolve});window.sent=send(activeBinding())`);
+  if (frameFirst) evaluate('renderDirty()');
+  await evaluate(`window.answer({disposition:'handled',row:false,action:{type:'none'}});window.sent`);
+  evaluate('renderDirty()');
+  assert.equal(evaluate('editor.text()'), '');
+  assert.equal(evaluate('draft.count'), 0);
 });
 
 test('Return during compaction keeps the draft and attachments without a request', async () => {

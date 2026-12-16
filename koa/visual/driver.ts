@@ -27,6 +27,16 @@ function near(actual: number, expected: number, accuracy: number, message = ""):
 function requireLess(a: number, b: number, message = ""): void { require(a < b, message); }
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
+const interceptTopicState = `const Source = EventSource;
+  window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
+async function captureThemes(context: Context, name: string) {
+  for (const theme of ['light', 'dark'] as const) {
+    const capture = `${name}-${theme}`;
+    if (context.selection && !context.selection.has(capture)) continue;
+    await context.setTheme(theme);
+    await context.pageSnapshot(capture, context.fixture);
+  }
+}
 export async function run(context: Context, browser: Browser): Promise<void> {
 if (context.fixture === 'ReplyDuringRun') {
   const web = await context.start(browser, 'topics', 'replyDuringRun', context.replayRoot(), { width: 1080, height: 700 }, [`
@@ -224,10 +234,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   return;
 }
 if (context.fixture === 'ReaderAnchorLive') {
-  const initial = `window.koaFocused = false;
-    const Source = EventSource;
-    window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
-  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, [initial]);
+  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, ['window.koaFocused = false;', interceptTopicState]);
   await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3");
   const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));const ids=topicsState.topics.map(topic=>topic.id);${source};return true})()`); };
   const frames = (count: number) => js(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
@@ -707,14 +714,7 @@ if (context.fixture === 'ArchivedTopics') {
   const mark = async (text: string) => {
     await context.until(web, `document.getElementById(document.querySelector('#topics > .ko-topics')?.getAttribute('aria-activedescendant'))?.textContent.startsWith(${JSON.stringify(text)})`);
   };
-  const capture = async (name: string) => {
-    for (const theme of ['light', 'dark'] as const) {
-      const capture = `${name}-${theme}`;
-      if (context.selection && !context.selection.has(capture)) continue;
-      await context.setTheme(theme);
-      await context.pageSnapshot(capture, 'ArchivedTopics');
-    }
-  };
+  const capture = (name: string) => captureThemes(context, name);
   const alignment = async (list: typeof wide, label: string) => {
     const [control, topic] = await list.evaluate(node => ['.ko-topic-archive-control', '.ko-topic-archived .ko-topic-name'].map(selector => {
       const text = node.querySelector(selector)?.firstChild;
@@ -798,23 +798,10 @@ if (context.fixture === 'ArchivedTopics') {
   return;
 }
 if (context.fixture === 'ProvisionalTopic') {
-  const initial = topicClock + `const Source = EventSource;
-    window.EventSource = class extends Source { constructor(...args) {
-      super(...args); window.topicSource = this;
-      this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicState = record; });
-    } };`;
-  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
+  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [topicClock, interceptTopicState]);
   const wide = web.locator('#topics > .ko-topics'), popup = web.locator('#topics .ko-popup .ko-topics');
   const current = '.ko-topic-current:not(.ko-topic-all)';
   const rects = (list: typeof wide) => list.locator('.ko-topic').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()));
-  const capture = async (form: string) => {
-    for (const theme of ['light', 'dark'] as const) {
-      const name = form + '-' + theme;
-      if (context.selection && !context.selection.has(name)) continue;
-      await context.setTheme(theme);
-      await context.pageSnapshot(name, 'ProvisionalTopic');
-    }
-  };
   let topic: string | undefined;
   await web.route('**/prompt', async route => {
     topic = route.request().postDataJSON().topic;
@@ -832,7 +819,7 @@ if (context.fixture === 'ProvisionalTopic') {
   equal(await neutral.locator('input').count(), 0);
   await ready(web);
   const wideBefore = await rects(wide);
-  await capture('wide');
+  await captureThemes(context, 'wide');
 
   await web.setViewportSize({ width: 520, height: 800 });
   await web.locator('#topics > button.ko-topics-line').click();
@@ -841,9 +828,9 @@ if (context.fixture === 'ProvisionalTopic') {
   await ready(web);
   const popupBefore = await rects(popup);
   const provisional = await popup.locator(current).elementHandle();
-  await capture('popup');
+  await captureThemes(context, 'popup');
 
-  await js(web, `topicSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicState,topics:[...topicState.topics,
+  await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,topics:[...topicsState.topics,
     {id:${JSON.stringify(requireValue(topic))},colour:5,archived:false,at:Date.now()+1}]})}))`);
   await popup.locator(current + '[data-topic-colour="5"]').waitFor();
   equal(await provisional.getAttribute('data-topic-colour'), '5', 'the popup keeps the same row');

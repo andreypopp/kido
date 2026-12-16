@@ -1154,12 +1154,14 @@ twice or not at all.
 No empty room stands in the chat for a waiting message (user
 decision). A waiting row that leaves (the "×", a take-back, a
 refusal, a stop) goes, and the rows under it move up; that is the
-user's own act.
+user's own act. A successful removal with “×” discards the local
+row even if the queue state has not reached that view. It does not
+return the prompt to the draft.
 
 **The local row.** A send is a row of the chat in the frame after
 the Enter, with no wait for the server (user decision, after a report
 of a delay). The page mounts it from its own text and attachments
-(`LocalSend` in `koa/page/transcript/rows.ts`): while the session
+(`koa/page/transcript/rows.ts`). It has no feed sequence. While the session
 works it is the waiting row above, and in an idle session it is the
 delivered user row at once, in the topic's band and ink with the
 local clock as its time, because the agent takes it at once (design
@@ -1173,7 +1175,7 @@ gives the text and the attachments back to the draft, after any text
 typed since, with the alert of that cause. An input that a pi
 extension's input hook consumes (`handled` with no row) cannot be
 known before the answer: its row shows for one round trip and goes,
-the draft stays empty, the position stays where the landing put it
+the draft and its attachments stay empty, the position stays where the landing put it
 as far as the content allows, and no unread line and no Latest
 change come from it (design ruling). The local row is never unread,
 is the landing's row, and find and copy read it as the final row.
@@ -2568,7 +2570,7 @@ makes a new topic with each send, a prompt or a `!` command, and the
 view goes to that topic (the user's rule; a reply field and a known
 slash command make no topic and stay). A prompt's switch is a
 selection switch in the frame after the Enter, to the topic id that
-the page minted (`made` in `koa/page/topics.ts`), before the state
+the page minted (the provisional selection in `koa/page/topics.ts`), before the state
 lists it: the local row ("The local row") lands in the topic's chat
 as in "The send", and all topics keeps its own place and unread
 state. The server picks the topic's colour from rows that the page
@@ -2577,7 +2579,8 @@ title "New topic" and its composer have the neutral ink of the
 new-topic composer, with the same geometry, and take the colour in
 place (design ruling). The widget and popup show a neutral "New topic"
 at the top of the live list. When the state lists the topic, the row
-gets its colour and actions without moving. A refused send stays in the minted topic's view
+gets its colour and actions without moving. If the state first names
+it as a merge alias, the selection and draft follow the alias. A refused send stays in the minted topic's view
 with the text in its composer; when the user leaves it unlisted, the
 minted id goes and the draft goes to the new-topic draft of all
 topics. A `!` command still switches after its answer, the

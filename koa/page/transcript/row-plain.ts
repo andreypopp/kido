@@ -106,11 +106,11 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
 }
 
 function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }> | QueuedPrompt,
-  slots: Map<string, HTMLButtonElement>, stamp?: HTMLElement) {
+  slots: Map<string, HTMLButtonElement>, time: number | HTMLElement) {
   const sent = 'seq' in item ? item : undefined;
-  band.className = 'row msg user ko-band ko-band-width-measure ' + (sent ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
+  band.className = 'row msg user ko-band ko-band-width-measure ' + (typeof time === 'number' ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   band.dataset.topicColour = colour(ctx, item.topic);
-  const message = prose(ctx, sent && sent.seq >= 0 ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
+  const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
   const text = node('div', undefined, 't');
   let first = message.firstElementChild ? message : undefined;
   if (first) text.append(message);
@@ -131,7 +131,7 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
     attached.append(fragment); text.append(attached);
   }
   if (!first) { first = message; text.append(message); }
-  if (sent) messageTime(first, sent.at); else if (stamp) messageTime(first, stamp);
+  messageTime(first, time);
   band.replaceChildren(text);
 }
 
@@ -147,7 +147,12 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       case 'user': {
         const item = ctx.item(row.seq);
         if (item?.kind !== 'user' || !fresh(item, [colour(ctx, item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId].join())) return false;
-        userRow(ctx, el, item, slots);
+        userRow(ctx, el, item, slots, item.at);
+        return true;
+      }
+      case 'local-user': {
+        if (!fresh(row.prompt, colour(ctx, row.prompt.topic))) return false;
+        userRow(ctx, el, row.prompt, slots, row.at);
         return true;
       }
       case 'waiting': {
@@ -210,7 +215,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     update(next) {
       if (next.kind === 'text' || next.kind === 'run') return;
       row = next;
-      if (row.seq !== undefined && row.seq >= 0) el.dataset.seq = String(row.seq);
+      if (row.seq !== undefined) el.dataset.seq = String(row.seq);
       if (render()) ctx.mark(el);
     },
     dispose() { notice?.dispose(); },

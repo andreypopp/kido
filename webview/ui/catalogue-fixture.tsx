@@ -24,7 +24,7 @@ function MenuFixture(props: { action(name: string): void }): ReactNode {
   </div>;
 }
 function TopicsFixture(props: { action(name: string): void; extraArchives?: boolean }): ReactNode {
-  const topic = (id: string, archived = false): TopicRow => ({ id, name: 'Topic ' + id, colour: 0, archived, working: false, waiting: false, queued: false, unread: 0, at: 0, kids: [] });
+  const topic = (id: string, archived = false): TopicRow => ({ type: 'listed', id, name: 'Topic ' + id, colour: 0, archived, working: false, waiting: false, queued: false, unread: 0, at: 0, kids: [] });
   const [rows, setRows] = useState(() => [topic('a'), topic('b'), topic('c'), topic('d', true), ...(props.extraArchives ? ['e', 'f', 'g', 'h', 'i', 'j'].map(id => topic(id, true)) : [])]);
   const [current, setCurrent] = useState('a');
   const [shown, setShown] = useState(true);

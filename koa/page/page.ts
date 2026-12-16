@@ -464,7 +464,10 @@ function dialogs() {
 }
 function unqueue(id: string, topic?: TopicId): Promise<boolean> {
   const origin = state.sessionId, view = state.view.id, owner = pendingSubmissions();
-  return fetchJSON('/queue/remove', { ...sessionOf(state), id, ...(topic ? { topic } : {}) }).then(() => true, error => {
+  return fetchJSON('/queue/remove', { ...sessionOf(state), id, ...(topic ? { topic } : {}) }).then(() => {
+    if (submissions.get(view) === owner) transcript.takeBackSend({ view, sessionId: origin }, id);
+    return true;
+  }, error => {
     if (submissions.get(view) !== owner) return false;
     const unsent = error?.body?.unsent, key = restoreKey(view, topic, origin);
     if (unsent) restoreUnsent([...unsent.steering, ...unsent.followUp], view, origin);
@@ -814,6 +817,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   }
   const bottomKey = draftKey(bottomTarget());
   const topicState = root ? topics.state(root.sessionId, root.topics, root.merged) : undefined;
+  const moves = topicState?.moves ?? [];
   if (!scopeChanged && topicState?.selection) saveBottomDraft(bottomKey);
   const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, root) : undefined;
   if (root?.life.type === 'ready' && root.sessionId) {
@@ -821,7 +825,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
     const requested = picked ?? (first ? nativeTopic ?? savedSelection ?? queryTopic : undefined);
     if (requested) {
       const selection = resolveSelection(requested, root.topics, root.merged);
-      topics.show(selection);
+      moves.push(...topics.show(selection).moves);
       if (!picked && nativePick === undefined && queryTopic && sameRootSelection(requested, queryTopic) && queryAnchor) {
         transcript.restore({ scope: { view: root.view.id, sessionId: root.sessionId, type: 'root', selection }, anchor: queryAnchor });
       }
@@ -834,7 +838,6 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const change = restore ? undefined : topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
   const landing = movedTurn && change && !scopeChanged && change.from.type === 'topic' && change.from.topic === movedTurn.from && change.to.type === 'topic' && change.to.topic === movedTurn.to ? movedTurn.seq : undefined;
   movedTurn = undefined;
-  const moves = [...topicState?.moves ?? []];
   if (restoreStoredDrafts && record.view.type === 'root' && record.sessionId !== undefined) {
     for (const [key, draft] of drafts) if (draft.scope.session === record.sessionId && draft.scope.view === record.view.id) {
       const from = keyTopic(key);
@@ -952,8 +955,8 @@ function resizeTopics() {
   if (before !== topicsForm) renderTopics();
 }
 let answerLanding: Scope | undefined;
-function showTopic(id: string, reason?: 'sent' | 'answer') {
-  if (reason !== 'sent') cancelTopicSend();
+function showTopic(id: string, reason?: 'sent' | 'answer' | 'minted') {
+  if (reason !== 'sent' && reason !== 'minted') cancelTopicSend();
   const selection = parseRootSelection(id);
   const root = widgetRoot;
   if (!selection || !root?.sessionId) return;
@@ -964,7 +967,7 @@ function showTopic(id: string, reason?: 'sent' | 'answer') {
     return;
   }
   answerLanding = landing;
-  returnToRoot(selection);
+  returnToRoot(selection, reason === 'minted');
   if (!localTopicPaint) topicsView.closeMenu();
   bottomEditor.focus();
 }
@@ -1041,8 +1044,8 @@ function renderTopics() {
   const kids = topicKids(root.children ?? [], topic => { const id = root.aliases.get(topic) ?? topic; return listed.has(id) ? id : undefined; }, start => runTime(now - start));
   const owner = child ? [...kids].find(([, rows]) => rows.some(row => row.id === state.view.id))?.[0] : undefined;
   const unfiled = kids.get(undefined) ?? [], binding = { view: root.view.id, sessionId: root.sessionId };
-  const rows: TopicRow[] = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
-  if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ id: selection.topic, name: undefined, colour: 'new', archived: false, working: false, waiting: false, queued: false, unread: 0, kids: [] });
+  const rows: TopicRow[] = topics.ordered(root.topics).map(topic => ({ ...topic, type: 'listed', name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
+  if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   topicsView.render({ rows, unfiled, current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { ...binding, topic, name }).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { ...binding, topic, archived }).catch(reportError); },
@@ -1077,7 +1080,7 @@ function selectRecord(id: string) {
     if (child) viewTo(child.view);
   }
 }
-function returnToRoot(selection?: RootSelection) {
+function returnToRoot(selection?: RootSelection, minted = false) {
   disconnect(childStream); childStream = undefined;
   if (switching?.stream !== rootStream) switching = undefined;
   element('scroll').inert = !!switching;
@@ -1092,13 +1095,11 @@ function returnToRoot(selection?: RootSelection) {
     return;
   } else if (selection) {
     restoredSelections.add(root.sessionId); queryRestore = false;
-    const before = topics.shown();
-    if (!sameRootSelection(before, selection)) {
-      const provisional = before.type === 'topic' && topics.provisional(before.topic) ? before.topic : undefined;
-      saveBottomDraft(); topics.show(selection);
-      if (!sameRootSelection(before, topics.shown())) {
-        localTopicPaint = true; topicChanged(topics.shown(), provisional ? [{ from: provisional, to: undefined }] : []);
-      }
+    const key = draftKey(bottomTarget());
+    const { selection: change, moves } = topics.show(minted && selection.type === 'topic' ? { type: 'provisional', topic: selection.topic } : selection);
+    if (change) {
+      saveBottomDraft(key);
+      localTopicPaint = true; topicChanged(change.to, moves);
     }
     answerLanding = undefined;
   }
@@ -1544,9 +1545,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const track = (topic: TopicId | undefined) => {
     if (place.type === 'reply') sourceEditor.keepScroll();
     if (minted && user) {
-      topics.made(minted);
       transcriptHistory.newTopic(minted);
-      showTopic(minted, 'sent');
+      showTopic(minted, 'minted');
       submissionKey = draftKey({ type: 'topic', topic: minted }, origin, sendingSession);
       owner.submitting.delete(key); owner.submitting.add(submissionKey);
     } else if (minted) commandTopicSend = { topic: minted, room, session: sendingSession, view: origin, slide: !!bash, phase: 'waiting' };
@@ -1557,8 +1557,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
         refreshComposer();
         dockResized(element('dock').getBoundingClientRect().height);
       }
-    }, place, user ? working ? { type: 'waiting', prompt, mode: mode === 'follow_up' ? 'follow-up' : 'steer' }
-      : { type: 'idle', prompt, at: Date.now() } : undefined);
+    }, place, user ? working ? { kind: 'waiting', prompt, mode: mode === 'follow_up' ? 'follow-up' : 'steer' }
+      : { kind: 'local-user', prompt, at: Date.now() } : undefined);
   };
   const bindingOnSend = sessionOf(state);
   const post = (topic: TopicId | undefined) => fetchJSON('/prompt', {
@@ -1591,7 +1591,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   try {
     const result = await response;
     if (submissions.get(origin) !== owner) return;
-    if (result.disposition !== 'handled') draft.sent(files, submitted.attachments);
+    if (user || result.disposition !== 'handled') draft.sent(files, submitted.attachments);
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     if (outcome === 'handled' || room.sendId !== heldSendId()) clearDraft();
     transcript.sendResult(sendScope, outcome, room);

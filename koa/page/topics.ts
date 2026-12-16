@@ -3,6 +3,10 @@ import type { TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 const all: RootSelection = { type: 'all' };
+type Provisional = { type: 'provisional'; topic: TopicId };
+type Selection = RootSelection | Provisional;
+type Change = { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] };
+const rootSelection = (selection: Selection): RootSelection => selection.type === 'provisional' ? { type: 'topic', topic: selection.topic } : selection;
 export function resolveSelection(selection: RootSelection, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): RootSelection {
   if (selection.type === 'all') return all;
   const topic = merged.find(([from]) => from === selection.topic)?.[1] ?? selection.topic;
@@ -11,41 +15,39 @@ export function resolveSelection(selection: RootSelection, topics: readonly Topi
 
 export function createTopics(deps: { changed(): void }) {
   let session: string | undefined;
-  const sessions = new Map<string | undefined, { shown: RootSelection; known: Map<TopicId, Topic>; made: Set<TopicId>; aliases: Map<TopicId, TopicId> }>();
-  const shownIn = (id: string | undefined) => sessions.get(id)?.shown ?? all;
+  const sessions = new Map<string | undefined, { shown: Selection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
+  const shownIn = (id: string | undefined) => rootSelection(sessions.get(id)?.shown ?? all);
   const shown = () => shownIn(session);
   return {
     shown, shownIn,
-    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] } {
+    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): Change {
       const from = shown(), sameSession = sessions.has(session) && session === id, before = sessions.get(id);
-      const known = new Map(topics.map(topic => [topic.id, topic])), aliases = new Map(merged);
-      const made = before?.made ?? new Set<TopicId>();
-      for (const topic of made) if (known.has(topic) || aliases.has(topic)) made.delete(topic);
-      const selection = before?.shown ?? all;
-      const target = selection.type === 'topic' && made.has(selection.topic) ? selection : resolveSelection(selection, topics, merged);
+      const known = new Map(topics.map(topic => [topic.id, topic])), aliases = new Map(merged), selection = before?.shown ?? all;
+      const target = selection.type === 'provisional' && !known.has(selection.topic) && !aliases.has(selection.topic) ? selection : resolveSelection(rootSelection(selection), topics, merged);
       const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
-      session = id; sessions.set(id, { shown: target, known, made, aliases });
-      if (!sameRootSelection(from, target)) deps.changed();
-      return { ...(sameSession && !sameRootSelection(from, target) ? { selection: { from, to: target } } : {}), moves };
+      if (selection.type === 'provisional' && !known.has(selection.topic) && aliases.has(selection.topic)) moves.push({ from: selection.topic, to: aliases.get(selection.topic) });
+      session = id; sessions.set(id, { shown: target, known, aliases });
+      const to = shown(), changed = !sameRootSelection(from, to);
+      if (changed) deps.changed();
+      return { ...(sameSession && changed ? { selection: { from, to } } : {}), moves };
     },
     ordered(rows: readonly Topic[]): Topic[] {
       return [...rows].sort((a, b) => newestActivityFirst(a.at, b.at));
     },
-    made(topic: TopicId) { sessions.get(session)?.made.add(topic); },
-    provisional: (topic: TopicId) => sessions.get(session)?.made.has(topic) ?? false,
-    show(selection: RootSelection): void {
-      const current = sessions.get(session);
-      if (current && !sameRootSelection(selection, current.shown) && (selection.type === 'all' || current.known.has(selection.topic) || current.made.has(selection.topic))) {
-        if (current.shown.type === 'topic') current.made.delete(current.shown.topic);
-        current.shown = selection; deps.changed();
-      }
+    provisional(topic: TopicId) { const current = sessions.get(session)?.shown; return current?.type === 'provisional' && current.topic === topic; },
+    show(selection: Selection): Change {
+      const current = sessions.get(session), from = shown(), to = rootSelection(selection);
+      if (!current || sameRootSelection(from, to) || selection.type === 'topic' && !current.known.has(selection.topic)) return { moves: [] };
+      const moves = current.shown.type === 'provisional' ? [{ from: current.shown.topic, to: undefined }] : [];
+      current.shown = selection; deps.changed();
+      return { selection: { from, to }, moves };
     },
     aliases: (id: string | undefined): ReadonlyMap<TopicId, TopicId> => sessions.get(id)?.aliases ?? new Map(),
     resolveTopic(id: string | undefined, topic: TopicId): TopicId | undefined {
       const current = sessions.get(id), target = current?.aliases.get(topic) ?? topic;
-      return current && (current.known.has(target) || current.made.has(target)) ? target : undefined;
+      return current && (current.known.has(target) || current.shown.type === 'provisional' && current.shown.topic === target) ? target : undefined;
     },
-    memory: (): [string, RootSelection][] => [...sessions].flatMap<[string, RootSelection]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
+    memory: (): [string, RootSelection][] => [...sessions].flatMap<[string, RootSelection]>(([id, value]) => id === undefined ? [] : [[id, rootSelection(value.shown)]]),
   };
 }
 
