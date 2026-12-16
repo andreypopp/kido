@@ -43,7 +43,7 @@ export async function popups(context: Context, page: Page): Promise<void> {
         equal(await events(), ['toggle', 'toggle', 'close'], 'A press outside closes it');
       } else if (scenario === 'list') {
         const wrapper = await popup.locator(':scope > .ko-popup-content').evaluate(node => { const s = getComputedStyle(node); return { display: s.display, edges: [s.marginTop, s.marginBottom, s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth] }; });
-        equal(wrapper.display, 'flow-root'); require(wrapper.edges.every(value => value === '0px'), 'Natural wrapper adds no margin, padding or border');
+        equal(wrapper.display, 'flow-root'); equal(wrapper.edges, ['0px', '0px', '4px', '4px', '4px', '4px', '0px', '0px', '0px', '0px'], 'Natural wrapper adds only scrollable padding');
         const list = web.getByRole('listbox', { name: 'Tall choices' });
         await list.focus();
         const before = await web.evaluate(() => ({ page: scrollY, outer: document.querySelector('#outer')?.scrollTop }));
@@ -52,25 +52,25 @@ export async function popups(context: Context, page: Page): Promise<void> {
         require(selected); equal(selected.text, 'Row 39'); require(selected.inside, 'The last marked row is inside the visible Popup'); require(selected.scroll > 0, 'Popup is the actual scrolling container');
         equal(await web.evaluate(() => ({ page: scrollY, outer: document.querySelector('#outer')?.scrollTop })), before, 'Neither outer pane nor page scrolls');
         await list.press('Home');
-        equal(await popup.evaluate(node => node.scrollTop), 0);
+        equal(await popup.evaluate(node => node.scrollTop), 4, 'Home scrolls to the first row after the padding');
         equal(await web.evaluate(() => ({ page: scrollY, outer: document.querySelector('#outer')?.scrollTop })), before);
       } else if (scenario === 'growth') {
-        equal(await popup.evaluate(node => node.getBoundingClientRect().height), 46);
+        equal(await popup.evaluate(node => node.getBoundingClientRect().height), 54);
         await web.getByRole('button', { name: 'Grow child' }).click();
         await frames();
         equal(await popup.evaluate(node => node.getBoundingClientRect().height), 88, 'Child-only growth updates the Popup limit without new Popup props');
       } else {
         const pane = web.locator('[data-fixture]');
         const cases = [
-          { name: 'over', pane: 200, top: 100, bottom: 120, natural: 44, y: 50, height: 46 },
-          { name: 'under', pane: 200, top: 20, bottom: 40, natural: 44, y: 44, height: 46 },
+          { name: 'over', pane: 200, top: 100, bottom: 120, natural: 44, y: 42, height: 54 },
+          { name: 'under', pane: 200, top: 20, bottom: 40, natural: 44, y: 44, height: 54 },
           { name: 'larger-over', pane: 200, top: 110, bottom: 130, natural: 400, y: 8, height: 98 },
           { name: 'larger-under', pane: 200, top: 60, bottom: 80, natural: 400, y: 84, height: 108 },
-          { name: 'exact-over', pane: 200, top: 58, bottom: 78, natural: 44, y: 8, height: 46 },
-          { name: 'exact-under', pane: 200, top: 10, bottom: 142, natural: 44, y: 146, height: 46 },
-          { name: 'fractional', pane: 200, top: 70.5, bottom: 90.75, natural: 44, y: 20, height: 46 },
-          { name: 'top-edge', pane: 200, top: 0, bottom: 0, natural: 44, y: 4, height: 46 },
-          { name: 'bottom-edge', pane: 200, top: 200, bottom: 200, natural: 44, y: 150, height: 46 },
+          { name: 'exact-over', pane: 200, top: 66, bottom: 86, natural: 44, y: 8, height: 54 },
+          { name: 'exact-under', pane: 200, top: 10, bottom: 134, natural: 44, y: 138, height: 54 },
+          { name: 'fractional', pane: 200, top: 70.5, bottom: 90.75, natural: 44, y: 12, height: 54 },
+          { name: 'top-edge', pane: 200, top: 0, bottom: 0, natural: 44, y: 4, height: 54 },
+          { name: 'bottom-edge', pane: 200, top: 200, bottom: 200, natural: 44, y: 142, height: 54 },
           { name: 'zero-pane', pane: 0, top: 0, bottom: 0, natural: 44, y: -4, height: 2 },
         ];
         for (const sample of cases) {
@@ -88,7 +88,7 @@ export async function popups(context: Context, page: Page): Promise<void> {
         await web.locator('.ko-fixture-natural').evaluate(node => { if (node instanceof HTMLElement) node.style.height = '100px'; });
         await web.getByRole('textbox', { name: 'Anchor' }).fill('100,60,80');
         await frames();
-        equal(await popup.evaluate(node => node.getBoundingClientRect().height), 102);
+        equal(await popup.evaluate(node => node.getBoundingClientRect().height), 108);
         await pane.evaluate(node => { if (node instanceof HTMLElement) node.style.height = '140px'; });
         await frames();
         equal(await popup.evaluate(node => node.getBoundingClientRect().height), 48, 'Open Popup follows pane resize');

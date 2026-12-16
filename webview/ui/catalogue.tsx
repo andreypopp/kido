@@ -66,7 +66,7 @@ function Topics(): ReactNode {
   const colour = rows.find(row => row.id === current)?.colour ?? 'new';
   return <section className="ko-catalogue-topics" data-component="topics-list">
     <div className="ko-catalogue-topics-wide">{list('wide')}</div>
-    <div ref={narrow} className="ko-catalogue-topics-narrow">{list('narrow')}{anchor && <Popup anchor={anchor} label="Topics" onClose={() => setAnchor(undefined)}><div className="ko-catalogue-topics-wide">{list('wide')}</div></Popup>}</div>
+    <div ref={narrow} className="ko-catalogue-topics-narrow">{list('narrow')}{anchor && <Popup anchor={anchor} label="Topics" kind="topics" onClose={() => setAnchor(undefined)}><div className="ko-catalogue-topics-wide">{list('wide')}</div></Popup>}</div>
     <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><Band tint="neutral" bar="accent" width="measure">The composer in that topic.</Band></div>
   </section>;
 }
@@ -283,7 +283,7 @@ export function mountCatalogue(host: HTMLElement, empty = false): () => void {
     const [marked, setMarked] = useState(0);
     const [anchor, setAnchor] = useState({ left: 80, top: 180, bottom: 202 });
     const [tall, setTall] = useState(false);
-    return <><Theme /><h1>Webview UI</h1><p>Popup · square, anchored, keyboard first</p><div className="ko-catalogue-controls" onPointerDown={event => event.stopPropagation()}>
+    return <><Theme /><h1>Webview UI</h1><p>Popup · rounded, anchored, keyboard first</p><div className="ko-catalogue-controls" onPointerDown={event => event.stopPropagation()}>
       <button type="button" onClick={() => setOpen(value => !value)}>Toggle popup</button>
       <button type="button" onClick={() => setMarked(value => 1 - value)}>Mark next</button>
       <button type="button" onClick={() => setAnchor({ left: 80, top: 4, bottom: 26 })}>Anchor top</button>

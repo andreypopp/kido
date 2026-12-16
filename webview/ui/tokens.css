@@ -21,6 +21,7 @@
   --h-title: round(calc(var(--px) * 36), 1px);
   --side: round(calc(var(--px) * 24), 1px);
   --mark: round(calc(var(--px) * 12), 1px);
+  --r-popup: var(--s-4);
   --r-chip: round(calc(var(--px) * 4), 1px);
   --r-control: round(calc(var(--px) * 6), 1px);
   --measure: round(calc(var(--px) * 720), 1px);

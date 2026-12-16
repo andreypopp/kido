@@ -190,7 +190,7 @@ try {
   await page.locator('.comment-band').filter({ hasText: "Expiry checkt" }).getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Undo", exact: true }).waitFor();
   assert.equal(await js(page, "document.getElementById('toast').closest('button')"), null, "surface toast stays outside the tree button");
-  assert.equal(await js(page, "[document.getElementById('tree-surface'),document.getElementById('tree-dialog')].every(node=>getComputedStyle(node).borderRadius==='0px')"), true, "tree surfaces have square corners");
+  assert.equal(await js(page, "[document.getElementById('tree-surface'),document.getElementById('tree-dialog')].every(node=>getComputedStyle(node).borderRadius==='8px')"), true, "tree surfaces have rounded corners");
   await page.getByRole("button", { name: "Open the tree" }).click();
   await page.waitForFunction("document.getElementById('toast').closest('footer')!==null", undefined, { timeout: 5000 });
   await page.getByRole("button", { name: "Choose an agent" }).focus();

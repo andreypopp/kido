@@ -1473,7 +1473,7 @@ Chosen so far; design choices, not an authorisation to build.
   its band.
 - One session at a time: the session's name is large (16 pt 600)
   in the sidebar's top strip, with ⌄. Its menu stays the native
-  rounded macOS menu, not Koa's square Popup. The same holds for
+  rounded macOS menu, not koa's webview Popup. The same holds for
   the location's right-click menu (designer's reading).
 - The floating sidebar is a rounded card set in from the window
   (form B), with a 1 pt accent edge while it has the keyboard.

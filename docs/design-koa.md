@@ -1837,7 +1837,8 @@ pending feedback; a late reply cannot restore it.
 A completion, prompt or shell, is the library's popup at the caret:
 CodeMirror places it over the token's line, with its rows' text at
 the token's first character, or under the line when there is no room
-over it, and at least 8 design px inside the pane. It does not move
+over it. The left edge leaves room for the list inset without losing
+completion at the first character of a narrow draft. It does not move
 while the token grows, and it moves with the token when the draft
 wraps. The model and thinking pickers are the library's Popup with a
 List, over their word in the foot: the names start at the word's x,

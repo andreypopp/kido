@@ -1,7 +1,7 @@
 .ko-surface, .ko-popup, .ko-ui .cm-tooltip {
   box-sizing: border-box;
   border: 1px solid var(--line-color);
-  border-radius: 0;
+  border-radius: var(--r-popup);
   background: var(--ko-bg);
   color: var(--ko-fg);
   box-shadow: 0 var(--s-2) var(--s-5) color-mix(in srgb, var(--ko-fg) var(--line), transparent);
@@ -27,7 +27,8 @@
   scroll-margin: var(--popup-inset);
   text-indent: var(--popup-row-inset);
 }
-.ko-popup-content { display: flow-root; }
+.ko-popup-content { display: flow-root; padding: var(--s-2); }
+.ko-popup-topics > .ko-popup-content { padding: var(--s-4) var(--s-5); }
 .ko-popup .ko-row {
   height: var(--h-row);
   padding: 0 var(--popup-row-inset);
@@ -35,6 +36,7 @@
   white-space: nowrap;
 }
 .ko-popup .ko-row[aria-selected="true"] {
+  border-radius: var(--r-chip);
   background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg));
   box-shadow: none;
 }

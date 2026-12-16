@@ -129,7 +129,7 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
     equal(lengths.padding, Math.round(8 * size / 13), 'Scaled row padding');
     equal(lengths.line, 1, 'One-pixel edge');
     equal(lengths.lineHeight, Math.round(18 * size / 13), 'Scaled line height');
-    equal(lengths.height, rowHeight * 2 + 2, 'Whole rows and fixed edges determine Popup height');
+    equal(lengths.height, rowHeight * 2 + 2 + 2 * Math.round(4 * size / 13), 'Whole rows, padding and fixed edges determine Popup height');
     const popup = await page.locator('.ko-popup').evaluate(node => { const rect = node.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
     equal(popup.left, Math.round(popup.left), 'Whole-pixel Popup left');
     equal(popup.top, Math.round(popup.top), 'Whole-pixel Popup top');

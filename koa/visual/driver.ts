@@ -19,7 +19,7 @@ const fixtureTopicJSON = JSON.stringify(fixtureTopic);
 import { followMonitor } from '../testdata/follow-monitor.ts';
 type CompletionGeometry = { token: {left:number;top:number;bottom:number}; popup: {left:number;top:number;bottom:number;right:number;width:number}; label:number; gap:number; above:boolean };
 type Scenario = "transcript" | "dialogs" | "controls" | "exit" | "failed" | "completion" | "markdown" | "media" | "attachments" | "userMarkdown" | "thinkingMarkdown" | "reveal" | "lightbox" | "agents" | "composer" | "questions" | "bang" | "commands" | "notices" | "latest" | "sessions" | "views" | "jobs" | "paths";
-const completionFits = `(()=>{const node=document.querySelector('.koa-complete');if(!node||node.style.top==='-10000px')return false;const popup=node.getBoundingClientRect(),inset=parseFloat(getComputedStyle(document.querySelector('.completion-layer')).paddingLeft);return popup.top>=0&&popup.bottom<=innerHeight&&popup.left>=inset-.5&&popup.right<=innerWidth-inset+.5})()`;
+const completionFits = `(()=>{const node=document.querySelector('.koa-complete');if(!node||node.style.top==='-10000px')return false;const popup=node.getBoundingClientRect(),space=getComputedStyle(document.querySelector('.completion-layer'));return popup.top>=0&&popup.bottom<=innerHeight&&popup.left>=parseFloat(space.paddingLeft)-.5&&popup.right<=innerWidth-parseFloat(space.scrollPaddingRight)+.5})()`;
 const completionAtToken = `(()=>{const popup=document.querySelector('.koa-complete'),text=window.composer.text(),from=window.lastComplete?.result.from??text.lastIndexOf(' ')+1,parts=text.slice(0,from).split('\\n'),line=document.querySelectorAll('#prompt .cm-line')[parts.length-1];if(!popup||!line)return {error:'missing popup or token line'};let offset=parts.at(-1).length;const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<=node.textContent.length)break;offset-=node.textContent.length}if(!node)return {error:'missing token text'};const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.textContent.length,offset+1));const token=range.getBoundingClientRect(),box=popup.getBoundingClientRect(),label=popup.querySelector('.cm-completionLabel')?.getBoundingClientRect(),gap=Math.round(parseFloat(getComputedStyle(document.documentElement).fontSize) * 4 / 13);return {token:{left:token.left,top:token.top,bottom:token.bottom},popup:{left:box.left,top:box.top,bottom:box.bottom,right:box.right,width:box.width},label:label?.left,gap,above:popup.classList.contains('cm-tooltip-above')}})()`;
 function writeAsset(path: string, bytes: string | Buffer): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); }
 function requireValue<T>(value: T | null | undefined): T { require(value !== undefined && value !== null); return value; }
@@ -776,6 +776,33 @@ if (context.fixture === 'ArchivedTopics') {
   await line.click(); await control(popup, 'show 2 more').waitFor();
   await alignment(popup, 'popup');
   await capture('narrow-popup');
+  await web.setViewportSize({ width: 520, height: 200 });
+  await popup.waitFor({ state: 'detached' });
+  await line.click(); await control(popup, 'show 2 more').waitFor();
+  const insets = () => popup.evaluate(list => {
+    const surface = list.closest('.ko-popup');
+    if (!surface) throw Error('Missing topics popup');
+    const a = surface.getBoundingClientRect(), b = list.getBoundingClientRect();
+    return [b.left - a.left, a.right - b.right, b.top - a.top, a.bottom - b.bottom];
+  });
+  await ready(web);
+  const scrollGeometry = await popup.evaluate(list => {
+    const surface = list.closest('.ko-popup');
+    if (!(surface instanceof HTMLElement)) throw Error('Missing topics popup');
+    return { top: surface.scrollTop, client: surface.clientHeight, scroll: surface.scrollHeight, height: innerHeight, parent: surface.parentElement?.clientHeight, style: surface.getAttribute('style') };
+  });
+  equal(scrollGeometry.client < scrollGeometry.scroll, true, 'Topics popup scrolls: ' + JSON.stringify(scrollGeometry));
+  const start = await insets();
+  equal(JSON.stringify(start.slice(0, 3)), '[13,13,9]', 'Topics start inside the top and side insets');
+  await capture('narrow-scroll-top');
+  await control(popup, 'show 2 more').evaluate(row => {
+    const surface = row.closest('.ko-popup');
+    if (surface) surface.scrollTop = surface.scrollHeight;
+  });
+  const end = await insets();
+  equal(end[2] < start[2], true, 'The top padding scrolls away with the topics');
+  equal(end[3], 9, 'The last row ends inside the bottom inset');
+  await capture('narrow-scroll-end');
 
   await web.setViewportSize({ width: 1080, height: 800 });
   await popup.waitFor({ state: 'detached' });
@@ -1302,7 +1329,8 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         case "completion": case "bang":
             const popup = await webviewJS(web, "document.querySelector('.koa-complete')!==null")
             if (popup == true) {
-                await webviewUntil(web, completionFits);
+                try { await webviewUntil(web, completionFits); }
+                catch (error) { throw new Error(String(error) + ' placement=' + JSON.stringify(await webviewJS(web, `(()=>{const popup=document.querySelector('.koa-complete');return {rect:popup?.getBoundingClientRect(),style:popup?.getAttribute('style'),viewport:[innerWidth,innerHeight]}})()`))); }
             }
         break;
         case "thinkingMarkdown":

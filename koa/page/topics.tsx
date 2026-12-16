@@ -49,7 +49,7 @@ function TopicsView({ model, host, slot, register, order }: { model: Model; host
   useLayoutEffect(() => { model.clocks?.(); }, [model, menu]);
   const open = (word: HTMLElement) => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } }); });
   const list = <TopicsList all="all" {...model} {...callbacks} order={order} onOpen={open} />;
-  return <>{model.form === 'wide' && current && <TopicTitle row={current} />}{model.form === 'narrow' && child ? createPortal(list, slot) : list}{menu && <Popup anchor={menu.anchor} align={child ? 'end' : 'start'} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList all="all" {...model} {...callbacks} form="wide" order={order} holder={popupInteractions.current} /></div></Popup>}</>;
+  return <>{model.form === 'wide' && current && <TopicTitle row={current} />}{model.form === 'narrow' && child ? createPortal(list, slot) : list}{menu && <Popup anchor={menu.anchor} align={child ? 'end' : 'start'} label="Topics" kind="topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList all="all" {...model} {...callbacks} form="wide" order={order} holder={popupInteractions.current} /></div></Popup>}</>;
 }
 export function mountTopics(host: HTMLElement, slot: HTMLElement) {
   const root = createRoot(host);

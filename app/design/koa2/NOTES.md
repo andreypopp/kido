@@ -168,15 +168,13 @@ States 5a and 5b.
   line is less than the popup's height, it opens under the line:
   its top is 4 px under the line.
 - Horizontal: the text of its rows starts at the x of the token's
-  first character (the popup's left edge is 9 px left of it: 1 px
-  edge, 8 px row padding). The popup is moved left only to stay 8
+  first character (the popup's left edge accounts for the
+  border, popup padding and row inset). The popup is moved left only to stay 8
   px inside the pane's right edge.
 - It does not move while the user types more of the token. It
   moves with the token when the draft wraps or scrolls.
-- Square corners: no radius on the popup and on its rows, and no
-  padding round the rows; the marked row's 8% fill goes from edge
-  to edge. The 1 px edge at 18% and the shadow stay (the user
-  confirmed it, 2026-12-10).
+- See the shared popup spec for corners and padding. The edge and
+  shadow stay.
 - No hint line ("↑↓ move · ⇥ ↩ accept · ⎋ close") in the completion
   popup (the user, 2026-12-10). The rows and the keys do not
   change.
@@ -252,8 +250,7 @@ where they differ:
 
 ## The user's decisions on the open points (2026-12-10)
 
-- The completion popup keeps its 1 px edge line (square corners,
-  no hint line).
+- The completion popup keeps its 1 px edge line and has no hint line.
 - A code block has no fill: the code font and the 16 px indent
   only.
 - "↓ Latest" is a text row in the composer's band, over the queue
@@ -363,8 +360,7 @@ and their directories.
 ## The parts that were undesigned (the user approved them, 2026-12-10: "looks good"; the user: "let's design what's undesigned")
 
 - **The model's and the thinking level's pickers** (17a, 17b): the
-  completion's popup (square, the 1 px edge, the shadow, no hint
-  line), over the word in the foot that opens it, its bottom 4 px
+  completion's popup (the 1 px edge, the shadow, no hint line), over the word in the foot that opens it, its bottom 4 px
   over the foot's line, the rows' text at the word's x. A check in
   the accent colour marks the value in use; the marked row has the
   8% fill. The model's rows: the name in the code font, the

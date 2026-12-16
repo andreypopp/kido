@@ -166,7 +166,7 @@ export async function components(context: Context, page: Page): Promise<void> {
     equal(surface.border, surface.strong, 'Dark floating surfaces use the strong line');
     require(surface.border !== light[index].border, 'Dark edge differs from the light edge');
     equal(surface.width, '1px');
-    equal(surface.radius, '0px');
+    equal(surface.radius, '8px');
   }
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   equal(await surfaces(), light, 'Returning to light restores both floating surfaces');

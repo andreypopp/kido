@@ -41,5 +41,6 @@
   color: var(--faint-text);
   font: var(--fs-mini)/var(--lh-ui) var(--code);
 }
-.ko-row-rule, .ko-popup .ko-row.ko-row-rule[aria-selected="true"] { box-shadow: inset 0 1px 0 var(--line-color); }
+.ko-row-rule { position: relative; }
+.ko-row-rule::before { content: ''; position: absolute; inset: 0 0 auto; height: 1px; background: var(--line-color); }
 .ko-match { color: var(--accent); }

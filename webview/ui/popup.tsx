@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 export type Anchor = { left: number; right?: number; top: number; bottom: number };
-export function Popup(props: { anchor: Anchor; label: string; role?: 'dialog' | 'menu'; align?: 'start' | 'end'; opener?: Element | null; closeOnEscape?: boolean; onClose(): void; children: ReactNode }): ReactNode {
+export function Popup(props: { anchor: Anchor; label: string; kind?: 'topics'; role?: 'dialog' | 'menu'; align?: 'start' | 'end'; opener?: Element | null; closeOnEscape?: boolean; onClose(): void; children: ReactNode }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const close = useRef(props.onClose);
@@ -23,7 +23,7 @@ export function Popup(props: { anchor: Anchor; label: string; role?: 'dialog' | 
       const style = view.getComputedStyle(node);
       const gap = parseFloat(style.marginBlockStart);
       const inset = parseFloat(style.scrollMarginInlineStart);
-      const rowInset = parseFloat(style.textIndent);
+      const rowInset = parseFloat(style.textIndent) + parseFloat(view.getComputedStyle(natural).paddingInlineStart);
       const width = node.getBoundingClientRect().width;
       const whole = natural.getBoundingClientRect().height + node.offsetHeight - node.clientHeight;
       const left = Math.max(inset, Math.min(end === undefined ? props.anchor.left - rowInset - node.clientLeft : end - width, parent.clientWidth - width - inset));
@@ -53,5 +53,5 @@ export function Popup(props: { anchor: Anchor; label: string; role?: 'dialog' | 
     };
   }, [props.anchor.left, props.anchor.top, props.anchor.bottom, end]);
   useLayoutEffect(() => place.current?.());
-  return <div ref={ref} className="ko-popup" role={props.role ?? 'dialog'} aria-label={props.label} style={{ left: position?.left, top: position?.top, maxHeight: position?.height, visibility: position ? undefined : 'hidden' }}><div ref={content} className="ko-popup-content">{props.children}</div></div>;
+  return <div ref={ref} className={props.kind === 'topics' ? 'ko-popup ko-popup-topics' : 'ko-popup'} role={props.role ?? 'dialog'} aria-label={props.label} style={{ left: position?.left, top: position?.top, maxHeight: position?.height, visibility: position ? undefined : 'hidden' }}><div ref={content} className="ko-popup-content">{props.children}</div></div>;
 }

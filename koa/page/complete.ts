@@ -152,8 +152,8 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
       }),
       feedback,
       tooltips({ position: 'absolute', parent: layer, tooltipSpace() {
-        const style = getComputedStyle(layer), inset = parseFloat(style.paddingLeft), row = parseFloat(style.paddingRight), gap = parseFloat(style.paddingTop);
-        return { left: inset + row, right: innerWidth - inset + row, top: gap, bottom: innerHeight - gap };
+        const style = getComputedStyle(layer), shift = parseFloat(style.paddingRight), gap = parseFloat(style.paddingTop);
+        return { left: parseFloat(style.paddingLeft) + shift, right: innerWidth - parseFloat(style.scrollPaddingRight) + shift, top: gap, bottom: innerHeight - gap };
       } }),
       autocompletion({ override: [source], defaultKeymap: false, icons: false, aboveCursor: true, activateOnTypingDelay: 20, interactionDelay: 0, maxRenderedOptions: 200, tooltipClass: () => 'koa-complete' + (shell.type === 'list' ? ' sh' : ''), optionClass: completion => { const item = options.get(completion); return 'ko-row ko-row-fill' + (item ? ' cm-completion-' + item.kind : ''); }, addToOptions: [{ position: 90, render(completion) {
         const item = options.get(completion);

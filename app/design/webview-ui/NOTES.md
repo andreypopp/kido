@@ -56,7 +56,7 @@ note is right and this file has a fault.
 | accent | `--ko-color-4` | the focus, links, fills |
 | action | the accent in light; 70% accent with 30% text in dark (`--action`) | the main text action, for a contrast of 4.5 |
 | on accent | white (`--on-accent`), the one colour literal | text on the filled button |
-| radii | 6 for a filled control (`--r-control`), 4 for a key chip (`--r-chip`), scaled; popups and surfaces are square | |
+| radii | 6 for a filled control (`--r-control`), 4 for a key chip (`--r-chip`), 8 for a popup surface (`--r-popup`), scaled | |
 | accent band | 9% accent over page | koa's user message |
 | ok, error, warning | `--ko-color-2`, `-1`, `-3` | added, deleted and failed, a question and a warning |
 | text edge | 24 (20 under 560) | where text starts |
@@ -188,9 +188,8 @@ tokens.
 
 ## The user's decisions (2026-12-10)
 
-1. One Popup shape for all pages: square. kodiff's menus (Send,
-   the floating tree, the keys card) lose their 9 to 12 radius
-   when kodiff moves to the library.
+1. One Popup shape for all pages, including kodiff's menus, floating
+   tree and keys card. The corners use the popup radius.
 2. konfigure takes the library's look as it is. Its own
    differences (the bottom action bar, the cards for questions,
    its fields) are designed again on the library's components
