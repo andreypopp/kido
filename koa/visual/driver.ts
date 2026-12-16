@@ -660,8 +660,17 @@ if (context.fixture === 'ChildWidget') {
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
   const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
   await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===4");
+  const childGeometry = await web.locator('#topics>.ko-topics').evaluate(list =>
+    [...list.querySelectorAll('.ko-topic-kid-name')].map(name => [
+      name.textContent, name.getBoundingClientRect().left - list.getBoundingClientRect().left,
+      name.parentElement?.getBoundingClientRect().height,
+    ]));
+  equal(JSON.stringify(childGeometry), JSON.stringify([['@planner', 24, 22], ['@explore-router', 36, 22], ['make e2e', 24, 22], ['@unfiled', 12, 22]]), 'Child rows indent from the rail by depth');
   await advanceReplay(web);
   await context.until(web, "document.querySelector('#topics .ko-topic-all .ko-count')?.textContent==='3'");
+  const markWeights = await web.locator('#topics>.ko-topics .ko-topic-mark').evaluateAll(marks =>
+    marks.filter(mark => mark.textContent?.trim()).map(mark => getComputedStyle(mark.querySelector('.ko-count') ?? mark).fontWeight));
+  equal(JSON.stringify([...new Set(markWeights)]), JSON.stringify(['600', '400']), 'Unread counts are semibold and times are regular');
   await capture('root');
   await js(web, `(()=>{
     const nodes=()=>[...document.querySelectorAll('#topics>.ko-topics .ko-topic,#topics>.ko-topics .ko-topic-kid')];
@@ -677,7 +686,7 @@ if (context.fixture === 'ChildWidget') {
   await select('@planner');
   await select('make e2e'); await selected('make e2e');
   await context.until(web, "document.querySelector('#jobv').textContent.includes('server_keeps_clients')"); await capture('job');
-  await web.locator('#topics .ko-topic-owner').click();
+  await web.locator('#topics .ko-topic[data-topic-colour="0"]').click();
   await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"); await ready(web);
   equal(await js(web, '(cancelAnimationFrame(window.widgetFrame),JSON.stringify(window.widgetFrames))'), '[]', 'Every paint preserves every widget row and rectangle');
   context.captured.add('geometry');
@@ -716,14 +725,16 @@ if (context.fixture === 'ArchivedTopics') {
   };
   const capture = (name: string) => captureThemes(context, name);
   const alignment = async (list: typeof wide, label: string) => {
-    const [control, topic] = await list.evaluate(node => ['.ko-topic-archive-control', '.ko-topic-archived .ko-topic-name'].map(selector => {
-      const text = node.querySelector(selector)?.firstChild;
-      if (!text) throw Error(`Missing text: ${selector}`);
-      const range = document.createRange(); range.selectNodeContents(text);
-      return range.getBoundingClientRect().left;
-    }));
-    context.log(`ArchivedTopics ${label}: control=${control}px topic=${topic}px`);
-    require(Math.abs(control - topic) <= 0.5, `${label} control and topic names align`);
+    const geometry = await list.evaluate(node => {
+      const start = node.getBoundingClientRect().left;
+      return ['.ko-topic-all .ko-topic-name', '.ko-topic-label', '.ko-topic-archived .ko-topic-name', '.ko-topic-archive-control'].map(selector => {
+        const element = node.querySelector(selector), text = element?.firstChild;
+        if (!element || !text) throw Error(`Missing text: ${selector}`);
+        const range = document.createRange(); range.selectNodeContents(text);
+        return [range.getBoundingClientRect().left - start, element.closest('.ko-topic')?.getBoundingClientRect().height ?? element.getBoundingClientRect().height];
+      });
+    });
+    equal(JSON.stringify(geometry), JSON.stringify([[0, 26], [0, 26], [12, 22], [12, 22]]), `${label} headings and rows align to the rail`);
   };
   await context.until(web, "document.querySelectorAll('#topics > .ko-topics .ko-topic-archived').length===6");
   equal(await wide.locator('.ko-topic-archive-control').count(), 0);
@@ -903,6 +914,15 @@ if (context.fixture === 'TopicsWidget') {
   context.captured.add('geometry');await web.setViewportSize({width:1080,height:800});await ready(web);
   await web.locator('#topics .ko-topic-all').click();await context.until(web,"document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
   await ready(web);
+  await capture('all-shown');
+  if (!context.selection || [...context.selection].some(name => /^heading-/.test(name))) {
+    const heading = web.locator('#topics .ko-topic-all');
+    await heading.hover(); await capture('heading-hover');
+    await web.mouse.move(700,500);
+    await web.locator('#topics .ko-topics').dispatchEvent('keydown', { key: 'Home', bubbles: true });
+    await heading.and(web.locator('[aria-selected=true]')).waitFor(); await capture('heading-marked');
+    await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
+  }
   equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
   await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
   await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });

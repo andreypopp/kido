@@ -2719,8 +2719,9 @@ rename, an archive, a merge, a move and reading a topic are not
 activity; a merge's target stands by its newest message. A topic
 with no activity has no date in the widget and sorts after topics
 with activity. So every
-page and a reload see one order. "all topics" is always the first
-row, with the sum of the live topics' unread replies; archived topics stay under their label by the same key.
+page and a reload see one order. The heading "All topics" is always
+the first row, with the sum of the live topics' unread replies;
+archived topics stay under the heading "Archived" by the same key.
 
 The order holds, so that a row never moves under the user: while the
 pointer is over the list, during a drag, a rename and while the list
@@ -2773,12 +2774,12 @@ new view is part of the switch's commit, so no frame shows the
 widget without its marks or with the previous child's.
 
 The mark follows the view, not the root's selection. The shown
-child's row has the strong band and the 3 px bar in its topic's
-colour, its topic's row the pale band and the pale bar, and no other
-row is marked (the designer's ruling: one strong row and one pale
-topic). The child's topic is open, also past "+ N more" when the
-child is under it. An unfiled child marks no topic; its row has the
-strong band and bar in the neutral tone. A topic row or "all topics"
+child's row has the band and its segment of the group's rail in its
+topic's colour, and no other row is marked, also not its topic (the
+designer's ruling: one marked row). The child's topic is open, also
+past "+ N more" when the child is under it. An unfiled child marks
+no topic; its row has the band and the rail segment in the neutral
+tone. A topic row or "all topics"
 returns to the root view with that topic, a child row shows that
 child, and the shown child's row does nothing. Control-Tab from a
 child goes to the next topic in the root view, also from a job view,
