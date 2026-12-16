@@ -211,7 +211,12 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   assert.equal(evaluate("element('transcript').dataset.topicColour"), 'new');
   assert.equal(evaluate('window.localRow?.classList.contains("waiting")'), true);
   assert.equal(evaluate('bottomEditor.text()'), '');
-  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}],queue});renderDirty()");
+  assert.equal(evaluate('window.topicsShown.rows[0]?.id'), topic, 'the unlisted topic is first in the widget');
+  assert.equal(evaluate('window.topicsShown.rows[0]?.colour'), 'new');
+  const order = evaluate('JSON.stringify(window.topicsShown.rows.map(row => row.id))');
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:Date.now()}],queue});renderDirty()");
+  assert.equal(evaluate('JSON.stringify(window.topicsShown.rows.map(row => row.id))'), order);
+  assert.equal(evaluate('window.topicsShown.rows[0]?.colour'), 2);
   assert.equal(evaluate("element('transcript').dataset.topicColour"), '2');
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)===window.localRow"), true);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').mode"), mode === 'prompt' ? 'steer' : 'follow-up');
@@ -1372,7 +1377,7 @@ test('each stream reconnects with its own cursor and a pending child reconnects 
 });
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const provisionalName =')) + '\nreturn callbacks; }';
+  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const list =')) + '\nreturn callbacks; }';
   for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
     const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
     let focused = 0;

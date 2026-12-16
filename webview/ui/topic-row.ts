@@ -1,7 +1,7 @@
 type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicCurrent = string | { child: string; owner?: string };
-export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
+export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5 | 'new'; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 export const KID_LIMIT = 6;
 export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: number } {
@@ -25,7 +25,8 @@ export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | 
   const places = new Map(held.map((id, index) => [id, index]));
   const known = rows.filter(row => places.has(row.id)).sort((a, b) => (places.get(a.id) ?? 0) - (places.get(b.id) ?? 0));
   const end = known.findLastIndex(row => !row.archived) + 1;
-  return [...known.slice(0, end), ...rows.filter(row => !places.has(row.id) && !row.archived), ...known.slice(end), ...rows.filter(row => !places.has(row.id) && row.archived)];
+  const added = rows.filter(row => !places.has(row.id));
+  return [...added.filter(row => row.colour === 'new'), ...known.slice(0, end), ...added.filter(row => row.colour !== 'new' && !row.archived), ...known.slice(end), ...added.filter(row => row.archived)];
 }
 export function createTopicOrder() {
   let ids: readonly string[] | undefined;

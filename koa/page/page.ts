@@ -20,6 +20,7 @@ import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
+import type { TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsURL, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
 import { element, node, setText } from './transcript/dom.ts';
@@ -1040,8 +1041,9 @@ function renderTopics() {
   const kids = topicKids(root.children ?? [], topic => { const id = root.aliases.get(topic) ?? topic; return listed.has(id) ? id : undefined; }, start => runTime(now - start));
   const owner = child ? [...kids].find(([, rows]) => rows.some(row => row.id === state.view.id))?.[0] : undefined;
   const unfiled = kids.get(undefined) ?? [], binding = { view: root.view.id, sessionId: root.sessionId };
-  const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
-  topicsView.render({ rows, unfiled, provisional: !child && selection.type === 'topic' && topics.provisional(selection.topic), current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, focus: () => bottomEditor.focus(), onShow: showTopic,
+  const rows: TopicRow[] = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
+  if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ id: selection.topic, name: undefined, colour: 'new', archived: false, working: false, waiting: false, queued: false, unread: 0, kids: [] });
+  topicsView.render({ rows, unfiled, current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { ...binding, topic, name }).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { ...binding, topic, archived }).catch(reportError); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { ...binding, from, into }).catch(reportError); },

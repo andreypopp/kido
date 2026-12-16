@@ -797,6 +797,65 @@ if (context.fixture === 'ArchivedTopics') {
   context.captured.add('drag-reveal');
   return;
 }
+if (context.fixture === 'ProvisionalTopic') {
+  const initial = topicClock + `const Source = EventSource;
+    window.EventSource = class extends Source { constructor(...args) {
+      super(...args); window.topicSource = this;
+      this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicState = record; });
+    } };`;
+  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
+  const wide = web.locator('#topics > .ko-topics'), popup = web.locator('#topics .ko-popup .ko-topics');
+  const current = '.ko-topic-current:not(.ko-topic-all)';
+  const rects = (list: typeof wide) => list.locator('.ko-topic').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()));
+  const capture = async (form: string) => {
+    for (const theme of ['light', 'dark'] as const) {
+      const name = form + '-' + theme;
+      if (context.selection && !context.selection.has(name)) continue;
+      await context.setTheme(theme);
+      await context.pageSnapshot(name, 'ProvisionalTopic');
+    }
+  };
+  let topic: string | undefined;
+  await web.route('**/prompt', async route => {
+    topic = route.request().postDataJSON().topic;
+    await route.fulfill({ json: { disposition: 'queued' } });
+  });
+  await wide.locator('.ko-topic-all.ko-topic-current').waitFor();
+  await js(web, "window.composer.setText('Check the new release notes.')");
+  await web.locator('#prompt .cm-content').press('Enter');
+  const neutral = wide.locator(current + '[data-topic-colour="new"]');
+  await neutral.waitFor();
+  equal(await wide.locator('.ko-topic').nth(1).locator('.ko-topic-name').textContent(), 'New topic');
+  equal(await neutral.getAttribute('draggable'), 'false');
+  equal(await neutral.locator('.ko-topic-act').count(), 0);
+  await neutral.locator('.ko-topic-name').dispatchEvent('dblclick');
+  equal(await neutral.locator('input').count(), 0);
+  await ready(web);
+  const wideBefore = await rects(wide);
+  await capture('wide');
+
+  await web.setViewportSize({ width: 520, height: 800 });
+  await web.locator('#topics > button.ko-topics-line').click();
+  await popup.locator(current + '[data-topic-colour="new"]').waitFor();
+  equal(await popup.locator('.ko-topic').nth(1).getAttribute('data-topic-colour'), 'new');
+  await ready(web);
+  const popupBefore = await rects(popup);
+  const provisional = await popup.locator(current).elementHandle();
+  await capture('popup');
+
+  await js(web, `topicSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicState,topics:[...topicState.topics,
+    {id:${JSON.stringify(requireValue(topic))},colour:5,archived:false,at:Date.now()+1}]})}))`);
+  await popup.locator(current + '[data-topic-colour="5"]').waitFor();
+  equal(await provisional.getAttribute('data-topic-colour'), '5', 'the popup keeps the same row');
+  equal(await popup.locator(current).getAttribute('draggable'), 'true');
+  equal(await rects(popup), popupBefore, 'the popup keeps every row rect');
+  await web.setViewportSize({ width: 1080, height: 800 });
+  await wide.locator(current + '[data-topic-colour="5"]').waitFor();
+  await ready(web);
+  equal(await rects(wide), wideBefore, 'the widget keeps every row rect');
+  context.captured.add('geometry');
+  return;
+}
 if (context.fixture === 'TopicsWidget') {
   const initial = topicClock + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);

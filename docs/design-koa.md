@@ -2575,8 +2575,9 @@ state. The server picks the topic's colour from rows that the page
 does not see, so until the state lists the topic its chat, its
 title "New topic" and its composer have the neutral ink of the
 new-topic composer, with the same geometry, and take the colour in
-place (design ruling). The topic list and the popup show the topic
-only from the state. A refused send stays in the minted topic's view
+place (design ruling). The widget and popup show a neutral "New topic"
+at the top of the live list. When the state lists the topic, the row
+gets its colour and actions without moving. A refused send stays in the minted topic's view
 with the text in its composer; when the user leaves it unlisted, the
 minted id goes and the draft goes to the new-topic draft of all
 topics. A `!` command still switches after its answer, the
@@ -2721,8 +2722,9 @@ The order holds, so that a row never moves under the user: while the
 pointer is over the list, during a drag, a rename and while the list
 has the keyboard's mark, while the narrow form's popup is open, and
 during a Control-Tab walk until Control goes up. The list
-(`webview/ui/topics-list.tsx`) owns that hold; a new row that comes
-during a hold joins the end of its group. When the hold ends the list
+(`webview/ui/topics-list.tsx`) owns that hold. A new row that comes
+during a hold joins the end of its group, except for a provisional
+topic, which takes the first live slot. When the hold ends the list
 takes koa's order at once, with no animation. Control-Tab and
 Control-Shift-Tab walk all topics and the live topics in the order
 that the list shows, from the bottom composer or a reply field; the

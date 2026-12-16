@@ -138,6 +138,16 @@ test('archived rows go last unless a hold keeps them in place', () => {
   assert.equal(topicLabel([row('a', { archived: true })]), 0);
 });
 
+test('a held list gives a provisional topic its slot before the server lists it', () => {
+  const order = createTopicOrder(), popup = {};
+  const old = [row('a'), row('b')];
+  order.rows(old); order.hold(popup, true);
+  order.rows([row('new-topic', { colour: 'new' }), ...old]);
+  assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);
+  order.rows([row('new-topic'), ...old]);
+  assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);
+});
+
 test('a popup transfers its held order to a keyboard walk across two list renders', () => {
   const order = createTopicOrder(), popup = {}, walk = {};
   order.rows([row('a'), row('b'), row('c')]); order.hold(popup, true);
