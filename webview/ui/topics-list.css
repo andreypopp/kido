@@ -82,7 +82,7 @@
   height: var(--h-row);
   padding: var(--s-2) var(--s-5) 0;
   color: var(--faint-text);
-  font: var(--fs-mini)/var(--lh-ui) var(--code);
+  font: var(--fs-mini)/var(--lh-ui) var(--prose);
 }
 .ko-popup .ko-topic-label { padding-inline: var(--popup-row-inset); }
 .ko-topics-line {
