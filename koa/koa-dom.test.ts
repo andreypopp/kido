@@ -1060,6 +1060,47 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
 }
 
 
+test('the native selection hook sends record view requests', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  const ids = ['topic/00000001-bbbbbbbb', 'topic/00000001-bbbbbbbb/a/child', ''];
+  Object.assign(app.context, { ids });
+  const requests = evaluate(`state={...state,sessionId:'root-session',view:{...state.view,type:'job',record:'shown-job'}};const requests=[];
+    fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
+    window.__koSelect('shown-job');
+    for(const id of ids)window.__koSelect(id);
+    JSON.stringify(requests)`);
+  assert.deepEqual(JSON.parse(String(requests)), ids.map(id => ['/view', { type: 'record', sessionId: 'root-session', id }]));
+});
+
+test('the location names the applied record and keeps the root location in child views', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  const topic = 'topic/00000001-bbbbbbbb', agent = topic + '/a/child', job = topic + '/j/build';
+  Object.assign(app.context, { records: idleTopicRecords(), topic, agent, jobRecord: job });
+  const result = evaluate(`const initial=records.find(record=>record.type==='state');
+    const root={...initial,sessionFile:'/saved/session.jsonl',topics:initial.topics.map(row=>({...row,record:row.id==='bbbbbbbb'?topic:undefined}))};
+    const read=()=>{flushLocation();return Object.fromEntries(new URLSearchParams(location.search))};
+    const show=record=>{stateRecord(record);return read()};
+    const select=topic=>({...root,view:{...root.view,selection:{type:'topic',topic}}});
+    const all=show({...root,view:{...root.view,selection:{type:'all'}}});
+    const selected=show(select('bbbbbbbb'));
+    const unaddressable=show(select('aaaaaaaa'));
+    stateRecord(select('bbbbbbbb'));
+    const {topics,merged,...common}=root;
+    const waiting=show({...common,sessionId:'child-session',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});
+    rootFeed.source.onmessage({data:JSON.stringify({...root,children:[{id:agent,view:'agent',kind:'agent',name:'agent',state:'idle'}]})});
+    const subagent=read();
+    restoration={sessionId:root.sessionId,selection:{type:'all'}};
+    const restoring=show({...common,view:{id:'build',type:'job',path:[...root.view.path,{id:'build',name:'build',type:'job'}],record:jobRecord,job:{name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job'}}});
+    restoration=undefined;writeLocation();
+    const running=read();
+    JSON.stringify({all,selected,unaddressable,waiting,subagent,restoring,running});`);
+  const root = { session: '/saved/session.jsonl', topic: B, at: 'following' };
+  assert.deepEqual(JSON.parse(String(result)), {
+    all: { ...root, topic: 'all', record: '' }, selected: { ...root, record: topic }, unaddressable: { ...root, topic: A },
+    waiting: root, subagent: { ...root, record: agent }, restoring: { ...root, record: agent }, running: { ...root, record: job },
+  });
+});
+
 test('root session and shown topic are written to the location without replacing memory', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -5845,8 +5886,8 @@ test('a job view that is idle schedules no frame', async () => {
   const page = await windowPage();
   page.open(page.rows(0, 20));
   page.settle(4);
-  page.evaluate("apply({...state,type:'state',view:{...state.view,type:'job',id:'job',job:{name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}})");
-  page.step(16); page.step(16);
+  page.evaluate("apply({...state,type:'state',view:{...state.view,type:'job',id:'job',record:'z/j/job',job:{name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}})");
+  page.step(16); page.step(16); page.step(500);
   assert.deepEqual([page.queued.size, page.timers.size], [0, 0]);
 });
 

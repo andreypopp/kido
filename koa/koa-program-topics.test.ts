@@ -32,6 +32,7 @@ test('a selected child-only topic stays readable without activity after archive 
     const child = root.children?.find(child => child.name === 'kid'); assert.ok(child);
     let address = '';
     await pollUntil(async () => { address = (await app.statusRevisions()).at(-1)?.status.records.find(record => record.title === 'Work')?.id ?? ''; return !!address; });
+    assert.equal(topic.record, address);
     assert.equal((await app.post('view', { type: 'record', id: child.id })).status, 200);
     const childState = await app.until(ofType('state', record => record.view.type === 'subagent'));
     assert.equal((await app.post('seen', { sessionId: root.sessionId, topics: [] })).status, 200);

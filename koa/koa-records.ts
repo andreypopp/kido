@@ -2,7 +2,7 @@ import type { components } from "../webview/ko-api.d.ts";
 import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId, RootSelection } from "./records.ts";
 
 export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
-export type Topic = { id: TopicId; name?: string; archived: boolean; at?: number; colour: Colour };
+export type Topic = { id: TopicId; record?: string; name?: string; archived: boolean; at?: number; colour: Colour };
 export function newestActivityFirst(a: number | undefined, b: number | undefined): number {
   return a === undefined ? (b === undefined ? 0 : 1) : b === undefined ? -1 : b - a;
 }

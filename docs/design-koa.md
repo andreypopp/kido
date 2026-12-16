@@ -618,7 +618,7 @@ of its URL with `replaceState`, and keeps `history.state` as it is.
 It writes on a session change, a selection switch and a reader position
 that has settled: no load request is open and the placement is
 done, so an interim position never reaches the location. A
-subagent or job view does not write it. Kido.app reports the
+subagent or job view does not change these parts. Kido.app reports the
 location to ko, which keeps it in the pane's surface and in the
 saved session. A document with no `history.state` (a restore or a
 `/restart`) takes its selection and position from the query, only
@@ -629,6 +629,16 @@ position does. The drafts and the positions of the other topics and
 sessions are not in the location (user decision): it is too small
 for them, and it is not private enough for a draft. A restore loses
 them; koa keeps no file of its own for them.
+
+The location also names the status record of the shown view
+(`record=`) for Kido.app ("Kido.app and browser embedding"): the
+empty id for all topics, the shown topic's record, or the record of
+the subagent or job. A subagent or job view writes only `record=` and
+keeps the root's session, selection and position. A shown view with
+no record (a topic without one, "Status records and signals", or a
+subagent that the root's state does not list yet) has no `record=`,
+so the app highlights no row. Nothing is written while a restore is
+pending, and a restore does not read `record=`.
 
 A client with its own navigation can name a view on each request.
 Named requests do not change the pane's selection. Only the selection
@@ -3040,7 +3050,10 @@ the shown topic. The counts come from the host's read state
 falling count is published at once; a rising count waits 300 ms,
 and each rise starts the wait again, so a reply that an attentive
 client reads in that time gives no label (user decision). The
-page's own counts have no wait.
+page's own counts have no wait. Each topic row of the root's state
+carries its record id (`record`), as each child carries its own, so
+the page can name the shown topic's record without the address
+formula.
 
 A subagent's record is `/a/<session key>` under its parent's record,
 or under its topic's record for a child of the root; a job's is
@@ -3208,6 +3221,15 @@ light/dark fallback otherwise. The native app owns menu key routing.
 The page's find and quote hooks let native actions work with a
 virtualized transcript without giving the app a second transcript
 model. A background page cannot use the focus bridge to select a pane.
+The selection hook `window.__koSelect(id)` takes a status record id
+(a topic, a subagent or a job, or the empty id for all topics) and
+runs the page's own switch to that view, as a link in the page does;
+the id of the shown record and an id that names no live view change
+nothing. The page reports the
+record of its shown view in its location (`record=`, "Views"), so
+the app reads what the page shows from the URL that it observes.
+The hook works once the page shows a session: the app calls it only
+after the location names a record.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

@@ -9,7 +9,7 @@ export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash';
 type MessageTopic = { topic: TopicId; at: number } & ({ type: 'user'; index: number } | { type: 'post'; call: string });
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type TopicChange = { type: 'message'; key: MessageKey } | { type: 'bash'; index: number } | { type: 'listing'; topic: TopicId } | { type: 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
-type TopicData = Omit<Topic, 'at' | 'name'> & { position: number; naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
+type TopicData = Omit<Topic, 'at' | 'name' | 'record'> & { position: number; naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
 type Contributions = { messages: number; pairs: number; order: Order };
 type Data = {
   rows: Map<TopicId, TopicData>;

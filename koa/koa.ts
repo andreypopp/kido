@@ -337,8 +337,8 @@ Everything after -- is message text.
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const topicProjection = (agent: Agent, selected = tree.view()) => {
-      const { children, snapshot, keep } = liveRecords(agent, selected);
-      return { snapshot, keep, children: children.map((entry): TopicChild => {
+      const { children, topics, snapshot, keep } = liveRecords(agent, selected);
+      return { snapshot, topics, keep, children: children.map((entry): TopicChild => {
         const topic = entry.topic;
         const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
         return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
@@ -350,8 +350,8 @@ Everything after -- is message text.
       const view = agentViewOf(agent), selected = tree.view();
       const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
-      const { children, snapshot } = topicProjection(agent, selected);
-      return { ...common, ...snapshot, children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
+      const { children, topics, snapshot } = topicProjection(agent, selected);
+      return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
     };
     const builtinCommands = catalog.map(command => command.name);
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {

@@ -48,6 +48,7 @@ declare global {
     koaFocused?: boolean;
     __koFind?: (query: string, backwards: boolean) => Promise<{ index: number; count: number; loading: boolean } | { cancelled: true } | null>;
     __koFindCancel?: () => void;
+    __koSelect?: (id: string) => void;
     __koQuoteSelection?: () => { record: string; quote?: string } | undefined;
     __koComposer?: (state: { type: 'focus' | 'quote' } | { type: 'prompt' | 'prompt_quote'; record: string }) => void;
     koaMetrics?: { flush(): Promise<void>; readonly after: number; readonly count: number; readonly items: WireItem[] };
@@ -208,7 +209,7 @@ function previewFile(label: HTMLElement, url: string) {
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
-if (window.ko) { window.__koFind = (query, backwards) => finder.find(query, backwards); window.__koFindCancel = () => finder.cancel(); }
+if (window.ko) { window.__koFind = (query, backwards) => finder.find(query, backwards); window.__koFindCancel = () => finder.cancel(); window.__koSelect = id => { if (id !== shownRecord()) viewTo(id); }; }
 function rescope() {
   const scope = currentScope();
   transcript.scope(scope);
@@ -768,23 +769,37 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId | undefined }[]
     if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
   }
 }
-let wantedLocation: string | undefined;
+let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
-  if (wantedLocation === undefined || wantedLocation === location.pathname + location.search) return;
-  try { history.replaceState(history.state, '', wantedLocation); } catch {}
+  if (wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
+  try { history.replaceState(history.state, '', '/' + wantedSearch); } catch {}
+}
+function shownRecord(): string | undefined {
+  const view = state.view;
+  switch (view.type) {
+    case 'root': return topics.shown().type === 'all' ? '' : shownTopicRow()?.record;
+    case 'job': return view.record;
+    case 'subagent': return widgetRoot?.children?.find(child => child.view === view.id)?.id;
+  }
 }
 function writeLocation(live = false) {
-  if (restoration || state.view.type !== 'root' || !state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
-  const selection = topics.shown();
-  let anchor: Anchor | undefined;
-  if (live) anchor = transcript.scroll.mode.kind === 'reader' ? transcript.anchor() : undefined;
-  else anchor = transcript.memory().positions.find(saved => saved.scope.view === state.view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
-  const params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
-  const path = '/?' + params;
-  wantedLocation = path;
-  if (locationTimer === undefined && path !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
+  if (restoration) return;
+  const view = state.view;
+  let params: URLSearchParams;
+  if (view.type === 'root') {
+    if (!state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
+    const selection = topics.shown();
+    let anchor: Anchor | undefined;
+    if (live) anchor = transcript.scroll.mode.kind === 'reader' ? transcript.anchor() : undefined;
+    else anchor = transcript.memory().positions.find(saved => saved.scope.view === view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
+    params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
+  } else params = new URLSearchParams(wantedSearch ?? location.search);
+  const record = shownRecord();
+  if (record === undefined) params.delete('record'); else params.set('record', record);
+  wantedSearch = '?' + params;
+  if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: TopicId | undefined }[] = [], landing?: number) {
   activateInput();
@@ -992,12 +1007,16 @@ function showTopic(id: string, reason?: 'sent' | 'answer') {
   topicsView.closeMenu();
   bottomEditor.focus();
 }
+function shownTopicRow() {
+  const id = activeTopic();
+  if (id !== undefined && 'topics' in state) return state.topics.find(topic => topic.id === id);
+}
 function topicPresentation() {
   const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
   host.hidden = !widgetRoot;
   host.dataset.form = topicsForm;
   if (root) element('dock').dataset.selection = topics.shown().type; else delete element('dock').dataset.selection;
-  const topic = root?.topics.find(topic => topic.id === activeTopic());
+  const topic = shownTopicRow();
   for (const id of ['transcript', 'dock']) { if (topic) element(id).dataset.topicColour = String(topic.colour); else delete element(id).dataset.topicColour; }
 }
 const runTime = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'; };
@@ -1142,6 +1161,7 @@ function watchRoot(id?: string) {
       if (record.view.type !== 'root' || !('topics' in record) || record.view.id !== id) return;
       const previous = widgetRoot, changed = previous && previous.sessionId !== record.sessionId;
       root = setWidgetRoot(record);
+      if (state.view.type === 'subagent') writeLocation();
       transcript.rootRecord(root, record);
       if (changed) parkedHistory = undefined;
       const coverage = parkedHistory?.coverage;
