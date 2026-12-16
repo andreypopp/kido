@@ -52,7 +52,7 @@
 .koa-work-mark > span { display: block; transform: translateY(calc(var(--px) * -.5)); }
 .koa-work-line[aria-expanded=true] .koa-work-mark > span { transform: rotate(90deg); }
 .koa-work-time, .koa-work-name, .koa-work-more, .koa-work-topic { font: var(--fs-small)/var(--lh-ui) var(--prose); }
-.koa-work-summary { font: var(--fs-small)/var(--lh-ui) var(--code); }
+.koa-work-summary { font: var(--fs-small)/var(--lh-ui) var(--prose); }
 .koa-work-time { color: var(--secondary); font-variant-numeric: tabular-nums; }
 .koa-work-topic { color: var(--ko-topic-ink); overflow: hidden; text-overflow: ellipsis; max-width: 30%; flex: none; }
 .koa-work-name { color: var(--ko-fg); flex: none; }
