@@ -40,7 +40,7 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 
 .ko-draft .cm-bang{color:var(--ko-color-4);font-weight:600}.ko-draft .cm-bang.quiet{color:var(--secondary);font-weight:400}.ko-draft .cm-content ::selection,.ko-draft .cm-content::selection{color:var(--ko-selection-fg)}.ko-draft .cm-empty{line-height:4px;height:4px}.ko-draft .cm-selectionLayer .cm-selectionBackground{display:none}.ko-draft .cm-quote-line{position:relative;margin-left:calc(var(--q)*14px);color:var(--secondary)}.ko-draft .cm-quote-line::before{content:'';position:absolute;inset:0 100% 0 auto;width:calc(var(--q)*14px);background:repeating-linear-gradient(to right,var(--line-color) 0 2px,transparent 2px 14px);pointer-events:none}.sp{flex:1}
 
-:root{--send-slide-min:180ms;--send-slide-max:360ms;--send-slide-ease:cubic-bezier(0.2,0,0,1)}
+:root{--send-slide-min:120ms;--send-slide-max:270ms;--send-slide-ease:cubic-bezier(0.2,0,0,1)}
 @keyframes breathe{50%{opacity:.35}}
 
 

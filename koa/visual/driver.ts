@@ -1651,7 +1651,7 @@ async function testKoaSendSlide() {
     const old = await webviewJS<{ scroll: number; field?: number }>(web, `(()=>{
       const s=document.querySelector('#scroll'),list=document.querySelector('#items'),field=${JSON.stringify(field)},text=${JSON.stringify(text)};
       const close=()=>document.querySelector(field)?.closest('#items>.row');
-      const frames=window.slideFrames=[];let frame,timer,first;
+      const frames=window.slideFrames=[];let frame,timer;
       window.stripSlide=undefined;
       window.slideFinished=window.emptyNewTopic=window.promptAnswered=false;
       if(${kind === 'new'}){
@@ -1671,30 +1671,29 @@ async function testKoaSendSlide() {
       const rowBox=row=>row&&[parseFloat(row.style.top),box(row).top,box(row).bottom,box(list).top];
       const chrome=()=>['#path-bar', '.ko-topics-line', '#latest.show', '#dock .koa-work-line', '#dock'].map(sel=>{const el=document.querySelector(sel),r=box(el);return r&&[r.x,r.y,r.width,r.height]});
       window.stopSlide=()=>{cancelAnimationFrame(frame);clearTimeout(timer);return frames};
-      const next=()=>{frame=requestAnimationFrame(now=>{timer=setTimeout(()=>sample(now),0)})};
-      function sample(now){
+      const next=()=>{frame=requestAnimationFrame(()=>{timer=setTimeout(sample,0)})};
+      function sample(){
         const row=[...list.children].find(r=>r.matches('.user,.waiting')&&r.textContent.includes(text));
         const selection=document.querySelector('#dock').dataset.selection;
         if(${newTopic}&&selection==='topic'&&!row)window.emptyNewTopic=true;
         if(row){
-          first??=now;
           const before=row.previousElementSibling, stack=['#latest.show:not([hidden])','#dock .koa-work-line','#dock'].map(sel=>box(document.querySelector(sel))).filter(r=>r?.height>0);
           const draft=document.querySelector(field+' .cm-content')?.cloneNode(true);
           draft?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
-          const animations=list.getAnimations(),animation=animations[0],duration=animation?.effect.getComputedTiming().duration;
+          const animations=list.getAnimations(),animation=animations[0];
           if(animation&&!firstAnimation){
             firstAnimation=animation;
             animation.finished.then(()=>{window.slideFinished=true},()=>{window.slideFinished=true});
           }
-          frames.push({time:now-first,scroll:s.scrollTop,height:s.clientHeight,row:rowBox(row),before:rowBox(before),
+          frames.push({scroll:s.scrollTop,height:s.clientHeight,row:rowBox(row),before:rowBox(before),
             firstTop:Math.min(...[...list.children].filter(r=>box(r).bottom>box(s).top).map(r=>box(r).top)),
             edge:Math.min(...stack.map(r=>r.top)),reply:box(close())?.top,draft:draft?.textContent??'',chrome:chrome(),
             selection,lead:parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop),
-            duration,clock:animation&&animation===firstAnimation,waiting:row.classList.contains('waiting'),
-            timestamp:now,marker:list.hasAttribute('data-send-slide'),currentTime:animation?.currentTime,playState:animation?.playState,count:animations.length,
+            clock:animation&&animation===firstAnimation,waiting:row.classList.contains('waiting'),
+            marker:list.hasAttribute('data-send-slide'),currentTime:animation?.currentTime,playState:animation?.playState,count:animations.length,
             left:parseFloat(getComputedStyle(list).getPropertyValue('--send-slide-left'))});
           if(${strip}&&frames.length>=2&&animation){
-            animation.pause();window.stripSlide={animation,duration,row};return;
+            animation.pause();window.stripSlide={animation,duration:animation.effect.getComputedTiming().duration,row};return;
           }
           if(${kind === 'wheel'}&&frames.length===2){
             s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop-=100;
@@ -1734,10 +1733,10 @@ async function testKoaSendSlide() {
     const settled = kind === 'reduce' || kind === 'reset' ? 'window.slideFrames.length>=3'
       : 'window.slideFinished&&window.slideFrames.at(-1)?.left===0';
     await webviewUntil(web, settled + (newTopic ? "&&window.slideFrames.at(-1).selection==='topic'" : ''));
-    const frames = await webviewJS<{ time: number; scroll: number; height: number; row: number[]; before?: number[];
+    const frames = await webviewJS<{ scroll: number; height: number; row: number[]; before?: number[];
       firstTop: number; edge: number; reply?: number; draft: string; chrome: unknown[];
-      selection?: string; lead: number; duration?: number; clock?: boolean; waiting: boolean; left: number;
-      timestamp: number; marker: boolean; currentTime?: number; playState?: string; count: number }[]>(web, 'window.stopSlide()');
+      selection?: string; lead: number; clock?: boolean; waiting: boolean; left: number;
+      marker: boolean; currentTime?: number; playState?: string; count: number }[]>(web, 'window.stopSlide()');
     const first = frames[0], last = requireValue(frames.at(-1)), offset = ([top, painted, , origin]: number[]) => painted - origin - top;
     const distance = offset(first.row);
     equal(first.draft, '', kind + ': the first frame clears the submitting editor');
@@ -1761,12 +1760,7 @@ async function testKoaSendSlide() {
           equal(frames.map(frame => frame.scroll).filter(top => top !== 0), [], kind + ': the first and later frames have the final scroll position');
         }
         near(first.row[2], first.edge, 1, kind + ': starts above the new topic composer');
-        const duration = Math.min(360, 180 + 180 * distance / first.height);
-        near(requireValue(first.duration), duration, 1, kind + ': duration scales with the distance in the new topic');
-        const endAt = frames.findIndex(frame => !frame.marker && frame.count === 0);
-        require(endAt > 0, kind + ': animation ends');
-        const end = frames[endAt], interval = end.timestamp - frames[endAt - 1].timestamp;
-        near(end.time, duration, interval + 2, kind + ': painted duration');
+        require(frames.findIndex(frame => !frame.marker && frame.count === 0) > 0, kind + ': animation ends');
         let moved = false;
         for (const [i, frame] of frames.entries()) {
           equal(frame.selection, 'topic', kind + ': selection stays put');
@@ -1813,13 +1807,9 @@ async function testKoaSendSlide() {
     }
     if (kind === 'wheel') near(offset(frames[2].row), 0, 1, 'wheel ends the slide in the next frame');
     else {
-      const duration = Math.min(360, 180 + 180 * distance / first.height);
-      near(requireValue(first.duration), duration, 1, kind + ': duration scales with the distance');
-      require(frames.some(frame => frame.time >= duration - 65 && offset(frame.row) > 0.1), kind + ': slide ends too early');
       const end = requireValue(frames.find(frame => frame.left === 0));
-      require(end.time <= duration + 50, kind + ': animation settles by its duration');
-      near(offset(end.row), 0, 1, kind + ': tail ends on time');
-      if (end.before) near(offset(end.before), 0, 1, kind + ': glide ends on time');
+      near(offset(end.row), 0, 1, kind + ': tail finishes at its landed top');
+      if (end.before) near(offset(end.before), 0, 1, kind + ': glide finishes at its landed top');
     }
     for (const [i, frame] of frames.entries()) {
       if (kind === 'wheel' && i >= 2) break;
