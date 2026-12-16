@@ -88,16 +88,18 @@ test("reply annotations reach events live and on a rebuild", async t => {
   await send(app, 'spawn');
   const listed = await app.until(ofType('state', record => record.agents.some(agent => agent.name === 'kid')));
   const child = listed.agents.find(agent => agent.name === 'kid'); assert.ok(child?.target.type === 'view');
-  await app.post('view', { type: 'record', id: child.target.id });
-  const cursor = app.count(); app.provider.release('question');
-  const live = await app.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
-  await app.until(ofType('state', record => record.view.type === 'subagent' && !record.turn), app.count() - 1);
-  const before = app.count(); await send(app, '/back');
-  const rebuilt = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')), before);
+  const view = await app.subscribe(child.target.id);
+  await view.until(ofType('state'));
+  const cursor = view.records().length; app.provider.release('question');
+  const live = await view.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
+  await view.until(ofType('state', record => !record.turn), cursor);
+  const before = view.records().length;
+  assert.equal((await view.post('prompt', { text: '/back', mode: 'prompt', attachments: [] })).status, 200);
+  const rebuilt = await view.until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')), before);
   const annotations = rebuilt.items.filter(item => item.kind === 'annotations');
   assert.equal(annotations.length, 1);
   assert.deepEqual(annotations[0], { ...live.item, revision: 0 });
-  const replay = await (await fresh(app, t)).until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')));
+  const replay = await (await app.subscribe(child.target.id)).until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')));
   assert.deepEqual(replay.items.filter(item => item.kind === 'annotations'), annotations);
 });
 

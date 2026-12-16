@@ -15,7 +15,7 @@ test('only visible topics get sidebar records', () => {
   for (const topic of [empty, held, parent]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
   Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
   Object.assign(root, { extension: { childTopic: () => parent } });
-  const topicIds = () => deriveRecords(root, { type: 'root', agent: root }, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
+  const topicIds = () => deriveRecords(root, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
   assert.deepEqual(topicIds(), ['topic/00000001-00000001', 'topic/00000002-00000002']);
   child.stopping = true;
   assert.deepEqual(topicIds(), ['topic/00000001-00000001']);
@@ -29,7 +29,7 @@ test('topic records are offered, retain unread labels and have stable child addr
   Object.assign(root.view, { topics, unreadCounts: () => new Map([[first, 100], [second, 3]]), topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, 100], [second, 100]]), keep) });
   Object.assign(root, { extension: { childTopic: () => first } });
   Object.assign(child, { id: '00000000-0000-4000-8000-000000000001' });
-  const records = deriveRecords(root, { type: 'root', agent: root }, 200).records;
+  const records = deriveRecords(root, 200).records;
   const prefix = 'topic/00000000-uERERERERQRGBEREREREREQ';
   assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selection]), [[prefix, 'idle', 0, '99+', 'offered'], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', 'offered']]);
   assert.equal(agentPath(child), `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ`);
@@ -37,22 +37,25 @@ test('topic records are offered, retain unread labels and have stable child addr
   const grandchild = member('grandchild', child);
   Object.assign(grandchild, { id: '00000000000040008000000000000001' });
   job(grandchild, 'j1234567');
-  const longest = deriveRecords(root, { type: 'agent', agent: child }, 200).records.find(record => record.id.endsWith('/j/j1234567'))?.id;
+  assert.equal(deriveRecords(root, 200).records.find(record => record.id === agentPath(child))?.selection, 'offered');
+  const jobRecord = deriveRecords(root, 200).records.find(record => record.id.endsWith('/j/j1234567'));
+  assert.equal(jobRecord?.selection, 'offered');
+  const longest = jobRecord?.id;
   assert.equal(longest, `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ/a/AAAAAAAAQACAAAAAAAAAAQ/j/j1234567`);
   assert.ok(longest.length <= 128); assert.equal(longest.split('/').length, 8); assert.ok(longest.split('/').every(segment => segment.length <= 32));
-  assert.equal(deriveRecords(root, { type: 'agent', agent: child }, 2).records.length, 1, 'an oversized whole subtree is skipped before admitting a childless topic');
-  assert.deepEqual(deriveRecords(root, { type: 'agent', agent: child }, 200, 0).records, []);
+  assert.equal(deriveRecords(root, 2).records.length, 1, 'an oversized whole subtree is skipped before admitting a childless topic');
+  assert.deepEqual(deriveRecords(root, 200, 0).records, []);
   const edit = (change: object) => stepTopics(topics, { type: 'custom', id: 'edit', parentId: null, timestamp: '', customType: TOPIC, data: { topic: first, change } });
   edit({ type: 'archive', archived: true });
   assert.ok(agentPath(child).startsWith('z/a/')); assert.ok(agentPath(grandchild).startsWith(agentPath(child) + '/a/'));
   edit({ type: 'archive', archived: false }); assert.ok(agentPath(child).startsWith(prefix + '/a/'));
   edit({ type: 'merge', into: second }); assert.ok(agentPath(child).startsWith('topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg/a/'));
-  assert.ok(!deriveRecords(root, { type: 'agent', agent: child }, 200).records.some(record => record.id === prefix));
+  assert.ok(!deriveRecords(root, 200).records.some(record => record.id === prefix));
   const unsupported = parseTopicId('cccccccccccccccccccccccc'); assert.ok(unsupported);
   stepTopics(topics, { type: 'custom', id: 'unsupported', parentId: null, timestamp: '', customType: TOPIC, data: { topic: unsupported, change: { type: 'made' } } });
   Object.assign(root, { extension: { childTopic: () => unsupported } });
   assert.ok(agentPath(child).startsWith('z/a/'));
-  assert.ok(!deriveRecords(root, { type: 'agent', agent: child }, 200).records.some(record => record.id.includes(unsupported)));
+  assert.ok(!deriveRecords(root, 200).records.some(record => record.id.includes(unsupported)));
 });
 
 test('topic records follow settled activity while child addresses stay fixed', () => {
@@ -64,14 +67,13 @@ test('topic records follow settled activity while child addresses stay fixed', (
   Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, firstAt], [second, 20]]), keep) });
   Object.assign(root, { extension: { childTopic: () => second } });
   job(root, 'unfiled');
-  const selection = { type: 'agent' as const, agent: root };
-  const records = deriveRecords(root, selection, 200).records;
+  const records = deriveRecords(root, 200).records;
   const firstAddress = 'topic/00000000-uERERERERQRGBEREREREREQ', secondAddress = 'topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg';
   assert.deepEqual(records.map(record => record.id), [secondAddress, agentPath(child), firstAddress, 'z/j/unfiled']);
   firstAt = 30;
-  assert.deepEqual(deriveRecords(root, selection, 200).records.map(record => record.id), [firstAddress, secondAddress, agentPath(child), 'z/j/unfiled']);
+  assert.deepEqual(deriveRecords(root, 200).records.map(record => record.id), [firstAddress, secondAddress, agentPath(child), 'z/j/unfiled']);
   stepTopics(topics, { type: 'custom', id: 'archive', parentId: null, timestamp: '', customType: TOPIC, data: { topic: first, change: { type: 'archive', archived: true } } });
-  assert.deepEqual(deriveRecords(root, selection, 200).records.map(record => record.id), [secondAddress, agentPath(child), 'z/j/unfiled']);
+  assert.deepEqual(deriveRecords(root, 200).records.map(record => record.id), [secondAddress, agentPath(child), 'z/j/unfiled']);
 });
 
 test('more than64 topics keep their child subtree and obey the byte allowance', () => {
@@ -84,13 +86,12 @@ test('more than64 topics keep their child subtree and obey the byte allowance', 
   }
   Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, activity, keep) });
   Object.assign(root, { extension: { childTopic: () => parseTopicId('00000000') } }); job(child, 'j1234567');
-  const selection = { type: 'root' as const, agent: root };
-  const records = deriveRecords(root, selection, 1000).records;
+  const records = deriveRecords(root, 1000).records;
   assert.equal(records.length, 102); closedTree(records.map(record => record.id));
   const reserved = Buffer.byteLength(JSON.stringify(records.map(record => ({ ...record, started: '18446744073709551615' })))) - 2 * records.length;
-  assert.equal(deriveRecords(root, selection, 1000, reserved - 1).records.length, 102);
-  assert.equal(deriveRecords(root, selection, 1000, reserved - 2).records.length, 101);
-  const limited = deriveRecords(root, selection, 2).records;
+  assert.equal(deriveRecords(root, 1000, reserved - 1).records.length, 102);
+  assert.equal(deriveRecords(root, 1000, reserved - 2).records.length, 101);
+  const limited = deriveRecords(root, 2).records;
   assert.equal(limited.length, 2); assert.ok(limited.every(record => record.id !== agentPath(child))); closedTree(limited.map(record => record.id));
 });
 
@@ -223,22 +224,20 @@ test("child records omit a message equal to their cleaned title", () => {
   const root = member(""), child = member("  build  ", root);
   child.view.root.message = "build";
   job(child, "build");
-  const selection = { type: "agent" as const, agent: root };
-  const records = deriveRecords(root, selection, 20).records;
+  const records = deriveRecords(root, 20).records;
   assert.deepEqual(records.map(record => [record.title, record.msg]), [["build", undefined], ["build", undefined]]);
   child.view.root.message = "Reading the plan";
-  assert.equal(deriveRecords(root, selection, 20).records.find(record => record.id === agentPath(child))?.msg, "Reading the plan");
+  assert.equal(deriveRecords(root, 20).records.find(record => record.id === agentPath(child))?.msg, "Reading the plan");
 });
 
 test("stop marking excludes a whole subtree before teardown and late job endings cannot restore it", () => {
   const root = member(""), child = member("a", root), grandchild = member("b", child);
   job(grandchild, "build");
-  const selection = { type: "agent" as const, agent: root };
-  const revisions = [deriveRecords(root, selection, 20)];
+  const revisions = [deriveRecords(root, 20)];
   child.stopping = true;
-  revisions.push(deriveRecords(root, selection, 20));
+  revisions.push(deriveRecords(root, 20));
   job(grandchild, "build", 3);
-  revisions.push(deriveRecords(root, selection, 20));
+  revisions.push(deriveRecords(root, 20));
   assert.ok(at(revisions, 0).records.some(record => record.id.endsWith("/j/build")));
   for (const body of revisions.slice(1)) assert.deepEqual(body.records, []);
   for (const body of revisions) closedTree(body.records.map(record => record.id));
@@ -248,12 +247,11 @@ test("report state does not remove a live member and the next turn changes the s
   const root = member(""), child = member("a", root);
   job(child, "build");
   const id = agentPath(child);
-  const selection = { type: "agent" as const, agent: root };
-  const revisions = [deriveRecords(root, selection, 20)];
+  const revisions = [deriveRecords(root, 20)];
   child.view.root.value = "working";
-  revisions.push(deriveRecords(root, selection, 20));
+  revisions.push(deriveRecords(root, 20));
   child.view.root.value = "done";
-  revisions.push(deriveRecords(root, selection, 20));
+  revisions.push(deriveRecords(root, 20));
   assert.deepEqual(revisions.map(body => body.records.find(record => record.id === id)?.state), ["done", "working", "done"]);
   for (const body of revisions) closedTree(body.records.map(record => record.id));
 });

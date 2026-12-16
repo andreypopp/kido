@@ -386,7 +386,7 @@ test('all and topic history retain independent coverage and reopen together', as
   const A = topicId('aaaaaaaa'); let selection: RootSelection = { type: 'topic', topic: A };
   const requests: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); return Response.json({ epoch: 'e', from: selection.type === 'all' ? 100 : 10, more: false, items: [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ kind: 'user', seq: 200, revision: 0, at: 0, final: true, topic: A, text: 'latest', images: [], attachments: [] }] }));
   await history.earlier(); assert.equal(history.covered, 10);
   selection = { type: 'all' }; assert.equal(history.covered, 200);
@@ -400,7 +400,7 @@ test('restoring archived history rescans the raw reset boundary after all covera
   const row = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: seq, final: true, text: topic, images: [], attachments: [] });
   const store = new Map<number, WireItem>(), requests: number[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => { const before = Number(new URL(url, 'http://koa').searchParams.get('before')); requests.push(before); return Response.json({ epoch: 'e', from: 0, more: false, items: before > 0 ? [row(100, A), ...(restored ? [row(50, B)] : [])] : [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [row(200, A)] }));
   await history.earlier(); assert.equal(history.covered, 0); assert.equal(history.more, false); assert.equal(store.has(50), false);
   restored = true; history.reopen(); await history.earlier();
@@ -500,7 +500,7 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
 for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
   const A=topicId('aaaaaaaa');let calls=0;
   t.mock.method(globalThis,'fetch',async()=>{calls++;return fails?new Response('{}',{status:500}):Response.json({epoch:'e',from:10,more:true,items:[]})});
-  const history=createTranscriptHistory({epoch:()=> 'e',session:()=> 's',view:()=> 'root',scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
+  const history=createTranscriptHistory({epoch:()=> 'e',binding: () => ({ sessionId: 's' }), job: () => false,scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
   history.use(historyCoverage({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]}));
   await history.earlier(); history.fill(); assert.equal(calls, 1);
   await history.earlier(); assert.equal(calls, fails ? 2 : 1);
@@ -519,7 +519,7 @@ test('topic history preserves coverage after a move and loads an already stored 
   const store = new Map<number, WireItem>(), requests: string[] = []; let shown: number[] = [];
   const replies = [{ epoch: 'e', from: 200, more: false, items: [] }, { epoch: 'e', from: 10, more: false, items: [row] }];
   t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); const reply = replies.shift(); assert.ok(reply); return Response.json(reply); });
-  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => ({ type: 'topic', topic: selected }),
+  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'topic', topic: selected }),
     viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
     accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
     apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},

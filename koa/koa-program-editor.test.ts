@@ -11,10 +11,10 @@ const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf
 
 const f_notified = (app: Awaited<ReturnType<typeof realFixture>>, text: string) => app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === text));
 
-async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string[] = [], initialPanes = [selfPane()]) {
+async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string[] = [], initialPanes = [selfPane()], replies: Parameters<typeof realFixture>[1]['replies'] = []) {
   const dir = await mkdtemp(join(tmpdir(), "koa-editor-test-"));
   const panes = join(dir, "panes.json"), feed = join(dir, "feed"), apiLog = join(dir, "api");
-  const app = await realFixture(t, { replies: [], args, setup: async () => {
+  const app = await realFixture(t, { replies, args, setup: async () => {
     await linkFakeKo(dir);
     await writeFile(panes, JSON.stringify(initialPanes));
     await writeFile(feed, "");
@@ -27,7 +27,7 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
     assert.ok(row?.command);
     return { ...row, command: row.command, file: row.command.at(-1) ?? "" };
   };
-  const open = async (text: string) => { const response = await app.post("editor/open", { text }); return { status: response.status, body: await response.json() }; };
+  const open = async (text: string) => { const response = await app.post("editor/open", { text, opener: 'test-opener' }); return { status: response.status, body: await response.json() }; };
   const dead = (pane: string, cause: object) => appendFile(feed, JSON.stringify({ type: "dead", pane, dead: { at: 1, cause } }) + "\n");
   const closed = (pane: string) => pollUntil(async () => (await api()).some(call => call.method === "DELETE" && call.path === `/panes/${pane}`) && !(await rows()).some(row => row.id === pane), 5000, "the float is deleted");
   const layout = () => pollUntil(async () => (await api()).some(call => call.method === "PUT" && call.path === "/layout"), 5000, "a PUT /layout reaches ko");
@@ -99,6 +99,8 @@ test('each path click opens a new float beside the draft; missing paths warn and
 test("an edit with exit 0 replaces the draft, does not send it and leaves nothing behind", async t => {
   const f = await editing(t);
   await writeFile(join(f.dir, "stale"), "");
+  assert.equal((await f.app.post('editor/open', { text: 'draft' })).status, 400);
+  assert.equal((await f.app.post('editor/open', { text: 'draft', opener: '' })).status, 400);
   const opened = await f.open("draft text");
   assert.equal(opened.status, 200);
   const pane = await f.float();
@@ -123,9 +125,41 @@ test("an edit with exit 0 replaces the draft, does not send it and leaves nothin
   await f.dead(pane.id, { type: "exited", code: 0 });
   const replaced = await f.app.until(ofType("state", record => record.editor?.text === "edited text"));
   assert.equal(replaced.edit, undefined);
+  assert.equal(replaced.editor?.opener, 'test-opener');
   await f.closed(pane.id);
   await f.gone(dirname(file));
   assert.equal(f.app.provider.requests.length, 0);
+});
+
+test('a subagent owns the editor and retains the result for its opener', async t => {
+  const f = await editing(t, {}, [], [selfPane()], [
+    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: 'child work', model: 'fake/fake-model' } }] },
+    { when: 'spawn', text: 'started' }, { when: 'child work', text: 'done' }, { when: 'notice from kid', text: 'noted' },
+  ]);
+  assert.equal((await f.app.post('prompt', { text: 'spawn', mode: 'prompt', attachments: [] })).status, 200);
+  const rooted = await f.app.until(ofType('state', record => 'children' in record && !!record.children?.length));
+  assert.ok('children' in rooted && rooted.children?.[0]);
+  const id = rooted.children[0].view, child = await f.app.subscribe(id);
+  await child.until(ofType('state', record => record.life.type === 'ready'));
+  const draft = { text: 'draft', opener: 'child-opener' };
+  const opened = await child.post('editor/open', draft);
+  assert.equal(opened.status, 200);
+  const pane = await f.float();
+  assert.deepEqual(await opened.json(), { pane: pane.id });
+  assert.deepEqual(await (await child.post('editor/open', draft)).json(), { pane: pane.id });
+  assert.equal((await child.post('editor/open', { ...draft, opener: 'other' })).status, 409);
+  assert.equal((await f.app.post('editor/open', draft)).status, 409);
+  await writeFile(pane.file, 'edited');
+  await f.dead(pane.id, { type: 'exited', code: 0 });
+  const result = await child.until(ofType('state', record => !!record.editor));
+  assert.equal(result.editor?.text, 'edited');
+  assert.equal(result.editor?.opener, draft.opener);
+  const reopened = await f.app.subscribe(id);
+  assert.deepEqual((await reopened.until(ofType('state'))).editor, result.editor);
+  const cursor = reopened.records().length;
+  assert.equal((await reopened.post('editor/ack', { id: result.editor?.id })).status, 200);
+  await reopened.until(ofType('state', record => !record.editor), cursor);
+  assert.ok(f.app.records().filter(ofType('state')).every(record => !record.edit && !record.editor));
 });
 
 test("a failed or unchanged edit keeps the draft", async t => {

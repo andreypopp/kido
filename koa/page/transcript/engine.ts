@@ -1,7 +1,8 @@
 import { countedMessage, shownInTopic, sourceKey, type Source } from '../../runs.ts';
-import { through, type FullItem, type PageRecord, type Patch, type Ref, type RootState, type RunsOperation, type WireItem } from '../../koa-records.ts';
+import { through, type FullItem, type PageRecord, type Patch, type Ref, type RunsOperation, type WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
+import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
 import { decoration, groupAt, indexedProse, project, runFold, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
@@ -63,7 +64,8 @@ function edge(row: Element, last: boolean): number {
 }
 
 export function createTranscript(env: Env, memory?: ScrollMemory) {
-  const store: Store = createStore(), marked = new Set<HTMLElement>();
+  let store = createStore();
+  const marked = new Set<HTMLElement>();
   let heights = new Map<RowKey, Height>(), mounted = new Map<RowKey, Mounted>();
   const orders = new WeakMap<View, { seqs: number[]; at: Map<number, number> }>();
   let sends = new Map<string, Send>();
@@ -94,7 +96,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const inputs: ScrollInput[] = [], arrivals = new Set<number>(), waiters: (() => void)[] = [];
   let bound = env.scope(), scroll: Scroll = scrollInitial(bound, memory);
   let ledger: Ledger = bound.type === 'root' ? rootLedger(bound.view, bound.sessionId) : { type: 'child', unread: new Set() };
-  let root: { ledger: RootLedger; store: Store; valid: boolean; presentation?: ReturnType<typeof presentation> } | undefined;
+  let root: { ledger: RootLedger; store: Store; coverage: HistoryCoverage; presentation?: ReturnType<typeof presentation> } | undefined =
+    ledger.type === 'root' ? { ledger, store, coverage: historyCoverage() } : undefined;
   const emptyView: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(),
     live: new Set(), first: false, covered: 0, cards: [], line: undefined,
     warnings: new Set(), open: () => false, turn: undefined, job: false });
@@ -671,27 +674,22 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   };
 
   return {
-    store, ctx,
+    get store() { return store; }, ctx,
     get view() { return view; }, get layout() { return layout; }, get scroll() { return scroll; }, get ledger() { return ledger; },
-    get rootLedger() { return ledger.type === 'root' ? ledger : root?.ledger; },
-    get rootStore() { return ledger.type === 'root' ? store : root?.store; },
+    get root() { return root; },
     unread(record: Unread) { if (ledger.type === 'root') setUnread(ledger, record); },
-    rootCursor(id: string, scope?: { sessionId: string | undefined }) {
-      const matches = (entry: RootLedger) => entry.view === id && (!scope || entry.sessionId === scope.sessionId);
-      const known = ledger.type === 'root' && matches(ledger) ? store : root?.valid && matches(root.ledger) ? root.store : undefined;
-      if (known?.epoch) return { epoch: known.epoch, after: known.after };
-    },
     refreshParked() { if (root?.presentation) root.presentation.stale = true; },
-    rootRecord(state: RootState, record: Extract<PageRecord, { type: 'state' | 'item' | 'patch' | 'reset' | 'unread' }>) {
-      if (root?.ledger.view !== state.view.id || root.ledger.sessionId !== state.sessionId) {
-        clearParked();
-        root = { ledger: rootLedger(state.view.id, state.sessionId), store: createStore(), valid: false };
-      }
+    bindHiddenRoot(view: string, sessionId: string | undefined) {
+      if (root?.ledger.view === view && root.ledger.sessionId === sessionId) return;
+      clearParked();
+      root = { ledger: rootLedger(view, sessionId), store: createStore(), coverage: historyCoverage() };
+    },
+    updateHiddenRoot(record: Extract<PageRecord, { type: 'item' | 'patch' | 'reset' | 'unread' }>) {
+      if (!root) return true;
       const target = root.store;
       switch (record.type) {
-        case 'state': break;
         case 'unread': setUnread(root.ledger, record); return true;
-        case 'reset': clearParked(); installStore(target, record.epoch, record.items); root.valid = true; break;
+        case 'reset': clearParked(); installStore(target, record.epoch, record.items); root.coverage = historyCoverage(record); break;
         case 'item': {
           const prior = target.items.get(record.item.seq);
           if (!prior || prior.revision < record.item.revision) {
@@ -704,7 +702,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         case 'patch': {
           const result = patchStore(target, record);
           if (result.type !== 'applied' && result.type !== 'stale'
-            && !(result.type === 'missing' && target.floor !== undefined && record.seq < target.floor)) { root.valid = false; return false; }
+            && !(result.type === 'missing' && target.floor !== undefined && record.seq < target.floor)) return false;
           break;
         }
       }
@@ -774,21 +772,24 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (bound.view !== next.view || bound.sessionId !== next.sessionId) {
         cache.clear();
         const bindFirst = !bound.view;
-        if (ledger.type === 'root' && bound.view && next.type === 'view') {
-          clearParked();
-          root = { ledger, store: { ...store }, valid: !!store.epoch, presentation: presentation() };
+        if (root && ledger === root.ledger && bound.view && next.type === 'view') {
+          root.presentation = presentation();
           for (const { view: row } of mounted.values()) detach(row.el);
         } else if (!bindFirst) clear();
         const retained = next.type === 'root' && root?.ledger.view === next.view && root.ledger.sessionId === next.sessionId ? root : undefined;
         if (!bindFirst) {
-          Object.assign(store, retained?.store ?? createStore());
+          store = retained?.store ?? createStore();
           usePresentation(retained?.presentation);
         }
         if (next.type === 'root') {
-          ledger = retained?.ledger ?? (bindFirst && ledger.type === 'root' ? { ...ledger, view: next.view, sessionId: next.sessionId }
-            : rootLedger(next.view, next.sessionId));
-          if (!retained) clearParked();
-          root = undefined;
+          if (!retained) {
+            clearParked();
+            ledger = bindFirst && ledger.type === 'root' ? { ...ledger, view: next.view, sessionId: next.sessionId } : rootLedger(next.view, next.sessionId);
+            root = { ledger, store, coverage: bindFirst ? root?.coverage ?? historyCoverage() : historyCoverage() };
+          } else {
+            ledger = retained.ledger;
+            retained.presentation = undefined;
+          }
           ledger.line = { type: 'waiting' };
         } else ledger = { type: 'child', unread: new Set() };
         arrivals.clear(); env.unread();

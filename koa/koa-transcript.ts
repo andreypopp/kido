@@ -1,6 +1,6 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
-import { countedMessage, firstRunPart, hasRunStep, isInput, liveSource, openWork, runParts } from './runs.ts';
+import { countedMessage, firstRunPart, isInput, liveSource, openWork, runParts } from './runs.ts';
 import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -14,7 +14,7 @@ import { pathArg, type Annotation } from "./koa-records.ts";
 import { isRelation, isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
 import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult } from "./koa-records.ts";
-import { send, forget, follow, take, expire, type ViewAddress } from "./koa-feed.ts";
+import { send, forget, follow, expire, closeFeeds } from "./koa-feed.ts";
 import type { JobPlace, AgentRef, AgentOutcome, JobRef, JobEnd, Inbound, AgentDetails, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -182,9 +182,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   const counters = metrics ? { flushes: 0, bytes: 0, highWater: 0, opens: 0, resets: 0, cursors: 0, caps: 0 } : undefined;
   let currentState: Extract<PageRecord, { type: "state" }> | undefined;
-  type Correction = { next?: { seqs: number[]; tail: Correction } };
-  let epoch = mintId(), finalAfter = -1, corrections: Correction = {};
-  const departures = new WeakMap<ServerResponse, { epoch: string; after: number; corrections: Correction }>();
+  let epoch = mintId();
   let items: Item[] = [];
   let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
   let assistant: number | undefined;
@@ -374,13 +372,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
   const publish = (item: Item): void => { dirty.add(item.seq); };
-  const advanceFinal = (): void => {
-    for (let seq = finalAfter + 1; items[seq]?.final; seq = finalAfter + 1) {
-      const range = ranges.get(head(seq));
-      if (!range && hasRunStep(items[seq])) break;
-      finalAfter = range?.kind === 'work' ? range.through : seq;
-    }
-  };
   const final = (item: Assistant): boolean => {
     if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
     return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
@@ -513,23 +504,14 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     const sealed = notify ? seal(dirty, currentState?.turn) : { emitted: new Set<number>(), split: false };
     if (sealed.split) {
-      epoch = mintId(); finalAfter = -1; corrections = {}; ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
-      seal(new Set(items.map(item => item.seq)), currentState?.turn, true); advanceFinal();
+      epoch = mintId(); ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
+      seal(new Set(items.map(item => item.seq)), currentState?.turn, true);
       unreadDirty = true; updateUnread(false);
       const record = reset();
       for (const req of subscribers) body(req, record, 'reset');
       return;
     }
     const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted]));
-    if (notify && changedHeads.size) {
-      const seqs = [...changedHeads].filter(seq => seq <= finalAfter);
-      if (seqs.length) {
-        corrections.next = { seqs, tail: {} };
-        corrections = corrections.next.tail;
-        for (const seq of seqs) if (!items[seq]?.final) finalAfter = Math.min(finalAfter, seq - 1);
-      }
-    }
-    advanceFinal();
     if (!notify) { dirty.clear(); return; }
     for (const seq of changedHeads) {
       const item = items[seq];
@@ -686,7 +668,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const notices = session.type === 'unbound' || session.id === nextSession ? items.filter(item => item.kind === 'notify' || item.kind === 'command').sort((a, b) => a.at - b.at) : [];
     session = { type: 'bound', id: nextSession };
     images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
-    epoch = mintId(); finalAfter = -1; corrections = {};
+    epoch = mintId();
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
@@ -728,7 +710,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       replayCalls = undefined;
       for (const item of items) if (item.kind === "assistant") notRun(item);
       history?.build(classify, items.length); rebuilding = false; activityBefore.clear();
-      seal(new Set(items.map(item => item.seq)), undefined, true); advanceFinal();
+      seal(new Set(items.map(item => item.seq)), undefined, true);
       if (bound) watchTopics(bound, foldChanged);
     }
     sent.clear();
@@ -738,11 +720,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const req of [...subscribers]) body(req, record, "reset");
   };
 
-  const catchUp = (after: number, since?: Correction): string => {
+  const catchUp = (after: number): string => {
     let replay = unreadFrame();
     const corrected = new Set<number>();
-    if (!since) for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
-    for (let change = since?.next; change; change = change.tail.next) for (const seq of change.seqs) if (seq <= after) corrected.add(seq);
+    for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
     for (let seq = after + 1; seq < items.length; seq++) {
       const item = items[seq];
       if (item.kind === 'retopic') for (const [first, last] of item.ranges) for (let moved = first; moved <= last; moved++) {
@@ -754,25 +735,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     for (const item of published(corrected)) replay += frame(JSON.stringify({ type: 'item', item } satisfies PageRecord));
     return replay + frame(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
-  };
-  const release = (): Set<ServerResponse> => {
-    flush();
-    const responses = take(subscribers);
-    if (currentState?.view.type === 'root') for (const req of responses) departures.set(req, { epoch, after: finalAfter, corrections });
-    return responses;
-  };
-  const show = (previous: { release(): Set<ServerResponse> }): void => {
-    const responses = previous.release();
-    flush();
-    const state = currentState && frame(JSON.stringify(currentState));
-    let cold: string | undefined;
-    for (const req of responses) {
-      follow(subscribers, req, { type: 'selected' });
-      if (state) body(req, state, 'live');
-      const cursor = departures.get(req);
-      departures.delete(req);
-      body(req, cursor?.epoch === epoch ? catchUp(cursor.after, cursor.corrections) : cold ??= reset(), 'reset');
-    }
   };
   const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => Item | undefined = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
@@ -804,10 +766,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (bound) watchTopics(bound);
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
-    for (const response of subscribers) response.end();
-    subscribers.clear();
+    closeFeeds(subscribers);
   };
-  const handle = (request: IncomingMessage, req: ServerResponse, address: ViewAddress = { type: "selected" }): boolean => {
+  const handle = (request: IncomingMessage, req: ServerResponse, view: string): boolean => {
     const url = new URL(request.url ?? "/", "http://ko");
     if (request.method === "GET" && url.pathname.startsWith("/images/")) {
       const image = images.get(url.pathname.slice(8));
@@ -840,7 +801,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         body(req, catchUp(after), "reset");
       } else { if (counters) counters.resets++; body(req, reset(), "reset"); }
       if (req.writableEnded || req.destroyed) return true;
-      follow(subscribers, req, address, undefined, url.searchParams.has("koa"));
+      follow(subscribers, req, view, url.searchParams.has("koa"));
       if (counters) body(req, frame(JSON.stringify(flushRecord(counters.bytes, counters.flushes))), "live");
     } else return false;
     return true;
@@ -924,5 +885,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    command, attachmentPath, itemFile, release, show, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

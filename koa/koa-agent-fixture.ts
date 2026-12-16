@@ -90,7 +90,6 @@ type Extension = (pi: object) => void;
 
 const hosts = new Map<object, AgentHost>();
 const liveHosts: AgentHost[] = [];
-export const viewing: { job: BackgroundJob | undefined } = { job: undefined };
 export const liveJobs = (): Jobs => { const host = liveHosts.at(-1); assert.ok(host); return host.jobs; };
 let shared: ReturnType<typeof createChannel> | undefined;
 export const koaExtension: Extension = pi => { Reflect.apply(agentExtension(hosts.get(pi) ?? (() => { throw new Error("no host for this pi"); })()), undefined, [pi]); };
@@ -461,7 +460,7 @@ export function createChannel(active = true) {
     stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'name', name: ref.name, by: 'model' } } });
     return topic;
   }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
-  const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(self, viewing.job ? { type: "job", agent: self, job: viewing.job } : { type: "root", agent: self }, budget, bytes) });
+  const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
   const host: AgentHost = {
     self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined,
     deliver: unused,

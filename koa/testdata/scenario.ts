@@ -4,13 +4,13 @@ import type { Routes } from '../page/http.ts';
 export type StepPath = Exclude<keyof Routes, `/attachments${string}`>;
 export type Input = { body: unknown; attachments: Attachment[] };
 export type Batch = PageRecord[] | ((input: Input) => PageRecord[]);
-export type Expect<P extends StepPath = StepPath> = { method: 'GET' | 'POST'; path: P; body?: (value: unknown) => boolean };
+type Expect<P extends StepPath = StepPath> = { method: 'GET' | 'POST'; path: P; body?: (value: unknown) => boolean };
 type ErrorStatus = 400 | 403 | 404 | 409 | 413 | 500;
 type Json<T> = T | ((input: Input) => T);
-export type Reply<P extends StepPath = StepPath> = ({ status: 200; json: Json<Routes[P]['response']> } | { status: ErrorStatus; json: Json<{ error: string; unsent?: { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } }> }) & { hold?: string };
+type Reply<P extends StepPath = StepPath> = ({ status: 200; json: Json<Routes[P]['response']> } | { status: ErrorStatus; json: Json<{ error: string; unsent?: { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } }> }) & { hold?: string };
 type Expected<P extends StepPath> = { on: Expect<P>; before?: Batch; reply: Reply<P>; after?: Batch };
-export type Step = { on: 'next'; records: PageRecord[] } | Expected<StepPath>;
-export const next = (records: PageRecord[]): Step => ({ on: 'next', records });
+export type Step = { on: 'next'; view?: string; records: PageRecord[] } | { on: 'events'; view: string; records: PageRecord[] } | Expected<StepPath>;
+export const next = (records: PageRecord[], view?: string): Step => ({ on: 'next', view, records });
 export const expect = <P extends StepPath>(step: Expected<P>): Step => step;
 export type Scenario = { open: PageRecord[]; steps: Step[]; files: Record<string, string> };
 export type Scenarios = Record<string, (dir: string) => Scenario>;
@@ -27,7 +27,7 @@ export function sequence(phases: Scenario[]): Scenario {
     return {
       open: records(phase.open),
       steps: phase.steps.map((step): Step => {
-        if (step.on === 'next') return next(records(step.records));
+        if (step.on === 'next' || step.on === 'events') return { ...step, records: records(step.records) };
         let reply = step.reply;
         if (step.on.path === '/items' && reply.status === 200) {
           const history = (value: Routes[StepPath]['response']): Routes['/items']['response'] => {

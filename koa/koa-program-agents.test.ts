@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { sse, ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
-import { fresh, postTool, realFixture } from "./koa-program-fixture.ts";
+import { postTool, realFixture } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -96,14 +96,17 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
   const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id.includes('/a/')) ?? [];
   assert.deepEqual(current.children?.map(row => [row.id, row.state]).sort(), published.map(record => [record.id, record.state]).sort());
-  const departure = app.count();
-  assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
-  await app.until(ofType('state', record => record.view.id === childState.view.id), departure);
+  const byRecord = await app.subscribe(childRecord);
+  await byRecord.until(ofType('reset'));
   const cursor = app.count(), revisions = (await app.statusRevisions()).length;
   await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
   const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.view === kid || child.view === parent.view)), cursor);
   assert.equal(back.view.id, root);
-  assert.deepEqual(await named.until(ofType('view_gone')), { type: 'view_gone', view: kid, parent: root });
+  for (const [stream, view] of [[named, kid], [byRecord, childRecord]] as const) {
+    assert.deepEqual(await stream.until(ofType('view_gone')), { type: 'view_gone', view, parent: root });
+    await pollUntil(() => stream.ended(), 5000, 'the expired stream ends');
+  }
+  assert.deepEqual(app.records().slice(cursor).filter(ofType('reset')), []);
   await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === recordId));
   const changes = (await app.statusRevisions()).slice(revisions);
   const removal = changes.findIndex(revision => !revision.status.records.some(record => record.id === recordId));
@@ -112,7 +115,6 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.ok(changes.slice(removal).every(revision => !revision.status.records.some(record => record.id === recordId || record.id === childRecord)));
   assert.ok('children' in back);
   assert.deepEqual(back.children?.map(row => row.id).sort(), changes.at(-1)?.status.records.filter(record => record.id.includes('/a/')).map(record => record.id).sort());
-  assert.equal((await app.post('view', { type: 'record', id: kid })).status, 409);
 });
 
 test("a peer name from the client feed updates the page's agent links", async t => {
@@ -190,38 +192,25 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   assert.deepEqual(state(app).view.path.map(node => node.id), [rootId]);
   await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
   assert.match(JSON.stringify(app.provider.requests.find(request => request.body.messages.at(-1)?.role === "tool")?.body.messages.at(-1)), /spawned kid \(session [0-9a-f]{32}\)/);
-  const cursor = app.count();
-  assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  const switched = await app.until(ofType("state", record => record.view.id === kid), cursor);
+  const child = await app.subscribe(kid);
+  const switched = await child.until(ofType('state'));
   assert.deepEqual(switched.view.path.map(node => node.name), ["koa", "kid"]);
-  const reset = await app.until(ofType("reset", record => items(record).includes("kid done")), cursor);
+  const reset = await child.until(ofType('reset', record => items(record).includes('kid done')));
   assert.ok(!items(reset).includes("spawn one"));
-  const idleReturn = app.count();
-  assert.equal((await app.post('view', { type: 'record', id: rootId })).status, 200);
-  await app.until(ofType('resume'), idleReturn);
-  assert.deepEqual(app.records().slice(idleReturn).filter(record => record.type === 'reset' || record.type === 'item'), []);
-  const again = app.count();
-  assert.equal((await app.post('view', { type: 'record', id: kid })).status, 200);
-  await app.until(ofType('reset'), again);
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done")), 5000, "the child's first done record");
   const posts = await statusPosts(app);
   assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
-  await send(app, "more kid work");
+  assert.equal((await child.post('prompt', { text: 'more kid work', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "working") ?? false, 5000, "the same child's next working record");
   app.provider.release("next-turn");
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done" && record.msg?.includes("kid again")) ?? false, 5000, "the child's next done record");
-  await statusPosts(app);
-  const back = app.count();
-  assert.equal((await app.post("view", { type: 'record', id: rootId })).status, 200);
-  await app.until(ofType("state", record => record.view.id === rootId), back);
-  await app.until(ofType("resume"), back);
-  assert.deepEqual(app.records().slice(back).filter(record => record.type === "reset"), []);
+  assert.equal(state(app).view.id, rootId);
   assert.deepEqual(app.provider.violations, []);
 });
 
 const acked = (app: App, id: string) => app.acks().then(list => list.filter(entry => entry.id === id).map(entry => entry.type));
 
-test("the pane's one queue reaches the agent that data.to names; a select switches only for the user and a known record", async t => {
+test("the pane's one queue reaches the agent that data.to names; a select is acknowledged without changing views", async t => {
   const replies = [...kidScript, { when: "hello kid", text: "hi" }, { when: "message from @external", text: "reply" }];
   const app = await realFixture(t, { panes: [selfPane()], replies });
   await send(app, "spawn one");
@@ -230,12 +219,11 @@ test("the pane's one queue reaches the agent that data.to names; a select switch
   const view = () => state(app).view.id;
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.selection === "offered" && post.promptable === true), 5000, "the promptable child record before selection");
   await app.feed({ id: "select-user-1", kind: "select", text: sidebarId(app, 'kid') });
-  await pollUntil(() => view() === kid, 5000, "the select of the kid");
-  await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.selection === "selected" && post.promptable === true), 5000, "the selected promptable child record");
-  const posts = await statusRecords(app);
-  await app.feed({ id: "select-user-2", kind: "select", text: "" });
-  await pollUntil(() => view() === rootId, 5000, "the select of the root");
-  await pollUntil(async () => (await statusRecords(app)).slice(posts.length).some(post => post.id === sidebarId(app, 'kid') && post.selection === "offered"), 5000, "the former child record to be offered again");
+  await pollUntil(async () => (await acked(app, 'select-user-1')).length > 0);
+  assert.deepEqual(await acked(app, 'select-user-1'), ['ack']);
+  assert.equal(view(), rootId);
+  assert.ok((await statusRecords(app)).every(post => post.selection !== 'selected'));
+  await app.feed({ id: 'select-user-2', kind: 'select', text: '' });
   await app.feed({ id: "select-pane-3", kind: "select", text: sidebarId(app, 'kid'), from: { type: "pane", pane: "pane_2", session: "other", name: "other" } });
   await app.feed({ id: "select-none-4", kind: "select", text: "agents/nobody" });
   await pollUntil(async () => (await acked(app, "select-none-4")).length > 0, 5000, "the last select ack");
@@ -293,8 +281,12 @@ test("a close of a record stops that subagent for the user only, with a notice t
   const gone = await kidView.until(ofType("view_gone"));
   assert.deepEqual([gone.view, gone.parent], [kid, rootId]);
   await pollUntil(() => kidView.ended(), 5000, "the end of the stream");
-  const reopened = await app.subscribe(kid);
-  assert.deepEqual([reopened.status, reopened.error?.kind, reopened.error?.view], [404, "view_gone", kid]);
+  for (const view of [kid, 'unknown-view']) {
+    const reopened = await app.subscribe(view);
+    assert.equal(reopened.status, 200);
+    await pollUntil(() => reopened.ended(), 5000, 'the end of the stale stream');
+    assert.deepEqual(reopened.records(), [{ type: 'view_gone', view, parent: rootId }]);
+  }
   const late = await kidView.post("prompt", { text: "late", mode: "prompt", attachments: [] });
   assert.equal(late.status, 404);
   assert.equal((await late.json()).kind, "view_gone");
@@ -337,7 +329,7 @@ const statusPosts = async (app: App) => {
 };
 const statusRecords = async (app: App) => (await statusPosts(app)).flatMap(post => post.records);
 
-test("a tree of three levels refuses a fourth, writes a record for each agent with its selection, and a stop takes the subtree", async t => {
+test("a tree of three levels refuses a fourth, offers a record for each agent, and a stop takes the subtree", async t => {
   const app = await realFixture(t, {
     panes: [selfPane()],
     replies: [
@@ -360,13 +352,8 @@ test("a tree of three levels refuses a fourth, writes a record for each agent wi
   assert.ok(posts.some(post => post.id === sidebarId(app, 'gk') && post.title === "gk"));
   assert.ok(posts.every(post => post.selection === "offered"), "no record is selected while the root is viewed");
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("refusing to spawn at depth 3: maximum nesting is 2")));
-  const kid = viewOf(state(app), "kid");
-  const before = (await statusRecords(app)).length;
-  await app.feed({ id: "select-user-1", kind: "select", text: sidebarId(app, 'kid') });
-  await pollUntil(() => state(app).view.id === kid, 5000, "the select");
-  await pollUntil(async () => (await statusRecords(app)).slice(before).some(post => post.id === sidebarId(app, 'kid') && post.selection === "selected"), 5000, "the selected record");
   await app.feed({ id: "user-stop-2", kind: "user", text: "stop it", record: "" });
-  await pollUntil(() => state(app).view.path.length === 1 && !state(app).agents.some(agent => agent.name === "kid"), 10000, "the stop to select the root and drop the kid");
+  await pollUntil(() => state(app).view.path.length === 1 && !state(app).agents.some(agent => agent.name === "kid"), 10000, "the root to drop the kid");
   await pollUntil(async () => !(await statusPosts(app)).at(-1)?.records.some((record: { id: string }) => record.id.startsWith(sidebarId(app, 'kid'))), 5000, "the empty subtree");
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("stopped kid")), 5000, "the stop_agent result to reach the model");
   assert.deepEqual(app.provider.violations, []);
@@ -410,36 +397,32 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   assert.deepEqual(app.provider.violations, []);
 });
 
-test("a request whose body arrives after a view switch is refused", async t => {
+test("opening a child cannot change a delayed root request", async t => {
   const app = await realFixture(t, { replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
   await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
   const rootSession = state(app).sessionId;
   const url = new URL(app.base);
-  const body = JSON.stringify({ sessionId: rootSession });
+  const body = JSON.stringify({ sessionId: rootSession, text: '/he', pos: 3 });
   const socket = connect(Number(url.port), "127.0.0.1");
   t.after(() => socket.destroy());
   let answer = "";
   socket.on("data", bytes => { answer += bytes; });
-  socket.write(`POST /abort HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
-  const cursor = app.count();
-  assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  await app.until(ofType("state", record => record.view.id === kid), cursor);
+  socket.write(`POST /complete HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
+  const child = await app.subscribe(kid);
+  const selected = await child.until(ofType('state'));
+  assert.equal(selected.view.id, kid);
   socket.write(body);
   await pollUntil(() => answer.includes("\r\n\r\n"), 5000, "the answer");
-  assert.match(answer, /^HTTP\/1\.1 409/);
-  const late = await fetch(app.base + "abort", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: rootSession }) });
-  assert.equal(late.status, 409);
-  const selected = await (await fresh(app, t)).until(ofType("state"));
-  assert.equal(selected.view.id, kid);
-  assert.equal((await fetch(app.base + "history?sessionId=" + rootSession)).status, 409);
-  assert.equal((await fetch(app.base + "history?sessionId=" + selected.sessionId)).status, 200);
-  const command = app.count();
-  assert.equal((await send(app, "/new")).status, 200);
-  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "/new: only in @koa's view"), command);
-  assert.equal((await app.post("sessions/new")).status, 409);
-  assert.equal((await app.post("quit")).status, 409);
+  assert.match(answer, /^HTTP\/1\.1 200/);
+  assert.equal((await fetch(app.base + 'history?sessionId=' + rootSession)).status, 200);
+  assert.equal((await child.get('history')).status, 200);
+  const command = child.records().length;
+  assert.equal((await child.post('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
+  await child.until(ofType('item', record => record.item.kind === 'notify' && record.item.text.text === "/new: only in @koa's view"), command);
+  assert.equal((await child.post('sessions/new')).status, 409);
+  assert.equal((await child.post('quit')).status, 409);
 });
 
 // Children discover extensions as any pi does, from the agent directory; the root of these tests loads none.
@@ -492,18 +475,18 @@ test("a child whose start failed starts again alone, from its saved session", as
   });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
-  assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  const failed = await app.until(ofType("state", record => record.view.id === kid && record.life.type === "failed"));
+  const child = await app.subscribe(kid);
+  const failed = await child.until(ofType('state', record => record.life.type === 'failed'));
   assert.equal(failed.life.type, "failed");
-  assert.equal((await app.post("agent/start")).status, 200);
-  await app.until(ofType("state", record => record.view.id === kid && record.life.type === "ready"), app.count() - 1);
-  assert.equal(state(app).view.id, kid);
+  const cursor = child.records().length;
+  assert.equal((await child.post('agent/start')).status, 200);
+  assert.equal((await child.until(ofType('state', record => record.life.type === 'ready'), cursor)).view.id, kid);
 });
 
-const pingScript = [...kidScript, { when: "ping kid", text: "pong" }];
+const pingScript = [...kidScript, { when: 'ping kid', text: 'pong' }, { when: 'root barrier', text: 'root reply' }];
 const seen = (records: object[], text: string) => JSON.stringify(records).includes(text);
 
-test("a named view streams and serves its own agent, and no request of it moves the pane's selection", async t => {
+test("a view request cannot move a root subscriber", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: pingScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
@@ -527,13 +510,14 @@ test("a named view streams and serves its own agent, and no request of it moves 
   assert.ok(kidHistory.entries.includes("ping kid") && !rootHistory.entries.includes("ping kid"));
   const kidItems: { items: object[] } = await (await kidView.get("items?before=100")).json();
   assert.ok(seen(kidItems.items, "pong"));
-  const mark = rootView.records().length;
-  assert.equal((await app.post("view", { type: 'record', id: kid })).status, 200);
-  await app.until(ofType("state", record => record.view.id === kid));
-  assert.equal((await app.post("view", { type: 'record', id: rootId })).status, 200);
-  await app.until(ofType("state", record => record.view.id === rootId), app.count() - 1);
-  await pollUntil(() => rootView.records().length > mark, 5000, "a state after the switch");
-  assert.deepEqual(rootView.records().slice(mark).filter(record => record.type === "reset"), []);
+  const mark = rootView.records().length, rootMark = app.count();
+  assert.equal((await app.post('view', { type: 'record', id: kid })).status, 404);
+  await send(app, 'root barrier');
+  for (const [until, records, cursor] of [[rootView.until, rootView.records, mark], [app.until, app.records, rootMark]] as const) {
+    await until(ofType('state', record => !!record.turn), cursor);
+    assert.ok(records().slice(cursor).filter(ofType('state')).every(record => record.view.id === rootId));
+    assert.deepEqual(records().slice(cursor).filter(ofType('reset')), []);
+  }
   assert.equal(kidView.records().filter(ofType("state")).at(-1)?.view.id, kid);
   assert.equal(kidView.records().filter(record => record.type === "state" && "edit" in record).length, 0);
 });

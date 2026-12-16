@@ -477,7 +477,7 @@ and browser back/forward restoration. It is a reload boundary, not
 support for old record formats.
 
 A swap writes the reload record to each open event stream that named
-an instance, agent feeds and job feeds, selected and named, and ends
+an instance, agent feeds and job feeds, and ends
 it (`reloadPages` in `koa/koa-feed.ts`). A stream that named no
 instance belongs to no document and is not touched. The page that
 sent `/reload` gets its reload on its stream as every other page
@@ -518,33 +518,43 @@ is the session gate for them.
 
 ### Views
 
-Each agent has a feed. The pane selects the root, one agent or one
-job view; `switchView` in `koa/koa.ts` is the owner of that
-selection. The page asks for a change through `/view` with a record
-id, the empty id or the root's view id for the root, and follows the
-view of the state that its stream gets. Sidebar record actions, page
-links and the view bar use it. The root's topic (all topics or one
-topic) is client state: the host has no topic selection, and its
-root state names none. Each client shows the topic that it chose, so
-a topic change on one device does not move another. In the page,
-`koa/page/topics.ts` owns it, and a topic switch is one frame with
-no request. A topic's status record is not a view: `/view` refuses
-it, and the page maps it to its topic through the `record` of its
-topic rows. An archived topic is selectable, and a merged topic
-resolves to its target. A saved or URL selection of the page applies
-at the session's first ready root state, with no request. The view bar is the
+Each agent has a feed, and each running job that a client shows has
+one. A view is the root, an agent or a job. The selection is client
+state (the user's decision): koa holds no selection and no map from
+a connection to one, so a view change on one device does not move
+another. Every request and every event stream names its view with
+`view`, in the query of a GET and the body of a POST; no `view` is
+the root. `Tree.resolveView` in `koa/koa-agents.ts` resolves a view
+id or a live status record id; a topic's record is not a view. The
+host has no route that changes a view. The page switches by opening
+streams (below); sidebar record actions (through Kido.app's hook),
+page links and the view bar use that switch. The root's topic (all
+topics or one topic) is client state too: the root state names none.
+In the page, `koa/page/topics.ts` owns it, and a topic switch is one
+frame with no request. The page maps a topic's record to its topic
+through the `record` of its topic rows. An archived topic is
+selectable, and a merged topic resolves to its target. A saved or
+URL selection of the page applies at the session's first ready root
+state, with no request. The view bar is the
 library's path row (`koa/page/path.tsx`): when the names do not fit,
 the middle ancestors go into one "…" whose popup lists them; a
 change of the row's layout closes that popup, and Escape gives the
-focus back to the "…". When the viewed subagent or job ends, its
-view closes and the page shows the root view; a client that named the
-view gets a gone-view record that names the root. A switch publishes
-state before transcript data, since links and image requests need the
-new identity. It cancels the external editor but does not rebuild an
-agent's feed or interrupt its work.
+focus back to the "…". When a subagent or job ends, every stream of
+its view gets a gone-view record that names the root and ends; the
+host moves no one, and the client returns to the root. A stream that
+opens for a view that is gone gets the same record in a 200 event
+stream, and ends, as a stale instance gets its reload record; the
+other requests get 404 with the gone-view body. So the page has one
+path for an ended view and does not retry it. A stream sends state
+before transcript data, since links and image requests need the new
+identity. A switch does not rebuild an agent's feed, interrupt its
+work or cancel the external editor.
 
 The composer, abort, queue, dialogs, pickers, user shell commands and
-session-local commands act on the viewed agent. Process and root
+session-local commands act on the agent that the request names. The
+page binds each request to the view and the session of the state
+that it shows when it sends (`sessionOf` in `koa/page/http.ts`), so a
+later switch does not redirect it. Process and root
 session commands remain root-only. A job view refuses agent actions;
 Escape does not abort the job owner's turn.
 
@@ -563,11 +573,24 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
+The page holds the root's stream for the life of the document and,
+while it shows a subagent or a job, one stream of that view (`Stream`
+in `koa/page/page.ts`). Each stream reconnects on its own, with its
+own backoff and cursor: an agent stream with its store's epoch and
+the last item of its final prefix, answered by the catch-up and a
+`resume` record; a job stream with its epoch and byte offset; a
+stream that has installed nothing opens cold. A failure of one
+stream does not close the other. `pagehide` closes both, and a
+persisted `pageshow` opens both again.
+
 A switch of view or session shows once. It is prepared as data and
 committed in one frame (`prepareSwitch` and `commitSwitch` in
 `koa/page/page.ts`). The old view stays as it is, with its
-transcript `inert`; the new state, its reset and the records after
-it collect in the pending switch, which no DOM reads. The page loads
+transcript `inert`; the new stream's state, its reset and the
+records after it collect in the pending switch, which no DOM reads;
+the root's records keep their own path while a child's switch is
+pending. A gone-view record of the pending child drops the switch
+and closes only that stream. The page loads
 the older pages that the destination's saved anchor needs into the
 pending reset. When the reset has arrived, the session's life is not
 `switching`, and the anchor is loaded or its load failed, the page
@@ -582,23 +605,15 @@ depends on them. A history failure ends the preparation as
 an anchor that is not loaded, so a switch never stays pending.
 
 A return to the root view does not rebuild the root (the user's
-decision: the built indices stay). While a child's or a job's view
-shows, the page keeps the root's presentation parked: its store, the
-measured heights, the folds, the mounted rows with their context, the
-pending sends and removals, and its history coverage. The host keeps,
-for each selected connection that leaves the root, the root's epoch
-and the last item of its final prefix, and the items that changed at
-or below that cursor since then. When that connection returns at the
-same epoch, it gets the catch-up (the unread record, the changed
-items and the items after the cursor) and a `resume` record with the
-departure cursor, in place of a reset. The page commits a `resume`
-only when the parked root has the same view, session and epoch and a
-cursor at or past the departure cursor; then it applies the catch-up
-to the parked store and restores the presentation, and the saved
-anchor loads only the history that the parked coverage lacks. Any
-other case, and a connection that the host did not see leave the
-root, takes a reset. A child's or a job's view keeps the reset or
-state-only rules above.
+decision: the built indices stay) and makes no request. While a
+child's or a job's view shows, the root's stream keeps the root's
+data live (the root of `koa/page/transcript/engine.ts`): its store,
+its read ledger and its history coverage take every record, and only
+its presentation is parked: the measured heights, the folds and the
+mounted rows with their context. A hidden reset or a session change
+of the root drops that presentation. A return closes the child's
+stream, rebinds the root's data and presentation and runs one frame;
+a topic pick from a child's view applies its topic in that frame.
 `pagehide` during a switch saves the memory of the view that still
 shows. A selection switch resets no feed: it is one frame.
 
@@ -643,20 +658,22 @@ keeps the root's session, selection and position. A shown view with
 no record (a topic without one, "Status records and signals", or a
 subagent that the root's state does not list yet) has no `record=`,
 so the app highlights no row. Nothing is written while a restore is
-pending, and a restore does not read `record=`.
+pending. A restore reads `record=` once: when the first ready root
+state lists that subagent or job among its children, the page opens
+its view, with the root's saved topic kept for the return; else it
+shows the root. The location is the one source of the view to
+restore; `history.state` does not hold it.
 
-A client with its own navigation can name a view on each request.
-Named requests do not change the pane's selection. Only the selection
-change route does that. Selected event streams move on a switch;
-named streams stay with their feeds. A feed with subscribers keeps
-its epoch. An ended subagent or job sends named subscribers a
-gone-view record with the root, so clients can navigate back.
-`ViewAddress` in `koa/koa-feed.ts` defines this distinction.
+Agent feeds live with their agents. A job feed lives while a stream
+subscribes it; several clients share one feed and its epoch, and the
+feed closes with its last stream, so the next stream gets a new
+epoch.
 
-The external draft editor has one owner: the selected agent. A named
-request for another agent cannot open it. Agent feeds live with their agents; job
-feeds live while selected or subscribed, and a new job feed gets a
-new epoch.
+The external draft editor is one for the pane (the float is one
+pane). Its owner is the agent that `/editor/open` names, and the
+owner's state carries `edit`. The request carries the page's
+`opener` token, and the result carries it back
+(`state.editor.opener`, "Completion and editors").
 
 ### Transcript model
 
@@ -1804,7 +1821,20 @@ cell size of the koa pane's window or float. Its command follows pi's
 editor setting order. The draft stays visible but locked while the
 editor opens or runs. A repeated action focuses the same float.
 A successful changed result replaces text only in the session that
-opened it; it never sends. Failure, removal or loss of the observation
+opened it; it never sends. The open names the owner agent and a
+non-empty `opener` token (400 without one). While the editor is
+open, the same agent and token get the same float, and another agent
+or token gets 409, so neither changes under an open editor. The
+result stays in the owner's state until a page acknowledges it. A
+page applies and acknowledges a result only when its `opener` is
+that page's own token, into the draft that it opened the editor for,
+also when it shows another view meanwhile: it applies the result at
+its next state of the owner. A result with another token is ignored
+and not acknowledged. A result with no `opener` comes from pi
+(`setEditorText`, a tree navigation) and is for every client: each
+page that shows the agent applies it, and the first acknowledgement
+removes it. A view switch does not cancel the editor (the user's
+decision); a session reset or a stop of its owner does. Failure, removal or loss of the observation
 link keeps the draft. A nonzero exit is a deliberate cancel, such as
 Vim's `:cq`, so it keeps the draft without a notice. The float uses on-exit retention because koa
 must observe its death before removing it. An inside-runtime koa
@@ -1895,7 +1925,8 @@ view.
 
 A job view exists only while its job runs in its owner's registry.
 The page supplies an id, not a log path. Stop uses the job's stop
-path; the end of the job closes the view ("Views"). A transcript job
+path; the end of the job sends every stream of the view its gone
+record ("Views"). A transcript job
 card has its `open` link only while the job runs: each agent state
 names the running jobs of that agent, so an ended job's link goes
 with the next state.
@@ -2476,13 +2507,9 @@ and a session with no saved selection and no `topic=` in its URL,
 opens on all topics. A selection switch is a view switch with no
 feed reset and no request: the page draws one frame with the new
 projection, the landing and one write ("The scroll contract"). From a
-child's or a job's view, a topic pick asks `/view` for the root and
-holds the topic as the one pending return (`pendingRoot` in
-`koa/page/page.ts`), which the root's commit applies. A later pick
-while it waits replaces its topic and sends no second request. Only
-the failure of its request or the commit of another session's root
-drops it, and the saved selection of the session stays for a later
-return. `koa/page/topics.ts` keeps, for each session, the
+child's or a job's view, a topic pick returns to the root in one
+frame with that topic, with no request ("Views"); a return by the
+view bar keeps the root's last topic. `koa/page/topics.ts` keeps, for each session, the
 selection, the topics of its last state and the aliases of merged
 topics, and it is the one owner of the aliases. All topics stays
 selected through a merge, a move, an archive and a send that makes
@@ -2627,8 +2654,8 @@ root's children are the sidebar records themselves: `topicProjection`
 in `koa/koa.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
-record's path as its id, its view's id (the id that `/view` and
-`state.view.id` use) as the row's key, and the record's state; an ended job or a
+record's path as its id, its view's id (the id that a request's
+`view` and `state.view.id` use) as the row's key, and the record's state; an ended job or a
 stopped subagent leaves the widget in the same state that removes its
 record. A subagent whose turn settled stays, with the state `done`.
 The page maps the state to a mark only for the look. The selected
@@ -2709,27 +2736,20 @@ returns to the root view with that topic, a child row shows that
 child, and the shown child's row does nothing. Control-Tab from a
 child goes to the next topic in the root view, also from a job view,
 which has no composer. Rename, archive and merge name the root's view
-and session; a topic row or "all topics" asks `/view` for the root
-and the root commits on that topic ("The page").
+and session; a topic row or "all topics" returns to the root on that
+topic in one frame ("The page").
 In the narrow form the path row carries the title line's marks at
 its right (the waiting dot, the count and "N topics"), and a click
 opens the same popup with the child marked; the crumbs take the room
 that is left.
 
-The page's one event stream follows the selected view, so the
-widget's data comes from a second stream: while a child's view is
-shown, the page opens one stream of the root's feed by its view id
-and keeps it across child switches; it closes when the root view
-commits or the page hides. That stream updates the widget's data and
-the root's unread record only, never the child's chat, its drafts or
-its state. The root's feed keeps its epoch when the view returns to
-it, so the return and a reconnect of that stream catch up by cursor
-("Views"); a rebuild still changes the epoch. While the root is
-parked, that stream's state also updates the parked root: its
-listing and merges reopen the parked coverage, and a merge
-canonicalizes the parked rows. Viewing a child marks nothing of
-the root as seen: a reply that arrives meanwhile is unread, and the
-counts go on.
+The widget's data comes from the root's stream, which stays open in
+a child's view ("Views"). While a child's view shows, the root's
+records update the widget, the root's data and its unread record
+only, never the child's chat, its drafts or its state: its listing
+and merges reopen the root's coverage, and a merge canonicalizes the
+root's rows. Viewing a child marks nothing of the root as seen: a
+reply that arrives meanwhile is unread, and the counts go on.
 
 ### Limits
 
@@ -2773,8 +2793,8 @@ all agents and delay inbox acknowledgements.
 The root publishes session identity and name as pane variables and
 conditionally removes them only while the session still owns them.
 It removes the optional activity variable but does not write activity.
-The host writes root status and title from the root session, regardless
-of the selected view. Subagents use status records, not pane variables.
+The host writes root status and title from the root session; koa
+holds no view selection. Subagents use status records, not pane variables.
 Discovery trusts ko's classified koa-agent status, not a stale variable
 on a shell. Resume liveness also checks a live pane's held session id,
 since a starting root can be absent from status.
@@ -2841,8 +2861,10 @@ targets are refused. Reload holds messages without closing the stream.
 The extension never pastes model text into another pane.
 
 The host dispatches user prompts by status-record address. User
-selection and close actions control views and subagents; a pane-sent
-selection or close is ignored. Closing a child from the sidebar stops
+close actions stop subagents and jobs; a pane-sent close is ignored.
+koa acknowledges a `select` message and does nothing: each client
+keeps its own view ("Views"), and Kido.app drives its pages through
+the selection hook. Closing a child from the sidebar stops
 its subtree and informs its parent. Closing an unknown agent record
 clears that record. A stop message for the pane shuts down the root.
 
@@ -2948,17 +2970,16 @@ own child into a peer. Server-side launch and placement rules stay in
 A root outside a runtime observes peers with a non-sizing, unfocused
 client stream. Changed peer facts append to its registry without
 notifying the model. The page's agent rows (the `agents` of its
-state, which make `@name` links) derive from the selected agent's
-scope. Each agent keeps its rows for one generation of the scope. The
+state, which make `@name` links) derive from each agent's scope. Each agent keeps its rows for one generation of the scope. The
 generation moves when this stream applies a change of the panes that
 can change a link (a placement, a death, a name, or the koa session
 of a pane's status), when a child starts, stops or is replaced, and
 when the root's session, name or extension changes; then the
-selected agent and the agents with a subscribed feed derive their
-rows again, from a fresh pane list. So a peer that writes its name
-after its spawn or resume ended still becomes a link. A view switch
-derives the rows of an agent whose generation is old; without a live
-stream of the panes it always derives them again. At most one
+agents with a subscribed feed derive their rows again, from a fresh
+pane list. So a peer that writes its name after its spawn or resume
+ended still becomes a link. A new event stream of an agent derives
+its rows when their generation is old; without a live stream of the
+panes it always derives them again. At most one
 derivation runs for each agent; a generation that moves during it
 causes one more. A failed pane query keeps the last rows and retries
 with a capped backoff. The state is published only when the rows
@@ -3039,8 +3060,8 @@ in a child-process callback.
 
 The topic, subagent and job records are derived, never written one
 by one. `deriveRecords` in `koa/koa-status.ts` is a pure function from
-the root's topics, the tree (each agent's view, life, dialogs and the
-selection) and each agent's running jobs to the whole record set of
+the root's topics, the tree (each agent's view, life and dialogs)
+and each agent's running jobs to the whole record set of
 the `topic` and `z` subtrees.
 
 The sidebar uses the widget's topic list and gives each non-archived
@@ -3245,15 +3266,15 @@ nothing. The page reports the
 record of its shown view in its location (`record=`, "Views"), so
 the app reads what the page shows from the URL that it observes.
 The empty id and a topic's record switch the root's topic in the
-page, with no request, also from a child's view, which asks `/view`
-only for the root. A call is held until the page has applied a
-ready state and has the root's topic rows (in a child's view, from
-the first state of the root's stream); the last id wins. The app
-calls the hook when its document has loaded, which can be before the
-page shows a session. A held topic or empty id replaces the root's
-restore from `history.state` or the URL and applies in the frame of
-the first ready root state. Another held record sends one `/view`
-request, and the restored topic stays the root's for a return.
+page, also from a child's view; a subagent's or a job's record opens
+its view's stream. No hook call sends a request that changes a view.
+A call is held until the page has applied a ready root state with
+the root's topic rows; the last id wins. The app calls the hook when
+its document has loaded, which can be before the page shows a
+session. A held id replaces the restore from `history.state`, the
+URL and `record=`: a topic or the empty id applies in the frame of
+the first ready root state, and a child's record opens that child,
+with the restored topic kept for a return.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

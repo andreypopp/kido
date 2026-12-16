@@ -22,20 +22,21 @@ test('single-topic adapter scopes a reset before its first root state', () => {
 });
 const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 
-async function start(t: TestContext, name: string) {
+async function start(t: TestContext, name: string, module = 'selftest') {
   const dir = await mkdtemp(join(tmpdir(), "koa-replay-test-"));
   let shutdown: (() => unknown) | undefined;
   t.after(async () => { try { await shutdown?.(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const scope = { after(hook: () => unknown) { shutdown = hook; } };
-  const { base } = await serveChild(scope, dir, [replay, "--browser", "selftest", name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
+  const { base } = await serveChild(scope, dir, [replay, "--browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
     const response = await fetch(base + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   };
-  const events = async () => {
+  const events = async (view?: string) => {
     const controller = new AbortController();
     t.after(() => controller.abort());
-    const response = await fetch(base + "events", { signal: controller.signal });
+    const response = await fetch(base + 'events' + (view === undefined ? '' : '?view=' + encodeURIComponent(view)), { signal: controller.signal });
+    assert.equal(response.status, 200);
     assert.ok(response.body);
     return { ...sse(Readable.from(response.body)), abort: () => controller.abort() };
   };
@@ -52,6 +53,22 @@ test('topic side channels validate their scope without consuming replay steps', 
   const reconnect = await app.events(), root = await reconnect.until(ofType('state'));
   assert.equal(Object.hasOwn(root.view, 'selection'), false);
   assert.deepEqual((await app.status()).body, { step: 0, total: 2, mismatches: 0, pending: [] });
+});
+
+test('replay consumes a named subscription in order and sends its updates only to that view', async t => {
+  const app = await start(t, 'SubagentView', 'views'), root = await app.events();
+  const initial = await root.until(ofType('state'));
+  const reviewer = initial.agents.find(agent => agent.name === 'reviewer');
+  assert.ok(reviewer?.target.type === 'view');
+  const unexpected = await app.json('events?view=wrong');
+  assert.equal(unexpected.status, 409);
+  assert.equal((await app.status()).body.step, 0);
+  const child = await app.events(reviewer.target.id);
+  assert.equal((await child.until(ofType('state'))).view.id, reviewer.target.id);
+  assert.equal((await app.json('replay/next', {})).status, 200);
+  await child.until(ofType('state', record => !!record.turn));
+  assert.equal((await app.status()).body.step, 2);
+  assert.ok(root.state.records.filter(ofType('state')).every(record => record.view.id === initial.view.id && !record.turn));
 });
 
 test("a held reply waits for its release, then pushes its after records; a disconnect is no mismatch", async t => {
@@ -132,7 +149,7 @@ test('scenario sequences remap static and computed history replies without chang
   const computedStep = expect({ on: { method: 'GET', path: '/items', body: matches }, before: () => [{ type: 'reset', epoch: 'same', more: false, items: [] }], reply: { status: 200, json: () => history }, after: [{ type: 'reset', epoch: 'same', more: false, items: [] }] });
   const combined = sequence([{ open: [], steps: [staticStep], files: {} }, { open: [], steps: [computedStep], files: {} }]);
   const first = combined.steps[0], last = combined.steps[2];
-  assert.ok(first.on !== 'next' && last.on !== 'next');
+  assert.ok(typeof first.on === 'object' && typeof last.on === 'object');
   assert.equal(first.on.body, matches);
   assert.equal(last.on.body, matches);
   assert.equal(last.on.body?.('wrong'), false);

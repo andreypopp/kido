@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
-import type { Agent, Selection } from "./koa-agents.ts";
+import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import { resolveTopic, liveTopicPosition, type Topics } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
@@ -43,7 +43,7 @@ export const jobRecord = (agent: Agent, job: BackgroundJob): string => `${agent.
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
-export function liveRecords(root: Agent, selection: Selection) {
+export function liveRecords(root: Agent) {
   const children: Exclude<Entry, { kind: "topic" }>[] = [];
   const walk = (agent: Agent, group?: string): void => {
     if (agent.stopping) return;
@@ -52,13 +52,13 @@ export function liveRecords(root: Agent, selection: Selection) {
       const dialog = agent.view.state.dialogs[0]?.title;
       const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
       const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent) } : {}), topic: childTopic(agent), record: { id: path, title, selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
+      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent) } : {}), topic: childTopic(agent), record: { id: path, title, selection: "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
     }
     for (const job of agent.host.jobs.registry.jobs.values()) {
       const mode = job.mode;
       if (mode.type !== "job" || job.state.type !== "running") continue;
       const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), running = { ...job, mode }, id = jobRecord(agent, running);
-      children.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) } });
+      children.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: "offered" as const, closeable: true } : {}) } });
     }
     for (const child of agent.children) walk(child, agent.parent ? top : undefined);
   };
@@ -80,8 +80,8 @@ function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number
   return Buffer.byteLength(JSON.stringify(value)) + (record.id ? Buffer.byteLength(',"started":18446744073709551615') : 0);
 }
 
-export function deriveRecords(root: Agent, selection: Selection, budget: number, byteBudget = Infinity): Replacement {
-  const { topics, children } = liveRecords(root, selection), records = new Map<string, Entry>();
+export function deriveRecords(root: Agent, budget: number, byteBudget = Infinity): Replacement {
+  const { topics, children } = liveRecords(root), records = new Map<string, Entry>();
   let bytes = 0;
   const admit = (group: Entry[]) => {
     const additions = group.filter(entry => !records.has(entry.record.id));

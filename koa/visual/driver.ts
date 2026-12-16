@@ -647,7 +647,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
 }
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
 if (context.fixture === 'ChildWidget') {
-  const initial = topicClock + `const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);if(new URL(url,location.href).searchParams.has('view'))this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.namedRoot=record.view.type==='root' && !Object.hasOwn(record.view,'selection')})}};`;
+  const initial = topicClock + `window.widgetStreams=[];const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);const stream={view:new URL(url,location.href).searchParams.get('view'),states:0};widgetStreams.push(stream);this.addEventListener('message',event=>{if(JSON.parse(event.data).type==='state')stream.states++})}};`;
   const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');`]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
@@ -664,8 +664,8 @@ if (context.fixture === 'ChildWidget') {
     check();return true;
   })()`);
   await select('@planner');
-  await context.until(web, "window.namedRoot&&document.querySelector('#scroll').inert"); await ready(web);
-  equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'The named root state cannot change the visible widget before child commit');
+  await context.until(web, "widgetStreams.length===2&&widgetStreams[0].view===null&&widgetStreams[0].states>0&&widgetStreams[1].view==='planner'&&widgetStreams[1].states===1&&document.querySelector('#scroll').inert"); await ready(web);
+  equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'The child state cannot change the visible widget before its reset');
   await advanceReplay(web); await selected('@planner'); await capture('agent');
   await select('@planner');
   await select('make e2e'); await selected('make e2e');
@@ -1162,7 +1162,8 @@ async function takeKoaSnapshot(name: string, appearance: string, scenario: Scena
 }
 const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();window.koaFollowSample=()=>{const scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!scroll||!dock)return;const ending=slot??[...document.querySelectorAll('#items .transcript-run')].at(-1);const bounds=dock.getBoundingClientRect(),rows=[...document.querySelectorAll('#items>[data-seq]')].flatMap(root=>[...root.querySelectorAll('.msg.ko-prose,.transcript-run,.cmdrun,.nrow,.user')].map((row,index)=>{const rect=row.getBoundingClientRect();return {key:(root.dataset.key??root.dataset.seq)+':'+index,top:rect.top,bottom:rect.bottom}}));const reveals=document.querySelectorAll('.reveal').length,exemption=window.koaFollowExemption??(window.koaPriorReveals>reveals?'completion':undefined);window.koaFollowExemption=undefined;window.koaPriorReveals=reveals;koaFollowCheck({scope:document.body.dataset.sessionId+':'+document.querySelector('#path')?.textContent,viewport:scroll.clientHeight,width:scroll.clientWidth,dock:bounds.top,following:window.koaFollowEnabled===true,covered:!!document.querySelector('#presentation')||!ending,max:scroll.scrollHeight-scroll.clientHeight,rows,bottomSpace:bounds.top-(ending?.getBoundingClientRect().bottom??bounds.top),exemption})};document.addEventListener('click',event=>{if(event.target.closest('.ko-run-line,button.ko-more'))window.koaFollowExemption='fold'},true);`;
 const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='frame')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='frame')koaFollowSample()})};";
-const fixtureStateSource = "(()=>{const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);if(new URL(args[0],location.href).searchParams.has('view'))return;window.scrollSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}}})();";
+const pickView = (id: string) => `const link=document.createElement('a');link.className='ko-mention';link.dataset.view=${JSON.stringify(id)};document.body.append(link);link.click();link.remove();`;
+const fixtureStateSource = `(()=>{const Source=EventSource;window.fixtureSources=new Map();window.EventSource=class{constructor(url,...args){const id=new URL(url,location.href).searchParams.get('view');if(id==='slide-child'||id==='pending-child'){const stream=new EventTarget();stream.close=()=>{};stream.dispatchEvent=event=>{stream.onmessage?.(event);return true};fixtureSources.set(id,stream);return stream}const stream=new Source(url,...args);if(id!==null)fixtureSources.set(id,stream);else{window.scrollSource=stream;stream.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}return stream}}})();`;
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'SendSlide', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
   const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(['SendFollows', 'SendSlide', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
@@ -1171,7 +1172,11 @@ async function scrollPage(module: string, key: string, condition = "", follow = 
 }
 const followHelpers = `        const fixtureTopic=${fixtureTopicJSON},isRecord=${isRecord};const fixture=window.koaSingleTopicTypedFixture??=((${singleTopicTypedFixture})(window.koaFixtureState?[window.koaFixtureState]:[]));if(window.koaFixtureState)fixture.records([window.koaFixtureState]);
         const s=document.querySelector('#scroll'),dock=document.querySelector('#dock');
-        const push=record=>{if(record.type==='reset')window.koaFollowExemption='source';scrollSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(fixture.records([record])[0])}))};
+        const pick=id=>{const link=document.createElement('a');link.className='ko-mention';link.dataset.view=id;document.body.append(link);link.click();link.remove()};
+        const push=record=>{if(record.type==='reset')window.koaFollowExemption='source';
+          if(record.type==='state'){const next=record.view.type==='root'?undefined:record.view.id;if(next!==window.fixtureView){if(next)pick(next);else{const back=document.querySelector('#path [data-view],#path .ko-path-crumb button');back?.click()}window.fixtureView=next}}
+          const stream=window.fixtureView?fixtureSources.get(window.fixtureView):scrollSource;
+          stream.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(window.fixtureView?record:fixture.records([record])[0])}))};
         const gap=()=>s.scrollHeight-s.scrollTop-s.clientHeight;
         const until=(test,ms=60000)=>new Promise(resolve=>{
           let frame;
@@ -1181,7 +1186,7 @@ const followHelpers = `        const fixtureTopic=${fixtureTopicJSON},isRecord=$
         });
         const moveTo=value=>{window.koaFollowEnabled=false;s.dispatchEvent(new WheelEvent('wheel',{deltaY:value<s.scrollTop?-1:1,bubbles:true}));s.scrollTop=value;s.dispatchEvent(new Event('scroll'))};
         const root={id:'s1',name:'ko',type:'agent'};
-        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'&&path.length===1?'root':node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
+        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'?(path.length===1?'root':'subagent'):node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
         `;
 function pushFollow(web: Page, body: string) {
   return webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
@@ -1342,10 +1347,9 @@ async function driveComposer(web: Page, phases: string[], stamp: number, capture
         }
         return
     }
-async function driveJobs(web: Page, phases: string[], capture: (name: string) => Promise<void>, advance: () => Promise<void>) {
-        await webviewUntil(web, "document.body.classList.contains('jobmode')&&document.querySelectorAll('#jobv .ln').length>0&&document.querySelector('.koa-job-foot button').textContent.length>0")
-        for (const [index, phase] of phases.entries()) {
-            if (index > 0) { await advance() }
+async function driveJobs(web: Page, phases: string[], capture: (name: string) => Promise<void>) {
+        for (const phase of phases) {
+            await webviewJS(web, `(()=>{${pickView(phase === 'job-running' ? 'j7a1' : 'jm4w')}return true})()`);
             let ready: string;
             switch (phase) {
             case "job-running": ready = "document.querySelector('#path > .ko-path-row > .ko-path-crumb > [aria-current=page]')?.textContent==='make-verify'&&document.querySelector('.koa-job-state').textContent==='running'&&document.querySelector('#jobv').textContent.includes('test sidebar_breadcrumb_on_linux ... running')"
@@ -1382,6 +1386,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
             await webviewJS(web, `(()=>{document.querySelector(${JSON.stringify(selector)}).click();return true})()`)
         }
         if (bar) {
+            await webviewJS(web, `(()=>{${pickView('00000000-0000-7000-8000-0000000000b7')}return true})()`);
             await webviewUntil(web, "document.querySelectorAll('#path > .ko-path-row > .ko-path-crumb:not(.ko-path-more) > button,#path > .ko-path-row > .ko-path-more > button').length>0&&document.querySelector('#path > .ko-path-row > .ko-path-crumb > [aria-current=page]').textContent==='@final-verification-pass'")
             const roomy = await shape()
             require(roomy.more && !roomy.hidden, "Middle ancestors shorten to one … button first")
@@ -1439,7 +1444,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await advance()
         await webviewUntil(web, `${koaIdle}`)
         const submitValue = JSON.stringify("/new")
-        await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:${submitValue},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.status)`)
+        await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,view:document.body.dataset.boundView,text:${submitValue},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.status)`)
         await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-warning)')?.textContent.includes(\"/new: only in @ko's view\")")
         await capture(prefix + "warning")
         await click(".assistant a.ko-mention")
@@ -1956,7 +1961,7 @@ async function testKoaWebviewPending() {
     turn:{since:${at},from:99},queue:{steering:${JSON.stringify(steering)},followUp:[]}}))`;
   await push(`const send=${raw};${allState()};send({type:'reset',epoch:'pending-all',more:false,items:${JSON.stringify([
     user(0, 'Start with the changelog.', undefined, a), user(1, 'Check the protocol.', undefined, b),
-  ])}})`);
+  ])}});pick(root.id);window.fixtureView=undefined;`);
   await box('f0').locator('.ko-reply').click();
   const otherText = '> Update the changelog wording.';
   const other = await submit(otherText, '#items .ko-reply .cm-content', true), otherKey = 's' + other;
@@ -2395,6 +2400,8 @@ async function testKoaWebviewQuoteSelection() {
 }
 async function testKoaWebviewViewSwitchAtomic() {
         const web = await scrollPage('views', 'ViewSwitchAtomic')
+        await web.locator('#items a[data-view]').click();
+        await webviewUntil(web, "!document.querySelector('#path').hidden&&document.querySelector('#items').textContent.includes('Reader row')");
         await webviewJS(web, `(()=>{window.koaFollowEnabled=false;const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop=1000;s.dispatchEvent(new Event('scroll'));return true})()`)
         await webviewJS(web, `new Promise((resolve,reject)=>{let previous,stable=0;const end=performance.now()+5000;function sample(){const s=document.querySelector('#scroll'),rows=[...document.querySelectorAll('#items>[data-seq]')];const row=rows.find(row=>row.getBoundingClientRect().bottom>0);const current=JSON.stringify([s.scrollTop,row?.dataset.seq,row?.getBoundingClientRect().top]);stable=current===previous?stable+1:0;previous=current;if(stable===4){window.atomicAnchor={row:row.dataset.seq,top:row.getBoundingClientRect().top};resolve()}else if(performance.now()>end)reject(Error('Reader anchor did not settle'));else requestAnimationFrame(sample)}requestAnimationFrame(sample)})`)
         await web.locator('#path > .ko-path-row > .ko-path-back').click()
@@ -2402,7 +2409,7 @@ async function testKoaWebviewViewSwitchAtomic() {
         await webviewJS(web, `(()=>{
           window.atomicFrames=[];window.atomicSampling=true;
           window.atomicSample=()=>{const root=document;const s=root.querySelector('#scroll'),dock=root.querySelector('#dock'),bar=root.querySelector('#path');const row=[...root.querySelectorAll('#items>[data-seq]')].find(row=>{const r=row.getBoundingClientRect();return r.bottom>0&&r.top<dock.getBoundingClientRect().top});return {scope:root.querySelector('[data-session-id]')?.getAttribute('data-session-id')??document.body.dataset.sessionId,row:row?.getAttribute('data-seq'),top:row?.getBoundingClientRect().top,bar:[bar.hidden,bar.getBoundingClientRect().height],dock:[dock.getBoundingClientRect().top,dock.getBoundingClientRect().height],text:row?.textContent}};
-          window.atomicBefore=atomicSample();function frame(){atomicFrames.push(atomicSample());if(atomicSampling)requestAnimationFrame(frame)}requestAnimationFrame(frame);document.querySelector('[data-view]').click();return true})()`)
+          window.atomicBefore=atomicSample();function frame(){atomicFrames.push(atomicSample());if(atomicSampling)requestAnimationFrame(frame)}requestAnimationFrame(frame);document.querySelector('#items a[data-view="00000000-0000-7000-8000-0000000000a1"]').click();return true})()`)
         await webviewUntil(web, "document.querySelector('#scroll').inert")
         await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         const held = await webviewJS(web, "atomicFrames.every(frame=>JSON.stringify(frame)===JSON.stringify(atomicBefore))")
@@ -2477,9 +2484,7 @@ async function testKoaWebviewSendFollows() {
   await advanceReplay(web);
   await second();
   const frames = await webviewJS<number[]>(web, '(async()=>{' + followHelpers + `
-    const id='paint-job',job={name:'tail',command:'true',service:false,startedAt:1700000000000,place:{type:'mac'},log:'/tmp/tail.log'};
-    push({...view(root,[root]),view:{id,path:[root,{id,name:'tail',type:'job'}],type:'job',job,record:'jobs/'+id}});
-    push({type:'job-reset',view:id,epoch:'paint-job',start:0,end:0,data:''});
+    pick('paint-job');await until(()=>!document.querySelector('#jobv').hidden,3000);
     const heights=[];for(let n=0;n<4;n++)heights.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(
       document.querySelector('#jobv').hidden?null:document.querySelector('#room').getBoundingClientRect().height))));
     return heights.filter(height=>height!==null);
@@ -2627,9 +2632,7 @@ async function testKoaWebviewExplicitRowExtents() {
         equal(width, true, 'Width change measures mounted rows')
         const jobFrames = await webviewJS<number>(web, '(async()=>{' + followHelpers + `
           if(koaTickRequests===0)throw Error('Frame counter did not see page layout');
-          const id='extent-job',snapshot={name:'idle',command:'true',service:false,startedAt:1700000000000,place:{type:'mac'},log:'/tmp/idle.log'};
-          push({...view(root,[root]),view:{id,path:[root,{id,name:'idle',type:'job'}],type:'job',job:snapshot,record:'jobs/'+id}});
-          push({type:'job-reset',view:id,epoch:'idle-job',start:0,end:0,data:''});
+          pick('extent-job');
           await until(()=>!document.querySelector('#presentation')&&!document.querySelector('#jobv').hidden,3000);
           if(document.querySelector('#presentation')||document.querySelector('#jobv').hidden)throw Error('Idle job view did not commit');
           await extentFrames();const requested=koaTickRequests;await extentFrames();return koaTickRequests-requested;
@@ -2857,8 +2860,6 @@ echo release
         const advance = () => advanceReplay(web);
         if (scenario == "failed" || (scenario == "composer" && composerState == "exited")) {
             await webviewUntil(web, "!document.querySelector('#exited').hidden&&document.querySelector('#exited pre').textContent.length>0")
-        } else if (scenario == "jobs") {
-            await webviewUntil(web, "document.body.classList.contains('jobmode')")
         } else {
             await webviewUntil(web, `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`)
         }
@@ -3258,7 +3259,7 @@ echo release
             return
         }
         if (scenario == "jobs") {
-            await driveJobs(web, phases, capture, advance)
+            await driveJobs(web, phases, capture)
             return
         }
         if (scenario == "views") {

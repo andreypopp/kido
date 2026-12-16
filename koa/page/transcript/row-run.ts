@@ -2,7 +2,7 @@ import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../step
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
 import { pathArg, type Attachment, type Ref, type WireItem } from '../../koa-records.ts';
 import { failedBlock, runParts, sourceKey, type Source } from '../../runs.ts';
-import { scoped } from '../http.ts';
+import { scoped, sessionOf } from '../http.ts';
 import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
@@ -67,7 +67,8 @@ export function thumbnails(ctx: Ctx, refs: readonly (ImageRef | Extract<Attachme
       const image = thumb.firstElementChild;
       if (!(image instanceof HTMLImageElement)) throw Error('Invalid image slot');
       const id = encodeURIComponent(ref.id), base = 'kind' in ref ? '/attachments/' + id : '/images/' + id + '?e=' + encodeURIComponent(ctx.host.epoch())
-        + '&r=' + ref.revision, src = scoped(base, ctx.host.state().sessionId);
+        + '&r=' + ref.revision;
+      const src = scoped(base, sessionOf(ctx.host.state()));
       thumb.setAttribute('data-base', base);
       if (image.getAttribute('src') !== src) {
         thumb.classList.remove('gone',

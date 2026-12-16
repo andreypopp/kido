@@ -28,63 +28,48 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
   const record = (await statuses()).find(r => r.id.includes("/j/"))?.id ?? "";
   const id = record.slice(record.lastIndexOf("/j/") + 3);
   let seq = 0;
-  const select = (target: string) => app.feed({ id: `select-${++seq}-xxxxxx`, kind: "select", text: target });
   const close = (target: string) => app.feed({ id: `close-${++seq}-xxxxxx`, kind: "close", text: target });
-  const states = () => app.records().filter(ofType("state"));
-  return { app, aux, gate, record, id, select, close, statuses, states, release: () => writeFile(gate, "") };
+  return { app, aux, gate, record, id, close, statuses, release: () => writeFile(gate, "") };
 }
 
-test("selecting a job record shows the job: its state, then its tail, with no float", async t => {
+test("subscribing to a job record sends its state, then its tail, with no float", async t => {
   const f = await viewing(t);
-  await f.select(f.record);
-  const state = await f.app.until(ofType("state", record => record.view.type === "job"));
+  const job = await f.app.subscribe(f.record);
+  const state = await job.until(ofType("state", record => record.view.type === "job"));
   assert.equal(state.view.id, f.id);
   assert.deepEqual(state.view.path.map(entry => [entry.type, entry.name]).at(-1), ["job", "one"]);
   assert.equal(state.view.path.length, 2);
   assert.equal(state.view.path[0]?.type, "agent");
   assert.ok(state.view.type === "job");
   assert.equal(state.view.job.name, "one");
-  const reset = await f.app.until(isReset);
+  const reset = await job.until(isReset);
   assert.equal(reset.view, f.id);
   assert.equal(reset.start, 0);
-  await pollUntil(() => received(f.app.records()) === "hello\n", 5000, "the output arrives");
+  await pollUntil(() => received(job.records()) === "hello\n", 5000, "the output arrives");
   assert.equal((await f.app.apiCalls()).some(call => call.method === "PUT" && call.path === "/layout"), false);
   assert.equal(JSON.stringify(f.app.records()).includes('"type":"focus"'), false);
-  assert.equal((await f.app.post("abort")).status, 409);
-  assert.equal((await f.app.post("prompt", { text: "hi", mode: "prompt", attachments: [] })).status, 409);
-  const self = f.states().at(0)?.view.id ?? "";
-  let cursor = f.app.count();
-  assert.equal((await f.app.post("view", { type: 'record', id: self })).status, 200);
-  await f.app.until(ofType("state", record => record.view.type === "root"), cursor);
-  cursor = f.app.count();
-  assert.equal((await f.app.post("view", { type: 'record', id: f.id })).status, 200);
-  await f.app.until(isReset, cursor);
-  await f.app.until(ofType("state", record => record.view.type === "job"), cursor);
-  const before = f.app.count();
-  await f.select(f.record);
-  await f.select("");
-  await f.app.until(ofType("state", record => record.view.type === "root"), before);
-  assert.equal(f.app.records().slice(before).filter(isReset).length, 0);
-  assert.equal(f.app.records().filter(isReset).length, 2);
+  assert.equal((await job.post('abort', { target: 'turn' })).status, 409);
+  assert.equal((await job.post('prompt', { text: 'hi', mode: 'prompt', attachments: [] })).status, 409);
+  assert.ok(f.app.records().filter(ofType('state')).every(record => record.view.type === 'root'));
 });
 
 test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", async t => {
   const f = await viewing(t, "y".repeat(200000) + "\n");
   const probe = await f.app.subscribe(f.id);
   await probe.until(record => isReset(record) && record.end === 200001 || isAppend(record) && record.start + Buffer.from(record.data, 'base64').length === 200001);
-  await f.select(f.record);
-  const reset = await f.app.until(isReset);
+  const job = await f.app.subscribe(f.id);
+  const reset = await job.until(isReset);
   assert.equal(reset.end, 200001);
   probe.close();
   assert.equal(reset.end - reset.start, 65536);
-  const earlier = await f.app.post("job/earlier", { id: f.id, epoch: reset.epoch, before: reset.start });
+  const earlier = await job.post("job/earlier", { id: f.id, epoch: reset.epoch, before: reset.start });
   assert.equal(earlier.status, 200);
   const chunk: { start: number; end: number; data: string } = await earlier.json();
   assert.deepEqual([chunk.start, chunk.end], [0, reset.start]);
-  assert.equal((await f.app.post("job/earlier", { id: f.id, epoch: "stale", before: 5 })).status, 409);
+  assert.equal((await job.post("job/earlier", { id: f.id, epoch: "stale", before: 5 })).status, 409);
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(f.app.base + `events?epoch=${encodeURIComponent(reset.epoch)}&after=0`, { signal: controller.signal });
+  const response = await fetch(f.app.base + `events?view=${encodeURIComponent(f.id)}&epoch=${encodeURIComponent(reset.epoch)}&after=0`, { signal: controller.signal });
   assert.ok(response.body);
   const resumed = sse(Readable.from(response.body));
   await pollUntil(() => resumed.state.records.filter(isAppend).reduce((end, record) => record.start === end ? end + Buffer.from(record.data, "base64").length : end, 0) === reset.end, 5000, "every byte arrives in order");
@@ -96,44 +81,45 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
   assert.ok(records.findIndex(record => record.type === "state") > records.findLastIndex(isAppend), "the state follows the catch-up output");
 });
 
-test("a job end removes its record and topic row and moves selected and named views to the root", async t => {
+test("a job end expires every subscriber without resetting the root", async t => {
   const f = await viewing(t);
   const root = await f.app.until(ofType("state", record => "children" in record && record.view.type === "root" && !!record.children?.some(child => child.id === f.record)));
   await pollUntil(async () => (await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record) ?? false);
   await f.app.until(ofType("state", record => record.view.type === "root" && record.jobs.includes(f.id)));
   const revisions = (await f.app.statusRevisions()).length;
-  const named = await f.app.subscribe(f.id);
-  await named.until(isReset);
-  await f.select(f.record);
-  await f.app.until(ofType("state", record => record.view.type === "job"));
+  const named = await f.app.subscribe(f.id), byRecord = await f.app.subscribe(f.record);
+  await Promise.all([named.until(isReset), byRecord.until(isReset)]);
   const cursor = f.app.count();
   await f.release();
   const back = await f.app.until(ofType("state", record => "children" in record && record.view.type === "root" && !record.children?.some(child => child.id === f.record) && !record.jobs.includes(f.id)), cursor);
   assert.equal(back.jobs.includes(f.id), false);
   assert.equal(back.view.id, root.view.id);
-  assert.deepEqual(await named.until(ofType("view_gone")), { type: "view_gone", view: f.id, parent: root.view.id });
+  for (const [stream, view] of [[named, f.id], [byRecord, f.record]] as const) {
+    assert.deepEqual(await stream.until(ofType('view_gone')), { type: 'view_gone', view, parent: root.view.id });
+    await pollUntil(() => stream.ended(), 5000, 'the expired stream ends');
+  }
+  assert.equal(f.app.records().slice(cursor).some(ofType('reset')), false);
   await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record));
   const changes = (await f.app.statusRevisions()).slice(revisions);
   const removal = changes.findIndex(revision => !revision.status.records.some(record => record.id === f.record));
   assert.ok(removal >= 0);
   assert.ok(changes.slice(removal).every(revision => !revision.status.records.some(record => record.id === f.record)));
-  assert.equal((await f.app.post("view", { type: 'record', id: f.id })).status, 409);
 });
 
-for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a selected job and returns to the root without its record`, async t => {
+for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a subscribed job and removes its record from the root`, async t => {
   const f = await viewing(t), root = (await f.app.until(ofType('state', record => record.view.type === 'root' && !!record.view.id))).view.id;
-  await f.select(f.record);
-  await f.app.until(isReset);
+  const job = await f.app.subscribe(f.id);
+  await job.until(isReset);
   const cursor = f.app.count();
-  if (action === 'job/stop') assert.equal((await f.app.post('job/stop', { id: f.id })).status, 200);
+  if (action === 'job/stop') assert.equal((await job.post('job/stop', { id: f.id })).status, 200);
   else await f.close(f.record);
   const back = await f.app.until(ofType('state', record => record.view.type === 'root' && !record.jobs.includes(f.id)), cursor);
   assert.equal(back.view.id, root);
   await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record), 5000, 'the stopped job record is removed');
-  assert.equal((await f.app.post('view', { type: 'record', id: f.id })).status, 409);
+  await job.until(ofType('view_gone'));
 });
 
-test("two named viewers of a job share its feed and keep its output across the pane's switches", async t => {
+test("two subscribers share a job feed and receive the same output", async t => {
   const f = await viewing(t);
   const one = await f.app.subscribe(f.id), two = await f.app.subscribe(f.id);
   assert.deepEqual([one.status, two.status], [200, 200]);
@@ -142,18 +128,13 @@ test("two named viewers of a job share its feed and keep its output across the p
   assert.equal(named.view.id, f.id);
   assert.equal("edit" in named, false);
   await pollUntil(() => received(one.records()) === "hello\n" && received(two.records()) === "hello\n", 5000, "the output arrives in both");
-  await f.select(f.record);
-  await f.app.until(ofType("state", record => record.view.type === "job"));
-  const mark = f.app.count();
-  await f.select("");
-  await f.app.until(ofType("state", record => record.view.type === "root"), mark);
   await f.release();
   await pollUntil(() => received(one.records()) === "hello\nbye\n" && received(two.records()) === "hello\nbye\n", 5000, "the rest arrives in both");
   assert.deepEqual([one.records().filter(isReset).length, two.records().filter(isReset).length], [1, 1]);
   assert.equal(one.records().filter(ofType("state")).at(-1)?.view.type, "job");
 });
 
-test("a job feed lives while a viewer or the pane's selection holds it, and a new feed has a new epoch", async t => {
+test("a job feed ends with the last subscriber and a new subscription has a new epoch", async t => {
   const f = await viewing(t);
   const sole = await f.app.subscribe(f.id);
   const oldEpoch = (await sole.until(isReset)).epoch;
@@ -170,18 +151,8 @@ test("a job feed lives while a viewer or the pane's selection holds it, and a ne
   const resumed = await f.app.subscribe(f.id, `&epoch=${epoch}&after=6`);
   await resumed.until(ofType("state"));
   assert.deepEqual(resumed.records().filter(isReset), [], "the first disconnect keeps the feed");
-  await f.select(f.record);
-  assert.equal((await f.app.until(isReset)).epoch, epoch, "the selection shares the feed of the viewers");
   two.close(); resumed.close();
-  const kept = await f.app.subscribe(f.id, `&epoch=${epoch}&after=6`);
-  await kept.until(ofType("state"));
-  assert.deepEqual(kept.records().filter(isReset), [], "the selection keeps the feed without viewers");
-  kept.close();
-  await f.select("");
-  await pollUntil(async () => {
-    const probe = await f.app.subscribe(f.id);
-    const reset = await probe.until(isReset);
-    probe.close();
-    return reset.epoch !== epoch;
-  }, 5000, "a new epoch after the last holder went");
+  await pollUntil(async () => (await two.post('job/earlier', { id: f.id, epoch, before: 6 })).status === 409, 5000, 'koa to retire the feed');
+  const fresh = await f.app.subscribe(f.id, `&epoch=${epoch}&after=6`);
+  assert.notEqual((await fresh.until(isReset)).epoch, epoch);
 });

@@ -34,12 +34,11 @@ test('a child-only topic stays readable while its child is live', async t => {
     let address = '';
     await pollUntil(async () => { address = (await app.statusRevisions()).at(-1)?.status.records.find(record => record.title === 'Work')?.id ?? ''; return !!address; });
     assert.equal(topic.record, address);
-    assert.equal((await app.post('view', { type: 'record', id: child.id })).status, 200);
-    const childState = await app.until(ofType('state', record => record.view.type === 'subagent'));
+    const stream = await app.subscribe(child.id);
+    const childState = await stream.until(ofType('state'));
     assert.equal((await app.post('seen', { sessionId: root.sessionId, topics: [] })).status, 200);
-    assert.equal(state(app).view.id, childState.view.id, 'a root read report does not navigate away from a child');
-    assert.equal((await app.post('view', { type: 'record', id: root.view.id })).status, 200);
-    await app.until(ofType('state', record => record.view.type === 'root'), app.records().indexOf(childState) + 1);
+    assert.equal(state(app).view.id, root.view.id);
+    assert.equal(childState.view.id, child.view);
     const items = await (await fetch(app.url(`items?before=10000&topic=${topic.id}`))).json();
     assert.deepEqual(items.items, []);
     assert.equal((await app.post('topics/archive', { topic: topic.id, archived: true })).status, 200);
@@ -136,7 +135,7 @@ test('archive notices enter context without a turn or a page row', async t => {
     (await app.post('view', { type: 'root', sessionId: root.sessionId, selection: { type: 'all' } })).status,
     (await app.post('view', { type: 'record', sessionId: root.sessionId, id: address })).status,
     peer.records().filter(ofType('state')).length,
-  ], [false, 400, 409, count]);
+  ], [false, 404, 404, count]);
   assert.equal((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
   assert.equal(notices().length, 2);
   assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
@@ -410,13 +409,12 @@ test('a move updates each message label in the next model request', async t => {
   assert.equal(restored.topics[0]?.colour, 0);
 });
 
-test('a queued root prompt survives selecting a child view', async t => {
+test('a queued root prompt survives a child subscription', async t => {
   const app = await realFixture(t, { replies: [
     { when: 'launch', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child waiting', model: 'fake/fake-model' } }] },
     { when: 'launch', gate: 'A', text: 'A done' }, { when: 'child waiting', gate: 'kid', text: 'child done' },
     { when: 'held B', gate: 'B', text: 'B done' }, { when: 'notice from kid', text: 'noted' },
   ] });
-  const root = state(app).view.id;
   await send(app, 'launch');
   const listed = await app.until(ofType('state', record => record.agents.some(agent => agent.name === 'kid')));
   const kid = listed.agents.find(agent => agent.name === 'kid'); assert.ok(kid?.target.type === 'view');
@@ -428,12 +426,8 @@ test('a queued root prompt survives selecting a child view', async t => {
   assert.deepEqual((await named.get(`items?before=${Number.MAX_SAFE_INTEGER}`)).status, 200);
   for (const [path, body] of [['name', { topic: A, name: 'Name' }], ['archive', { topic: A, archived: true }], ['merge', { from: A, into: B }], ['turn', { topic: A, epoch: reset.epoch, seq: 0 }]] as const) assert.deepEqual((await named.post(`topics/${path}`, body)).status, 409);
   await send(app, 'held B', B);
-  const selecting = app.count();
-  assert.deepEqual((await app.post('view', { type: 'record', id: child })).status, 200);
-  await app.until(ofType('state', record => record.view.id === child), selecting);
   app.provider.release('A');
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('held B')), 5000, 'B after view change');
-  await app.post('view', { type: 'record', id: root });
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('held B')), 5000, 'B runs on the root');
   const cursor = app.count(); app.provider.release('B');
   const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'B done')), cursor);
   assert.ok(reply.item.kind === 'assistant' && reply.item.topic === undefined);

@@ -1,12 +1,15 @@
 import type { PageRecord, Patch, WireItem } from '../koa-records.ts';
 import type { RootSelection, TopicId } from '../records.ts';
-import type { Routes } from './http.ts';
-import { scoped } from './http.ts';
+import { scoped, type Routes, type Session } from './http.ts';
 
 type Snapshot = Extract<PageRecord, { type: 'reset' }>;
 type Buffered = Patch | Extract<PageRecord, { type: 'item' }>;
 type Coverage = { covered: number; more: boolean; stopped?: number };
 type HistoryScope = RootSelection | { type: 'agent' };
+export function itemsURL(before: number, scope: HistoryScope, binding: Session) {
+  const topic = scope.type === 'agent' ? '' : '&topic=' + encodeURIComponent(scope.type === 'all' ? 'all' : scope.topic);
+  return scoped('/items?before=' + before + topic, binding);
+}
 const scopeKey = (scope: HistoryScope) => scope.type === 'topic' ? 'topic:' + scope.topic : scope.type;
 export type HistoryCoverage = { base: Coverage; byKey: Map<string, Coverage> };
 export const historyCoverage = (snapshot?: Snapshot): HistoryCoverage => ({
@@ -27,7 +30,7 @@ export function reopenHistory(coverage: HistoryCoverage, destination?: TopicId) 
 }
 type Request = { key: string; scope: HistoryScope; epoch: string; before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
 export function createTranscriptHistory(deps: {
-  epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; scope(): HistoryScope;
+  epoch(): string; binding(): Session; job(): boolean; scope(): HistoryScope;
   viewport(): { scrollHeight: number; clientHeight: number; scrollTop: number };
   has(seq: number): boolean; accept(items: readonly WireItem[]): void; apply(record: Buffered): void;
   history(): void; rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
@@ -35,7 +38,7 @@ export function createTranscriptHistory(deps: {
   let coverage = historyCoverage(), request: Request | undefined;
   const key = () => scopeKey(deps.scope());
   const read = (key: string) => coverage.byKey.get(key) ?? coverage.base;
-  const loadable = (range: Coverage) => deps.view() !== 'job' && range.more;
+  const loadable = (range: Coverage) => !deps.job() && range.more;
   function cancel() {
     request = undefined;
     deps.changed();
@@ -53,7 +56,7 @@ export function createTranscriptHistory(deps: {
   }
   async function load(mine: Request) {
     try {
-      const response = await fetch(scoped('/items?before=' + mine.before + (mine.scope.type === 'agent' ? '' : '&topic=' + encodeURIComponent(mine.scope.type === 'all' ? 'all' : mine.scope.topic)), deps.session()));
+      const response = await fetch(itemsURL(mine.before, mine.scope, deps.binding()));
       if (request !== mine) return;
       if (!response.ok) throw Error('Could not load earlier messages');
       const result: Routes['/items']['response'] = await response.json();
@@ -76,7 +79,6 @@ export function createTranscriptHistory(deps: {
   }
   return {
     get more() { return loadable(read(key())); }, get stopped() { const range = read(key()); return range.stopped === range.covered; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
-    get coverage() { return coverage; },
     use(next: HistoryCoverage) { request = undefined; coverage = next; },
     newTopic(topic: TopicId) { coverage.byKey.set(scopeKey({ type: 'topic', topic }), { covered: 0, more: false }); },
     reopen(destination?: TopicId) {

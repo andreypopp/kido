@@ -63,12 +63,14 @@ export function singleTopicScenario(value: Scenario): Scenario {
   const resolve = (batch: Batch, input: Input) => fixture.records(typeof batch === 'function' ? batch(input) : batch);
   const open = fixture.records(value.open);
   const steps = value.steps.map((step): Step => {
-    if (step.on === 'next') return { on: 'next', get records() { return fixture.records(step.records); } };
+    if (step.on === 'events') return step;
+    if (step.on === 'next') return { ...step, get records() { return step.view === undefined ? fixture.records(step.records) : step.records; } };
+    const root = (body: unknown) => !isRecord(body) || body.view === undefined || body.view === '' || step.on.path.startsWith('/topics/');
     const reply = step.reply, before = step.before, after = step.after;
-    return { ...step, on: { ...step.on, body: body => fixture.request(step.on.path, body, step.on.body) },
-      ...(before ? { before: input => resolve(before, input) } : {}),
-      ...(after ? { after: input => resolve(after, input) } : {}),
-      reply: reply.status === 200 ? { ...reply, json: input => fixture.response(typeof reply.json === 'function' ? reply.json(input) : reply.json) } : reply,
+    return { ...step, on: { ...step.on, body: body => root(body) ? fixture.request(step.on.path, body, step.on.body) : step.on.body?.(body) ?? true },
+      ...(before ? { before: input => root(input.body) ? resolve(before, input) : typeof before === 'function' ? before(input) : before } : {}),
+      ...(after ? { after: input => root(input.body) ? resolve(after, input) : typeof after === 'function' ? after(input) : after } : {}),
+      reply: reply.status === 200 ? { ...reply, json: input => { const result = typeof reply.json === 'function' ? reply.json(input) : reply.json; return root(input.body) ? fixture.response(result) : result; } } : reply,
     };
   });
   return { ...value, open, steps };

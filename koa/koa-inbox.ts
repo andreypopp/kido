@@ -13,7 +13,6 @@ export type Inbox = { close(): void };
 type Dispatch = {
   user(record: string, text: string): Promise<"ack" | "refuse">;
   message(target: string | undefined, message: InProcessMessage): Promise<"ack" | "refuse">;
-  select(record: string): void;
   close(record: string): "ack" | "refuse";
   stop(): void;
 };
@@ -71,7 +70,6 @@ export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Prom
       dispatch.stop();
       return "ack";
     case "select":
-      if (m.from.type === "user") dispatch.select(m.text);
       return "ack";
     case "close":
       return m.from.type === "user" ? dispatch.close(m.text) : "refuse";

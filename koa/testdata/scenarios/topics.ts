@@ -74,7 +74,7 @@ export const scenarios: Scenarios = {
     const user = (text: string): WireItem => ({ ...row, kind: 'user', text, images: [], attachments: [] });
     const reply = (text: string): Extract<WireItem, { kind: 'assistant' }> => ({ ...row, seq: 1, kind: 'assistant', blocks: [{ type: 'text', text }], stop: 'stop', error: '' });
     const reset = (epoch: string, items: WireItem[]): PageRecord => ({ type: 'reset', epoch, more: false, items });
-    const choose = (from: string, id: string, after: PageRecord[]) => expect({ on: { method: 'POST', path: '/view', body: value => same(value, { type: 'record', sessionId: from, id }) }, reply: { status: 200, json: {} }, after });
+    const choose = (view: string, records: PageRecord[]) => ({ on: 'events' as const, view, records });
     const { topics, merged, ...common } = base;
     const planner: PageRecord = { ...common, sessionId: 'planner-session', view: { id: 'planner', type: 'subagent', path: [...path, { id: 'planner', name: 'planner', type: 'agent' }] } };
     const job: PageRecord = { ...common, sessionId: session, view: { id: 'build', type: 'job', path: [...path, { id: 'build', name: 'make e2e', type: 'job' }], record: 'topic/0/j/build', job: { name: 'make e2e', command: 'make e2e', service: false, startedAt: now - 65000, place: { type: 'mac' }, log: '/tmp/build' } } };
@@ -85,18 +85,15 @@ export const scenarios: Scenarios = {
     const posts = ['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index): WireItem =>
       ({ ...reply(text), seq: index + 2, topic: B, post: { call: 'docs' + index } }));
     const unread: PageRecord = { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2 }] };
-    const returnToRoot = [root, unread, reset('widget-root', [...initial, ...posts])];
     return {
       open: [root, reset('widget-root', initial)],
       steps: [
         next([...posts.map((item): PageRecord => ({ type: 'item', item })), unread]),
-        choose(session, 'planner', [planner]),
-        next([plannerReset]),
-        choose('planner-session', 'build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
-        choose(session, root.view.id, returnToRoot),
-        choose(session, 'unfiled', [unfiled, reset('widget-unfiled', [user('Check which clients are attached.'), reply('The terminal client and the app both count.')])]),
-        choose('unfiled-session', root.view.id, returnToRoot),
-        choose(session, 'planner', [planner, plannerReset]),
+        choose('planner', [planner]),
+        next([plannerReset], 'planner'),
+        choose('build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
+        choose('unfiled', [unfiled, reset('widget-unfiled', [user('Check which clients are attached.'), reply('The terminal client and the app both count.')])]),
+        choose('planner', [planner, plannerReset]),
       ], files: {},
     };
   },

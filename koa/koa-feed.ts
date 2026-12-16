@@ -4,18 +4,15 @@ import type { PageRecord } from "./koa-records.ts";
 const MAX_OUTPUT_BYTES = 1 << 20;
 const resetBytes = new WeakMap<ServerResponse, number>();
 
-export type ViewAddress = { type: "selected" } | { type: "named"; id: string };
-
-// The feed that holds a page now: the close of a page that moved between feeds reads it here.
-const owners = new Map<ServerResponse, { set: Set<ServerResponse>; address: ViewAddress; document: boolean; empty: () => void }>();
+const owners = new Map<ServerResponse, { set: Set<ServerResponse>; view: string; document: boolean; empty: () => void }>();
 
 type FeedCounters = { bytes: number; highWater: number; caps: number };
 
 export const frame = (record: object): string => "data: " + JSON.stringify(record) + "\n\n";
 
-export function follow(set: Set<ServerResponse>, response: ServerResponse, address: ViewAddress, empty: () => void = () => {}, document = owners.get(response)?.document ?? false): void {
+export function follow(set: Set<ServerResponse>, response: ServerResponse, view: string, document: boolean, empty: () => void = () => {}): void {
   set.add(response);
-  owners.set(response, { set, address, document, empty });
+  owners.set(response, { set, view, document, empty });
 }
 
 export const forget = (response: ServerResponse): void => {
@@ -28,16 +25,17 @@ export function reloadPages(): void {
   for (const [response, owner] of owners) if (owner.document) send(response, frame({ type: "reload" } satisfies PageRecord), "end");
 }
 
-export function take(set: Set<ServerResponse>): Set<ServerResponse> {
-  const held = new Set<ServerResponse>();
-  for (const response of set) if (owners.get(response)?.address.type === "selected") { set.delete(response); held.add(response); }
-  return held;
-}
-
 export function expire(set: Set<ServerResponse>, parent: string): void {
   for (const response of [...set]) {
-    const address = owners.get(response)?.address;
-    if (address?.type === "named") send(response, frame({ type: "view_gone", view: address.id, parent } satisfies PageRecord), "end");
+    const owner = owners.get(response);
+    if (owner) send(response, frame({ type: "view_gone", view: owner.view, parent } satisfies PageRecord), "end");
+  }
+}
+
+export function closeFeeds(set: Set<ServerResponse>): void {
+  for (const response of [...set]) {
+    if (!response.destroyed && !response.writableEnded) response.end();
+    forget(response);
   }
 }
 

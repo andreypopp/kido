@@ -92,10 +92,10 @@ test("stdin end shuts down a page koa and its live registry job's descendant", a
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id.includes("/j/"))), 5000, "accepted live job status");
   const jobRecord = (await app.statusRevisions()).flatMap(revision => revision.status.records).find(record => record.id.includes("/j/"));
   assert.ok(jobRecord);
-  await app.feed({ id: "select-live-job", kind: "select", text: jobRecord.id });
-  const viewing = await app.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
+  const job = await app.subscribe(jobRecord.id);
+  const viewing = await job.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
   assert.equal(viewing.dialogs.length, 1);
-  assert.equal((await app.post("dialog", { id: asking.dialogs[0].id, sessionId: "stale", cancelled: true })).status, 200);
+  assert.equal((await job.post("dialog", { id: asking.dialogs[0].id, sessionId: "stale", cancelled: true })).status, 200);
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");

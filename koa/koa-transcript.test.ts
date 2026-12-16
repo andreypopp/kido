@@ -149,7 +149,7 @@ function directory(t: TestContext) {
   return dir;
 }
 
-function request(view: ReturnType<typeof transcript>, path: string, address: Parameters<ReturnType<typeof transcript>["handle"]>[2] = { type: "selected" }) {
+function request(view: ReturnType<typeof transcript>, path: string, address = '') {
   const request = new IncomingMessage(new Socket());
   request.method = "GET";
   request.url = path;
@@ -784,15 +784,11 @@ test('settling seals a final suffix and a late parallel result seals its origina
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'final suffix' }] }, 'end', 6);
   const raw = events.map(record).findLast(row => row.type === 'item' && row.item.seq === 2);
   assert.equal(raw.item.kind, 'assistant'); assert.equal(raw.item.final, true);
-  const away = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => away.close());
-  away.show(view);
-  const named = request(view, '/events', { type: 'named', id: idle.view.id });
   view.state(idle);
-  const final = named.map(record).findLast(row => row.type === 'item' && row.item.seq === 2);
+  const final = events.map(record).findLast(row => row.type === 'item' && row.item.seq === 2);
   assert.equal(final.item.kind, 'work'); assert.ok(final.item.revision > raw.item.revision);
-  events.length = 0;
-  view.show(away);
-  assert.deepEqual(events.map(record).filter(row => row.type === 'item' || row.type === 'resume'), [final, { type: 'resume', epoch: view.epoch, after: 1 }]);
+  const resumed = request(view, `/events?epoch=${view.epoch}&after=1`, idle.view.id);
+  assert.deepEqual(resumed.map(record).filter(row => row.type === 'item' || row.type === 'resume'), [final, { type: 'resume', epoch: view.epoch, after: 1 }]);
 });
 
 test('a late result replaces a compact head inside the merged host range', t => {
@@ -906,15 +902,13 @@ test('all history crosses archived-only spans and reopens after restore and merg
   assert.deepEqual(JSON.parse(request(child, '/items?topic=all&before=0').join('')), { error: 'The history scope is invalid' });
 });
 test('large resets keep a stalled stream open until live output exceeds the cap', t => {
-  const parent = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
   const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
-  t.after(() => { parent.close(); child.close(); });
+  t.after(() => child.close());
   for (let i = 0; i < 80; i++) child.message({ role: 'user', content: 'x'.repeat(16384), timestamp: i }, 'end');
   const incoming = new IncomingMessage(new Socket());
   incoming.method = 'GET'; incoming.url = '/events';
   const response = new ServerResponse(incoming);
-  assert.equal(parent.handle(incoming, response), true);
-  child.show(parent);
+  assert.equal(child.handle(incoming, response, 'child'), true);
   assert.ok(response.writableLength > 1 << 20);
   assert.equal(response.writableEnded, false);
   for (let i = 0; i < 80; i++) child.message({ role: 'user', content: 'y'.repeat(16384), timestamp: 100 + i }, 'end');
@@ -932,7 +926,7 @@ test('large reconnect replays keep a stalled stream open', t => {
   incoming.httpVersionMajor = 1; incoming.httpVersionMinor = 1;
   incoming.method = 'GET'; incoming.url = `/events?epoch=${snapshot.epoch}&after=${after}`;
   const response = new ServerResponse(incoming);
-  assert.equal(view.handle(incoming, response), true);
+  assert.equal(view.handle(incoming, response, ''), true);
   assert.ok(response.writableLength > 1 << 20);
   assert.equal(response.writableEnded, false);
 });
@@ -1422,7 +1416,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 test("image references keep disk bytes beyond the feed window and serve missing and unknown images", async t => {
   const dir = directory(t);
   const view = transcript({ sessionEntryToContextMessages, dir, flushMs: 1 });
-  const server = createServer((request, response) => { if (!view.handle(request, response)) { response.writeHead(404); response.end(); } });
+  const server = createServer((request, response) => { if (!view.handle(request, response, '')) { response.writeHead(404); response.end(); } });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => { view.close(); server.closeAllConnections(); server.close(() => resolve()); }));
   const address = server.address();
@@ -1492,94 +1486,6 @@ test("an aborted turn shows no provider error text and a real error still shows"
   const items = JSON.parse(request(view, "/items?before=100").join("")).items;
   assert.deepEqual(items.map((item: { stop: string; error: string }) => [item.stop, item.error]), [["aborted", ""], ["error", "provider said no"]]);
   view.close();
-});
-
-test("show moves the open pages and sends state before a reset without changing the feed epoch", t => {
-  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
-  before.state(state);
-  after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const } });
-  after.message(assistant("from b"), "end");
-  const lines = request(before, "/events");
-  const firstEpoch = record(lines[1]).epoch, targetEpoch = after.epoch;
-  lines.length = 0;
-  after.show(before);
-  const records = lines.map(record);
-  assert.deepEqual(records.map(entry => entry.type), ["state", "reset"]);
-  assert.notEqual(records[1].epoch, firstEpoch);
-  assert.equal(records[1].epoch, targetEpoch);
-  assert.deepEqual(records[1].items.map((item: { kind: string }) => item.kind), ["assistant"]);
-  assert.equal(records[0].view.id, "b");
-  lines.length = 0;
-  before.state({ ...state, name: "stale" });
-  after.state({ ...state, name: "later" });
-  assert.deepEqual(lines.map(record).map(entry => entry.name), ["later"]);
-  before.close(); after.close();
-});
-
-test('returning pages resume the same epoch and reset after a rebuild', t => {
-  const root = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, topicSeenAt: () => undefined });
-  const child = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  root.state({ jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle', name: 'root', aborted: false, levels: [], cwd: '/tmp', home: '/tmp', dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: 'root', path: [{ id: 'root', name: 'root', type: 'agent' }], type: 'root' }, life: { type: 'ready' } });
-  const before = assistant('before', 'error');
-  before.content.push({ type: 'toolCall', id: 'tool', name: 'read', arguments: { path: 'file' } });
-  root.message(before, 'end');
-  const lines = request(root, '/events');
-  const epoch = root.epoch;
-  child.show(root);
-  root.toolDone('tool', [{ type: 'text', text: 'late result' }], false, 250);
-  root.message(assistant('while away'), 'end');
-  lines.length = 0;
-  root.show(child);
-  assert.deepEqual(lines.map(record).map(r => r.type), ['state', 'unread', 'item', 'item', 'resume']);
-  assert.deepEqual(lines.slice(2, 4).map(line => record(line).item.seq), [0, 1]);
-  const row = record(lines[2]).item; assert.equal(row.kind, 'work'); assert.equal(row.role, 'mixed');
-  const detail = root.readRuns(epoch, [{ seq: row.seq, revision: row.revision, part: 1 }]); assert.equal(detail.type, 'details');
-  const block = detail.groups[0].items[0]; assert.equal(block.kind, 'assistant');
-  const result = block.blocks[0]; assert.equal(result.type, 'tool'); assert.equal(result.state.type, 'done');
-  assert.equal(result.state.result.text, 'late result');
-  assert.deepEqual(record(lines[4]), { type: 'resume', epoch, after: 0 });
-  child.show(root);
-  root.rebuild(...linked([]));
-  lines.length = 0;
-  root.show(child);
-  assert.deepEqual(lines.map(record).map(r => r.type), ['state', 'unread', 'reset']);
-  assert.notEqual(record(lines[2]).epoch, epoch);
-  root.close(); child.close();
-});
-
-test("a page that moved to another feed and then disconnects is held by neither feed", t => {
-  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true });
-  const incoming = new IncomingMessage(new Socket());
-  incoming.method = "GET";
-  incoming.url = "/events";
-  const response = new ServerResponse(incoming);
-  response.write = () => true;
-  response.end = () => response;
-  assert.equal(before.handle(incoming, response), true);
-  assert.equal(before.metrics?.subscribers, 1);
-  after.show(before);
-  assert.deepEqual([before.metrics?.subscribers, after.metrics?.subscribers], [0, 1]);
-  response.emit("close");
-  assert.deepEqual([before.metrics?.subscribers, after.metrics?.subscribers], [0, 0]);
-  before.close(); after.close();
-});
-
-test("show keeps a named page's epoch and cursor: pending output reaches it first, and only the moved pages get a reset", t => {
-  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  after.message(assistant("a"), "start");
-  const moved = request(before, "/events");
-  const named = request(after, "/events", { type: "named", id: "b" });
-  const epoch = record(named[0]).epoch;
-  after.message(assistant("ab"), "update");
-  moved.length = 0; named.length = 0;
-  after.show(before);
-  const patches = named.map(record);
-  assert.deepEqual(patches.map(entry => [entry.type, entry.blocks?.[0]?.suffix]), [["patch", "b"]]);
-  const reset = moved.map(record).find(entry => entry.type === "reset");
-  assert.equal(reset?.epoch, epoch);
-  assert.ok(JSON.stringify(reset?.items).includes('"ab"'));
-  before.close(); after.close();
 });
 
 test('counted messages require user content or assistant text', () => {

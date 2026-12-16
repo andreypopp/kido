@@ -1,9 +1,10 @@
-import type { RunsReply, RunsRequest, ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
+import type { RunsReply, RunsRequest, ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, State, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
 
 
 import type { TopicId } from '../records.ts';
 
-type Session =  { sessionId: string | undefined } & ViewRequest;
+export type Session = { sessionId: string | undefined } & ViewRequest;
+export const sessionOf = ({ sessionId, view }: Pick<State, 'sessionId' | 'view'>): Session => ({ sessionId, ...(view.type === 'root' ? {} : { view: view.id }) });
 type Empty = Record<string, never>;
 
 export type Routes = {
@@ -21,7 +22,7 @@ export type Routes = {
   '/abort': { request: Session & { target: AbortTarget }; response: Empty };
   '/dialog': { request: Session & { id: string } & ({ cancelled: true } | { confirmed: true } | { value: string | undefined }); response: Empty };
   '/editor/path': { request: Session & ({ text: string } | { attachment: { seq: number; index: number } }); response: { type: 'opened'; pane: string } | { type: 'preview'; url: string } | { type: 'warning'; text: string } };
-  '/editor/open': { request: Session & { text: string }; response: { pane: string } };
+  '/editor/open': { request: Session & { text: string; opener: string }; response: { pane: string } };
   '/editor/ack': { request: Session & { id: string }; response: Empty };
   '/seen': { request: { sessionId: string; topics: { topic: TopicId; at: number }[] }; response: Empty };
   '/topics/name': { request: Session & { topic: TopicId; name: string }; response: Empty };
@@ -32,7 +33,6 @@ export type Routes = {
   '/queue/remove': { request: Session & { id: string; topic?: TopicId }; response: Empty };
   '/agent/start': { request: Session; response: Empty };
   '/quit': { request: Session; response: Empty };
-  '/view': { request: Session & { type: 'record'; id: string }; response: Empty };
   '/job/earlier': { request: Session & { id: string; epoch: string; before: number }; response: LogChunk };
   '/job/stop': { request: Session & { id: string }; response: Empty };
   '/attachments': { request: { name: string; type: string; size: number }; response: { id: string; path: string } };
@@ -41,14 +41,17 @@ export type Routes = {
 };
 
 type Call<P extends keyof Routes> = Routes[P]['request'] extends undefined | Uint8Array<ArrayBuffer>
-  ? [body?: Routes[P]['request'], method?: 'GET' | 'POST', signal?: AbortSignal, sessionId?: string]
+  ? [body?: Routes[P]['request'], method?: 'GET' | 'POST', signal?: AbortSignal, binding?: Session]
   : [body: Routes[P]['request'], method?: 'POST', signal?: AbortSignal];
 
-export const scoped = (path: string, sessionId: string | undefined) => sessionId === undefined ? path : path + (path.includes('?') ? '&' : '?') + 'sessionId=' + encodeURIComponent(sessionId);
+export function scoped(path: string, { sessionId, view }: Session = { sessionId: undefined }) {
+  for (const [key, value] of [['sessionId', sessionId], ['view', view]]) if (value !== undefined) path += (path.includes('?') ? '&' : '?') + key + '=' + encodeURIComponent(value);
+  return path;
+}
 
-export async function fetchJSON<P extends keyof Routes>(path: P, ...[body, method = 'POST', signal, sessionId]: Call<P>): Promise<Routes[P]['response']> {
+export async function fetchJSON<P extends keyof Routes>(path: P, ...[body, method = 'POST', signal, binding]: Call<P>): Promise<Routes[P]['response']> {
   const deadline = AbortSignal.timeout(30000);
-  const response = await fetch(scoped(path, sessionId), { method, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, ...(method === 'GET' ? {} : body instanceof Uint8Array ? { headers: { 'Content-Type': 'application/octet-stream' }, body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }) });
+  const response = await fetch(scoped(path, binding), { method, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, ...(method === 'GET' ? {} : body instanceof Uint8Array ? { headers: { 'Content-Type': 'application/octet-stream' }, body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }) });
   const result = await response.json();
   if (!response.ok) throw Object.assign(Error(result.error || 'Request failed'), { body: result, status: response.status });
   return result;

@@ -89,7 +89,7 @@ export type Agent = {
 type Relationship = "own" | "peer" | "parent" | "relative";
 type Scoped = { agent: Agent; relationship: Relationship };
 
-export type Selection = { type: "root"; agent: Agent } | { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
+export type ResolvedView = { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
 
 export type JobsView = {
   output(job: BackgroundJob): void;
@@ -124,11 +124,7 @@ export type Tree = {
   readonly records: Records;
   all(): Agent[];
   find(id: string): Agent | undefined;
-  byRecord(id: string): Agent | undefined;
-  selected(): Agent;
-  view(): Selection;
-  resolveView(id: string): Selection | undefined;
-  select(selection: Selection): void;
+  resolveView(id: string): ResolvedView | undefined;
   changed(): void;
   retry(agent: Agent): Promise<void>;
   stop(agent: Agent, cause: AgentEnd): Promise<void>;
@@ -155,7 +151,6 @@ type TreeOptions = {
   makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView;
   beforeStop(agent: Agent): void;
   changed(): void;
-  select(selection: Selection): void;
   shutdown(): void;
   closeRoot(): "ack" | "refuse";
 };
@@ -299,7 +294,6 @@ export function createTree(options: TreeOptions): Tree {
   const paths = (values: string[] | undefined) => values?.map(value => sdk.isLocalPath(value) ? sdk.resolvePath(value, options.cwd) : value);
   const reserved = new Map<string, Agent>();
   const plans = new WeakMap<Agent, SpawnPlan>();
-  let selection: Selection | undefined;
   let ended = false;
   let frozen: Promise<void> | undefined;
   let inbox: Inbox | undefined;
@@ -327,19 +321,23 @@ export function createTree(options: TreeOptions): Tree {
     return [...rows].map(([agent, relationship]) => ({ agent, relationship }));
   };
 
-  const view = (): Selection => selection ??= { type: "root", agent: root };
-  const select = (next: Selection): void => {
-    selection = next;
-    records.changed();
+  const byRecord = (id: string) => {
+    const entry = liveRecords(root).children.find(entry => entry.kind === 'agent' && entry.record.id === id);
+    return entry?.kind === 'agent' ? entry.agent : undefined;
   };
-  const resolveView = (id: string): Selection | undefined => {
-    if (id === "" || id === root.id) return { type: "root", agent: root };
-    const agent = tree.byRecord(id) ?? find(id);
+  const resolveView = (id: string): ResolvedView | undefined => {
+    if (id === "" || id === root.id) return { type: "agent", agent: root };
+    const agent = find(id);
     if (agent) return { type: "agent", agent };
-    for (const owner of all()) {
+    const members = all(), owner = members.find(member => member.host.jobs.registry.jobs.has(id));
+    const canonical = owner?.host.jobs.job(id);
+    if (owner && canonical?.state.type === 'running') return { type: 'job', agent: owner, job: canonical };
+    for (const owner of members) {
       const job = owner.host.jobs.job(id);
-      if (job?.state.type === "running") return { type: "job", agent: owner, job };
+      if (job?.state.type === 'running') return { type: 'job', agent: owner, job };
     }
+    const recorded = byRecord(id);
+    if (recorded) return { type: 'agent', agent: recorded };
   };
 
   const create = (agent: Agent, role: { kind: "root" } | { kind: "child"; plan: SpawnPlan }): Parameters<typeof pi.createAgentSessionRuntime>[0] => async ({ cwd, agentDir, sessionManager, sessionStartEvent, projectTrustContext }) => {
@@ -626,11 +624,10 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const root: Agent = makeAgent(undefined, undefined, "", options.cwd, undefined);
-  records = createPublisher({ active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(root, view(), budget, bytes) });
+  records = createPublisher({ active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(root, budget, bytes) });
   records.changed(true);
   const tree: Tree = {
-    root, records, all, find, selected: () => view().agent, view, resolveView, select, changed: () => records?.changed(), retry, stop,
-    byRecord: id => { const entry = liveRecords(root, view()).children.find(entry => entry.kind === 'agent' && entry.record.id === id); return entry?.kind === 'agent' ? entry.agent : undefined; },
+    root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
     openInbox: () => {
       if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }
       const deliver = async (agent: Agent | undefined, message: InProcessMessage): Promise<"ack" | "refuse"> => {
@@ -640,18 +637,14 @@ export function createTree(options: TreeOptions): Tree {
       };
       inbox = openInbox(facts.ko, facts.pane, {
         user: async (record, text) => {
-          const agent = record === '' ? root : tree.byRecord(record);
+          const agent = record === '' ? root : byRecord(record);
           if (!agent) return 'refuse';
           return agent.view.serial(() => deliver(agent, { kind: 'user', text }));
         },
         message: (target, message) => deliver(target === undefined ? root : find(target), message),
-        select: record => {
-          const next = resolveView(record);
-          if (next) options.select(next);
-        },
         close: record => {
           if (record === "") return options.closeRoot();
-          const agent = tree.byRecord(record);
+          const agent = byRecord(record);
           const parent = agent?.parent;
           if (!agent) {
             const owner = jobOwner(record);

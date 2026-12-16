@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { frame, forget, send, follow, take, expire, type ViewAddress } from "./koa-feed.ts";
+import { frame, forget, send, follow, expire, closeFeeds } from "./koa-feed.ts";
 import { LOG_CHUNK, readLog } from "./koa-job-log.ts";
 import type { LogChunk, PageRecord } from "./koa-records.ts";
 import { mintId } from "./text.ts";
@@ -56,14 +56,6 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     }
   };
   return {
-    release(): Set<ServerResponse> {
-      const held = take(subscribers);
-      for (const response of held) cursors.delete(response);
-      return held;
-    },
-    show(previous: { release(): Set<ServerResponse> }): void {
-      for (const response of previous.release()) { follow(subscribers, response, { type: "selected" }, empty); sendState(response); open(response); }
-    },
     state(record: Extract<PageRecord, { type: "state" }>): void {
       currentState = record;
       for (const response of subscribers) {
@@ -74,13 +66,13 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     subscribed: (): boolean => subscribers.size > 0,
     expire: (parent: string): void => expire(subscribers, parent),
     output(): void { for (const response of subscribers) void pump(response); },
-    handle(request: IncomingMessage, response: ServerResponse, address: ViewAddress = { type: "selected" }): boolean {
+    handle(request: IncomingMessage, response: ServerResponse, view: string): boolean {
       const url = new URL(request.url ?? "/", "http://koa");
       if (request.method !== "GET" || url.pathname !== "/events") return false;
       response.once("close", () => forget(response));
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.flushHeaders();
-      follow(subscribers, response, address, empty, url.searchParams.has("koa"));
+      follow(subscribers, response, view, url.searchParams.has("koa"), empty);
       const after = Number(url.searchParams.get("after") ?? "");
       if (url.searchParams.get("epoch") === epoch && Number.isSafeInteger(after) && after >= 0 && after <= source.logged()) {
         cursors.set(response, { sent: after, busy: false, stateDue: true });
@@ -95,8 +87,7 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     },
     close(): void {
       lifetime.abort();
-      for (const response of subscribers) response.end();
-      subscribers.clear();
+      closeFeeds(subscribers);
     },
   };
 }

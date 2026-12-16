@@ -127,7 +127,7 @@ export function createJobPage(env: JobEnv) {
     },
     hide() { if (footSignature) { footSignature = ''; env.foot(undefined); } view = undefined; loaded = undefined; out.replaceChildren(); header.replaceChildren(); older.hidden = true; },
     tick() { if (view) drawFoot(); },
-    cursor: () => loaded?.end ?? 0,
+    cursor: () => loaded && { epoch: loaded.epoch, after: loaded.end },
     reset(record: Reset) {
       if (!view || view.id !== record.view) return;
       const first = bytes64(record.data);

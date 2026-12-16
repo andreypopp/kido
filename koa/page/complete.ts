@@ -37,7 +37,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
   const active = (command: Command): Command => view => completionStatus(view.state) === 'active' && command(view);
   let editor: EditorView | undefined;
   const query = async (text: string, pos: number, signal: AbortSignal): Promise<CompletionResult | undefined> => {
-    const response = await fetch('/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: document.body.dataset.sessionId || undefined, ...({ text, pos } satisfies CompletionQuery) }), signal });
+    const response = await fetch('/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined, ...({ text, pos } satisfies CompletionQuery) }), signal });
     return response.ok ? response.json() : undefined;
   };
   let shell: { type: 'idle' } | { type: 'pending'; controller: AbortController } | { type: 'none' } | { type: 'list'; result: ShellCompletion; to: number } = { type: 'idle' };

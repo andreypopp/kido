@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jobView } from "./koa-job-view.ts";
 
-test("a response that moved to another feed gets nothing from a pump that was reading the disk", async t => {
+test("an expired feed ends even while its pump is reading the disk", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-job-view-unit-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = join(dir, "job.log");
@@ -14,7 +14,7 @@ test("a response that moved to another feed gets nothing from a pump that was re
   let release: () => void = () => {};
   const gate = new Promise<void>(resolve => { release = resolve; });
   const view = jobView({ id: "j", log, logged: () => 200000, tail: () => Buffer.alloc(1000), flushed: () => gate });
-  const server = createServer((request, response) => { view.handle(request, response); });
+  const server = createServer((request, response) => { view.handle(request, response, 'j'); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address();
@@ -26,10 +26,9 @@ test("a response that moved to another feed gets nothing from a pump that was re
   const epoch = /"epoch":"([^"]+)"/.exec(new TextDecoder().decode((await firstReader.read()).value))?.[1] ?? "";
   assert.notEqual(epoch, "");
   const second = await fetch(`${base}?epoch=${epoch}&after=0`);
-  assert.ok(second.body);
-  const reader = second.body.getReader();
-  view.release();
+  view.expire('root');
+  const body = await second.text();
+  assert.deepEqual(JSON.parse(body.slice('data: '.length)), { type: 'view_gone', view: 'j', parent: 'root' });
+  assert.equal(view.subscribed(), false);
   release();
-  const outcome = await Promise.race([reader.read().then(result => result.done ? "ended" : new TextDecoder().decode(result.value)), new Promise<string>(resolve => { setTimeout(resolve, 150, "quiet"); })]);
-  assert.equal(outcome, "quiet");
 });

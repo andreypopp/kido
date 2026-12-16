@@ -13,7 +13,7 @@ import type { AgentSession, SlashCommandSource } from "@earendil-works/pi-coding
 import { bashResult } from "./koa-transcript.ts";
 import { later } from "./koa-timer.ts";
 import { afterReply, respond, readBody, serveFile, wrongPostType } from "./koa-http.ts";
-import { reloadPages, type ViewAddress } from "./koa-feed.ts";
+import { frame, reloadPages } from "./koa-feed.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { isRecord, errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import { webview, type RootStatus } from "../webview/index.ts";
@@ -35,7 +35,7 @@ import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
-import type { Agent, Selection, Tree } from "./koa-agents.ts";
+import type { Agent, ResolvedView, Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
@@ -276,13 +276,8 @@ Everything after -- is message text.
       closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
       publishDialogs();
     };
-    let editorOwner: Agent | undefined;
-    const edits = koaEditor({
-      agentDir, cwd: () => (editorOwner ?? tree.selected()).view.state.cwd, session: () => (editorOwner ?? tree.selected()).view.state.sessionId, name: () => (editorOwner ?? tree.selected()).view.state.name,
-      replace: text => { const owner = editorOwner ?? tree.selected(); owner.view.state.editor = { id: randomUUID(), text }; owner.view.publish(); },
-      notify: (text, level) => (editorOwner ?? tree.selected()).view.feed.notify(text, level), changed: () => (editorOwner ?? tree.selected()).view.publish(),
-    });
-    teardown.push(() => edits.cancel());
+    let edit: { agent: Agent; opener: string; editor: ReturnType<typeof koaEditor> } | undefined;
+    teardown.push(async () => { await edit?.editor.cancel(); });
     const rootName = () => root().view.state.name;
     const nameOf = (agent: Agent) => agent.parent ? agent.name : rootName();
     const chain = (agent: Agent): Agent[] => agent.parent ? [...chain(agent.parent), agent] : [agent];
@@ -322,22 +317,22 @@ Everything after -- is message text.
     };
     const invalidateRows = () => {
       scopeGeneration++;
-      const active = new Set([tree.selected()]);
+      const active = new Set<Agent>();
       for (const agent of tree.all()) if (agent.view.feed.subscribed()) active.add(agent);
-      for (const open of feeds.values()) if (open.feed.subscribed()) active.add(open.selection.agent);
+      for (const open of feeds.values()) if (open.feed.subscribed()) active.add(open.view.agent);
       for (const agent of active) refreshRows(agent);
     };
     let rosterRoot: { id: string | undefined; name: string; extension: Agent['extension'] } | undefined;
     const agentViewOf = (agent: Agent) => ({ id: agent.id, path: chain(agent).map(member => ({ id: member.id, name: nameOf(member), type: "agent" as const })), type: agent.parent ? 'subagent' as const : 'root' as const });
-    const jobViewOf = (current: Viewed, path: View["path"]): Extract<View, { type: 'job' }> => {
-      const { agent } = current, id = viewedId(current);
+    const jobViewOf = (current: JobView, path: View["path"]): Extract<View, { type: 'job' }> => {
+      const { agent } = current, id = current.job.id;
       const job: JobSnapshot = agent.host.jobs.snapshot(current.job);
       return { id, path: [...path, { id, name: job.name, type: "job" }], type: "job", job, record: jobRecord(agent, current.job) };
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const topicProjection = (agent: Agent) => {
-      const { children, topics, snapshot, keep } = liveRecords(agent, tree.view());
+      const { children, topics, snapshot, keep } = liveRecords(agent);
       return { snapshot, topics, keep, children: children.map((entry): TopicChild => {
         const topic = entry.topic;
         const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
@@ -348,7 +343,7 @@ Everything after -- is message text.
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
-      const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
+      const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
       const { children, topics, snapshot } = topicProjection(agent);
       return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root' } };
@@ -364,7 +359,10 @@ Everything after -- is message text.
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
           if (agent.parent) republishRoot();
-          for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, jobs: state.jobs, view: jobViewOf(open.selection, state.view.path), type: "state" });
+          for (const open of feeds.values()) if (open.view.agent === agent) {
+            const { editor: _editor, ...jobState } = own;
+            open.feed.state({ ...jobState, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, jobs: state.jobs, view: jobViewOf(open.view, state.view.path), type: 'state' });
+          }
           return { ...state, builtinCommands };
         },
         status: (value, message, dialog) => {
@@ -393,58 +391,37 @@ Everything after -- is message text.
           if (view?.surface?.type === "page") publishRoot();
         },
         closed: () => stopping,
-        cancelEditor: () => { if (tree.selected() === agentRef()) void edits.cancel(); },
+        cancelEditor: () => { if (edit?.agent === agentRef()) void edit.editor.cancel(); },
         shutdown: () => { if (first) background(quit()); },
         changed: () => tree?.changed(),
       });
     };
-    type Viewed = Extract<Selection, { type: "job" }>;
-    const feeds = new Map<string, { selection: Viewed; feed: ReturnType<typeof jobView> }>();
-    const viewedId = (current: Viewed) => current.job.id;
+    type JobView = Extract<ResolvedView, { type: "job" }>;
+    const feeds = new Map<string, { view: JobView; feed: ReturnType<typeof jobView> }>();
     const retire = (id: string) => {
-      const open = feeds.get(id), current = tree.view();
-      if (!open || open.feed.subscribed() || current.type === "job" && viewedId(current) === id) return;
+      const open = feeds.get(id);
+      if (!open || open.feed.subscribed()) return;
       open.feed.close();
       feeds.delete(id);
     };
-    const jobFeed = (selection: Viewed) => {
-      const id = viewedId(selection);
+    const jobFeed = (view: JobView) => {
+      const id = view.job.id;
       let open = feeds.get(id);
       if (!open) {
-        open = { selection, feed: jobView(liveSource(selection.job), () => retire(id)) };
+        open = { view, feed: jobView(liveSource(view.job), () => retire(id)) };
         feeds.set(id, open);
-        selection.agent.view.publish();
+        view.agent.view.publish();
       }
       return open.feed;
     };
-    const feedOf = (selection: Selection) => selection.type !== "job" ? selection.agent.view.feed : jobFeed(selection);
-    const sameView = (a: Selection, b: Selection): boolean => a.agent === b.agent && (a.type === "job" ? b.type === "job" && a.job === b.job : a.type === b.type);
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
-    const switchView = (next: Selection) => {
-      const previous = tree.view();
-      if (sameView(next, previous) || next.agent.stopping || !next.agent.runtime) return;
-      void edits.cancel();
-      const responses = previous.type === 'job' || next.type === 'job' || previous.agent !== next.agent ? feedOf(previous).release() : undefined;
-      tree.select(next);
-      const incoming = feedOf(next);
-      next.agent.view.publish(true);
-      if (previous.agent !== next.agent) previous.agent.view.publish();
-      if (responses) {
-        if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
-        refreshRows(next.agent); incoming.show({ release: () => responses });
-      }
-      if (previous.type === "job") retire(viewedId(previous));
-    };
     const tree: Tree = koaAgents.createTree({
       sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
         if (job.state.type === 'ended') {
-          const open = feeds.get(job.id);
-          open?.feed.expire(root().id);
-          const current = tree.view();
-          if (current.type === 'job' && current.job === job) switchView({ type: "root", agent: root() });
-          if (open) { open.feed.close(); feeds.delete(job.id); }
+          feeds.get(job.id)?.feed.expire(root().id);
+          retire(job.id);
         }
         agent.view.publish();
         republishRoot();
@@ -453,13 +430,12 @@ Everything after -- is message text.
         invalidateRows();
         const parent = root().id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
-        for (const open of feeds.values()) if (inside(open.selection.agent)) open.feed.expire(parent);
-        if (inside(tree.selected())) switchView({ type: "root", agent: root() });
-        for (const [id, open] of [...feeds]) if (inside(open.selection.agent)) retire(id);
+        for (const open of feeds.values()) if (inside(open.view.agent)) open.feed.expire(parent);
+        if (edit && inside(edit.agent)) void edit.editor.cancel();
+        for (const [id, open] of [...feeds]) if (inside(open.view.agent)) retire(id);
         root().view.publish();
       },
       changed: invalidateRows,
-      select: switchView,
       shutdown: () => background(quit('shutdown')),
       closeRoot: () => {
         if (view?.surface?.type !== "page") return "refuse";
@@ -510,7 +486,7 @@ Everything after -- is message text.
       afterReply(response, QUIT_REPLY_MS, restart);
       respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" }, row: false }));
     };
-    const reloadBusy = () => tree.all().some(agent => agent.view.reloadBusy()) || edits.busy();
+    const reloadBusy = () => tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
     const startRoot = async () => {
       const v = root().view;
       v.life = { type: "starting" }; v.resetSession(); v.newSessionScope(); v.publish(true);
@@ -518,7 +494,6 @@ Everything after -- is message text.
         await tree.start(sdk.pi.parseArgs(restartArgs(parsed, v.state.sessionFile ?? restoredSession)));
         restoredSession = undefined;
         v.refresh();
-        if (tree.view().type === "job") switchView({ type: "root", agent: root() }); else tree.select({ type: "root", agent: root() });
         refreshRows(root());
         if (!started) { started = true; tree.openInbox(); publishRoot(); }
         return true;
@@ -636,8 +611,8 @@ Everything after -- is message text.
         }
       });
     };
-    type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
-    type Route = { method: 'GET' | 'POST'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> } & ({ scope: 'root' } | { scope: 'agent' | 'view' | 'job'; access: Access });
+    type Req = ResolvedView & { valid(): boolean };
+    type Route = { method: 'GET' | 'POST'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> } & ({ scope: 'root' } | { scope: 'agent' | 'job'; access: Access });
     const topicRoute = (handle: (value: Record<string, unknown>, response: ServerResponse, view: AgentView) => ReturnType<AgentView['nameTopic']> | undefined): Route => ({
       method: 'POST', access: 'session', scope: 'agent', handle: (value, response, req) => {
         const { agent } = req, view = agent.view, owner = agent.session;
@@ -735,33 +710,26 @@ Everything after -- is message text.
         view.acceptSeen(times);
         respond(response, 200, '{}');
       } },
-      "/view": { method: "POST", access: "any", scope: "view", handle: (value, response) => {
-        if (!isRecord(value) || value.type !== "record" || typeof value.id !== "string") { respond(response, 400, "{}"); return; }
-        const next = tree.resolveView(value.id);
-        if (!next || next.agent.stopping || !next.agent.runtime) { respond(response, 409, JSON.stringify({ error: "that view is not available" })); return; }
-        switchView(next);
-        respond(response, 200, "{}");
-      } },
-      "/job/earlier": { method: "POST", access: "any", scope: "job", handle: async (value, response, { selection, valid }) => {
+      "/job/earlier": { method: "POST", access: "any", scope: "job", handle: async (value, response, req) => {
         if (!isRecord(value) || typeof value.id !== "string" || typeof value.epoch !== "string" || typeof value.before !== "number") { respond(response, 400, JSON.stringify({ error: "A job id, epoch and offset are required" })); return; }
-        const reader = selection.type !== "job" || viewedId(selection) !== value.id ? undefined : feeds.get(value.id)?.feed;
+        const reader = req.type !== "job" || req.job.id !== value.id ? undefined : feeds.get(value.id)?.feed;
         if (!reader) { respond(response, 409, JSON.stringify({ error: "that job is not open" })); return; }
         const { epoch, before } = value;
         await withRequestSignal(response, lifetime.signal, async signal => {
           const chunk = await reader.earlier(epoch, before, signal).catch(error => { if (signal.aborted) throw error; return error instanceof Error ? error : new Error(String(error)); });
           if (signal.aborted) return;
           if (chunk instanceof Error) respond(response, 404, JSON.stringify({ error: errorText(chunk) }));
-          else respond(response, chunk && valid() ? 200 : 409, JSON.stringify(chunk ?? { error: "that view changed" }));
+          else respond(response, chunk && req.valid() ? 200 : 409, JSON.stringify(chunk ?? { error: "that view changed" }));
         });
       } },
-      "/job/stop": { method: "POST", access: "any", scope: "job", handle: (value, response, { selection }) => {
-        if (selection.type !== "job" || !isRecord(value) || value.id !== selection.job.id) { respond(response, 409, JSON.stringify({ error: "that job is not open" })); return; }
-        selection.agent.host.jobs.stop(selection.job);
+      "/job/stop": { method: "POST", access: "any", scope: "job", handle: (value, response, req) => {
+        if (req.type !== "job" || !isRecord(value) || value.id !== req.job.id) { respond(response, 409, JSON.stringify({ error: "that job is not open" })); return; }
+        req.agent.host.jobs.stop(req.job);
         respond(response, 200, "{}");
       } },
-      "/job/log": { method: "GET", access: "any", scope: "job", handle: async (_value, response, { selection }) => {
-        if (selection.type !== "job") { respond(response, 409, JSON.stringify({ error: "no job is open" })); return; }
-        const log = selection.job.mode.log;
+      "/job/log": { method: "GET", access: "any", scope: "job", handle: async (_value, response, req) => {
+        if (req.type !== "job") { respond(response, 409, JSON.stringify({ error: "no job is open" })); return; }
+        const log = req.job.mode.log;
         await serveFile(response, log, basename(log), 404);
       } },
       "/complete": { method: "POST", access: "alive", scope: "agent", handle: async (value, response, { agent, valid }) => {
@@ -952,10 +920,21 @@ Everything after -- is message text.
         respond(response, 200, JSON.stringify(result));
       } },
       "/editor/open": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent }) => {
-        if (!isRecord(value) || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A draft text is required" })); return; }
-        if (agent !== tree.selected()) { respond(response, 409, JSON.stringify({ error: "the editor opens only for the agent that the pane shows" })); return; }
-        editorOwner = agent;
-        const result = await edits.open(value.text);
+        if (!isRecord(value) || typeof value.text !== 'string' || typeof value.opener !== 'string' || !value.opener) { respond(response, 400, JSON.stringify({ error: 'A draft text and opener are required' })); return; }
+        const { opener } = value;
+        if (edit?.editor.busy() && (edit.agent !== agent || edit.opener !== opener)) { respond(response, 409, JSON.stringify({ error: 'The editor is busy' })); return; }
+        if (!edit?.editor.busy()) {
+          const editor = koaEditor({
+            agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
+            replace: text => { agent.view.state.editor = { id: randomUUID(), text, opener }; agent.view.publish(); },
+            notify: (text, level) => agent.view.feed.notify(text, level),
+            changed: () => { if (edit?.editor === editor && !editor.busy()) edit = undefined; agent.view.publish(); },
+          });
+          edit = { agent, opener, editor };
+        }
+        const { editor } = edit;
+        const result = await editor.open(value.text);
+        if (edit?.editor === editor && !editor.busy()) edit = undefined;
         respond(response, "error" in result ? 409 : 200, JSON.stringify(result));
       } },
       "/editor/ack": { method: "POST", access: "session", scope: "agent", handle: (value, response, { agent }) => {
@@ -992,7 +971,10 @@ Everything after -- is message text.
           try { body = JSON.parse(bytes.toString("utf8")); } catch { respond(response, 400, "{}"); return; }
           const accepted = metricsRequest(body);
           if (!accepted) { respond(response, 400, "{}"); return; }
-          const line = JSON.stringify({ type: "metrics", at: Date.now(), ...accepted, ...tree.selected().view.feed.metrics }) + "\n";
+          const view = isRecord(body) ? body.view : undefined;
+          if (view !== undefined && typeof view !== 'string') { respond(response, 400, '{}'); return; }
+          const agent = view === undefined ? root() : tree.resolveView(view)?.agent;
+          const line = JSON.stringify({ type: 'metrics', at: Date.now(), ...accepted, view, ...agent?.view.feed.metrics }) + '\n';
           const file = metricsFile;
           const write = (metricsWrites ?? Promise.resolve()).then(() => appendFile(file, line));
           metricsWrites = write.catch(() => {});
@@ -1004,7 +986,7 @@ Everything after -- is message text.
           if (stale) { const record: PageRecord = { type: "reload" }; respond(response, 200, `data: ${JSON.stringify(record)}\n\n`, "text/event-stream"); return; }
         }
         if (await attached.handle(request, response, () => { if (stopping) throw new Error("koa is stopping"); })) return;
-        const initial = tree.view(), initialSession = initial.agent.view.state.sessionId, route = routes[url.pathname];
+        const route = routes[url.pathname];
         let value: unknown = request.method === "GET" ? { sessionId: url.searchParams.get("sessionId") ?? undefined } : undefined;
         if (request.method === "POST" && route?.method === "POST") {
           const bytes = await readBody(request, 1 << 20);
@@ -1020,34 +1002,38 @@ Everything after -- is message text.
           return;
         }
         const view: unknown = request.method === "GET" ? url.searchParams.get("view") ?? undefined : isRecord(value) ? value.view : undefined;
-        const address: ViewAddress | undefined = view === undefined ? { type: "selected" } : typeof view === "string" ? { type: "named", id: view } : undefined;
-        if (!address) { respond(response, 400, JSON.stringify({ error: "A view must be a string" })); return; }
-        const named = address.type === "named" ? tree.resolveView(address.id) : undefined;
-        if (address.type === "named" && (!named || named.agent.stopping)) { respond(response, 404, JSON.stringify({ kind: "view_gone", view: address.id, error: "that view is gone" } satisfies ViewGone)); return; }
-        const selection = named ?? initial;
-        const { agent } = selection, entrySession = address.type === "selected" ? initialSession : agent.view.state.sessionId;
-        const valid = () => agent.view.state.sessionId === entrySession && (address.type === "selected" ? tree.view() === selection : !agent.stopping && tree.all().includes(agent));
-        const accessScoped = () => access(agent, "alive", url.searchParams.get("sessionId") ?? undefined);
-        if (request.method === 'GET' && url.pathname.startsWith('/path-previews/')) {
-          if (selection.type === 'job') { respond(response, 409, '{}'); return; }
-          accessScoped(); await previews.serve(url.pathname.slice('/path-previews/'.length), agent.view.state.sessionId, response, agent); return;
-        }
-        if (await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
-        if (request.method === "GET" && ["/images/", "/history", "/items"].some(path => url.pathname.startsWith(path))) access(agent, "any", url.searchParams.get("sessionId") ?? undefined);
-        if (selection.type !== "job" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {
-          if (request.method === "GET" && url.pathname === "/events") refreshRows(agent);
+        if (view !== undefined && typeof view !== 'string') { respond(response, 400, JSON.stringify({ error: 'A view must be a string' })); return; }
+        const id = view ?? root().id, target = tree.resolveView(id);
+        const events = request.method === 'GET' && url.pathname === '/events';
+        if (!target || target.agent.stopping) {
+          if (events) respond(response, 200, frame({ type: 'view_gone', view: id, parent: root().id } satisfies PageRecord), 'text/event-stream');
+          else respond(response, 404, JSON.stringify({ kind: 'view_gone', view: id, error: 'that view is gone' } satisfies ViewGone));
           return;
         }
+        const { agent } = target, entrySession = agent.view.state.sessionId;
+        const valid = () => agent.view.state.sessionId === entrySession && !agent.stopping && tree.all().includes(agent) && (target.type !== 'job' || target.job.state.type === 'running');
+        const accessScoped = () => access(agent, "alive", url.searchParams.get("sessionId") ?? undefined);
+        if (request.method === 'GET' && url.pathname.startsWith('/path-previews/')) {
+          if (target.type === 'job') { respond(response, 409, '{}'); return; }
+          accessScoped(); await previews.serve(url.pathname.slice('/path-previews/'.length), agent.view.state.sessionId, response, agent); return;
+        }
+        if (target.type !== 'job' && await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
+        if (request.method === 'GET' && ['/images/', '/history', '/items'].some(path => url.pathname.startsWith(path))) access(agent, 'any', url.searchParams.get('sessionId') ?? undefined);
+        if (events) {
+          if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
+          refreshRows(agent);
+        }
+        if (target.type !== 'job' ? agent.view.feed.handle(request, response, id) : events && jobFeed(target).handle(request, response, id)) return;
         if (request.method === "GET" && url.pathname === "/") {
           respond(response, 200, served.html, "text/html; charset=utf-8");
           return;
         }
         if (!route || route.method !== request.method) { respond(response, 404, "{}"); return; }
-        if (route.scope === "root") { await route.handle(value, response, { address, selection, agent: root(), valid: () => !root().stopping }); return; }
-        if (selection.type === "job" && route.scope === "agent") { respond(response, 409, JSON.stringify({ error: "a job view takes no agent action" })); return; }
+        if (route.scope === "root") { await route.handle(value, response, { type: 'agent', agent: root(), valid: () => !root().stopping }); return; }
+        if (target.type === "job" && route.scope === "agent") { respond(response, 409, JSON.stringify({ error: "a job view takes no agent action" })); return; }
         if (!valid()) throw new Error("pi session changed");
         access(agent, route.access, isRecord(value) ? value.sessionId : undefined);
-        await route.handle(value, response, { address, selection, agent, valid });
+        await route.handle(value, response, { ...target, valid });
       } catch (error) { respond(response, 409, JSON.stringify({ error: errorText(error) })); }
     };
     const server = createServer((request, response) => { background(handle(request, response)); });

@@ -1,7 +1,7 @@
 import type { PageRecord, RootState, WireItem } from "../../koa-records.ts";
 import { parseTopicId } from '../../records.ts';
 import { isRecord } from '../../text.ts';
-import { expect, next, type Scenarios } from "../scenario.ts";
+import { expect, next, type Scenarios, type Step } from "../scenario.ts";
 
 const stamp = 1700000000000;
 const open: PageRecord[] = [
@@ -27,6 +27,14 @@ const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 2
 
 const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, items: [{ kind: 'user', seq: 0, revision: 0, at: stamp, final: true, text: 'Keep this pane.', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: 'Keep the composer in this pane.\n\nA second quote follows the text that you type.' }], stop: 'stop', error: '' }, { kind: 'assistant', seq: 2, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: '```js\nconst value = 1;\n```' }], stop: 'stop', error: '' }] } : record);
 
+function job(view: string, name: string): Step {
+  const base = open.find(record => record.type === 'state');
+  if (!base) throw Error('Missing fixture state');
+  return { on: 'events', view, records: [{ ...base, view: { id: view, type: 'job', record: 'jobs/' + view,
+    path: [...base.view.path, { id: view, type: 'job', name }], job: { name, command: 'true', service: false, startedAt: stamp, place: { type: 'mac' }, log: '/tmp/' + view } } },
+    { type: 'job-reset', view, epoch: view, start: 0, end: 0, data: '' }] };
+}
+
 export const scenarios: Scenarios = {
   ReaderImageRemount: () => ({ open, steps: [], files: {} }),
   PaintAtomic: () => ({ open, steps: [], files: {} }),
@@ -46,7 +54,7 @@ export const scenarios: Scenarios = {
           epoch: 'paint-restore', from: 0, more: false, items: Array.from({ length: 15 }, (_, i) => row(i * 2)) } } }),
       ], files: {} };
   },
-  ExplicitRowExtents: () => ({ open, steps: [], files: {} }),
+  ExplicitRowExtents: () => ({ open, steps: [job('extent-job', 'idle')], files: {} }),
   ReloadKeepsView: () => ({ open: [...open].reverse(), steps: [], files: {} }),
   testKoaWebviewPlaceInset: () => {
     return { open, steps: [], files: {} };
@@ -64,6 +72,6 @@ export const scenarios: Scenarios = {
     next([{ type: 'item', item: { seq: 3, revision: 0, at: stamp + 3, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'A short reply follows the sent message.' }], stop: 'stop', error: '' } }]),
     next([{ type: 'item', item: { seq: 4, revision: 0, at: stamp + 4, final: true, kind: 'assistant', stop: 'stop', error: '',
       blocks: [{ type: 'text', text: Array(50).fill('The reply continues below the fold.').join('\n\n') }] } }]),
-    next(shortOpen), ...sent(shortUser), ...sent({ ...shortUser, seq: 2, text: 'One more turn.' }),
+    next(shortOpen), ...sent(shortUser), ...sent({ ...shortUser, seq: 2, text: 'One more turn.' }), job('paint-job', 'tail'),
   ], files: {} }),
 };

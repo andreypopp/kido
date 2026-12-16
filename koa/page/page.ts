@@ -12,7 +12,7 @@ import { head } from './answers.ts';
 import { composer } from './composer.ts';
 import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
-import { fetchJSON, scoped, type Routes } from './http.ts';
+import { fetchJSON, scoped, sessionOf, type Routes } from './http.ts';
 import { bashCommand, slashCommand } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
 import { createJobPage } from './job.ts';
@@ -21,7 +21,7 @@ import { ATTACHMENT_LIMITS, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
-import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
+import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsURL, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
 import { element, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
@@ -77,7 +77,7 @@ let queryRestore = stored == null;
 let queryAnchor: Anchor | undefined;
 const restoredSelections = new Set<string>();
 let localTopicPaint = false;
-let pendingRoot: { sessionId: string; selection: RootSelection } | undefined;
+let restoringChild = false;
 try { queryAnchor = parseAnchor(JSON.parse(query.get('at') ?? 'null')); } catch {}
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && isRecord(stored.scroll) && Array.isArray(stored.scroll.positions) && stored.scroll.positions.every(saved => {
   if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || (saved.scope.type !== 'view' && (saved.scope.type !== 'root' || !isRecord(saved.scope.selection) || saved.scope.selection.type !== 'all' && (saved.scope.selection.type !== 'topic' || !parseTopicId(saved.scope.selection.topic)))) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || saved.epoch !== undefined && typeof saved.epoch !== 'string') return false;
@@ -113,9 +113,8 @@ const labels = (root?: RootState) => JSON.stringify(root?.topics.map(topic => [t
 let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ changed: () => schedule() });
 type Reset = Extract<PageRecord, { type: 'reset' }>;
-type Resume = Extract<PageRecord, { type: 'resume' }>;
-type Switching = { state: State; snapshot?: Reset | Resume | Extract<PageRecord, { type: 'job-reset' }>; records: PageRecord[]; prepared?: 'loading' | { coverage?: HistoryCoverage; older: WireItem[] } };
-let parkedHistory: { view: string; sessionId: string | undefined; coverage: HistoryCoverage } | undefined;
+type BufferedRecord = Exclude<PageRecord, { type: 'reload' | 'view_gone' | 'flush' }>;
+type Switching = { stream: Stream; state?: State; snapshot?: Reset | Extract<PageRecord, { type: 'job-reset' }>; records: BufferedRecord[]; prepared?: 'loading' | { coverage?: HistoryCoverage; older: WireItem[] } };
 let switching: Switching | undefined;
 const listedTopics = (value: State) => new Set('topics' in value ? value.topics.map(topic => topic.id) : []);
 const liveTopics = (value: State) => new Set('topics' in value ? value.topics.filter(topic => !topic.archived).map(topic => topic.id) : []);
@@ -127,7 +126,7 @@ function topicLabel(id: TopicId) {
 function topicName(id: TopicId) { return topicLabel(id) ?? 'New topic'; }
 const topicColour = (id: TopicId | undefined) => String('topics' in state ? state.topics.find(topic => topic.id === id)?.colour ?? 0 : 0);
 let latestShown: { unread: number } | undefined, locationPending = true;
-let resetHandoff = false, catchingUp = false;
+let resetHandoff = false;
 const handedOff = new Set<string>();
 const transcript = createTranscript({
   state: () => state, editor(key) {
@@ -152,19 +151,19 @@ const transcript = createTranscript({
     }
     if (!transcript.rowEl(reply.key)) transcript.frame();
     return inline;
-  }, epoch: () => epoch, topicName, showTopic: topic => showTopic(topic),
+  }, epoch: () => transcript.store.epoch, topicName, showTopic: topic => showTopic(topic),
   async openPath(code, seq, attachment) {
     const origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
     try {
       const result = await fetchJSON('/editor/path', { sessionId, view: origin, ...(attachment ? { attachment } : { text: code.textContent ?? '' }) });
       if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
       if (result.type === 'opened') window.ko?.focus?.(result.pane);
-      else if (result.type === 'preview') preview(scoped(result.url + '?view=' + encodeURIComponent(origin), sessionId), code, 'file', composerFocus);
+      else if (result.type === 'preview') preview(scoped(result.url, { sessionId, view: origin }), code, 'file', composerFocus);
       else { pathWarnings.set(seq, result.text); transcript.refresh([seq]); }
     } catch (error) { reportError(error); }
   },
-  openJob: id => { fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id }).catch(reportError); },
-  preview: (url, label, kind, name, bytes) => preview(scoped(url, state.sessionId), label, kind, composerFocus, name, bytes),
+  openJob: viewTo,
+  preview: (url, label, kind, name, bytes) => preview(scoped(url, sessionOf(state)), label, kind, composerFocus, name, bytes),
   previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
@@ -175,7 +174,7 @@ const transcript = createTranscript({
   }),
   history: { get pending() { return transcriptHistory.pending; }, unloaded: seq => transcriptHistory.unloaded(seq), fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: (seq, generation) => transcriptHistory.anchor(seq, generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
-  settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!store.epoch),
+  settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!transcript.store.epoch),
   focused: () => ({ focused: window.koaFocused ?? document.hasFocus(), visible: window.koaFocused ?? document.visibilityState === 'visible' }),
   dock: () => dockHeight,
   sendEdge: () => (document.querySelector('#latest.show:not([hidden])') ?? (workHost.hidden ? element('dock') : workHost)).getBoundingClientRect().top,
@@ -191,11 +190,10 @@ const transcript = createTranscript({
     }
     element('older').hidden = !transcriptHistory.more; renderTopics();
   },
-  presentationReady: () => !pendingRoot || state.view.type !== 'root' || pendingRoot.sessionId !== state.sessionId,
+  presentationReady: () => !restoringChild,
   topicsForm: () => topicsForm,
   rendered: afterFrame,
 }, memory?.scroll);
-const store = transcript.store;
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
 function afterFrame(reading?: TopicId) {
@@ -212,7 +210,7 @@ function previewFile(label: HTMLElement, url: string) {
   label.classList.add('preview-file');
   let press: { x: number; y: number } | undefined;
   label.onmousedown = event => { press = undefined; if (event.button === 0 && previewModifiers(event)) { event.preventDefault(); press = { x: event.clientX, y: event.clientY }; } };
-  label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(scoped(url, state.sessionId), label, 'file', composerFocus); } };
+  label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(scoped(url, sessionOf(state)), label, 'file', composerFocus); } };
 }
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
@@ -223,14 +221,8 @@ if (window.ko) {
   window.__koFindCancel = () => finder.cancel();
   window.__koSelect = id => {
     if (nativeSelection.type === 'waiting') nativeSelection.id = id;
-    else if (id !== shownRecord()) selectRecord(id);
+    else selectRecord(id);
   };
-}
-function takeNativePick(record: State, root: RootState | undefined): string | undefined {
-  if (record.life.type !== 'ready' || !root || nativeSelection.type !== 'waiting') return;
-  const pick = nativeSelection.id;
-  nativeSelection = { type: 'ready' };
-  return pick;
 }
 function rescope() {
   const scope = currentScope();
@@ -244,9 +236,9 @@ function rescope() {
   invalidateTopics();
 }
 let dockHeight = 0;
-let epoch = '', after = -1, delay = 200;
+function activeCursor() { return state.view.type === 'job' ? job.cursor() : transcript.store; }
 let escaped = false, dialogId: string | undefined;
-const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined> }>();
+const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string; editorTarget?: { opener: string; key: string; start: number; text: string; combined: boolean; pane?: string } }>();
 function pendingSubmissions() {
   let owner = submissions.get(state.view.id);
   if (!owner || owner.sessionId !== state.sessionId) { owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map() }; submissions.set(state.view.id, owner); }
@@ -260,16 +252,15 @@ function isSubmitting(binding = activeBinding()) {
   const topic = binding.target.type === 'topic' ? binding.target.topic : undefined;
   return topic !== undefined && pending.some(key => { const from = keyTopic(key); return from !== undefined && topics.resolveTopic(binding.session, from) === topic; });
 }
-let editorId: string | undefined, shownExit: number | undefined;
+let shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
-  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, scope: () => state.view.type === 'root' ? topics.shown() : { type: 'agent' },
-  viewport: () => element('scroll'), has: seq => store.items.has(seq), accept: rows => acceptHistory(rows),
+  epoch: () => transcript.store.epoch, binding: () => sessionOf(state), job: () => state.view.type === 'job', scope: () => state.view.type === 'root' ? topics.shown() : { type: 'agent' },
+  viewport: () => element('scroll'), has: seq => transcript.store.items.has(seq), accept: rows => acceptHistory(rows),
   apply: record => { if (record.type === 'patch') applyPatch(record, false); else apply(record, 'landing'); },
   history: () => schedule(), rendered: () => rendered(), error: reportError,
   changed: schedule, failed: generation => transcript.input({ type: 'load-failed', generation }),
 });
 let editorOpening = false;
-let editorTarget: { session: string | undefined; view: string; target: DraftTarget } | undefined;
 const questionHost = node('div'); questionHost.id = 'dialogs';
 const workHost = node('div'); workHost.id = 'work';
 let workOpen = false;
@@ -281,10 +272,10 @@ function renderWork() {
   workKey = key;
   const running = state.bash.filter(card => card.phase !== 'completed');
   if (state.view.type === 'job' || sessionsOpen() || state.dialogs.length > 0 || sessionPicker === 'confirm' || hasFailed() || !open && !running.length) { work.render(undefined); return; }
-  const steps = entries(transcript.ctx, stepsOf(seq => store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
+  const steps = entries(transcript.ctx, stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
   for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
   steps.sort((a, b) => a.start - b.start);
-  const compacting = open?.steps.find(source => { const item = store.items.get(source.seq); return item?.kind === 'command' && liveSource(item, source); });
+  const compacting = open?.steps.find(source => { const item = transcript.store.items.get(source.seq); return item?.kind === 'command' && liveSource(item, source); });
   const topic = open ? open.topic : running[0]?.topic, shown = topics.shown();
   work.render({
     label: !state.turn ? 'Running' : compacting && state.turn?.from === compacting.seq ? 'Compacting' : 'Working',
@@ -315,7 +306,7 @@ const draft = attach(refreshComposer, () => composerBlocked() ? 'editing' : acti
   }
   return focusedReply ? { type: 'reply', key: focusedReply.key } : { type: 'dock' };
 });
-function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
+function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', sessionOf(state)); }
 let switchingInput = false;
 const bottomEditor = composer(promptHost, {
   drop: event => refuseTopicDrop(event) || draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
@@ -452,7 +443,7 @@ function refreshComposer() {
 }
 const renderQuestion = mountQuestion(questionHost, { async answer(id, value) {
   if (id === 'switch') return sessionAnswer?.(id, value) ?? true;
-  try { await fetchJSON('/dialog', { sessionId: state.sessionId, id, ...value }); return true; }
+  try { await fetchJSON('/dialog', { ...sessionOf(state), id, ...value }); return true; }
   catch (error) { reportError(error); return false; }
 } });
 function dialogs() {
@@ -471,7 +462,7 @@ function dialogs() {
 }
 function unqueue(id: string, topic?: TopicId): Promise<boolean> {
   const origin = state.sessionId, view = state.view.id, owner = pendingSubmissions();
-  return fetchJSON('/queue/remove', { sessionId: origin, id, ...(topic ? { topic } : {}) }).then(() => true, error => {
+  return fetchJSON('/queue/remove', { ...sessionOf(state), id, ...(topic ? { topic } : {}) }).then(() => true, error => {
     if (submissions.get(view) !== owner) return false;
     const unsent = error?.body?.unsent, key = restoreKey(view, topic, origin);
     if (unsent) restoreUnsent([...unsent.steering, ...unsent.followUp], view, origin);
@@ -507,7 +498,7 @@ function takeBack(target = inputTarget()): Promise<void> {
   if (existing) return existing;
   const session = state.sessionId, view = state.view.id;
   const done = (async () => {
-    const result = await fetchJSON('/queue/clear', { sessionId: session, ...(topic ? { topic } : {}) });
+    const result = await fetchJSON('/queue/clear', { ...sessionOf(state), ...(topic ? { topic } : {}) });
     if (submissions.get(view) === owner) restoreUnsent([...result.steering, ...result.followUp], view, session);
   })().catch(error => { if (submissions.get(view) === owner && error?.body?.unsent) restoreUnsent([...error.body.unsent.steering, ...error.body.unsent.followUp], view, session); throw error; }).finally(() => { owner.takingBack.delete(key); if (submissions.get(view) === owner && state.view.id === view) refreshComposer(); });
   owner.takingBack.set(key, done); return done;
@@ -521,7 +512,7 @@ async function stop() {
   owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId;
   try {
-    await fetchJSON('/abort', { sessionId: session, target: command ? 'command' : 'turn' });
+    await fetchJSON('/abort', { ...sessionOf(state), target: command ? 'command' : 'turn' });
     if (state.view.id !== origin || state.sessionId !== session || submissions.get(origin) !== owner) return;
     if (!command) await takeBack(target);
   } catch (error) { reportError(error); }
@@ -529,7 +520,7 @@ async function stop() {
 }
 function hasFailed() { return state.life.type === 'failed'; }
 const renderExit = mountExit(exitHost, async () => {
-  try { await fetchJSON('/agent/start', { sessionId: state.sessionId }); return true; }
+  try { await fetchJSON('/agent/start', sessionOf(state)); return true; }
   catch (error) { reportError(error); return false; }
 });
 function exited() {
@@ -544,8 +535,8 @@ let pickerModel: Picker | undefined;
 const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
 async function choosePicker(choice: Choice) {
   try {
-    if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id });
-    else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id });
+    if (choice.kind === 'model') await fetchJSON('/model', { ...sessionOf(state), provider: choice.provider, modelId: choice.id });
+    else await fetchJSON('/thinking', { ...sessionOf(state), level: choice.id });
     closePicker();
   } catch (error) { reportError(error); }
 }
@@ -567,7 +558,7 @@ async function picker(kind: 'model' | 'thinking', search = '') {
   const choices: Choice[] = [];
   try {
     if (kind === 'model') {
-      const origin = state.view.id, models = (await fetchJSON('/models', undefined, 'GET', undefined, state.sessionId)).models;
+      const origin = state.view.id, models = (await fetchJSON('/models', undefined, 'GET', undefined, sessionOf(state))).models;
       if (state.view.id !== origin) return;
       choices.push(...models.map(model => ({ kind: 'model' as const, id: model.id, provider: model.provider })));
       if (element('thinking').offsetParent === null) choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
@@ -595,80 +586,56 @@ function canonicalItem(item: WireItem, aliases = state.view.type === 'root' ? to
     default: return item;
   }
 }
-function advanceAfter() {
-  after = store.after;
-}
 function acceptHistory(rows: readonly WireItem[]) {
   transcript.accept(rows.map(item => canonicalItem(item)));
-  advanceAfter();
 }
 let movedTurn: { from: TopicId; to: TopicId; seq: number } | undefined;
 function accept(value: WireItem) {
   const item = canonicalItem(value);
   if (item.kind === 'retopic') {
-    const first = item.ranges[0]?.[0], old = first === undefined ? undefined : store.items.get(first);
+    const first = item.ranges[0]?.[0], old = first === undefined ? undefined : transcript.store.items.get(first);
     movedTurn = first !== undefined && old && 'topic' in old && old.topic && old.topic !== item.topic ? { from: old.topic, to: item.topic, seq: first } : undefined;
     if (item.ranges.length) transcriptHistory.reopen(item.topic);
     finder.reset(); selected = undefined;
   }
   transcript.item(item);
-  advanceAfter();
 }
 function resync() {
-  transcriptHistory.cancel(); epoch = ''; after = -1;
-  if (source) source.onmessage = source.onerror = source.onopen = null;
-  source?.close(); clearTimeout(reconnect);
-  connect();
+  transcriptHistory.cancel();
+  restart(state.view.type === 'root' ? rootStream : childStream, true);
 }
 function applyPatch(record: Patch, buffer: boolean) {
   const result = transcript.patch(record);
   if (result === 'missing') { if (buffer) transcriptHistory.buffer(record); return; }
-  if (result === 'gap') { resync(); return; }
-  advanceAfter();
+  if (result === 'gap') resync();
 }
 function resetTranscript(record: Reset, coverage = historyCoverage(record)) {
   pathWarnings.clear(); pathWarningEpoch++; resetHandoff = true; handedOff.clear();
   activeBinding().editor.resetCompletion();
   finder.reset(); selected = undefined;
-  epoch = record.epoch; after = -1;
   transcript.reset(record.epoch, record.items);
   transcriptHistory.use(coverage);
-  advanceAfter();
-  if (!store.items.size && transcriptHistory.more) void transcriptHistory.earlier();
+  if (state.view.type === 'root' && transcript.root) transcript.root.coverage = coverage;
+  if (!transcript.store.items.size && transcriptHistory.more) void transcriptHistory.earlier();
   refreshComposer();
-}
-function canResume(record: State, resume: Resume) {
-  if (record.view.type !== 'root') return false;
-  const cursor = transcript.rootCursor(record.view.id, { sessionId: record.sessionId });
-  return cursor?.epoch === resume.epoch && cursor.after >= resume.after;
-}
-function rejectResume(pending: Switching) {
-  pending.snapshot = undefined; pending.prepared = undefined; pending.records.length = 0;
-  resync();
 }
 async function prepareSwitch(pending: Switching, snapshot: NonNullable<Switching['snapshot']>) {
   const record = pending.state, older: WireItem[] = [];
+  if (!record) return;
   pending.prepared = 'loading';
   let coverage: HistoryCoverage | undefined;
   if (snapshot.type !== 'job-reset') {
-    if (snapshot.type === 'resume' && !canResume(record, snapshot)) { rejectResume(pending); return; }
-    const base = snapshot.type === 'reset' ? historyCoverage(snapshot) : parkedHistory?.coverage ?? transcriptHistory.coverage;
-    coverage = { base: base.base, byKey: new Map(base.byKey) };
-    if (snapshot.type === 'resume' && 'topics' in record) {
-      if (listings(widgetRoot) !== listings(record)) reopenHistory(coverage);
-      for (const [from, to] of record.merged) if (widgetRoot?.aliases.get(from) !== to) reopenHistory(coverage, to);
-    }
+    coverage = historyCoverage(snapshot);
     const selection = record.view.type === 'root' ? rootSwitchSelection(record) : undefined, scope = selection ?? { type: 'agent' } as const;
     const key = scopeKey({ view: record.view.id, sessionId: record.sessionId, ...(selection ? { type: 'root', selection } as const : { type: 'view' } as const) });
     const anchor = answerLanding && scopeKey(answerLanding) === key ? undefined
       : transcript.memory().positions.find(saved => scopeKey(saved.scope) === key)?.anchor;
-    const topic = selection ? '&topic=' + encodeURIComponent(selection.type === 'all' ? 'all' : selection.topic) : '';
     const current = () => switching === pending && pending.snapshot === snapshot;
     let range = coveredHistory(coverage, scope);
     while (anchor && range.more && anchor.seq < range.covered) {
       const before = range.covered;
       try {
-        const response = await fetch(scoped('/items?before=' + before + topic, record.sessionId));
+        const response = await fetch(itemsURL(before, scope, sessionOf(record)));
         if (!current()) return;
         const page: Routes['/items']['response'] | undefined = response.ok ? await response.json() : undefined;
         if (!current()) return;
@@ -685,56 +652,32 @@ async function prepareSwitch(pending: Switching, snapshot: NonNullable<Switching
   commitSwitch();
 }
 function rootSwitchSelection(record: State): RootSelection {
-  const selection = pendingRoot && pendingRoot.sessionId === record.sessionId ? pendingRoot.selection : topics.shownIn(record.sessionId);
+  const selection = topics.shownIn(record.sessionId);
   return 'topics' in record ? resolveSelection(selection, record.topics, record.merged) : selection;
 }
 function commitSwitch() {
   const pending = switching, snapshot = pending?.snapshot;
-  if (!pending || !snapshot || pending.state.life.type === 'switching') return;
+  if (!pending?.state || !snapshot || pending.state.life.type === 'switching') return;
   if (!pending.prepared) { void prepareSwitch(pending, snapshot); return; }
   if (pending.prepared === 'loading') return;
-  if (snapshot.type === 'resume' && !canResume(pending.state, snapshot)) { rejectResume(pending); return; }
   const { coverage, older } = pending.prepared;
   switching = undefined;
   element('scroll').inert = false;
-  applyState(pending.state, snapshot.type === 'resume' ? coverage : undefined);
+  if (pending.stream !== rootStream) restoringChild = false;
+  applyState(pending.state);
   if (snapshot.type === 'reset') resetTranscript(snapshot, coverage);
   else apply(snapshot);
   if (older.length) acceptHistory(older);
   for (const record of pending.records) apply(record, 'live', false);
-  if (snapshot.type === 'resume') transcript.queue(pending.state.queue);
   transcript.frame();
 }
-function apply(record: PageRecord, origin: 'live' | 'landing' = 'live', handoff = !catchingUp) {
-  if (record.type === 'state') {
-    if (record.view.type !== 'root') watchRoot(record.view.path[0]?.id);
-    else stopRootFeed();
-  }
-  if (switching && record.type !== 'reload' && record.type !== 'flush') {
-    if (record.type === 'state') {
-      const previous = switching.state;
-      if (record.view.id !== previous.view.id || record.sessionId !== previous.sessionId) switching = { state: record, records: [] };
-      else if (previous.view.type === 'root' && record.view.type === 'root' && 'topics' in previous && 'topics' in record && (listings(previous) !== listings(record) || JSON.stringify(previous.merged) !== JSON.stringify(record.merged))) switching = { ...switching, state: record, prepared: undefined };
-      else switching.state = record;
-    } else if (record.type === 'reset' || record.type === 'job-reset' || record.type === 'resume') {
-      switching.snapshot = record;
-      if (record.type !== 'resume') switching.records = switching.records.filter(row => row.type === 'unread' && row.epoch === record.epoch);
-      switching.prepared = undefined;
-    }
-    else switching.records.push(record);
-    commitSwitch();
-    return;
-  }
+function apply(record: BufferedRecord, origin: 'live' | 'landing' = 'live', handoff = true) {
   switch (record.type) {
     case 'unread': transcript.unread(record); break;
     case 'reset': resetTranscript(record); break;
-    case 'resume':
-      if (!canResume(state, record)) { resync(); break; }
-      epoch = record.epoch; advanceAfter();
-      transcript.input({ type: 'reset', epoch });
-      break;
+    case 'resume': break;
     case 'item': {
-      const current = store.items.get(record.item.seq);
+      const current = transcript.store.items.get(record.item.seq);
       if (!current && transcriptHistory.outside(through(record.item))) {
         if (record.item.kind === 'bash' && record.item.topic) {
           transcriptHistory.reopen(topics.resolveTopic(state.sessionId, record.item.topic));
@@ -744,7 +687,7 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live', handoff 
       }
       if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
         if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
-        if (handoff && record.item.kind === 'bash' && origin === 'live' && !current && record.item.seq > after) {
+        if (handoff && record.item.kind === 'bash' && origin === 'live' && !current && record.item.seq > transcript.store.after) {
           const item = record.item;
           const card = state.bash.find(card => card.phase === 'completed' && !handedOff.has(card.id) && (item.sendId === undefined || card.sendId === item.sendId));
           if (card && card.sendId === item.sendId) handedOff.add(card.id);
@@ -754,26 +697,21 @@ function apply(record: PageRecord, origin: 'live' | 'landing' = 'live', handoff 
       break;
     }
     case 'patch': applyPatch(record, true); break;
-    case 'reload': location.reload(); break;
-    case 'job-reset': transcript.input({ type: 'reset', epoch: record.epoch }); epoch = record.epoch; job.reset(record); after = job.cursor(); break;
-    case 'view_gone': submissions.delete(record.view); for (const [key, draft] of drafts) if (draft.scope.session === state.sessionId && draft.scope.view === record.view) drafts.delete(key); break;
-    case 'job-append': job.append(record); after = job.cursor(); transcript.schedule(); break;
-    case 'state':
-      if (state.view.id && (state.view.id !== record.view.id || state.sessionId !== record.sessionId || record.life.type === 'switching')) {
-        switching = { state: record, records: [] };
-        element('scroll').inert = true;
-        transcriptHistory.cancel();
-        return;
-      }
-      applyState(record);
-      break;
-    case 'flush': break;
+    case 'job-reset': transcript.input({ type: 'reset', epoch: record.epoch }); job.reset(record); break;
+    case 'job-append': job.append(record); transcript.schedule(); break;
+    case 'state': applyState(record); break;
   }
   selectSentTopic();
 }
 function moveDraft(source: string, target: string) {
   if (source === target) return;
-  writeDraft(target, [draftText(target), draftText(source)].filter(Boolean).join('\n\n'));
+  const before = draftText(target) ?? '', moved = draftText(source) ?? '';
+  const view = drafts.get(source)?.scope.view, edit = view === undefined ? undefined : submissions.get(view)?.editorTarget;
+  if (edit?.key === source) {
+    edit.key = target; edit.start += before && moved ? before.length + 2 : before.length;
+    edit.combined ||= !!before;
+  } else if (edit?.key === target && moved) edit.combined = true;
+  writeDraft(target, [before, moved].filter(Boolean).join('\n\n'));
   draft.move(source, target); drafts.delete(source);
 }
 function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
@@ -812,7 +750,6 @@ function shownRecord(): string | undefined {
   }
 }
 function writeLocation(live = false) {
-  if (pendingRoot) return;
   const view = state.view;
   let params: URLSearchParams;
   if (view.type === 'root') {
@@ -823,6 +760,7 @@ function writeLocation(live = false) {
     else anchor = transcript.memory().positions.find(saved => saved.scope.view === view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
     params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
   } else params = new URLSearchParams(wantedSearch ?? location.search);
+  if (restoringChild && !live) { wantedSearch = '?' + params; return; }
   const record = shownRecord();
   if (record === undefined) params.delete('record'); else params.set('record', record);
   wantedSearch = '?' + params;
@@ -838,49 +776,46 @@ function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: To
   transcriptHistory.cancel();
   rescope(); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
   refreshComposer(); dialogs();
-  if (landing !== undefined && store.items.has(landing)) transcript.navigate({ key: 'u' + landing, seq: landing, offset: 0 }, 'lead');
-  if (!store.items.size && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
+  if (landing !== undefined && transcript.store.items.has(landing)) transcript.navigate({ key: 'u' + landing, seq: landing, offset: 0 }, 'lead');
+  if (!transcript.store.items.size && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
 
   writeLocation();
 }
-function applyState(record: State, preparedCoverage?: HistoryCoverage) {
+function applyState(record: State, preparedCoverage?: HistoryCoverage, requestedRoot?: RootSelection) {
   resetHandoff = false;
   if (state.sessionId !== record.sessionId || state.view.id !== record.view.id) handedOff.clear();
   else for (const id of handedOff) if (!record.bash.some(card => card.id === id)) handedOff.delete(id);
-  if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) activeBinding().editor.resetCompletion();
-  if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
+  if (state.view.id !== record.view.id || state.sessionId !== record.sessionId || state.life.type !== record.life.type) activeBinding().editor.resetCompletion();
+  if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); }
   const priorRoot = 'topics' in record ? widgetRoot : undefined;
   const agentsChanged = JSON.stringify(priorRoot?.agents ?? state.agents) !== JSON.stringify(record.agents);
   const listingChanged = 'topics' in record && listings(priorRoot) !== listings(record);
   const topicLabelsChanged = 'topics' in record && labels(priorRoot) !== labels(record);
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id;
-  const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && state.first === activeTopic();
+  const bindSnapshot = state.sessionId === undefined && transcript.store.epoch !== '', wasFirst = 'topics' in state && state.first === activeTopic();
   const previousKey = draftKey(inputTarget()), scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-  if (scopeChanged) { localTopicPaint = false; cancelTopicSend(); leaveView(); }
+  if (scopeChanged) { sendMetrics(); localTopicPaint = false; cancelTopicSend(); leaveView(); }
   if (scopeChanged) { pathWarnings.clear(); pathWarningEpoch++; }
-  if (scopeChanged) {
-    if (state.view.type === 'root' && state.view.id && record.view.type !== 'root') parkedHistory = { view: state.view.id, sessionId: state.sessionId, coverage: transcriptHistory.coverage };
-    if (!bindSnapshot) transcriptHistory.use(preparedCoverage ?? (record.view.type === 'root' && parkedHistory?.view === record.view.id && parkedHistory.sessionId === record.sessionId ? parkedHistory.coverage : historyCoverage()));
-    if (record.view.type === 'root') parkedHistory = undefined;
-  } else if (preparedCoverage) transcriptHistory.use(preparedCoverage);
   if (listingChanged && !preparedCoverage) transcriptHistory.reopen();
   const previous = topics.aliases(record.sessionId);
   let restore = false;
   const queryTopic = queryRestore && record.sessionFile === query.get('session') ? parseRootSelection(query.get('topic')) : undefined;
   const savedSelection = memory?.topics.find(([id]) => id === record.sessionId)?.[1];
   const root = record.view.type === 'root' && 'topics' in record ? record : undefined;
-  const catalogue = root ?? (widgetRoot?.view.id === record.view.path[0]?.id ? widgetRoot : undefined);
-  const nativePick = takeNativePick(record, catalogue);
+  let nativePick: string | undefined, restoreChild: string | undefined;
+  if (root?.life.type === 'ready' && nativeSelection.type === 'waiting') {
+    nativePick = nativeSelection.id;
+    nativeSelection = { type: 'ready' };
+    const id = nativePick ?? query.get('record');
+    restoreChild = root.children?.find(child => child.id === id)?.view;
+    if (restoreChild) restoringChild = true;
+  }
   const bottomKey = draftKey(bottomTarget());
   const topicState = root ? topics.state(root.sessionId, root.topics, root.merged) : undefined;
   if (!scopeChanged && topicState?.selection) saveBottomDraft(bottomKey);
-  const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, catalogue) : undefined;
-  if (root && pendingRoot && pendingRoot.sessionId !== root.sessionId) {
-    if (answerLanding?.sessionId === pendingRoot.sessionId) answerLanding = undefined;
-    pendingRoot = undefined;
-  }
+  const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, root) : undefined;
   if (root?.life.type === 'ready' && root.sessionId) {
-    const first = !restoredSelections.has(root.sessionId), picked = pendingRoot?.selection;
+    const first = !restoredSelections.has(root.sessionId), picked = requestedRoot;
     const requested = picked ?? (first ? nativeTopic ?? savedSelection ?? queryTopic : undefined);
     if (requested) {
       const selection = resolveSelection(requested, root.topics, root.merged);
@@ -892,7 +827,6 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
     }
     if (first) restoredSelections.add(root.sessionId);
     if (first || picked) queryRestore = false;
-    pendingRoot = undefined;
   }
   if (focusedReply && 'topics' in record && !record.topics.some(topic => topic.id === focusedReply?.topic && !topic.archived)) { activateInput(); bottomEditor.focus(); }
   const change = restore ? undefined : topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
@@ -907,7 +841,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
     restoreStoredDrafts = false;
   }
   state = record;
-  if (record.view.type === 'root' && 'topics' in record) { setWidgetRoot(record); stopRootFeed(); }
+  if (record.view.type === 'root' && 'topics' in record) setWidgetRoot(record);
   else if (widgetRoot?.view.id !== record.view.path[0]?.id) widgetRoot = undefined;
   pendingSubmissions(); invalidateTopics();
   if (!change || scopeChanged) {
@@ -920,11 +854,8 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
     transcriptHistory.cancel();
     draft.view(draftKey(inputTarget())); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
     rescope();
+    if (scopeChanged && !bindSnapshot) transcriptHistory.use(preparedCoverage ?? (record.view.type === 'root' ? transcript.root?.coverage ?? historyCoverage() : historyCoverage()));
     if (aliasesChanged && scopeChanged) transcript.merged(new Map(merged));
-    if (record.view.type !== 'root') {
-      watchRoot(record.view.path[0]?.id);
-      if (rootFeed) for (const queued of rootFeed.pending.splice(0)) rootFeed.apply(queued);
-    }
   } else if (change) topicChanged(change.to, moves, landing);
   else if (aliasesChanged || listingChanged || wasFirst !== ('topics' in state && state.first === activeTopic())) rescope();
   reportComposer();
@@ -937,22 +868,34 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage) {
   if (topicLabelsChanged) finder.reset();
   writeLocation();
   if (agentsChanged || topicLabelsChanged) transcript.refresh(); else schedule();
-  document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
+  document.body.dataset.sessionId = state.sessionId ?? ''; document.body.dataset.boundView = sessionOf(state).view ?? ''; element('items').hidden = state.life.type === 'switching';
   showJobView();
   if (viewChanged) rescopeImages();
   renderBar(); refreshComposer(); dialogs(); exited();
   if (viewChanged && record.view.type === 'root') bottomEditor.focus();
-  if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
-    const key = editorTarget && editorTarget.session === state.sessionId && editorTarget.view === state.view.id ? editorTarget.target.type === 'topic' ? restoreKey(editorTarget.view, editorTarget.target.topic, editorTarget.session) : draftKey(editorTarget.target, editorTarget.view, editorTarget.session) : state.editor.topic ? restoreKey(state.view.id, state.editor.topic) : draftKey(inputTarget());
-    editorTarget = undefined;
-    if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }], key);
-    else if (key === draftKey(inputTarget())) activeBinding().editor.setText(state.editor.text);
-    else writeDraft(key, [draftText(key), state.editor.text].filter(Boolean).join('\n\n'));
-    editorId = state.editor.id;
-    void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
+  const owner = pendingSubmissions(), result = state.editor, target = owner.editorTarget;
+  if (state.life.type === 'ready' && result && owner.editorId !== result.id && (result.opener === undefined || result.opener === target?.opener)) {
+    const external = result.opener === undefined ? undefined : target;
+    const key = external?.key ?? (result.topic ? restoreKey(state.view.id, result.topic) : draftKey(inputTarget()));
+    const visible = key === draftKey(inputTarget());
+    if (result.attachments) restoreQueued([{ text: result.text, attachments: result.attachments }], key);
+    else {
+      let text = result.text;
+      if (!external && !visible) text = [draftText(key), text].filter(Boolean).join('\n\n');
+      if (external?.combined) {
+        const existing = (visible ? activeBinding().editor.text() : draftText(key)) ?? '';
+        const end = external.start + external.text.length;
+        text = existing.slice(external.start, end) === external.text ? existing.slice(0, external.start) + text + existing.slice(end)
+          : [existing, text].filter(Boolean).join('\n\n');
+      }
+      if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
+    }
+    if (external) delete owner.editorTarget;
+    owner.editorId = result.id;
+    void fetchJSON('/editor/ack', { ...sessionOf(state), id: result.id }).catch(reportError);
   }
   if (wasEditing && !state.edit) focusComposer();
-  if (nativePick !== undefined && (!root || !nativeTopic)) selectRecord(nativePick);
+  if (restoreChild) viewTo(restoreChild);
 }
 function leaveView() {
   const replyFocused = !!focusedReply && inline.hasFocus();
@@ -960,13 +903,13 @@ function leaveView() {
   if (replyFocused) bottomEditor.focus();
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
-  activeBinding().editor.resetCompletion(); transcriptHistory.cancel(); editorId = undefined; escaped = false;
+  activeBinding().editor.resetCompletion(); transcriptHistory.cancel(); escaped = false;
   setAlert('');
   if (previous) writeDraft(draftKey(inputTarget()), activeBinding().editor.text());
 }
 function rescopeImages() {
   for (const thumb of element('items').querySelectorAll<HTMLButtonElement>('[data-base]')) {
-    const image = thumb.firstElementChild, src = scoped(thumb.getAttribute('data-base') ?? '', state.sessionId);
+    const image = thumb.firstElementChild, src = scoped(thumb.getAttribute('data-base') ?? '', sessionOf(state));
     if (!(image instanceof HTMLImageElement) || image.getAttribute('src') === src) continue;
     thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
     while (thumb.children.length > 1) thumb.lastElementChild?.remove();
@@ -977,7 +920,7 @@ let jobFoot: Dock['job'];
 const job = createJobPage({
   root: element('jobv'), foot: foot => { jobFoot = foot; commitDock.job(foot); }, node, resync, reportError,
   log: link => previewFile(link, '/job/log'),
-  earlier: async (id, jobEpoch, before) => { const result = await fetchJSON('/job/earlier', { sessionId: state.sessionId, id, epoch: jobEpoch, before }); transcript.schedule(); return result; },
+  earlier: async (id, jobEpoch, before) => { const result = await fetchJSON('/job/earlier', { ...sessionOf(state), view: id, id, epoch: jobEpoch, before }); transcript.schedule(); return result; },
   changed: () => transcript.schedule(),
 });
 function showJobView() {
@@ -1019,37 +962,7 @@ function showTopic(id: string, reason?: 'sent' | 'answer') {
     return;
   }
   answerLanding = landing;
-  if (state.view.type === 'root' && !switching) {
-    restoredSelections.add(root.sessionId);
-    pendingRoot = undefined; queryRestore = false;
-    const before = topics.shown();
-    if (!sameRootSelection(before, selection)) {
-      saveBottomDraft();
-      topics.show(selection);
-      if (!sameRootSelection(before, topics.shown())) {
-        localTopicPaint = true;
-        topicChanged(topics.shown());
-      }
-    }
-    answerLanding = undefined;
-  } else {
-    const existing = pendingRoot?.sessionId === root.sessionId ? pendingRoot : undefined;
-    const requested = pendingRoot = existing ?? { sessionId: root.sessionId, selection };
-    requested.selection = selection;
-    if (switching?.state.view.type === 'root' && switching.state.sessionId === root.sessionId) {
-      switching = { ...switching, prepared: undefined };
-      commitSwitch();
-    } else if (!existing) {
-      void viewTo(root.view.id, error => {
-        if (pendingRoot !== requested) return;
-        pendingRoot = undefined;
-        if (answerLanding?.sessionId === requested.sessionId) answerLanding = undefined;
-        if (requested.selection.type === 'topic' && newTopicSend?.topic === requested.selection.topic) cancelTopicSend();
-        schedule();
-        if (error?.status !== 409) reportError(error);
-      });
-    }
-  }
+  returnToRoot(selection);
   if (!localTopicPaint) topicsView.closeMenu();
   bottomEditor.focus();
 }
@@ -1075,7 +988,7 @@ function tickClocks() {
   kidTick = clocks.length ? setTimeout(tickClocks, 1000) : undefined;
 }
 function topicUnread(): Map<TopicId, number> {
-  const root = widgetRoot, ledger = transcript.rootLedger, loaded = transcript.rootStore;
+  const root = widgetRoot, saved = transcript.root, ledger = saved?.ledger, loaded = saved?.store;
   const counts = new Map<TopicId, number>();
   if (!root || !ledger || !loaded || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId
     || ledger.record?.epoch !== loaded.epoch) return counts;
@@ -1093,7 +1006,7 @@ function topicUnread(): Map<TopicId, number> {
 }
 let seenSending = false;
 function reportSeen() {
-  const ledger = transcript.rootLedger, sessionId = ledger?.sessionId;
+  const ledger = transcript.root?.ledger, sessionId = ledger?.sessionId;
   if (seenSending || !ledger || !sessionId) return;
   const topics = seenReport(ledger);
   if (!topics.length) return;
@@ -1108,7 +1021,7 @@ function reportSeen() {
       else retry = false;
     } finally {
       seenSending = false;
-      const current = transcript.rootLedger;
+      const current = transcript.root?.ledger;
       if (current && seenReport(current).some(row =>
         retry || current !== ledger || !topics.some(sent => row.topic === sent.topic && row.at === sent.at))) schedule();
     }
@@ -1139,12 +1052,12 @@ function topicDrop(target: EventTarget | null) {
   if (!draggedTopic || state.view.type !== 'root' || !(target instanceof HTMLElement)) return undefined;
   const row = target.closest<HTMLElement>('[data-turn-seq]') ?? target.closest<HTMLElement>('[data-seq]');
   if (!row || !element('items').contains(row)) return undefined;
-  const item = store.items.get(Number(row.dataset.turnSeq ?? row.dataset.seq));
+  const item = transcript.store.items.get(Number(row.dataset.turnSeq ?? row.dataset.seq));
   return item?.kind === 'user' && item.topic !== draggedTopic ? { row, seq: item.seq } : undefined;
 }
 element('items').ondragover = event => { const target = topicDrop(event.target); clearTopicOver(); if (target) { event.preventDefault(); topicOver = target.row; topicOver.classList.add('topic-over'); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'; } };
 element('items').ondragleave = event => { if (!(event.relatedTarget instanceof Node) || !topicOver?.contains(event.relatedTarget)) clearTopicOver(); };
-element('items').ondrop = event => { const target = topicDrop(event.target), topic = draggedTopic; clearTopicOver(); draggedTopic = undefined; if (target && topic) { event.preventDefault(); void fetchJSON('/topics/turn', { sessionId: state.sessionId, epoch, seq: target.seq, topic }).catch(reportError); activeBinding().editor.focus(); } };
+element('items').ondrop = event => { const target = topicDrop(event.target), topic = draggedTopic; clearTopicOver(); draggedTopic = undefined; if (target && topic) { event.preventDefault(); void fetchJSON('/topics/turn', { sessionId: state.sessionId, epoch: transcript.store.epoch, seq: target.seq, topic }).catch(reportError); activeBinding().editor.focus(); } };
 let shownPath = '';
 const viewedName = () => state.view.path.length > 1 ? '@' + (state.view.path.at(-1)?.name ?? '') : 'koa';
 function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): RootSelection | undefined {
@@ -1155,11 +1068,44 @@ function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): R
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
   if (selection) showTopic(selection.type === 'all' ? 'all' : selection.topic);
-  else viewTo(id);
+  else {
+    const child = widgetRoot?.children?.find(child => child.id === id);
+    if (child) viewTo(child.view);
+  }
 }
-function viewTo(id: string, failed: (error: { status?: number }) => void = error => { if (error?.status !== 409) reportError(error); }) {
-  pathRow.closeMenu();
-  fetchJSON('/view', { type: 'record', sessionId: switching ? switching.state.sessionId : state.sessionId, id }).catch(failed);
+function returnToRoot(selection?: RootSelection) {
+  disconnect(childStream); childStream = undefined;
+  if (switching?.stream !== rootStream) switching = undefined;
+  element('scroll').inert = !!switching;
+  restoringChild = false;
+  const root = widgetRoot;
+  if (!root?.sessionId) return;
+  if (state.view.type !== 'root') {
+    applyState(root, transcript.root?.coverage, selection);
+    transcript.input({ type: 'reset', epoch: transcript.store.epoch });
+    transcript.queue(root.queue);
+    transcript.frame();
+    return;
+  } else if (selection) {
+    restoredSelections.add(root.sessionId); queryRestore = false;
+    const before = topics.shown();
+    if (!sameRootSelection(before, selection)) {
+      saveBottomDraft(); topics.show(selection);
+      if (!sameRootSelection(before, topics.shown())) { localTopicPaint = true; topicChanged(topics.shown()); }
+    }
+    answerLanding = undefined;
+  }
+  writeLocation(); schedule();
+}
+function viewTo(id: string) {
+  pathRow.closeMenu(); topicsView.closeMenu(); cancelTopicSend();
+  if (id === widgetRoot?.view.id) { returnToRoot(); return; }
+  if (id === childStream?.view) return;
+  disconnect(childStream);
+  childStream = { view: id, delay: 200, catchingUp: false };
+  if (state.view.id === id) { switching = undefined; element('scroll').inert = false; }
+  else beginSwitch(childStream);
+  connect(childStream);
 }
 function renderBar() {
   const path = state.view.path, shown = path.length > 1;
@@ -1178,14 +1124,14 @@ function dockResized(height: number) {
 }
 const koaInstance = document.querySelector<HTMLMetaElement>('meta[name="koa-instance"]')?.content;
 const metricsMode = document.querySelector<HTMLMetaElement>('meta[name="koa-metrics"]')?.content;
-const metrics: { mode: string; bytes: number; pending: { t: number; stages: Stages }[]; samples: MetricsSample[]; timer?: number; writes: Promise<void>; frames: Set<Promise<void>>; waiting: (() => void)[]; error?: string } | undefined = metricsMode ? { mode: metricsMode, bytes: 0, pending: [], samples: [], timer: undefined, writes: Promise.resolve(), frames: new Set(), waiting: [], error: undefined } : undefined;
+const metrics: { mode: string; view?: string; bytes: number; pending: { t: number; stages: Stages }[]; samples: MetricsSample[]; timer?: number; writes: Promise<void>; frames: Set<Promise<void>>; waiting: (() => void)[]; error?: string } | undefined = metricsMode ? { mode: metricsMode, bytes: 0, pending: [], samples: [], timer: undefined, writes: Promise.resolve(), frames: new Set(), waiting: [], error: undefined } : undefined;
 const probe = metrics && install(() => transcript.frame(), metrics.mode === 'probe');
 function sendMetrics(force = false) {
   if (!metrics || !force && !metrics.samples.length && !probe?.pending()) return;
   clearTimeout(metrics.timer); metrics.timer = undefined;
-  const samples = metrics.samples.splice(0, 50), observations = probe?.drain(200) ?? [];
+  const view = metrics.view, samples = metrics.samples.splice(0, 50), observations = probe?.drain(200) ?? [];
   metrics.writes = metrics.writes.then(async () => {
-    const response = await fetch('/metrics', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ samples, observations }) });
+    const response = await fetch('/metrics', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view, samples, observations }) });
     if (!response.ok) throw Error('Metrics write failed: ' + response.status);
   }).catch(error => { metrics.error = error.message; console.error(error); });
 }
@@ -1196,108 +1142,136 @@ if (metrics) window.koaMetrics = {
     sendMetrics(true); await metrics.writes;
     if (metrics.error) throw Error(metrics.error);
   },
-  get after() { return after; },
-  get count() { return store.items.size; },
-  get items() { return [...store.items.values()]; },
+  get after() { return activeCursor()?.after ?? -1; },
+  get count() { return transcript.store.items.size; },
+  get items() { return [...transcript.store.items.values()]; },
 };
-let source: EventSource, reconnect: number | undefined, closed = false, failed = false;
 type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' | 'unread' }>;
-type RootFeed = { id: string; source?: EventSource; retry?: number; pending: RootRecord[]; apply(record: RootRecord): void; restart?(reset?: boolean): void };
-let rootFeed: RootFeed | undefined;
-function stopRootFeed() {
-  rootFeed?.source?.close(); clearTimeout(rootFeed?.retry); rootFeed = undefined;
-}
-function watchRoot(id?: string) {
-  if (closed || failed) return;
-  if (id === undefined) { const view = switching?.state.view ?? state.view; if (view.type !== 'root') id = view.path[0]?.id; }
-  if (!id || rootFeed?.id === id) return;
-  stopRootFeed();
-  let root: typeof widgetRoot;
-  const feed: RootFeed = { id, pending: [], apply(record) {
-    if (record.type === 'state') {
-      if (record.view.type !== 'root' || !('topics' in record) || record.view.id !== id) return;
-      const previous = widgetRoot, changed = previous && previous.sessionId !== record.sessionId;
-      root = setWidgetRoot(record);
-      if (state.view.type === 'subagent') writeLocation();
-      transcript.rootRecord(root, record);
-      if (changed) parkedHistory = undefined;
-      const coverage = parkedHistory?.coverage;
-      if (coverage && listings(previous) !== listings(root)) reopenHistory(coverage);
-      if (labels(previous) !== labels(root) || JSON.stringify(previous?.agents) !== JSON.stringify(root.agents)) transcript.refreshParked();
-      if (root.merged.some(([from, to]) => previous?.aliases.get(from) !== to)) {
-        const aliases = root.aliases;
-        transcript.canonical(item => canonicalItem(item, aliases), true);
-        if (coverage) for (const [from, to] of aliases) if (previous?.aliases.get(from) !== to) reopenHistory(coverage, to);
-      }
-      if (changed) feed.restart?.(true);
-      const nativePick = takeNativePick(state, root);
-      if (nativePick !== undefined) selectRecord(nativePick);
-    } else if (root) {
-      if (record.type === 'reset') parkedHistory = { view: id, sessionId: root.sessionId, coverage: historyCoverage(record) };
-      const aliases = root.aliases;
-      if (record.type === 'item') {
-        const item = canonicalItem(record.item, aliases), prior = transcript.rootStore?.items.get(item.seq);
-        if (parkedHistory && (prior?.revision ?? -1) < item.revision) {
-          const coverage = parkedHistory.coverage;
-          if (item.kind === 'retopic' && item.ranges.length || item.kind === 'bash' && item.topic && !prior && item.seq < coveredHistory(coverage, { type: 'topic', topic: item.topic }).covered) {
-            reopenHistory(coverage, item.topic);
-          }
-        }
-        record = { ...record, item };
-      }
-      if (!transcript.rootRecord(root, record)) feed.restart?.(true);
+type Stream = { view?: string; source?: EventSource; retry?: number; delay: number; catchingUp: boolean };
+const rootStream: Stream = { delay: 200, catchingUp: false };
+let childStream: Stream | undefined, closed = false, failed = false;
+function hiddenRoot(record: RootRecord) {
+  if (record.type === 'state') {
+    if (record.view.type !== 'root' || !('topics' in record)) return;
+    const previous = widgetRoot, root = setWidgetRoot(record);
+    transcript.bindHiddenRoot(root.view.id, root.sessionId);
+    const coverage = transcript.root?.coverage;
+    if (coverage && listings(previous) !== listings(root)) reopenHistory(coverage);
+    if (labels(previous) !== labels(root) || JSON.stringify(previous?.agents) !== JSON.stringify(root.agents)) transcript.refreshParked();
+    if (root.merged.some(([from, to]) => previous?.aliases.get(from) !== to)) {
+      transcript.canonical(item => canonicalItem(item, root.aliases), true);
+      if (coverage) for (const [from, to] of root.aliases) if (previous?.aliases.get(from) !== to) reopenHistory(coverage, to);
     }
-  } };
-  rootFeed = feed;
-  const connectFeed = (delay: number, reset: boolean) => {
-    const cursor = reset ? undefined : transcript.rootCursor(feed.id);
-    const stream = new EventSource('/events?view=' + encodeURIComponent(feed.id) + '&koa=' + encodeURIComponent(koaInstance ?? '') + (cursor ? '&epoch=' + encodeURIComponent(cursor.epoch) + '&after=' + cursor.after : ''));
-    feed.source = stream;
-    const current = () => rootFeed === feed && feed.source === stream && feed.retry === undefined;
-    const restart = (reset = false) => {
-      if (!current()) return;
-      stream.close();
-      feed.retry = setTimeout(() => { if (rootFeed === feed) { feed.retry = undefined; connectFeed(Math.min(delay * 2, 5000), reset); } }, delay);
-    };
-    feed.restart = restart;
-    stream.onerror = () => restart();
-    stream.onopen = () => { delay = 200; };
-    stream.onmessage = event => {
-      if (!current()) return;
-      const record: PageRecord = JSON.parse(event.data);
-      if (record.type !== 'state' && record.type !== 'reset' && record.type !== 'item' && record.type !== 'patch' && record.type !== 'unread') return;
-      if (state.view.type === 'root' || state.view.path[0]?.id !== id) feed.pending.push(record);
-      else feed.apply(record);
-    };
-  };
-  connectFeed(200, false);
+    invalidateTopics();
+    if (state.view.type === 'subagent') writeLocation();
+    return;
+  }
+  if (record.type === 'item' && widgetRoot && transcript.root) {
+    const { store, coverage } = transcript.root;
+    const item = canonicalItem(record.item, widgetRoot.aliases), prior = store.items.get(item.seq);
+    if ((prior?.revision ?? -1) < item.revision && (item.kind === 'retopic' && item.ranges.length || item.kind === 'bash' && item.topic && !prior && item.seq < coveredHistory(coverage, { type: 'topic', topic: item.topic }).covered)) reopenHistory(coverage, item.topic);
+    record = { ...record, item };
+  }
+  if (!transcript.updateHiddenRoot(record)) restart(rootStream, true);
 }
-function connect() {
-  if (closed || failed) return;
-  catchingUp = !switching && epoch !== '';
-  source = new EventSource('/events?' + (switching ? '' : 'epoch=' + encodeURIComponent(epoch) + '&after=' + after + '&') + 'koa=' + encodeURIComponent(koaInstance ?? ''));
-  const lost = () => {
-    source.onmessage = source.onerror = source.onopen = null;
-    source.close();
-    if (!reloading) setAlert('Connection lost. Reconnecting…');
-    reconnect = setTimeout(connect, delay); delay = Math.min(delay * 2, 5000);
+function disconnect(stream?: Stream) {
+  if (!stream) return;
+  if (stream.source) {
+    stream.source.onopen = stream.source.onerror = stream.source.onmessage = null;
+    stream.source.close(); stream.source = undefined;
+  }
+  clearTimeout(stream.retry); stream.retry = undefined;
+}
+function beginSwitch(stream: Stream, next?: State) {
+  switching = { stream, state: next, records: [] };
+  element('scroll').inert = true;
+  transcriptHistory.cancel();
+}
+function bufferSwitch(pending: Switching, record: BufferedRecord) {
+  if (record.type === 'state') {
+    const prior = pending.state;
+    if (prior && (prior.view.id !== record.view.id || prior.sessionId !== record.sessionId)) {
+      beginSwitch(pending.stream, record); return;
+    }
+    pending.state = record;
+    if (!pending.snapshot && prior?.life.type === 'switching' && record.life.type === 'ready' && state.view.id === record.view.id && state.sessionId === record.sessionId) {
+      switching = undefined; element('scroll').inert = false;
+      applyState(record);
+      for (const queued of pending.records) apply(queued, 'live', false);
+      transcript.frame(); return;
+    }
+    if (prior && 'topics' in prior && 'topics' in record && (listings(prior) !== listings(record) || JSON.stringify(prior.merged) !== JSON.stringify(record.merged))) switching = { ...pending, prepared: undefined };
+  } else if (record.type === 'reset' || record.type === 'job-reset') {
+    pending.snapshot = record;
+    pending.records = pending.records.filter(row => row.type === 'unread' && row.epoch === record.epoch);
+    pending.prepared = undefined;
+  } else pending.records.push(record);
+  commitSwitch();
+}
+function receive(stream: Stream, record: PageRecord) {
+  if (record.type === 'flush') return;
+  if (record.type === 'reload') { location.reload(); disconnect(rootStream); disconnect(childStream); return; }
+  if (record.type === 'view_gone') {
+    if (stream !== childStream) return;
+    const id = stream.view;
+    returnToRoot();
+    if (id !== undefined) submissions.delete(id);
+    for (const [key, draft] of drafts) if (draft.scope.view === id) drafts.delete(key);
+    return;
+  }
+  if (stream === rootStream && state.view.type !== 'root') {
+    if (record.type === 'state' || record.type === 'reset' || record.type === 'item' || record.type === 'patch' || record.type === 'unread') hiddenRoot(record);
+    return;
+  }
+  if (switching?.stream === stream) { bufferSwitch(switching, record); return; }
+  if (record.type === 'state' && state.view.id && (state.view.id !== record.view.id || state.sessionId !== record.sessionId || record.life.type === 'switching')) {
+    if (stream === rootStream && switching) returnToRoot();
+    beginSwitch(stream, record); return;
+  }
+  apply(record, 'live', !stream.catchingUp);
+}
+function restart(stream: Stream | undefined, reset = false) {
+  if (!stream) return;
+  disconnect(stream);
+  if (switching?.stream === stream) { beginSwitch(stream); reset = true; }
+  stream.retry = setTimeout(() => { stream.retry = undefined; connect(stream, reset); }, stream.delay);
+  stream.delay = Math.min(stream.delay * 2, 5000);
+}
+function connect(stream = rootStream, reset = false) {
+  if (closed || failed || stream !== rootStream && stream !== childStream) return;
+  const target = stream === rootStream ? transcript.root?.store : activeCursor();
+  const cursor = reset || switching?.stream === stream || !target?.epoch ? undefined : target;
+  stream.catchingUp = !!cursor;
+  const query = new URLSearchParams({ koa: koaInstance ?? '' });
+  if (stream.view !== undefined) query.set('view', stream.view);
+  if (cursor) { query.set('epoch', cursor.epoch); query.set('after', String(cursor.after)); }
+  const source = stream.source = new EventSource('/events?' + query);
+  const current = () => !closed && !failed && stream.source === source && (stream === rootStream || stream === childStream);
+  source.onopen = () => { if (!current()) return; stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
+  source.onerror = () => {
+    if (!current()) return;
+    if (!reloading && stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
+    restart(stream);
   };
-  source.onopen = () => { delay = 200; if (!reloading) setAlert(''); schedule(); };
-  source.onerror = lost;
   source.onmessage = event => {
+    if (!current()) return;
     const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';
     try {
       const record: PageRecord = JSON.parse(event.data);
-      if (catchingUp && record.type === 'resume') { catchingUp = false; return; }
-      if (record.type === 'reset' || record.type === 'job-reset') catchingUp = false;
+      if (record.type === 'resume' || record.type === 'reset' || record.type === 'job-reset' || record.type === 'state' && record.view.type === 'job') stream.catchingUp = false;
+      const presented = stream.view === sessionOf(state).view;
+      if (record.type === 'flush' && !presented) return;
       if (metrics && record.type === 'flush') { metrics.bytes = record.bytes; metrics.pending.push({ t: record.t, stages: { id: record.id, received, visibility } }); }
-      else if (probe) probe.applying(record.type, () => apply(record));
-      else apply(record);
-      if (metrics?.pending.length) {
+      else if (probe && presented) probe.applying(record.type, () => receive(stream, record));
+      else receive(stream, record);
+      if (presented && metrics?.pending.length) {
         const pending = metrics.pending.splice(0), bytes = metrics.bytes;
         const sampled = (kind: 'applied' | 'frame') => {
+          if (stream.view !== sessionOf(state).view) return;
           const at = performance.timeOrigin + performance.now();
           const request = kind === 'frame' ? probe?.request() : undefined;
+          if (metrics.samples.length && metrics.view !== stream.view) sendMetrics();
+          metrics.view = stream.view;
           for (const { t, stages } of pending) {
             if (request && request.fired >= stages.received) stages.request = request;
             metrics.samples.push({ t, [kind]: at, bytes, clockError: Date.now() - at, ...kind === 'frame' && { stages } });
@@ -1315,17 +1289,14 @@ function connect() {
         }
       }
     } catch (error) {
-      failed = true;
-      stopRootFeed();
+      failed = true; disconnect(rootStream); disconnect(childStream);
       console.error(error);
-      source.onmessage = source.onerror = source.onopen = null;
-      source.close();
       setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
     }
   };
 }
-window.addEventListener('pagehide', () => { closed = true; source?.close(); stopRootFeed(); clearTimeout(reconnect); });
-window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); watchRoot(); } });
+window.addEventListener('pagehide', () => { closed = true; disconnect(rootStream); disconnect(childStream); });
+window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); if (childStream) connect(childStream); } });
 let sessionAnswer: Parameters<typeof mountQuestion>[1]['answer'] | undefined;
 let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
 let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
@@ -1369,7 +1340,7 @@ const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: a
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
-  job: () => { if (state.view.type === 'job') void fetchJSON('/job/stop', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
+  job: () => { if (state.view.type === 'job') void fetchJSON('/job/stop', { ...sessionOf(state), id: state.view.id }).catch(reportError); },
 });
 function renderDock(dock: Dock) { if (!localTopicPaint) { commitDock(dock); renderWork(); } }
 renderDock(dockModel());
@@ -1435,7 +1406,7 @@ async function openSessions(scope: SessionScope = 'current') {
   if (sessionRows[scope]) { sessionPicker = 'list'; refreshSessions(); refreshComposer(); return; }
   const scan = new AbortController(); sessionScan = scan;
   try {
-    const result = await fetchJSON('/sessions/list', { sessionId: state.sessionId, scope }, 'POST', scan.signal);
+    const result = await fetchJSON('/sessions/list', { ...sessionOf(state), scope }, 'POST', scan.signal);
     if (scan.signal.aborted || sessionScan !== scan) return;
     sessionRows[scope] = result.rows;
     sessionPicker = 'list'; refreshSessions(); refreshComposer();
@@ -1445,9 +1416,8 @@ async function openSessions(scope: SessionScope = 'current') {
   }
 }
 async function chooseSession(choice: { type: 'switch'; path: string } | { type: 'new' }) {
-  const sessionId = state.sessionId;
   closeSessions(); sessionPicker = 'switching'; refreshComposer();
-  try { await fetchJSON(choice.type === 'switch' ? '/sessions/switch' : '/sessions/new', { sessionId, ...(choice.type === 'switch' ? { path: choice.path } : {}) }); }
+  try { await fetchJSON(choice.type === 'switch' ? '/sessions/switch' : '/sessions/new', { ...sessionOf(state), ...(choice.type === 'switch' ? { path: choice.path } : {}) }); }
   catch (error) { reportError(error); if (choice.type === 'switch') await openSessions(sessionScope); }
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
@@ -1483,11 +1453,23 @@ function notice(text: string) {
 function editing() { return !!state.edit || editorOpening; }
 async function openEditor() {
   if (state.life.type !== 'ready' || state.dialogs.length || isSubmitting() || editorOpening) return;
+  if (state.edit) { window.ko?.focus?.(state.edit.pane); return; }
   editorOpening = true; refreshComposer();
-  const origin = state.view.id;
-  editorTarget = { session: state.sessionId, view: origin, target: inputTarget() };
-  try { const { pane } = await fetchJSON('/editor/open', { sessionId: state.sessionId, text: activeBinding().editor.text() }); if (state.view.id === origin) window.ko?.focus?.(pane); }
-  catch (error) { notice(error instanceof Error ? error.message : String(error)); }
+  const origin = state.view.id, binding = sessionOf(state), owner = pendingSubmissions();
+  const prior = owner.editorTarget, text = activeBinding().editor.text(), key = draftKey(inputTarget());
+  const target = prior ?? { opener: crypto.randomUUID(), key, start: 0, text, combined: false, pane: undefined };
+  owner.editorTarget = target;
+  try {
+    const { pane } = await fetchJSON('/editor/open', { ...binding, opener: target.opener, text });
+    if (owner.editorTarget === target) {
+      if (target.pane !== undefined && target.pane !== pane) Object.assign(target, { key, start: 0, text, combined: false });
+      target.pane = pane;
+    }
+    if (state.view.id === origin && state.sessionId === binding.sessionId) window.ko?.focus?.(pane);
+  } catch (error) {
+    if (!prior && owner.editorTarget === target) delete owner.editorTarget;
+    notice(error instanceof Error ? error.message : String(error));
+  }
   finally { editorOpening = false; refreshComposer(); }
 }
 function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
@@ -1509,7 +1491,7 @@ function selectSentTopic() {
   if (pending.phase === 'waiting') return;
   const id = pending.room.sendId, queue = state.queue, listed = 'topics' in state && state.topics.some(topic => topic.id === pending.topic);
   const reported = queue.steering.some(prompt => prompt.id === id) || queue.followUp.some(prompt => prompt.id === id);
-  const hasRow = reported || transcript.localWaiting(id) || [...store.items.values()].some(item => 'sendId' in item && item.sendId === id)
+  const hasRow = reported || transcript.localWaiting(id) || [...transcript.store.items.values()].some(item => 'sendId' in item && item.sendId === id)
     || state.bash.some(card => card.phase === 'completed' && card.sendId === id);
   if (pending.phase === 'requested') {
     if (!listed || !hasRow) { cancelTopicSend(); return; }
@@ -1540,7 +1522,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const slash = slashCommand(text), builtin = slash && (state.builtinCommands?.includes(slash[1]) ?? true);
   const bash = bashCommand(text);
   const working = state.turn || state.compaction === 'running';
-  const last = sorted(store).at(-1), room = { sendId: crypto.randomUUID(), after: last ? through(last) : -1 };
+  const last = sorted(transcript.store).at(-1), room = { sendId: crypto.randomUUID(), after: last ? through(last) : -1 };
   const clearDraft = () => {
     if (submissions.get(origin) !== owner || submitted.revision !== revision) return false;
     writeDraft(key, '');
@@ -1562,8 +1544,9 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
       ? { prompt: { id: room.sendId, text, attachments: files, topic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
     if (minted) newTopicSend = { topic: minted, room, session: sendingSession, view: origin, phase: 'waiting' };
   };
+  const bindingOnSend = sessionOf(state);
   const post = (topic: TopicId | undefined) => fetchJSON('/prompt', {
-    sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}),
+    ...bindingOnSend, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}),
   });
   const currentView = () => submissions.get(origin) === owner && state.view.id === origin && state.sessionId === sendingSession;
   const topic = target.type === 'topic' ? target.topic : minted;

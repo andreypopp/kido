@@ -7,7 +7,7 @@ import { webview } from "../../webview/index.ts";
 import { assemblePage, readPage } from "../koa-assemble.ts";
 import { attachments, stepFile } from "../koa-attach.ts";
 import { readBody, respond, serveFile, wrongPostType } from "../koa-http.ts";
-import { pathArg, type Attachment, type PageRecord, type WireItem } from "../koa-records.ts";
+import { pathArg, type Attachment, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
@@ -28,7 +28,7 @@ const { open, steps, files } = module === 'topics' ? scenario : singleTopicScena
 const instance = randomUUID();
 const selection: [string, { type: 'topic'; topic: typeof fixtureTopic }][] = [];
 if (module !== 'topics') {
-  const records = [...scenario.open, ...scenario.steps.flatMap(step => step.on === 'next' ? step.records : [...(Array.isArray(step.before) ? step.before : []), ...(Array.isArray(step.after) ? step.after : [])])];
+  const records = [...scenario.open, ...scenario.steps.flatMap(step => step.on === 'next' || step.on === 'events' ? step.records : [...(Array.isArray(step.before) ? step.before : []), ...(Array.isArray(step.after) ? step.after : [])])];
   const sessions = new Set<string>();
   for (const record of records) {
     if (record.type !== 'state' || record.view.type !== 'root' || !('topics' in record) || record.topics.some(topic => topic.id !== fixtureTopic) || !record.sessionId || sessions.has(record.sessionId)) continue;
@@ -47,18 +47,20 @@ const serial = <T>(run: () => Promise<T>): Promise<T> => { const result = tail.t
 const changed = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); waiting.add(() => { clearTimeout(timer); resolve(); }); });
 const held = new Map<string, () => void>();
 const subscribers = new Map<ServerResponse, string | null>();
-const items = new Map<number, WireItem>();
+const views = new Map<string | null, { rows: Map<number, WireItem>; queued: QueuedPrompt[] }>();
 const topicHost = createTopicHost();
-let queued: import('../koa-records.ts').QueuedPrompt[] = [];
 
-const push = (records: PageRecord[]) => {
+const push = (records: PageRecord[], target: string | null = null) => {
+  let view = views.get(target);
+  if (!view) { view = { rows: new Map(), queued: [] }; views.set(target, view); }
+  const { rows } = view;
   for (const record of records) {
-    topicHost.accept(record);
-    if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
-    else if (record.type === "state") queued = [...record.queue.steering, ...record.queue.followUp];
-    else if (record.type === "item") items.set(record.item.seq, record.item);
+    if (target === null) topicHost.accept(record);
+    if (record.type === "reset") { rows.clear(); for (const item of record.items) rows.set(item.seq, item); }
+    else if (record.type === "state") view.queued = [...record.queue.steering, ...record.queue.followUp];
+    else if (record.type === "item") rows.set(record.item.seq, record.item);
     else if (record.type === "patch") {
-      const item = items.get(record.seq);
+      const item = rows.get(record.seq);
       if (item?.kind === "assistant") {
         const blocks = [...item.blocks];
         for (const change of record.blocks) {
@@ -66,15 +68,15 @@ const push = (records: PageRecord[]) => {
           if ("block" in change) blocks[change.index] = change.block;
           else if (block && block.type !== "tool") blocks[change.index] = { ...block, text: block.text + change.suffix };
         }
-        items.set(record.seq, { ...item, blocks });
+        rows.set(record.seq, { ...item, blocks });
       }
     }
     const line = `data: ${JSON.stringify(record)}\n\n`;
-    for (const [response, view] of subscribers) if (view === null || view === topicHost.root?.view.id && (topicHost.selectedRoot || record.type === 'unread')) response.write(line);
+    for (const [response, view] of subscribers) if (view === target) response.write(line);
   }
 };
-const pathAt = (seq: number, block: number) => {
-  const item = items.get(seq);
+const pathAt = (view: string | null, seq: number, block: number) => {
+  const item = views.get(view)?.rows.get(seq);
   if (item?.kind === "assistant") return pathArg(item.blocks[block]);
   if (item?.kind === "command" && item.result.type === "export" && block === 0) return item.result.path;
 };
@@ -85,16 +87,16 @@ push(open);
 
 const events = (url: URL, response: ServerResponse) => {
   if (url.searchParams.has("koa") && url.searchParams.get("koa") !== instance) { respond(response, 200, `data: ${JSON.stringify({ type: "reload" } satisfies PageRecord)}\n\n`, "text/event-stream"); return; }
-  response.writeHead(200, { "Content-Type": "text/event-stream" });
   const view = url.searchParams.get('view');
   if (view !== null) {
-    const root = topicHost.root;
-    if (root?.view.id === view) {
-      const reset = topicHost.reset(), after = Number(url.searchParams.get('after') ?? -1);
-      const records = url.searchParams.get('epoch') === reset.epoch ? reset.items.filter(item => item.seq > after).map(item => ({ type: 'item', item })) : [reset];
-      for (const record of [root, ...topicHost.unread(), ...records]) response.write(`data: ${JSON.stringify(record)}\n\n`);
-    } else response.write(':\n\n');
-  } else if (url.searchParams.get("epoch")) response.write(":\n\n");
+    const step = steps[index];
+    if (step?.on !== 'events' || step.view !== view) { mismatch(response, `expected ${step ? describe(step) : 'no subscription'}, got /events?view=${view}`); return; }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.flushHeaders();
+    response.once('close', () => subscribers.delete(response)); subscribers.set(response, view);
+    index++; push(step.records, view); advanced(); return;
+  }
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  if (url.searchParams.get('epoch')) response.write(':\n\n');
   else for (const record of open) {
     const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
     response.write(`data: ${JSON.stringify(current)}\n\n`);
@@ -111,8 +113,8 @@ const control = async (request: IncomingMessage, response: ServerResponse, path:
     for (;;) {
       const outcome = await serial(async () => {
         const step = steps[index];
-        if (step?.on === "next") { index++; push(step.records); advanced(); return "done" as const; }
-        if (typeof step?.on === "object" && Date.now() < until) return { wait: changed(until - Date.now()) };
+        if (step?.on === "next") { index++; push(step.records, step.view ?? null); advanced(); return "done" as const; }
+        if (step && Date.now() < until) return { wait: changed(until - Date.now()) };
         mismatch(response, `${step ? "expected " + describe(step) : "no step left"}, got /replay/next`);
         return "failed" as const;
       });
@@ -131,17 +133,17 @@ const control = async (request: IncomingMessage, response: ServerResponse, path:
   respond(response, 404, "{}");
 };
 
-const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : `${step.on.method} ${step.on.path}`;
+const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : step.on === 'events' ? `/events?view=${step.view}` : `${step.on.method} ${step.on.path}`;
 
 const handle = async (request: IncomingMessage, response: ServerResponse) => {
   const url = new URL(request.url ?? "/", "http://replay");
   if (wrongPostType(request)) { respond(response, 415, "{}"); return; }
-  if (request.method === "GET" && url.pathname === "/events") { events(url, response); return; }
+  if (request.method === "GET" && url.pathname === "/events") { await serial(async () => events(url, response)); return; }
   if (url.pathname.startsWith("/replay/")) { await control(request, response, url.pathname); return; }
   if (await attached.handle(request, response, () => {})) return;
-  if (await stepFile(request, response, pathAt, dir, dir, () => {})) return;
+  if (await stepFile(request, response, (seq, block) => pathAt(url.searchParams.get('view'), seq, block), dir, dir, () => {})) return;
   if (request.method === "GET" && url.pathname.startsWith("/images/")) {
-    url.searchParams.delete("sessionId");
+    url.searchParams.delete("sessionId"); url.searchParams.delete('view');
     const file = files[url.pathname + url.search];
     if (file) await serveFile(response, file, basename(file), 410); else respond(response, 410, "{}");
     return;
@@ -159,7 +161,9 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
       if (topic) { respond(response, topic.status, '{}'); push(topic.records); return; }
     }
     const step = steps[index], actual = `${request.method} ${url.pathname}`;
-    if (!step || step.on === "next" || step.on.method !== request.method || step.on.path !== url.pathname || step.on.body && !step.on.body(value)) { mismatch(response, `expected ${step ? describe(step) : "no request"}, got ${actual} ${JSON.stringify(value)}`); return; }
+    if (!step || step.on === "next" || step.on === 'events' || step.on.method !== request.method || step.on.path !== url.pathname || step.on.body && !step.on.body(value)) { mismatch(response, `expected ${step ? describe(step) : "no request"}, got ${actual} ${JSON.stringify(value)}`); return; }
+    const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
+    const queued = views.get(target)?.queued ?? [];
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
     let uploads: Attachment[] = [];
     if (step.on.path === "/prompt") {
@@ -167,7 +171,7 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
     } else if (step.on.path === "/queue/clear") uploads = queued.flatMap(row => row.attachments);
     else if (step.on.path === "/queue/remove" && isRecord(value)) uploads = queued.find(row => row.id === value.id)?.attachments ?? [];
     const input: Input = { body: value, attachments: uploads };
-    push(resolve(step.before, input));
+    push(resolve(step.before, input), target);
     const send = () => {
       const ok = step.reply.status === 200;
       const json = typeof step.reply.json === "function" ? step.reply.json(input) : step.reply.json;
@@ -175,7 +179,7 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
         attached.consume(ids, json.disposition === "queued" ? "queued" : "used");
       } else if (ok && (step.on.path === "/queue/clear" || step.on.path === "/queue/remove")) attached.restore(uploads.map(file => file.id));
       if (!response.destroyed) respond(response, step.reply.status, JSON.stringify(json));
-      push(resolve(step.after, input));
+      push(resolve(step.after, input), target);
     };
     const name = step.reply.hold;
     if (name === undefined) send();

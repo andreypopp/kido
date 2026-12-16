@@ -1,4 +1,5 @@
 import { expect, next, same, anything, type Scenario, type Scenarios, type Step } from "../scenario.ts";
+import { fixtureTopic } from '../single-topic.ts';
 import { stateIdle } from "../scenario-parts.ts";
 import type { PageRecord, State, StateData, WireItem } from "../../koa-records.ts";
 
@@ -26,44 +27,44 @@ const viewState = (dir: string, path: Node[], extra: Partial<StateData> = {}): P
   if (viewed === root) return { ...common, view: { ...view, type: 'root' as const } };
   return { ...common, view: { ...view, type: 'subagent' } };
 };
-const switchTo = (dir: string, from: Node, to: Node, path: Node[], epoch: string, items: WireItem[], extra: Partial<StateData> = {}): Step => expect({
-  on: { method: "POST", path: "/view", body: value => same(value, { type: 'record', sessionId: from.id, id: to.id }) },
-  reply: { status: 200, json: {} },
-  after: [viewState(dir, path, extra), reset(epoch, items)],
+const switchTo = (dir: string, path: Node[], epoch: string, items: WireItem[], extra: Partial<StateData> = {}): Step => ({
+  on: 'events', view: path[path.length - 1].id, records: [viewState(dir, path, extra), reset(epoch, items)],
 });
 
 const subagent = (dir: string): Scenario => ({
   open: [viewState(dir, [root], { agents: links(reviewer) }), reset("epoch1", rootItems)],
   steps: [
-    switchTo(dir, root, reviewer, [root, reviewer], "epoch2", reviewerItems, { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } }),
-    next([viewState(dir, [root, reviewer], { agents: links(checker), turn: { since: at, from: 0 }, model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
-    next([viewState(dir, [root, reviewer], { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
+    switchTo(dir, [root, reviewer], "epoch2", reviewerItems, { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } }),
+    next([viewState(dir, [root, reviewer], { agents: links(checker), turn: { since: at, from: 0 }, model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })], reviewer.id),
+    next([viewState(dir, [root, reviewer], { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })], reviewer.id),
     expect({
-      on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
+      on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: reviewer.id, view: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
       reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } },
       after: [{ type: "item", item: { seq: 2, revision: 0, at, final: true, kind: "notify", level: "warning", text: text("/new: only in @ko's view") } }],
     }),
-    switchTo(dir, reviewer, checker, [root, reviewer, checker], "epoch3", checkerItems),
-    switchTo(dir, checker, reviewer, [root, reviewer], "epoch4", reviewerItems, { agents: links(checker) }),
-    switchTo(dir, reviewer, root, [root], "epoch5", rootItems, { agents: links(reviewer) }),
+    switchTo(dir, [root, reviewer, checker], "epoch3", checkerItems),
+    switchTo(dir, [root, reviewer], "epoch4", reviewerItems, { agents: links(checker) }),
   ],
   files: {},
 });
 
 const bar = (dir: string): Scenario => ({
-  open: [viewState(dir, deep), reset("epoch1", checkerItems)],
-  steps: [switchTo(dir, deep[7], deep[2], deep.slice(0, 3), "epoch2", reviewerItems)],
+  open: [{ ...stateIdle(dir), agents: links(deep[7]), children: deep.slice(1).map((node, index) => ({
+    id: 'agents/' + node.name, view: node.id, kind: 'agent', name: node.name, topic: fixtureTopic, state: 'idle',
+    ...(index > 0 && { parent: 'agents/' + deep[index].name }),
+  })) }, reset('root', rootItems)],
+  steps: [switchTo(dir, deep, 'epoch1', checkerItems), switchTo(dir, deep.slice(0, 3), 'epoch2', reviewerItems)],
   files: {},
 });
 
 const atomic = (dir: string): Scenario => {
   const history = Array.from({ length: 100 }, (_, seq) => assistant(seq, `Reader row ${seq}. ` + 'A measured paragraph keeps its saved place. '.repeat(16)));
   return {
-    open: [viewState(dir, [root, reviewer]), reset('atomic1', history)],
+    open: [viewState(dir, [root], { agents: links(reviewer) }), reset('atomic2', rootItems)],
     steps: [
-      switchTo(dir, reviewer, root, [root], 'atomic2', rootItems, { agents: links(reviewer) }),
-      expect({ on: { method: 'POST', path: '/view' }, reply: { status: 200, json: {} }, after: [viewState(dir, [root, reviewer]), { type: 'reset', epoch: 'atomic3', more: true, items: history.slice(90) }] }),
-      expect({ on: { method: 'GET', path: '/items' }, reply: { status: 200, json: { epoch: 'atomic3', from: 0, more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
+      switchTo(dir, [root, reviewer], 'atomic1', history),
+      { on: 'events', view: reviewer.id, records: [viewState(dir, [root, reviewer]), { type: 'reset', epoch: 'atomic3', more: true, items: history.slice(90) }] },
+      expect({ on: { method: 'GET', path: '/items', body: value => typeof value === 'object' && value !== null && 'view' in value && value.view === reviewer.id }, reply: { status: 200, json: { epoch: 'atomic3', from: 0, more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
     ],
     files: {},
   };

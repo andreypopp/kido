@@ -93,7 +93,7 @@ test('posts make named topics, restore archives, move alone and set the root sid
     const response = new ServerResponse(request);
     let body = '';
     response.end = (value?: unknown) => { if (typeof value === 'string') body = value; return response; };
-    assert.equal(view.feed.handle(request, response, { type: 'selected' }), true);
+    assert.equal(view.feed.handle(request, response, ''), true);
     assert.equal(response.statusCode, 200);
     assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
   }
@@ -223,7 +223,7 @@ test('saved compaction adds one summary without resetting the live transcript', 
   const req = new IncomingMessage(new Socket()); req.method = 'GET'; req.url = '/events';
   const res = new ServerResponse(req), records: { type: string; epoch?: string; items?: { seq: number; revision: number }[]; item?: { kind: string; seq: number; revision: number; at: number } }[] = [];
   res.write = chunk => { records.push(JSON.parse(String(chunk).slice(6))); return true; };
-  assert.equal(view.feed.handle(req, res, { type: 'selected' }), true);
+  assert.equal(view.feed.handle(req, res, ''), true);
   const initial = records[0];
   view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
   entries.push({ type: 'compaction', id: 'compact', parentId: 'user', timestamp: new Date(3).toISOString(), summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' });
@@ -254,7 +254,7 @@ test('a persisted command appends before the state that removes its live card', 
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
   res.write=chunk=>{records.push(JSON.parse(String(chunk).slice(6)));return true};
-  view.feed.handle(req,res,{type:'selected'});records.length=0;
+  view.feed.handle(req,res,'');records.length=0;
   view.state.bash.push({id:'command',command:'pwd',excludeFromContext:false,started:4,phase:'completed',ended:5,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}});
   const finished = view.state.bash[0];
   view.state.bash[0] = { id: 'command', command: 'pwd', excludeFromContext: false, started: 4, phase: 'running', output: { text: dir, cut: 0 } };

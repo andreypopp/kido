@@ -35,7 +35,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
   const prompts = promptHistory(async () => {
-    const response = await fetch(scoped('/history', document.body.dataset.sessionId || undefined));
+    const response = await fetch(scoped('/history', { sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined }));
     if (!response.ok) throw Error('Could not load prompt history');
     const value: unknown = await response.json();
     if (typeof value !== 'object' || value === null || !('entries' in value) || !Array.isArray(value.entries) || !value.entries.every(entry => typeof entry === 'string')) throw Error('Invalid prompt history');

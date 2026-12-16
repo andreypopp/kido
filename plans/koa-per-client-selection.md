@@ -173,7 +173,10 @@ view name is that identity already.
    the selected case. Several clients share one feed and its epoch.
 6. **An ended view.** Every stream of an ended subagent or job gets
    `view_gone` with the root (`expire` for all). The client goes to
-   the root. The host moves no one.
+   the root. The host moves no one. A stream that opens for a view
+   that is gone gets one `view_gone` record and ends, as a stale
+   instance gets `reload`; the other routes answer 404. So the page
+   has one path for an ended view, open or not.
 7. **Dialogs and questions** belong to the agent, not to a view.
    Each client that shows the agent sees the dialog and can answer;
    the first answer removes it for all. A client that shows another
@@ -189,7 +192,17 @@ view name is that identity already.
    goes to the client that asked, into the draft that it asked for
    (`editorTarget`), also after that client changed its view. A
    switch does not cancel the editor: the host does not see a
-   switch.
+   switch. `/editor/open` requires a non-empty `opener`. While the
+   editor is open, an open for the same agent with the same
+   `opener` answers with the same pane; any other open is 409, so
+   the owner and the token do not change under an open editor. The result
+   stays in the owner's state until its opener acks it: a page
+   applies it at its next state of the owner, so an opener that
+   shows another view gets the text when it returns, and a page
+   with another token ignores it and does not ack. A result with
+   no `opener` comes from pi (`setEditorText`, a tree navigation)
+   and is for every client: each page that shows the agent applies
+   and acks it.
 9. **An empty topic.** Today the selected topic stays listed while
    it is empty (`keep`, `koa/koa-status.ts:80-82`). The host no
    longer knows it. An empty topic is dropped; the page that showed
@@ -200,7 +213,13 @@ view name is that identity already.
     its own view and cursor. `history.state` and the URL restore the
     page's selection directly; the restoring `/view` request
     (`restoration`, `page.ts:913`) goes. The phone keeps its last
-    shown topic in its session.
+    shown topic in its session. From unit 4 a reload also reads
+    `record=`: the document opens the subagent or job that it names
+    when the root's first ready state lists that record, else the
+    root with the saved topic. Until unit 4 the host kept a child's
+    view through a reload, and the page did not read `record=`. The
+    location is the one source; `history.state` does not hold the
+    view.
 11. **Seen and unread** stay one state for each topic, in the host.
     The topic record's label shows at every count above zero: the
     "absent on the shown topic" rule goes, because no topic is the
@@ -377,9 +396,12 @@ branch installable when ko, koa and the app come from it.
    change with units 3 and 4.
 5. **iOS** (@ios, its branch): own root selection, no `/view`, no
    `selectRecord`. It can start after unit 3's shapes are fixed.
-6. **Remove the dead protocol.** koa's inbox `select` kind and
-   `Tree`'s `select` option; then, if koa was the only program that
-   used them, `RecordSelection::Selected`, the `select` message
+6. **Remove the dead protocol.** With `--browser`, koa stops
+   offering a selection on its records (not in unit 4: koa's
+   program fixture runs with `--browser` and expects `offered`, so
+   its tests change with it). koa's inbox `select` kind, which
+   unit 4 left as an ack with no effect; then, if koa was the only
+   program that used it, `RecordSelection::Selected`, the `select` message
    rule of docs/protocol.md and `ko_client_select_record`
    (`ko_client.h`, `ffi.rs`, `exports.txt`). The second part is a
    coordinated release of ko and Kido.app.

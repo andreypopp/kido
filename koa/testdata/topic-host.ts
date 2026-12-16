@@ -6,20 +6,17 @@ import { postTopic } from '../page/transcript/unread.ts';
 
 export function createTopicHost() {
   let root: (RootState & { type: 'state' }) | undefined;
-  let currentRoot = false, more = false;
   let unread: Extract<PageRecord, { type: 'unread' }> | undefined;
   const store = createStore();
-  const reset = (): Extract<PageRecord, { type: 'reset' }> => ({ type: 'reset', epoch: store.epoch, more, items: [...sorted(store)] });
   const accept = (record: PageRecord): void => {
     if (record.type === 'state') {
-      currentRoot = record.view.type === 'root';
       if (record.view.type === 'root' && 'topics' in record) {
-        if (root && root.sessionId !== record.sessionId) { installStore(store, '', []); more = false; unread = undefined; }
+        if (root && root.sessionId !== record.sessionId) { installStore(store, '', []); unread = undefined; }
         root = record;
       }
     } else if (record.type === 'unread') unread = record;
-    else if (currentRoot || root === undefined) {
-      if (record.type === 'reset') { installStore(store, record.epoch, record.items); more = record.more; }
+    else {
+      if (record.type === 'reset') installStore(store, record.epoch, record.items);
       else if (record.type === 'item') { putItem(store, record.item); if (record.item.kind === 'retopic') retopic(store, record.item); }
       else if (record.type === 'patch') patchStore(store, record);
     }
@@ -28,9 +25,6 @@ export function createTopicHost() {
   return {
     accept,
     get root() { return root; },
-    get selectedRoot() { return currentRoot; },
-    reset,
-    unread: () => unread?.epoch === store.epoch ? [unread] : [],
     request(path: string, value: unknown): { status: number; records: PageRecord[] } | undefined {
       if (path !== '/seen') return;
       const refuse = (status: number) => ({ status, records: [] });

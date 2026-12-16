@@ -1,4 +1,5 @@
-import { sequence, type Scenario, type Scenarios } from "../scenario.ts";
+import { type Scenarios } from "../scenario.ts";
+import { fixtureTopic } from '../single-topic.ts';
 import { stateIdle } from "../scenario-parts.ts";
 import type { PageRecord } from "../../koa-records.ts";
 import type { JobSnapshot } from "../../records.ts";
@@ -50,23 +51,22 @@ const job = (dir: string, owners: { id: string; name: string }[], id: string, sn
 };
 const open = (view: string, text: string, start = 0): PageRecord => ({ type: "job-reset", view, epoch: "job-epoch", start, end: start + Buffer.byteLength(text), data: base64(text) });
 
-const runningScenario = (dir: string): Scenario => ({
-  open: [
-    job(dir, [root], "j7a1", { name: "make-verify", command: "scripts/quiet-limit 60 -- make verify STAGES=unit,e2e", service: false, startedAt: at(14, 31), place: { type: "mac" }, log: "/tmp/ko-pi/01a10d51-…-jwrz3x4s.log" }),
-    open("j7a1", running),
-  ],
-  steps: [],
-  files: {},
-});
-const serviceScenario = (dir: string): Scenario => ({
-  open: [
-    job(dir, [root, sidebar], "jm4w", { name: "main-watch", command: "scripts/main-watch.sh --stream", service: true, startedAt: at(14, 31), place: { type: "runtime", name: "devbox" }, log: "/tmp/ko-pi/01a10d51-…-jm4w1t0c.log" }),
-    open("jm4w", service.repeat(8)),
-  ],
-  steps: [],
-  files: {},
-});
-
 export const scenarios: Scenarios = {
-  Jobs: dir => sequence([runningScenario(dir), serviceScenario(dir)]),
+  Jobs: dir => ({
+    open: [{ ...stateIdle(dir), children: [
+      { id: 'jobs/j7a1', view: 'j7a1', kind: 'job', name: 'make-verify', topic: fixtureTopic, state: 'working', started: at(14, 31) },
+      { id: 'agents/sidebar-right', view: sidebar.id, kind: 'agent', name: sidebar.name, topic: fixtureTopic, state: 'idle' },
+      { id: 'agents/sidebar-right/jobs/jm4w', view: 'jm4w', kind: 'job', name: 'main-watch', parent: 'agents/sidebar-right', topic: fixtureTopic, state: 'idle' },
+    ] }, { type: 'reset', epoch: 'root', items: [], more: false }],
+    steps: [
+      { on: 'events', view: 'j7a1', records: [
+        job(dir, [root], 'j7a1', { name: 'make-verify', command: 'scripts/quiet-limit 60 -- make verify STAGES=unit,e2e', service: false, startedAt: at(14, 31), place: { type: 'mac' }, log: '/tmp/ko-pi/01a10d51-…-jwrz3x4s.log' }),
+        open('j7a1', running),
+      ] },
+      { on: 'events', view: 'jm4w', records: [
+        job(dir, [root, sidebar], 'jm4w', { name: 'main-watch', command: 'scripts/main-watch.sh --stream', service: true, startedAt: at(14, 31), place: { type: 'runtime', name: 'devbox' }, log: '/tmp/ko-pi/01a10d51-…-jm4w1t0c.log' }),
+        open('jm4w', service.repeat(8)),
+      ] },
+    ], files: {},
+  }),
 };
