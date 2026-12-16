@@ -16,7 +16,8 @@ const full = (seq: number, revision: number): FullItem => ({ ...base(seq), revis
 ] });
 
 function scenario(dir: string, rows: number) {
-  const state = stateIdle(dir), seq = rows * 2 + 1, main = work(seq, 'work'), tail = work(seq + 6, 'terminal');
+  const state = { ...stateIdle(dir), sessionId, first: fixtureTopic };
+  const seq = rows * 2 + 1, main = work(seq, 'work'), tail = work(seq + 6, 'terminal');
   const digest: Digest = { ...base(seq + 3), kind: 'digest', source: 'compaction', lead: 'The tests preserved the first line.' };
   const filler = Array.from({ length: rows }, (_, i) => [user(i * 2, 'Question ' + i), post(i * 2 + 1, 'Answer ' + i)]).flat();
   const later = rows ? Array.from({ length: 5 }, (_, i) => [user(seq + 7 + i * 2, 'Later question ' + i), post(seq + 8 + i * 2, 'Later answer ' + i)]).flat() : [];
@@ -24,7 +25,7 @@ function scenario(dir: string, rows: number) {
     { ...post(seq + 1, 'The transcript keeps the previous row still.'), at: main.at + 58000 },
     user(seq + 2, 'What did the summary say?'), digest, user(seq + 4, 'Show a post with trailing work.'), post(seq + 5, 'The checks passed.'), tail, ...later];
   const on = (ref: Ref) => ({ method: 'POST' as const, path: '/runs' as const, body: (value: unknown) => same(value,
-    { type: 'details', epoch, sessionId, view: state.view.id, refs: [ref] }) });
+    { type: 'details', epoch, sessionId: state.sessionId, view: state.view.id, topic: state.first, refs: [ref] }) });
   const details = (hold: string, seq: number, revision = 1) => {
     const ref = { seq, revision };
     return expect({ on: on(ref), reply: { status: 200, hold, json: { type: 'details', epoch, groups: [{ ref, items: [full(seq, revision)] }] } } });
@@ -35,7 +36,7 @@ function scenario(dir: string, rows: number) {
   const digestRetry = expect({ on: on(digestRef), reply: { status: 200, hold: 'digest-retry',
     json: { type: 'details', epoch, groups: [{ ref: digestRef, items: [summary] }] } } });
   return {
-    open: [{ ...state, sessionId }, { type: 'reset', epoch, more: false, items }] satisfies PageRecord[],
+    open: [state, { type: 'reset', epoch, more: false, items }] satisfies PageRecord[],
     steps: [failed('run-failed', seq), details('run-retry', seq), next([{ type: 'item', item: work(seq, 'work', 2) }]), details('run-obsolete', seq, 2),
       next([{ type: 'item', item: work(seq, 'work', 3) }]), details('run-kept', seq, 3), failed('digest-failed', digest.seq), digestRetry,
       failed('post-failed', tail.seq), details('post-retry', tail.seq), next([{ type: 'item', item: work(seq, 'work', 4) }]), details('run-stale', seq, 4),
