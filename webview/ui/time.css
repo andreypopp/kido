@@ -5,4 +5,4 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-:is(.ko-run, .koa-work) .ko-time { font-family: var(--prose); }
+.ko-run .ko-time { font-family: var(--prose); }
