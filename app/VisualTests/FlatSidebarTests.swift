@@ -571,11 +571,12 @@ import XCTest
                     cell.cacheDisplay(in: cell.bounds, to: bitmap)
                     let title = try middle(bitmap, rect: cell.visualTitleRect, size: cell.bounds.size)
                     let clock = try middle(bitmap, rect: NSRect(x: cell.clockRect.minX, y: 0, width: ("0" as NSString).size(withAttributes: [.font: metrics.code]).width, height: 25), size: cell.bounds.size)
-                    let mark = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - metrics.markWidth(row.status) / 2 - 0.5, y: 0, width: metrics.markWidth(row.status) + 1, height: 25), size: cell.bounds.size)
-                    print("INK PROBE size=\(settings.fontSize) title=\(title) clock=\(clock) mark=\(mark) target=\(cell.visualMarkCenter) font=\(metrics.regular) ascender=\(metrics.regular.ascender) cap=\(metrics.regular.capHeight)")
                     XCTAssertEqual(clock, title, accuracy: 0.5, "clock/title \(cell.clock): \(clock)/\(title)")
-                    XCTAssertEqual(mark, title, accuracy: 0.5, "mark/title: \(mark)/\(title)")
-                    XCTAssertEqual(clock, mark, accuracy: 0.5, "clock/mark: \(clock)/\(mark)")
+                    if row.status != .quiet {
+                        let mark = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - metrics.markWidth(row.status) / 2 - 0.5, y: 0, width: metrics.markWidth(row.status) + 1, height: 25), size: cell.bounds.size)
+                        XCTAssertEqual(mark, title, accuracy: 0.5, "mark/title: \(mark)/\(title)")
+                        XCTAssertEqual(clock, mark, accuracy: 0.5, "clock/mark: \(clock)/\(mark)")
+                    }
                     let children = cell.children
                     let childBitmap = try XCTUnwrap(children.bitmapImageRepForCachingDisplay(in: children.bounds))
                     children.cacheDisplay(in: children.bounds, to: childBitmap)
@@ -605,8 +606,10 @@ import XCTest
                         }
                         let label = "size=\(settings.fontSize) dark=\(dark) expanded=\(expanded) status=\(row.status)"
                         XCTAssertEqual(chevron, title, accuracy: 0.5, "chevron/title \(label): \(chevron)/\(title)")
-                        let status = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - 4, y: 0, width: 8, height: cell.bounds.height), size: cell.bounds.size)
-                        XCTAssertEqual(status, title, accuracy: 0.5, "status/title \(label): \(status)/\(title)")
+                        if row.status != .quiet {
+                            let status = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - 4, y: 0, width: 8, height: cell.bounds.height), size: cell.bounds.size)
+                            XCTAssertEqual(status, title, accuracy: 0.5, "status/title \(label): \(status)/\(title)")
+                        }
                         XCTAssertEqual(children.circleCount, 3)
                         for index in 0..<children.circleCount {
                             let rect = NSRect(x: children.frame.minX + CGFloat(index * 10) - 0.5, y: 0, width: 7, height: 25)

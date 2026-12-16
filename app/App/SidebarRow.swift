@@ -447,8 +447,7 @@ final class SidebarCell: NSTableCellView {
             if dirtyRect.intersects(g.clock) {
                 SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: row.label != nil ? row.colour.map { theme.recordInk($0) } ?? theme.faint : theme.faint)
             }
-            if close.isHidden, dirtyRect.intersects(g.close) {
-                if case (.quiet, .pane) = (row.status, row.id) { return }
+            if row.status != .quiet, close.isHidden, dirtyRect.intersects(g.close) {
                 context?.setAlpha(pending ? 0.5 : 1)
                 drawStatusMark(row.status, at: g.dot, flipped: true, color: theme.status(row.status))
             }

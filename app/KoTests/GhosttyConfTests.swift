@@ -293,7 +293,7 @@ import XCTest
         }
     }
 
-    func testQuietPaneMarkSlot() throws {
+    func testQuietRowMarkSlot() throws {
         let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
         let session = SessionID(number: 0)
         let pane = PaneID(number: 0)
@@ -335,7 +335,7 @@ import XCTest
         XCTAssertTrue(try slotHasInk(working))
         let record = cell(SidebarRow(id: .program(session, pane, Data("record".utf8)), kind: .program(nil), indent: 1,
                                      title: "Record", second: .none, status: .quiet, focus: .none, root: root))
-        XCTAssertTrue(try slotHasInk(record))
+        XCTAssertFalse(try slotHasInk(record))
     }
 
     func testFoldMarksFitAtMaximumDetailSize() throws {
