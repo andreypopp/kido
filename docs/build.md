@@ -17,7 +17,8 @@ directory, with the underscore.
 - `ko_server/` is the coordinator (design-ko.md, "Crates").
 - `ko_pane/` is the crate `ko_pane`: the binary `ko-pane`
   (`src/main.rs`) over a library that the `control` fuzz target also
-  calls. One `ko-pane` process runs for each pane.
+  calls. One `ko-pane` process runs for each terminal pane; a page
+  pane has none (design-webview.md, "Page panes").
 - `ko_pane_wire/` is the frame codec and the ring.
   `ko_pane_wire::frame` is the one source of the frame's constants
   for both processes.
@@ -222,8 +223,7 @@ into `build/ko/share/ko/linux/<arch>/`: `bin/ko`, `bin/ko-pane` and
 plugin and the terminfo; no koa (design-koa.md, "Host and runtime execution"). A runtime uses only `ko`; `ko-pane` is there
 for a ko server on a Linux host, such as a droplet that gets the
 layout whole. Linux CI runs the e2e suite against the glibc build,
-not the musl build; the musl server passed the suite once, in the `ci-like` container on
-aarch64, when `ko-pane` joined the layout. zig is
+not the musl build, so no check runs a musl server. zig is
 the C compiler and the linker, and `ko_vt_sys/build.rs` builds
 libghostty-vt with `-Dtarget=<arch>-linux-musl`, so libghostty-vt,
 zig's static libc++ and musl link into each static executable; `make

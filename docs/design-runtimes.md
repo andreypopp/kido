@@ -471,8 +471,9 @@ runtime's `env`, then the request's, go into the runtime as `--env`
 only. Neither carries `OSC7577_TOKEN`: the server removes
 it, because a pane born in a runtime gets no resume token (the token
 must not leave the machine, and the server cannot check a pid there;
-protocol.md, section 17). Such a pane comes back as the runtime's
-shell in its directory. A shell-form command runs as `/bin/sh -c` inside the runtime,
+protocol.md, section 17). A saved terminal pane of a configured
+runtime comes back as the runtime's shell in its directory
+(design-ko.md, "Saved sessions", gives which panes are saved). A shell-form command runs as `/bin/sh -c` inside the runtime,
 because the host's shell path means nothing there. The row's
 `command` is the requested command, not the wrapper's argv.
 
@@ -543,7 +544,7 @@ existing link. Inside a runtime,
 inside runtime NAME; attach from the host`. A `ko` command that acts as
 a pane (`KO_SOCKET` names the pane's own server, so the identity
 headers go with it) does not require that the socket's directory is
-private and its own (`Dir::Own` in `ko_server/src/config.rs`): a
+private and its own (`Dir::Own` in `ko_wire/src/local.rs`): a
 container's `/run/ko`, the parent of the relayed socket, is made by
 the engine, owned by root and `0755`, and the token, not the
 directory, is the identity on a runtime socket. A command without a
@@ -761,10 +762,16 @@ holds a multi-file transaction.
 removes the drops whose file is older than 7 days and the partial
 `.<id>` whose file has not changed for 10 minutes (a live writer
 gets bytes at least every 60 s or exits), then refuses when the kept
-bytes, the partial bytes and the new size exceed 2 GiB. Only entries
-of the drop's own shape count: an entry with another name, a symlink,
-or a directory with other contents is skipped and never removed, so a
-stranger in `drops/` neither blocks uploads nor loses its data. An
+bytes, the partial bytes and the new size exceed 2 GiB. In the local
+sweep (the host and a runtime) only entries of the drop's own shape
+count: an entry with another name, a symlink, or a directory with
+other contents is skipped and never removed, so a stranger in
+`drops/` neither blocks uploads nor loses its data. The remote
+script's sweep on an ssh target is weaker: it matches a directory by
+its name alone (the 32 hex digits of an id, with or without the dot)
+and removes the whole directory when any one entry in it is past the
+age. So a foreign directory with such a name loses all its contents
+there, also the entries that are new. An
 entry that a parallel writer renames or removes during the sweep is
 not an error. Writers that
 run in parallel do not see each other's unwritten bytes, so they can
@@ -1202,21 +1209,20 @@ left the group survives.
 
 ## Decisions
 
-Fixed before the design, 2026-11-03:
+**Scope.**
 
-- The first kinds are `ssh` and Apple's `container`, both validated on
-  this Mac; podman on Linux followed ("The podman kind"), and
-  Firecracker is later ("Not built").
-  The podman-machine transport of macOS is out of scope.
+- The kinds are `ssh`, Apple's `container` and podman on Linux;
+  Firecracker is later ("Not built"). The podman-machine transport of
+  macOS is out of scope.
 - A pane in a runtime gets a `KO_SOCKET` that belongs to that runtime
   only, and every pane, run and agent that a runtime pane creates is
   in the same runtime.
 - No stdio fallback for attaching clients, and no views and no
   `/client` on a runtime socket.
-- Runtimes are managed through the HTTP API only: no `ko runtime`
-  subcommands and no `--runtime` flag on `ko layout edit`.
-  A runtime starts with its first pane and stops by the idle rule,
-  600 s.
+- Configured runtimes are managed through the HTTP API only: no `ko
+  runtime` subcommands and no `--runtime` flag on `ko layout edit`.
+  A runtime starts with its first pane and stops by the idle rule
+  ("The link").
 - ko ships a static musl Linux `ko` for the container kind. The
   Homebrew formula builds the host's architecture only. An ssh host
   needs an installed ko; an upload belongs to the bridge transport
@@ -1232,18 +1238,17 @@ Fixed before the design, 2026-11-03:
 - `starting runtime NAME` is the whole text of a waiting pane; a
   container image pull shows no progress there.
 
-Podman kind, 2026-11-04:
+**The podman kind.**
 
-- A `podman` kind for a server on Linux with podman on the same host;
-  the podman-machine transport of macOS stays out of scope, and the
-  kind refuses at the link start on another OS, not at the decode.
+- The kind refuses at the link start on another OS, not at the
+  decode.
 - The container mounts the directory of the socket, not the socket
   file, and every kind's socket moves into `io/`, which holds only
   the socket and which ko never removes.
 - No `ssh_agent` for podman (see "The podman kind").
 - The podman e2e runs on CI's Ubuntu runner, behind `KO_E2E_PODMAN=1`.
 
-The configuration file, 2026-11-04:
+**The configuration file.**
 
 - The file is YAML 1.2, `config.yaml`, with no JSON form: a person
   writes it, with comments, and an editor checks it with the JSON
@@ -1263,21 +1268,17 @@ The configuration file, 2026-11-04:
   scalar alone: a string field takes `yes` and `0755` as written, and
   a bool, an integer or a float field takes only the core schema's
   forms.
-- The kind is a key of the entry (`ssh:`, `container:`, `command:`),
+- The kind is a key of the entry (such as `ssh:`),
   not a `kind:` tag beside flattened fields: serde's `flatten` and an
   internal tag buffer the value through `deserialize_any` and refuse
-  `deny_unknown_fields`. A derived raw record with the three optional
-  keys converts through `try_from` into the runtime, whose kind is an
+  `deny_unknown_fields`. A derived raw record with one optional key
+  for each kind (`ko_config/src/runtime.rs`) converts through `try_from` into the runtime, whose kind is an
   enum; the schema states the rule as a `oneOf` of `required` keys.
-- The error for zero or two kinds names `ssh`, `container` and `podman` only:
-  `command` is a test kind, and the server's knob check explains it.
+- The error for zero or two kinds does not name `command`: it is a
+  test kind, and the server's knob check explains it.
 
-2026-11-04:
+**The ssh kind and the exec session.**
 
-- The ssh master is the leader pane's process, with
-  `ControlPersist=yes`, not the server's child: a headless server
-  cannot answer ssh's prompts, and a batch-mode master would need a
-  login command.
 - The remote directory is resolved on the remote by `ko enter`, both
   for `--prepare` and for a pane, so the pane's argv needs no fact
   of the link.
@@ -1305,9 +1306,6 @@ The configuration file, 2026-11-04:
 
 - The configuration's kinds are a closed enum that holds only what is
   built.
-- The interactive step's report is `POST /runtimes/{name}/lead`, one
-  name for every kind, and the wait's reply carries the step's argv
-  only for the leader, as one optional field.
 - A runtime connection is deny by default: `PUT /layout` and the
   `/runtimes` routes are refused there.
 - A live exec session keeps a runtime from going idle, as a pane does.
@@ -1315,7 +1313,7 @@ The configuration file, 2026-11-04:
 For harness execution decisions, see
 [design-koa.md](design-koa.md#host-and-runtime-execution).
 
-Ad-hoc runtimes, 2026-11-06:
+**Ad-hoc runtimes.**
 
 - An ad-hoc runtime is one `Runtime` beside `runtimes:`, which stays:
   one decode and one validation, and `ko run <kind>`'s options are
@@ -1336,13 +1334,13 @@ Ad-hoc runtimes, 2026-11-06:
 - `--volume` and `--path` take the colon form `HOST:RUNTIME[:ro]`;
   the YAML form stays a record.
 
-Jobs in a runtime, 2026-11-05:
+**Jobs in a runtime.**
 
 - A routed pi's `async_bash` and moved `bash` call are exec sessions,
   not runs: a job has no pane and no screen, and the exec session is
   the one path that the routed tools already take.
 
-Exec cancel, 2026-11-04:
+**Exec cancel.**
 
 - Every exec runs under the ko inside the runtime, not as the
   transport's own command: no transport passes a signal (the container
@@ -1356,7 +1354,7 @@ Exec cancel, 2026-11-04:
 - A normal exit leaves the group alone, as a host shell does; only a
   cancel kills it.
 
-Container kind, 2026-11-04:
+**The container kind.**
 
 - The relay of a socket-file volume carries the runtime socket;
   `--publish-socket` and `--ssh` are not used for it.
@@ -1371,7 +1369,7 @@ Container kind, 2026-11-04:
 - The link learns that its container stopped from a watch child, not
   from a poll and not only from the next pane.
 
-Clients, 2026-11-04:
+**Clients.**
 
 - A runtime's `color` is an optional configuration field, with a hue
   from the name as the fallback: a hash alone cannot be corrected when
@@ -1389,8 +1387,7 @@ Clients, 2026-11-04:
 ## Not built
 
 Later kinds and ideas that the model holds a place for, with the
-facts read or measured for them on 2026-11-03 and 2026-11-04. None is
-scheduled.
+facts read or measured for them. None is scheduled.
 
 - **Inside harness prerequisites.** See
   [design-koa.md](design-koa.md#host-and-runtime-execution).

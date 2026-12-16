@@ -699,17 +699,10 @@ deadline through `ChildProcess.kill`, and a git call through
 
 ## Release
 
-kodiff has its own formula, `Formula/kodiff.rb` in
-`andreypopp/homebrew-tap`, and its own versions, tagged
-`kodiff/N.N.N`. The formula installs the tarball
-`kodiff-N.N.N.tar.gz` of the tag's GitHub release, with `bin` and
-`share` of `build/kodiff`, and depends on Node only: not on git
-("Failures") and not on ko, which it needs only at run time. kodiff
-follows no other product's release. `scripts/release.sh kodiff
-VERSION` refuses uncommitted changes in `kodiff` and `webview` and
-requires a version increase; it has no removed-name check, because
-kodiff has no tools or commands that a running pane depends on
-(release.md).
+kodiff has its own formula and versions, and follows no other
+product's release ([release.md](release.md), "kodiff", gives the
+mechanics). The formula depends on Node only: not on git
+("Failures") and not on ko, which kodiff needs only at run time.
 
 ## Later
 

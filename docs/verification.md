@@ -10,21 +10,17 @@ describes the build. Kido.app's checks are in design-app.md,
 
 ## make verify
 
-`make verify` runs, in this order: a scrubbed `make build`, `make
-build-linux check-static` (build-linux), fmt, clippy and
-`scripts/lint.sh` (lint; lint-rs is the stage without lint.sh), ko's
-cargo tests (unit), ko's e2e (e2e), the TypeScript suite (ts: `make
--C koa typecheck test`, `make -C kodiff typecheck test` and
-`scripts/test-pi.sh`), and
-`make verus`. `STAGES=` selects stages, and `E2E=client_` limits the
-e2e stage to the tests whose names contain the text (a cargo test
-filter). `scripts/lint.sh docs` runs only the doc reference and
-Markdown checks, with no build. The stages `lint-sh` (`scripts/lint.sh` only), `app` (the
-app's `make test`), `ko-test`, `visual` (the app's `make visual`,
-limited by `VISUAL_ONLY`) and `koa-visual` (`make -C koa visual`), `kodiff-page` (`make -C kodiff
-page`) and `kodiff-visual` (`make -C kodiff visual`) are not in the
-default list;
-`scripts/checks.sh` selects them. Every selected stage runs even after
+`make verify` runs `scripts/verify.sh`, which defines the stages,
+their commands and the default list with its order: a scrubbed build,
+the static Linux build, lint (`lint-rs` is lint without
+`scripts/lint.sh`, `lint-sh` only that script), ko's cargo tests,
+ko's e2e, the TypeScript suite (`ts`) and Verus. `STAGES=` selects
+stages, and `E2E=client_` limits the e2e stage to the tests whose
+names contain the text (a cargo test filter). `scripts/lint.sh docs`
+runs only the doc reference and Markdown checks, with no build. The
+stages that start Kido.app (`app`, `ko-test`, `visual`, limited by
+`VISUAL_ONLY`) and the page visual stages of koa and kodiff are not
+in the default list; `scripts/checks.sh` selects them. Every selected stage runs even after
 a failure and prints PASS/FAIL/SKIP with its time, unless
 `KO_FAIL_FAST=1`: then the first FAIL stops the loop and each
 remaining stage prints SKIP.
@@ -165,17 +161,14 @@ the pane's terminal. It runs 20 random cases under `cargo test`;
 
 See [dev-koa.md](dev-koa.md) for the TypeScript suite, fake ko, fake model and replay fixtures.
 
-The repository's checks call koa's targets. `scripts/lint.sh` calls
-`make -C koa lint`. The `ts` stage of `scripts/verify.sh` runs `make
--C koa typecheck test` and `scripts/test-pi.sh`; the local stage
-`koa-visual` runs `make -C koa visual`. `scripts/checks.sh` selects
-them from the changed paths: a change in `koa/`, `webview/` or
-`.pi/` selects `build`, `lint` and `ts`; a change of the page or the
-replay scenarios adds `koa-visual`; a change in `koa/visual/` selects
-`lint`, `ts` and `koa-visual`; a change of the theme files selects
-`koa-visual` and the app's `ko-test`. CI runs the `ts` stage and
-installs koa with `make -C koa install`, then runs the installed
-`koa --help`. CI does not run `koa-visual`.
+The repository's checks call the targets of `koa/`, `kodiff/` and
+`webview/ui/`: `scripts/lint.sh` calls `make -C koa lint`, and the
+`ts` stage of `scripts/verify.sh` names the commands of the suite.
+The table of `scripts/checks.sh` selects the `ts` stage and the page
+visual stages from the changed paths; a change of the shared UI or
+the theme selects the checks of both koa and kodiff. CI runs the
+`ts` stage and the installs of the "CI" section, and no page visual
+stage.
 
 ## The e2e suite
 
@@ -505,11 +498,15 @@ each view, whether it waits, dials or reads (with its `Watch`) or is
 paused. The machine has no error code and no text: the engine maps
 each `Code` to a `Class` (terminal, no server, other). Verus proves:
 while the client is not up, every view waits; stopped is final; the
-backoff stays in its range; `deadline()` is the minimum of the retry,
-the join or probe limit, the client's watch and the watch of each view
-that reads, and `due(now)` is nothing exactly when `now` is before it,
-with one due thing in a fixed order (retry, join, silent client, the
-first silent view); a hint on a stream that did not move gives each
+backoff stays in its range. The machine has two time rules, which
+differ. An expiry is the retry, the join or probe limit, the client's
+watch or the watch of a view that reads: `due(now)` is nothing
+exactly when `now` is before every expiry, and else names one due
+thing in a fixed order (retry, join, probe, silent client, the first
+silent view). A wake is an expiry or, while the client is up, the
+time from which a waiting view may dial: `deadline()` is the earliest
+wake. So a deadline can pass with nothing due; the engine then dials
+the views of `pending(now)`. Verus also proves: a hint on a stream that did not move gives each
 watched link a probe of at most `now + probe` and keeps an earlier one,
 and the result names the links that need a Ping; an outage doubles the
 backoff and sets the retry at `now` plus the old backoff, reports only
@@ -519,10 +516,14 @@ the record; up follows only a greeting in a join, and a join follows
 only the start, a due retry or a rejoin, so each up has its own dial
 and hello.
 
-The views are in the same machine. A view whose link ends waits, and
-`pending()` names the waiting views exactly while the client is up;
-the engine dials them once, at the end of each turn of its loop, so
-no path must remember to open a view again. View ids are distinct,
+The views are in the same machine. A view whose link ends waits,
+with the time from which it may dial: at once for the first reopen,
+and after the view's own backoff for a later reopen with no fed
+message between the two; a fed message resets that backoff.
+`pending(now)` names, in order, the waiting views whose time has
+come, exactly while the client is up; the engine dials them at the
+end of each turn of its loop, so no path must remember to open a
+view again. View ids are distinct,
 each is below a floor that only grows, and `open` keeps an id only at
 or above the floor, so an id that left the views never returns and no
 view ends twice. The view methods act only on a view in the phase
@@ -728,27 +729,17 @@ and reader run on it.
 
 ## The deployment
 
-kow (docs/kow.md) has two tests that `make verify` does not run.
-`scripts/checks.sh` gives `kow/` only the lint-sh stage, and lint
-compiles `kow/kow`.
-
-- `kow --test` tests the pairing scripts of the payload against a
-  private folder under `/tmp`, with stubs for `caddy validate` and the
-  Caddy restart. It needs `python3-cryptography`, `qrencode`,
-  `openssl` and `curl`, so it runs in a Debian 13 container (on the
-  Mac, through Apple's `container`; docs/kow.md gives the command) or
-  on the droplet. It builds each request with the payload's
-  `enroll-request.py`, which uses `openssl` and not the code under
-  test. KidoPairing's fixture
-  (`app/Packages/KidoPairing/Tests/KidoPairingTests/testdata`) holds
-  the fixed vector of the signed enrollment message and the payload
-  line of a pairing with the fixed token, which both tests use.
-- `kow NAME smoke` tests a provisioned droplet from the operator's
-  Mac: the TLS refusals, a pairing, a request and a WebSocket, HTTP/3,
-  the revocation, the socket's uids and the open TCP and UDP ports. It
-  needs a curl with HTTP/3; the rehearsal in the Debian guest runs the
-  payload's `smoke.sh` in the guest from a network namespace
-  (docs/kow.md).
+`make verify` does not run kow's tests. `scripts/checks.sh` gives
+`kow/` only the lint-sh stage, and lint compiles `kow/kow`.
+docs/kow.md, "Test locally" and "Install", describes them: the
+pairing and artifact tests (`kow --test`), the provisioning test
+(`kow --test-provision`) and the live smoke test (`kow NAME smoke`).
+The pairing test builds each request with the payload's
+`enroll-request.py`, which uses `openssl` and not the code under
+test, and it shares the fixed vector of the signed enrollment message
+with KidoPairing's tests
+(`app/Packages/KidoPairing/Tests/KidoPairingTests/testdata`), so the
+two sides cannot agree on a wrong formula.
 
 ## Reproducing a CI-only failure
 

@@ -68,7 +68,10 @@ share tree keep koa and webview as siblings so relative imports agree.
 Run the built launcher in a pane for the native page. Outside a pane,
 use browser mode. Select a different pi executable with koa's pi
 option. The program loads that executable's package, so a development
-pi and the test pin need not be the same installation.
+pi and the test pin need not be the same installation. It must not
+be older than the pin: koa refuses to start on a pi older than the
+`devDependencies` version of `koa/package.json` (`checkPiVersion` in
+`koa/koa-sdk.ts`).
 
 For page-only iteration:
 
@@ -96,7 +99,10 @@ stop or change the live server that runs the developer's pane.
 
 - `make -C koa typecheck` checks all TypeScript code in `koa/`
 - `make -C koa lint` other lint checks
-- `make -C koa test` runs test suite, `FILE=` runs only the named files.
+- `make -C koa test` runs the test suite: the files that
+  `koa/scripts/test.sh` selects by name (`koa-*.test.ts`,
+  `agents.test.ts` and the files that it lists). A test file with
+  another name does not run. `FILE=` runs only the named files.
 - `make -C koa check` runs these three above
 - `make -C koa prompts` regenerates `koa/testdata/ko-prompts.txt`
 - `make -C koa visual` runs the page's visual checks 

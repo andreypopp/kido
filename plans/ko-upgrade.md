@@ -24,7 +24,7 @@ differs from the running coordinator, or by Kido.app's Restart) does:
    control sockets.
 2. It writes `<dir>/upgrade/state.json` (serde): the layout document
    and its revision, panes with their ring and control descriptor
-   numbers, ring tails and `ko-pane` pids, their variables, run ties,
+   numbers, ring tails and `ko-pane` pids, their variables,
    OSC 7501 records, OSC 133 phases, the `instance` of the `Welcome`
    event (so a client's reconnect sees the same server) and the
    shared-memory name counter (the pid stays, so names would collide).

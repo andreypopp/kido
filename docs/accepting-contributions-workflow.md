@@ -24,8 +24,7 @@ They can run in parallel.
    and layout of the code around the change.
    Ask the reviewer to check each added comment against the "No comments
    unless absolutely necessary" rule.
-   Each comment that is not an external constraint, a workaround reason
-   or an issue link is a finding.
+   Each comment that the rule does not keep is a finding.
    Require a verdict.
    Require a severity (`P1`, `P2` or `nit`) and `file:line` for each finding.
 

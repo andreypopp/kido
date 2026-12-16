@@ -87,8 +87,9 @@ unverified.
 
 ## Liquid Glass is absent from visual coverage
 
-`make visual` covers terminal images, not the sidebar or pane toolbar's
-Liquid Glass; see [Testing](design-app.md#testing).
+`make visual` covers terminal images and painted chrome, such as the
+pane toolbar, not the sidebar's Liquid Glass; see
+[Testing](design-app.md#testing).
 Chrome regressions can therefore reach all users without a snapshot failure;
 there is no automatic repair. Add an on-screen chrome check or a suitable
 compositor capture harness (medium). Status: untested.
@@ -121,8 +122,9 @@ The `app` job of `.github/workflows/ci.yml` builds Kido.app and runs
 `make test` and `make ko-test`, but not `make visual`: its references depend
 on the display and the backing scale
 ([Visual references depend on the machine](#visual-references-depend-on-the-machine)).
-The job also has no localhost sshd, so the ssh cases of
-`KoTests/RemoteTests.swift` skip. A visual regression can merge when the
+The job does not set `KO_E2E_HOST_SSH=1`, so the ssh cases of
+`KoTests/RemoteTests.swift`, which start their own private sshd,
+skip. A visual regression can merge when the
 unit's `scripts/checks.sh` did not select the suite that shows it. Pin a
 runner and record its references (medium). Status: untested in CI.
 
@@ -250,12 +252,12 @@ See [Panes](design-app.md#panes).
 This is cosmetic and persists at that geometry. Extending float chrome or
 changing its coordinate contract is small-to-medium work. Status: accepted.
 
-## Closing a dying pane can show an error sheet
+## Closing a dying pane can show a notice
 
 A close can race pane removal: the delete fails before the layout catches
-up, and `WindowOwner.confirmClose` reports it as “Pane command failed”.
-Users hitting that narrow race must dismiss the sheet; the next layout
-removes the pane. A pane click is a select and shows no sheet. Status:
+up, and the window shows the failure as a notice, which needs no
+dismissal; the next layout removes the pane. A pane click is a select
+and shows no notice. Status:
 accepted.
 
 ## Scroller strip overlaps terminal content
@@ -277,14 +279,6 @@ Prompt with Selection… without an agent is not asserted. A user `right-click-a
 the right-click in Ghostty outside copy mode, and no menu opens. The prompt path
 is tested against a private ko server (`OwnerModelTests`) and through the
 visual-only `testPrompt` hook (`PaletteTests`). Status: untested.
-
-## Notifications can repeat across windows
-
-Notification entries are per window, not per host. Two Kido.app windows on
-one server each post for a pane that waits or fails out of sight, so one
-event can arrive twice, once per window; withdrawal and the badge count
-follow each entry. Sharing entries would need one notifier entry per host
-pane across owners. Status: accepted.
 
 ## Dev builds re-prompt for notification permission
 
@@ -314,8 +308,10 @@ accepted.
 The forwarded agent socket ends with the master's connection, so
 `agent.sock` on the host points at nothing until the recovery loop
 publishes again. A pane that uses the agent in that interval fails. The
-last publication wins: two windows to one host, or two Macs, link the agent
-of the window that connected last, and a window close leaves its link. The
+last publication wins: two connections to one host (two Kido.app
+processes, or two Macs) link the agent of the connection that
+published last, and a connection's end leaves its link. The windows
+of one connection share its master and its one link. The
 server replaces a dangling link with its own inherited agent only when it
 starts. The publisher checks `agent.sock` and then renames over it; a file
 that a process of the same user puts there between the two steps can be
@@ -338,10 +334,11 @@ HOST" with the text. `ko HOST` has the same limit. Status: accepted.
 
 ## The remote restore and echo are not measured
 
-`make rtt` (`app/scripts/rtt.py`) is measured only as a 2000-row smoke on
-localhost without delay. The 100k-line restore, the echo at 50, 150 and
-300 ms and the compression decision wait for ko's delay proxy
-(`~/Workspace/kido-app-notes/k7-rtt-plan.md`). Status: open.
+`make rtt` (`app/scripts/rtt.py`) runs through ko's delay proxy
+(`bench/rtt_proxy.py`) when it gets a delay or a bandwidth. It is
+measured only as a 2000-row smoke on localhost without delay: the
+100k-line restore and the echo at 50, 150 and 300 ms are not measured
+with this harness. Status: open.
 
 # Dev/tooling
 
@@ -354,15 +351,15 @@ accepted; run targets one at a time.
 
 ## AppKit warns about the sidebar's theme-frame overlays
 
-`make visual` prints "adding an unknown subview: Kido.FocusEdge" once
-for each window. The sidebar's `viewDidLayout` (`app/App/Sidebar.swift`)
-adds the focus edge, the separator and the shadow to the window's theme
-frame (`contentView.superview`), so they draw over the toolbar region, and
-AppKit warns on every subview of the theme frame that it does not know.
-The views stay out of the `contentView` (the window has
-`.fullSizeContentView`), because there they go under the titlebar
-container; `addSubview(_:positioned:relativeTo:)` keeps the warning. The
-warning has no other effect. Status: accepted.
+The sidebar's `viewDidLayout` (`app/App/Sidebar.swift`) adds the card
+edge, the separator and the shadow to the window's theme frame
+(`contentView.superview`), so they draw over the toolbar region, and
+AppKit warns ("adding an unknown subview") on every subview of the
+theme frame that it does not know. The views stay out of the
+`contentView` (the window has `.fullSizeContentView`), because there
+they go under the titlebar container;
+`addSubview(_:positioned:relativeTo:)` keeps the warning. The warning
+has no other effect. Status: accepted.
 
 ## Xcode output can be misleading
 
@@ -382,12 +379,3 @@ compatibility contract. A pin bump can break app builds or behaviour for
 developers and users; nothing heals until integration is repaired. Audit
 each pin bump with targeted tests (medium recurring work), or own a
 narrower embedding boundary (large). Status: accepted dependency risk.
-
-## Ghostty clone cost before CI
-
-The Ghostty submodule is a substantial additional source checkout; the CLI
-CI does not build the app. Measure the fetch and build cost before you add
-an app job; do not assume an acceptable CI budget.
-This affects CI startup and developer setup, not running panes. Cache the
-pinned checkout/artifact or use a suitable shallow fetch (medium tooling
-work). Status: parked pending app CI; cost unverified here.

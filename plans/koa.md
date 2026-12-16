@@ -14,8 +14,10 @@ own unit and decision before implementation.
 4. **Terminal resume picker.** Consider an in-process picker only
    with a design that preserves terminal ownership before the page
    starts and bounds cancellation and startup failure.
-5. **Queue patch.** Remove the clearQueue patch only when the selected
-   pi API preserves custom messages during user queue take-back.
+5. **Queue take-back.** `clearPrompts` (`koa/koa-agents.ts`) clears
+   pi's queue and restores the entries that were not taken, through
+   pi's private queue fields. Replace it only when the selected pi API
+   preserves custom messages during user queue take-back.
 6. **Runtime file completion.** Consider querying files in the runtime
    instead of on the host. This needs a latency and cancellation design;
    it is not scheduled.

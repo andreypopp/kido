@@ -47,8 +47,10 @@ changes, the producer and the consumer change together.
   drops the whole entry: the annotation is stale or belongs to another
   text.
 
-One entry describes one text block. A second entry for the same
-`reply` replaces the first in the consumer. A reply with several text
+One entry describes one text block. The newest entry that the
+consumer accepts for a `reply` replaces the earlier one; an entry
+whose annotations are all dropped is not accepted and replaces
+nothing. A reply with several text
 blocks gets one entry for each block that has annotations.
 
 ## Posts
@@ -96,11 +98,7 @@ it renders the Markdown, so that the markers stay out of the syntax.
 
 ## Annotation types
 
-    Annotation =
-      { type: "question"; range: [number, number];
-        kind: "choice" | "yes_no" | "open"; options: [number, number][] }
-
-A consumer drops an annotation whose `type` it does not know, and a
+`Annotation` in `koa/koa-records.ts` is the shape. A consumer drops an annotation whose `type` it does not know, and a
 `question` whose `kind` it does not know. It creates nothing for an
 entry whose annotations are all dropped.
 
@@ -109,7 +107,7 @@ sentence or one list item, including the item's marker. `kind` says
 what answers it: `choice` has `options`, each a span inside `range`
 with the text of one alternative; `yes_no` is a question or a proposal
 that the user accepts or refuses; `open` asks for a fact or a text.
-`options` are ignored for a kind other than `choice`.
+Only `choice` requires `options`; they are ignored for another kind.
 
 For koa's controls and composer behavior, see
 [design-koa.md](design-koa.md#reply-annotations).

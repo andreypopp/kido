@@ -139,9 +139,10 @@ process exits.
 
 A pane's exit status comes from `ko-pane`, which reaps its program and
 sends a `dead` frame; the coordinator reaps `ko-pane` itself on
-`SIGCHLD`, and a page pane's program, whose exit removes its pane. A terminal pane whose program exited stays as a dead pane with its
+`SIGCHLD`, and a page pane's program, whose exit removes its pane. A terminal pane whose program exited is a dead pane with its
 status and signal, and its `ko-pane` stays alive to hold the screen
-until a client removes the pane. The run rules of design.md need this.
+until the pane is removed: by the sweep, at once for the default
+`close: exit` (protocol.md, section 10), or by a client.
 
 The protocol is HTTP/1.1 over the unix socket, with WebSocket for the
 long-lived streams. Each stream is its own connection, so a flood in
@@ -163,9 +164,11 @@ panes (`pane.rs`, `panes.rs`; a pane's `Body` is its `pane_proc.rs`
 child, or the program of `page_program.rs` for a page pane), the
 clients (`client.rs`), the layout document (`layout.rs`) and the
 waiters; `panes.rs` also holds the removed panes until their
-processes end, with the escalation; `state/pane_ops.rs` holds `POST /panes`, the pane stop
-and what a pane identity may do (`router.rs` checks
-the identity itself), and `state/sweep.rs` the sweep. `view.rs` and `delivery.rs`
+processes end, with the escalation; `state/pane_ops.rs` holds `POST /panes` and the pane stop.
+`authority.rs` decides who a request acts as and what that caller
+reaches, and `removal.rs` orders a removal with its cascade; both
+are verified, as is the sweep's decision in `panes.rs`, which
+`state/sweep.rs` applies (verification.md, "Verus"). `view.rs` and `delivery.rs`
 are the verified stream path
 (verification.md, "Verus"); `webview.rs` holds a pane's webview record
 (its page, its serve stream and its requests in flight) and
@@ -311,8 +314,11 @@ cuts the stream at the record headers (`ko_vt/src/cut.rs`), which is
 also how `images=none` drops the payload records: the decoder keeps
 those images pending, and the client fetches the pixels as resources.
 
-A client decodes on a thread whose reader blocks on the view, swaps
-its terminal at READY, and keeps reading until the last slice. A new
+A client swaps its terminal at READY and keeps reading until the
+last slice. The terminal client collects the slices in memory on its
+loop and decodes from that buffer (`ko_tui/src/mirror.rs`); the Apple
+FFI decodes on a worker thread whose reader waits on a queue that the
+I/O thread fills (`ko_client/src/ffi/view.rs`). A new
 snapshot abandons a decoder in progress. A partial mirror that wants
 history takes a full snapshot and swaps terminals; this is the cost of
 the first scroll-up over a slow link, never a cost of attach.
@@ -454,9 +460,8 @@ At its start, before it accepts a connection, the server reads
 `sessions/`. A file that does not belong to the server's uid, has a
 group or other bit, does not decode or does not agree with its
 directory, or names an id that another file has, becomes
-`layout.bad`, and the log names it. A file from before session floats
-has no `floats` in its session, so it does not decode and is set
-aside; there is no migration (decided 2026-12-13; AGENTS.md, "No
+`layout.bad`, and the log names it. There is no migration: a file
+of an older shape does not decode and is set aside (AGENTS.md, "No
 backward compatibility"). Each good file gives one closed
 session, in the order of `order`, then by id. No program and no
 runtime starts. With `server: persist: false` the server reads and
@@ -1164,9 +1169,9 @@ when the path is absent or a link to no socket file
 
 ### 4.14 The configuration file
 
-ko has one configuration file, for what cannot be derived:
-`$XDG_CONFIG_HOME/ko/config.yaml`, else `~/.config/ko/config.yaml`,
-else the file of `ko server --config FILE`. It has one top-level key
+ko has one configuration file, for what cannot be derived: the file
+of `ko server --config FILE`, else `$XDG_CONFIG_HOME/ko/config.yaml`,
+else `~/.config/ko/config.yaml`. It has one top-level key
 for each owner: `server:` and `runtimes:` are the server's, `app:` is
 Kido.app's. Each host reads its own copy: a server reads the file of
 the host that it runs on, and Kido.app reads `app:` from the Mac's
@@ -1298,9 +1303,7 @@ terminal panes as they are. `sidebar.font_size` and
 its own range; the file can hold a detail size larger than the title
 size, and the app clamps it to the title size where it uses it, so a
 later change of the title size does not invalidate the file.
-A removed key, such as the old `window.sidebar_shade`,
-`sidebar.shade` or `sidebar.density`, is the plain unknown-field
-error. The server does not decode `app:`.
+An unknown key is the plain unknown-field error. The server does not decode `app:`.
 
 **The C ABI.** Kido.app reads the file through `ko_client`, because
 the app must work without a server. `ko_config_defaults` returns the
@@ -1400,7 +1403,7 @@ sending and still reads the answer. A server certificate that is not valid
 and a refusal of the client's certificate are final: the client
 stops and does not reconnect. A proxy's 502 is no server.
 
-HTTP/3 (plans/remote-mtls.md, section 5) runs on one QUIC connection
+HTTP/3 runs on one QUIC connection
 for each client, driven by `ko_client/src/wire/quic.rs` on the same
 loop as every other descriptor: `quiche` holds the QUIC and HTTP/3
 state, and ko owns only the driver and one owner of the HTTP/3
@@ -1421,6 +1424,16 @@ WebSocket close, fails every handle at once, and is a lost link. A
 request whose headers were sent before the loss is unanswered, as a
 TCP request whose write was sent.
 
+The decisions: HTTP/3 goes through the proxy, so ko gets no relay,
+no second TLS terminator and no change of the server. `quiche` was
+chosen because it has no runtime and leaves ko no frame, QPACK or
+QUIC state code of its own. `quinn-proto` with a hand-written HTTP/3
+subset worked in a spike and adds no C, but ko would own the QUIC
+driver state and the HTTP/3 and QPACK parsers; `s2n-quic` has no
+supported way to drive it from a loop without futures. There is no
+session resumption and no 0-RTT, because a proxy with client
+authentication gives no tickets (kow.md, "Threat model").
+
 The transport choice: a remote endpoint (`Endpoint::Remote`) holds
 both the TCP TLS target and the QUIC configuration, and the choice
 that the I/O thread keeps for it while the endpoint lives (a client's
@@ -1439,8 +1452,8 @@ reason to try TCP. Only the handshake decides: a failure after it
 views and uploads use the transport of the current join and never
 choose one themselves. The standalone probe (`ko_client_probe`),
 which has no I/O thread, always uses TCP and does not change the
-kept choice. The limit is provisional until the droplet session
-(plans/remote-mtls.md, P7). The QUIC TLS context comes from the
+kept choice. The limit is provisional until the field measurements
+(plans/remote-mtls.md). The QUIC TLS context comes from the
 same setup as TCP (`configure` in `endpoint/tls.rs`), with the same
 signer, verifier and failure kinds, and ALPN `h3`; SecTrust's pause
 is BoringSSL's verify retry inside `quiche`, and the trust `Wake` is
@@ -1473,8 +1486,8 @@ stream, 24 MiB for the connection), which isolated no stream. The connection win
 hold 256 MiB in `quiche`, 4 MiB in the HTTP/3 mailboxes and up to
 64 MiB of data callbacks that the app has not run yet. Caddy's QUIC idle timeout is 30 s and its server
 sends no keep-alive, so the client sends an ack-eliciting packet at
-an interval below that: the I/O thread's is 15 s, until the droplet
-session (plans/remote-mtls.md, P7) fixes it. The driver keeps
+an interval below that: the I/O thread's is 15 s, until the field
+measurements (plans/remote-mtls.md) fix it. The driver keeps
 `quiche`'s spare source connection ids full (limit 4) for migration.
 A close or a drain of the connection is a lost link.
 
@@ -1487,8 +1500,8 @@ with a new port also when that address is the same, and the old
 socket is closed at once, because its route may be gone; QUIC
 retransmits what it carried, so a view goes on with no new upgrade
 and no gap. The client probes the new path, and the server's answer
-validates it; a failed validation, or none within 5 s (provisional until the droplet session,
-plans/remote-mtls.md, P7), is a lost link. `quiche` keeps every old
+validates it; a failed validation, or none within 5 s (provisional until the field measurements,
+plans/remote-mtls.md), is a lost link. `quiche` keeps every old
 path of a client and gives the server's new connection ids back to
 them, so one connection migrates at most three times; the next hint
 finds no spare id and rejoins. A TCP link rejoins on a hint only when

@@ -85,13 +85,17 @@ behind the output that the view's queue and spill already hold; only
 this close means the end of the pane, and a client treats it as that,
 not as an outage. A server that stops (`ko kill-server`, `SIGTERM`)
 closes each `/client` link with code 1001 (going away); only this
-code means the end of the server, and a client detaches on it
-instead of reconnecting. On a TLS endpoint (below), 1001 is a lost
+code means the end of the server. The terminal client detaches on
+it instead of reconnecting; Kido.app's engine reads it as a lost link
+and connects again (plans/ko-client-lifecycle-proof.md has the
+change that is not built). On a TLS endpoint (below), 1001 is a lost
 link: the proxy in front of the server sends it to every WebSocket
 when it restarts while ko runs. The reconnect finds out whether the
 server ended: no answer or a 502 is no server, and a welcome with
-another `instance` is a new server. A client reads the code, never
-the reason.
+another `instance` is a new server. A client reads the code, not
+the reason, with two exceptions: the reason `gone` of a pane's
+removal, and the close of a port forward, whose failure a client
+decodes from the code and the reason (section 18).
 
 Each side answers a received close frame with a close frame of the
 same code and reason (RFC 6455, section 5.5.1), unless it sent its own
@@ -126,18 +130,11 @@ before it closes; a client or proxy that still sends the body then
 gets no broken pipe and reads the answer (RFC 9112, section 9.6).
 
 Remote: the client asks its SSH ControlMaster for a unix socket
-forward, `ssh -O forward -L <local>:<dir>/socket host`, and connects to
-`<local>` as if the server were local. Each connection is one
-`direct-streamlocal` channel with SSH's per-channel window as the
-remote backpressure. These channels are not sessions, so sshd's
-`MaxSessions` does not cap the number of views. The remote side does
-not differ from the local side: there is no stdio bridge. The
-client finds `<dir>/socket` through the master with `ko server
---print-socket --ensure`, which starts the remote server when none
-runs, on a connect and on each reconnect. OpenSSH reports a refused
-forward and a missing socket with the same message, so the client
-asks the remote `ko api /version` through the master to tell them
-apart. A host that refuses unix-socket forwarding is unsupported.
+forward and connects to its local end as if the server were local
+(design-ko.md, section 5, describes the forward, the server's start
+and the failures). The remote side does not differ from the local
+side: there is no stdio bridge. A host that refuses unix-socket
+forwarding is unsupported.
 
 Authentication on the host socket is the peer uid check on accept,
 with the state directory's mode as a second layer. The server admits
@@ -154,9 +151,11 @@ TLS: the client core (`ko_client`) also reaches a server through a
 proxy that ends TLS 1.3 in front of the socket and authenticates
 each device by its client certificate. The client sends the same
 HTTP/1.1 and WebSockets over TLS; the `Host` header is the endpoint's
-host name, where a unix socket sends `localhost`. Each connection is
-one TCP connection with a full handshake, as each connection on the
-socket is one socket connection. A proxy answers 502 while no server
+host name, where a unix socket sends `localhost`. On TCP, each
+connection is one TCP connection with a full handshake, as each
+connection on the socket is one socket connection; the client tries
+HTTP/3 first, where each is one stream of one QUIC connection
+(design-ko.md, section 5, gives the transport choice). A proxy answers 502 while no server
 runs, which the client treats as no server. A server certificate that
 is not valid, and a client certificate that the proxy refuses, end the
 client's reconnect attempts, as a refused hello does: the next dial
@@ -205,8 +204,8 @@ field. A type whose kinds carry no data is a string.
 
 Ids are a lowercase kind, an underscore and a decimal (`pane_N`,
 `client_N`), so a path needs no encoding and a log line shows the
-kind. Sessions and windows exist only inside the layout document
-(section 7); only panes and clients have paths. Times are integer
+kind. Sessions and windows are created only inside the layout document
+(section 7). Times are integer
 nanoseconds of the server's monotonic clock, plus unix nanoseconds
 where a wall time is needed.
 
@@ -459,9 +458,9 @@ skip or a paste result.
 - A snapshot is a slice of a libghostty-vt snapshot stream; the
   first and last slices are flagged, and the snapshot is `full`
   (records to FINISH) or `screen` (records to READY only). The client
-  feeds slices to one decoder on a thread whose reader blocks on the
-  WebSocket (the decoder pulls and treats a zero-byte read as EOF),
-  calls `ready` once READY is in, swaps the surface's terminal to the
+  feeds slices to one decoder (the decoder pulls and treats a
+  zero-byte read as EOF; design-ko.md, 4.4, gives the two clients'
+  threads), calls `ready` once READY is in, swaps the surface's terminal to the
   decoded one, and keeps reading until the last slice. Bytes after
   the snapshot's offset apply to the decoded terminal. A new snapshot
   that begins while one is decoding abandons the old decoder.
@@ -519,7 +518,7 @@ and the sweep that removes the pane.
 
 Backpressure: when a view's write would block, the server stops
 writing it and counts. When the connection drains, if the unsent
-bytes are below `resume_threshold` (64 KiB) it writes them and their
+bytes are below `RESUME_THRESHOLD` (`ko_server/src/view.rs`) it writes them and their
 markers from the ring, under the same resize rule as opening;
 otherwise it writes a skip and a `screen` snapshot at the current
 offset. The ring is 1 MiB per pane and stores markers at their
@@ -815,12 +814,13 @@ invariants.
   change of a pane's row (its title, pwd, foreground, status, death,
   variables) never moves the revision, so it never
   makes a concurrent `PUT` stale (decided 2026-11-03); it travels in
-  its own event (section 6). A pane whose program exits stays in the
-  document, so its death is a row change.
+  its own event (section 6). A terminal pane's death is a row change;
+  its removal, which the sweep makes at once for `close: exit`
+  (section 10), is a layout change.
 - A `PUT` must keep every live pane: a document that omits one is
   `invalid`. A new session or window has no `id`; the server allocates
-  it. A new pane is a leaf of a window or a float of a session whose `pane` is `{new: {cwd?,
-  command?, env?, vars?, parent?, close?, runtime?}}` (`CreatePane`); its `vars`
+  it. A new pane is a leaf of a window or a float of a session whose `pane` is `{new: ...}` with a
+  `CreatePane` (`ko_wire/src/protocol.rs`); its `vars`
   have the limits of the pane variables below, and a refused one is
   `invalid` with the document unchanged. A pane without `command` runs
   `ko shell`. A `command` (`Command`) is an `argv` with an absolute
@@ -830,8 +830,9 @@ invariants.
   `runtime`, the runtime's `koa` setting places a `koa` pane
   (design-runtimes.md, "A koa command in a runtime"). The command
   decides the pane's surface: a `page`, and a `koa` without `browser`,
-  give a page pane (section 16), every other a terminal pane. `parent` and `close` are the pane's for its life, and
-  its row carries them from the layout event that adds it. `parent`
+  give a page pane (section 16), every other a terminal pane. `parent` is the pane's for its life, and `close` changes only
+  through `PATCH /panes/pane_N` (below); the pane's
+  row carries them from the layout event that adds it. `parent`
   must name a pane that is not dead: an unknown one is `not_found`, a
   dead one `gone`; a caller that acts as a pane may name only itself.
   No cycle can form, because the parent exists before the child.
@@ -909,7 +910,7 @@ invariants.
   2026-11-02). A pane whose `ko-pane` process ends
   leaves the document by itself, and so does a page pane whose
   program ends; a terminal pane whose program exits stays,
-  dead, until a `DELETE`. The server keeps running with an empty
+  dead, until the sweep or a `DELETE` removes it (section 10). The server keeps running with an empty
   document when the last session goes.
 - A session is `open` or `closed`, by its `state`. A closed session
   is a saved session of an earlier server (design-ko.md, "Saved
@@ -929,8 +930,10 @@ invariants.
 - Each window's `focus` is read-only: the server sets it and a `PUT`
   ignores it. It names the window's last-focused tiled pane (section
   3), never a float; a new window starts with its first leaf, and
-  when that pane leaves the window, the focus goes to the window's
-  next leaf in document order. The focus is outside the revision (decided 2026-11-02): a
+  when that pane leaves the window, the focus goes to the nearest
+  `parent` ancestor of it that the window still has, else to the next
+  remaining leaf after it in the old document order, else to the
+  nearest one before it. The focus is outside the revision (decided 2026-11-02): a
   selection by a client whose terminal has focus does not bump the
   revision and cannot make a concurrent `PUT` stale. It sends a
   `focus` event with the window and the pane on every `/client`.
@@ -1125,8 +1128,9 @@ characters, at most 256 bytes, percent-decoded from the path. A dead
 pane keeps its variables until it is removed. The server stores and announces
 variables and reads only the `koa.*` and `ssh.*` names under the
 trust rules of design-program-status.md. `ko.runtime` is a generic
-marker that the server does not read: a program in a host pane that
-runs its work in a runtime names the runtime there, for clients. `ko ssh` sets `ssh.dest` and `ssh.args`
+marker that a program in a host pane may set when it runs its work in
+a runtime; neither the server nor a client of ko reads it
+(design-runtimes.md, "Clients"). `ko ssh` sets `ssh.dest` and `ssh.args`
 before it execs ssh, and the model believes them only while the
 pane's foreground process is `ssh`.
 
@@ -1347,8 +1351,8 @@ empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
    with every pane's row, is the tree's input; the later events keep
    it current. Then send the size report of every window that the
    app window displays (section 3).
-2. For each visible pane, open a view with `history=all` and
-   `images=none`, and fetch the images with placements on screen in
+2. For each visible terminal pane, open a view with `history=all` and
+   `images=none` (a page pane has no view; section 16), and fetch the images with placements on screen in
    parallel.
 3. Send input events as text messages on the focused pane's view.
 4. On a window switch, close the old views and open the new ones, and
@@ -1364,8 +1368,9 @@ empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
    the views with the end of the bytes that the mirror applied:
    bytes and markers resume if inside the ring, else a snapshot. An
    offset is reused only when the `Welcome`'s instance equals the one
-   the client saw before; a new server restarts pane ids at
-   `pane_1`, so an old offset would resume on an unrelated pane. A
+   the client saw before; a new server has new panes and new rings,
+   also where it keeps the id counters of its saved sessions, so an
+   old offset would resume on unrelated bytes. A
    mirror has an offset to resume from only after a full snapshot;
    a mirror inside a snapshot, or with a screen-only snapshot, opens
    again without an offset. The Apple FFI is stricter: its view has an

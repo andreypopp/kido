@@ -5,7 +5,7 @@ A terminal server for coding agents. It supports pi and Claude Code.
 Website: <https://kido.tools>
 
 Kido runs `ko`, its server and command-line client. ko holds the
-terminal of every pane, collects the status of every agent and shell,
+terminal of every terminal pane, collects the status of every agent and shell,
 and runs agents as subagents of each other. Kido.app is the native
 macOS client. koa is the pi harness: it shows a pi session as a page
 in a pane and adds subagents, messages between agents and an async
@@ -172,9 +172,11 @@ status.
 See [docs/design-koa.md](docs/design-koa.md) for koa's page, browser mode, agent tools and runtime requirements.
 
 `ko prompt` sends
-text from stdin to the one other agent in your window, over its
-message stream or as a paste for a native agent. Use `--target PANE`
-to send to another live agent pane in your session.
+text from stdin to the one other agent that shows with your pane
+(the tiled panes of its window and the session's floats; from a
+float, the whole session), over its message stream or as a paste for
+a native agent. Use `--target PANE` to send to another live agent
+pane in your session.
 
 In a ko pane, Neovim loads ko's plugin: `:KSend` sends a prompt, with
 the selected lines, to an agent, and `:KAdd` collects prompts for
@@ -212,7 +214,7 @@ make verify     # the whole verification: build, the static Linux ko, lint, unit
 The other targets:
 
     make checks  the checks of the paths that a unit changed (scripts/checks.sh); DRY=1 prints the plan
-    make verus   cargo verus verify on ko_pane_wire and ko_server with the pinned Verus release, downloaded once into build/verus/
+    make verus   cargo verus verify on the crates of scripts/verus.sh with the pinned Verus release, downloaded once into build/verus/
     make build-linux  the static Linux ko (LINUX_ARCHS, default the host's); check-static checks it
     make test  ko's cargo tests and the loom models, without the e2e suite
     make e2e E2E=name  the e2e suite against build/ko/bin/ko

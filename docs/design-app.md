@@ -3,7 +3,8 @@
 Open gaps and accepted limits are tracked in [Known issues](known-issues-app.md).
 
 Kido.app (`app/`) is a native macOS client of a ko server. It renders
-every pane with libghostty, beside a native sidebar. The app talks to
+every terminal pane with libghostty and shows a page pane in a web
+view ([Webview panes](#webview-panes)), beside a native sidebar. The app talks to
 the server only through `ko_client`, ko's Rust client core, which it
 links as a static library and calls through its C ABI
 (`ko_client/include/ko_client.h`). The Swift package
@@ -597,8 +598,9 @@ connection ends, so the short session suffices. The master itself honours
 the configuration (`ForwardAgent` yes, no, a path); every other passenger
 and the check have `ForwardAgent=no` and run under `env -u SSH_AUTH_SOCK`.
 After a master loss the link dangles until the recovery loop publishes
-again. The last publication wins across windows and Macs, and a window
-close leaves the link. Setting up the remote (the master, the query, the
+again. The connection owns the master and its publication, so the
+windows of one connection share one link; the last publication wins
+across connections and Macs, and a connection's end leaves the link. Setting up the remote (the master, the query, the
 forward, the link) is administrative and may write in the server's state
 directory; the client actions (the dial, views, image fetches, API calls,
 the probe) only connect to `<dir>/socket`.
@@ -1751,7 +1753,9 @@ or promises are refused.
 Surfaces are kept per window, for the most recently shown windows of
 any session while their retained panes total at most 32; the rest have
 none. A window's retained panes are every pane view that it keeps,
-shown or hidden ("Hidden pages"), because each has a surface. A
+shown or hidden ("Hidden pages"): a terminal pane's view has a
+Ghostty surface, and a page pane's view has its web view in place of
+one. A
 window gains its surfaces when shown. Showing another window evicts the
 least recent past the budget, never the shown one, off the switch path.
 A surface is freed in `PaneView.deinit`, after the utility-queue
@@ -1817,7 +1821,7 @@ in the same shifted grid coordinate space, with the point-to-cell inverse
 unchanged. Floating bounds end at the same pixel-aligned 12pt bottom margin,
 so a float's existing bottom padding remains above that margin. Dividers have
 six-point hit areas; [Focus treatment](#focus-treatment) marks the focused pane; a
-pane shows the window’s shared glass toolbar only in its top-right hot
+pane shows the window’s shared toolbar, a painted capsule, only in its top-right hot
 zone: the toolbar frame plus 24pt to its left and below, clipped to the
 pane. It splits, zooms and closes through the same commands as the menus.
 The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
@@ -2974,7 +2978,7 @@ or floating, tabs use the pane row marks: red dot, orange dot, green running
 dot and green check. Docked tabs show only red and orange; quiet shows nothing.
 Accessibility labels follow the visible mark with " — error", " — waiting",
 " — running" or " — done". The marks are the sidebar rows' glyphs in the
-theme's colours; a working agent's tab shows the three dots at rest. A
+theme's colours; a working agent's tab shows the running dot. A
 tab is a square cell with no fill but the active tab's band. In it: the
 window's number in the code font at 10pt, faint, 14pt from the cell's
 start, on the name's baseline; 6pt after it the name, 12pt, secondary, left-aligned and cut at
@@ -3237,9 +3241,10 @@ Done/completed is a plain checkmark in the running colour, about 6×4pt
 at a 2pt stroke. The lingering checkmark and × have the same footprint
 and stroke, in the secondary ink. A running agent has its own status,
 `SidebarRow.Status.working` (an agent pane, or a record of a promptable
-koa subagent or of an agent program): three 3pt faint dots, 3pt apart,
-which bounce 2pt up in a 1.1s cycle with a 180ms stagger (`WorkingDots`),
-and stand still under Reduce Motion. A mark's right edge is the
+koa subagent or of an agent program), with the mark of a running job:
+the dot in the running colour. The three animated dots (`WorkingDots`,
+still under Reduce Motion) mark only a wait of the connection: a
+location or a session that connects, reconnects, opens or starts. A mark's right edge is the
 trailing edge for every mark width. The pointer on a closable row's mark
 shows `×` in its place, a 12pt text glyph in ink with no fill; the title
 does not change. In an outage, a row is drawn at 50% opacity (65% in a
@@ -3302,10 +3307,10 @@ login PATH, in a runtime as the runtime's setting says, and a missing
 `koa` is a failed start whose row stays and whose screen says that
 koa was not found on the login PATH.
 Kido.app does not bundle koa. The server names the window "koa".
-The row's title comes from the pane's foreground ("ko", then the
-login shell) until the `koa` shim sets the OSC title "koa" before it
-starts node; then it reads "koa", regular, idle, until koa names
-itself. The menu's splits make the new
+The pane is a page pane, with no terminal and no OSC title: its row
+has no status until koa publishes its root record, and then takes
+its title and state from that record
+(design-program-status.md, "The record set"). The menu's splits make the new
 pane from the pane they act on. The new pane takes the source row's
 `runtime` (`KoModel.newPane`), so a routed pi's pane gives a host
 pane. Its `cwd` names the source pane, and the server moves that
@@ -3367,7 +3372,7 @@ faint, in ink under the pointer. With no location the list is the ungrouped one.
 location with no session shows its header only; without a model yet,
 its header shows the three dots. Every wait of the list (a location
 that connects or recovers, a Local session that recovers) is the three
-dots of a working mark, never a spinner.
+animated dots (`WorkingDots`), never a spinner.
 
 A session header is the session's name, title size + 2 at weight 600
 in ink, with 10pt above it, for a Local and a remote session alike: a
@@ -3482,11 +3487,11 @@ holds the formulas. The rules that a change breaks most easily:
 - At the default sizes every length is the number that the prose of
   this section gives. The pt values in this section are those
   defaults.
-- The title size sets pane titles, the title line (title × 1.36),
+- The title size sets pane titles, the title line,
   the nesting step of records, the runtime footer's names and its
   config-error message. The detail size sets every other text: the
-  window number and its column (detail × 1.4), second lines and their
-  line (detail + 4), the runtime suffix, the clock, the fold mark, the
+  window number and its column, second lines and their
+  line, the runtime suffix, the clock, the fold mark, the
   `+N` of folded children and the footer's captions. Detail text on a
   title's line sits on the title's baseline (the window number, the
   suffix, a footer caption) or, beside the marks, has its digits'
@@ -3712,10 +3717,9 @@ the completion of the matched select request in `handle(.selected)`. So a
 selection that fails, or that a later gesture supersedes, records nothing,
 and a selection that the app makes on its own (the first selection, a
 resume, the repair after a pane goes, a selection from another client,
-`ensureSession`) has the cause `automatic` and records nothing. The paths
-that used to select without `perform` (a new session or window from
-`create`, a click on a pane that has no placement yet) now wait in the
-same transaction. A window switch queued behind a pending selection
+`ensureSession`) has the cause `automatic` and records nothing. A new
+session or window from `create`, and a click on a pane that has no
+placement yet, wait in the same transaction. A window switch queued behind a pending selection
 gives the selection its own cause, so a superseded Back does not move
 the cursor. Before the first user navigation, the history takes the
 window's active pane as its start, so the first Back returns there.
@@ -4477,7 +4481,7 @@ name; for a remote window `host · session`, with the host's label; for a `ko ss
 window, `session · destination`. Body: `Waiting` or
 `Waiting: <caption>`, else `Exit <code>: <command>` for a command, else
 `Failed` or `Failed: <caption>`. Nothing is truncated by the app.
-Identifier is owner and pane, so a repost replaces; thread identifier is
+Identifier is connection and pane, so a repost replaces; thread identifier is
 the host key; category `waiting` or `failed` supplies the hidden-preview
 placeholders "Waiting for input" and "Failed"; sound is the default; the
 click target (host, server instance, session, window, pane) travels as
@@ -4600,8 +4604,8 @@ underlying window/terminal, not a cached opaque material rectangle.
 Each visual target also launches a private, background copy and sends SIGTERM
 to its main-dispatch handler, checking natural exit after asynchronous quit
 completion.
-Liquid Glass (sidebar and pane toolbar) and animation/scroll smoothness are
-not covered. Re-record with `make visual RECORD=1` after intentional visual
+The sidebar's Liquid Glass and animation/scroll smoothness are
+not covered; the pane toolbar is a painted capsule and has snapshots. Re-record with `make visual RECORD=1` after intentional visual
 changes, a macOS update or a different backing scale, and review the images
 and layout diffs. References live in `app/VisualTests/__Snapshots__`.
 

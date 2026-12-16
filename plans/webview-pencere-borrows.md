@@ -17,10 +17,13 @@ and ran nothing.
    token from its capability answer (spec §6.1, §14). Possible borrow:
    enter only while the pane has an open serve stream, or only from
    the pane's foreground program.
-2. **Close reasons to the program.** pencere tells the program why its
-   view closed, for example when the user dismissed it (spec §10.5).
-   Check whether ko's serve stream tells the program that the user or
-   the client left the page. If not, a program cannot react to it.
+2. **Disconnect reasons to the program.** pencere tells the program
+   why its view closed (spec §10.5). ko already tells a program that
+   the user asked to close it: the `close` message, which the SDK
+   gives as its `close` event (docs/protocol.md, section 12;
+   `webview/index.ts`). Open: whether the serve stream tells the
+   program that a client detached or lost its link, as distinct from
+   a page that loads again.
 3. **A cache for page files.** pencere addresses bundle files by
    content and keeps them across loads (spec §8.5). The ko equivalent
    is HTTP cache headers on the proxy route, so that a remote page,

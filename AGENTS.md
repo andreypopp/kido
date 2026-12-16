@@ -372,7 +372,8 @@ Conventions:
   replays the target's corpus, or fixed cases, through the same
   function on stable. The entry functions are in a module `fuzz`
   under `cfg(any(test, feature = "fuzz"))`, which only
-  `fuzz/Cargo.toml` enables. A model in a target never reuses the
+  `fuzz/Cargo.toml` enables; the one exception is `control`, which
+  calls `ko_pane::control`, the code of the binary itself. A model in a target never reuses the
   formula of the code under test. Only `fuzz/` reads `KO_FUZZ_*`.
 
 **koa.** Follow [docs/design-koa.md](docs/design-koa.md) for the

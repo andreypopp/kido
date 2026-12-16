@@ -203,7 +203,15 @@ Provisioning gives `me` what a Koa pane needs, and no credentials:
   `~/.local/share/ko-tools`, with `pi` and `claude` in `~/.local/bin`.
   npm checks every package against the lockfile's hash; Claude Code's
   native binary is one of those packages. A changed lockfile installs
-  again on the next run.
+  again on the next run. The pi version is the one that kow's pinned
+  koa release needs. koa refuses to start on a pi that is older than
+  the one it was built against (`checkPiVersion` in
+  `koa/koa-sdk.ts`), and provisioning does not read what the
+  installed koa needs. So a koa from `--checkout` or `--koa` that
+  needs a newer pi does not start in a pane until you install that
+  pi by hand (`npm install` in `~/.local/share/ko-tools`); a later
+  provisioning run replaces it only when the payload's lockfile
+  changed.
 - Debian's `fd-find`, linked as `fd` in `~/.local/bin` (Debian names
   it `fdfind`), for Koa's @-file completion and pi's find tool.
 - `~/.pi/agent/settings.json` from the payload's
@@ -251,8 +259,7 @@ validate`. Such a site is public unless it adds `tls { client_auth
 
 ## Threat model
 
-The design is in `plans/remote-mtls.md`, section 2. The facts that
-the operator must know:
+The facts that the operator must know:
 
 - A paired certificate and its key give root: the device is `me`,
   and `me` has sudo without a password.
@@ -292,6 +299,59 @@ the operator must know:
 - The software key in KidoPairing's test fixture
   (`app/Packages/KidoPairing/Tests/KidoPairingTests/testdata`) is
   public test data. Never pair it on a real server.
+
+The decisions behind these facts:
+
+- **One user.** The droplet has one user, `me`. Every part is judged
+  against the fact that a pinned certificate with its key is a shell
+  as `me`, and so root.
+- **No private CA and no database.** Each device has its own
+  self-signed certificate, which Caddy's leaf verifier pins from the
+  device folder. The folder is the one store, and a device exists
+  while its `.pem` exists: a pairing writes the sidecar first and the
+  `.pem` last, and a revocation deletes the `.pem` first.
+- **Revocation is a restart.** Caddy reads the folder's `*.pem` files
+  only when its configuration is provisioned, so a removed file has
+  no effect on a running Caddy. A connection policy with client
+  authentication disables session tickets, so every connection is a
+  full handshake with a client signature and a revoked certificate
+  cannot resume. After the restart, the only Caddy process read the
+  folder after the removal, and no connection of the old process
+  exists; this holds by construction and needs no probe with the
+  revoked key. A pairing restarts Caddy for the same reason. The
+  verifiers run on every connection only from Caddy 2.11.3, and get
+  the certificate bytes only from 2.11.4, which is why `provision.sh`
+  refuses an older Caddy.
+- **`ko-pair` checks the certificate profile.** Caddy's leaf verifier
+  checks the handshake signature and that the certificate is in the
+  folder. It does not check the EKU or the validity dates of a pinned
+  certificate. A `.pem` that Caddy cannot load stops Caddy's start,
+  so `ko-pair` runs `caddy validate` before it restarts Caddy and
+  removes the new files when the validation fails.
+- **The pairing proof.** The device signs the hash of the token and
+  of its certificate with the certificate's key, under a prefix that
+  separates this use of the key from its TLS signatures (`ko-pair` in
+  `kow/kow` and KidoPairing's `Pairing.swift` define the message; a
+  fixed vector in the fixture keeps the two sides from agreeing on a
+  wrong formula). The signature proves possession of the key without
+  a challenge round trip and binds the proof to this token. A request
+  with the right token ends the pairing whatever follows, so a token
+  works once: someone who reads the QR code first gets a device, the
+  operator sees a name and a fingerprint that are not theirs, and
+  the legitimate device fails. `ko-pair` keeps only the token's hash;
+  the token goes to no disk, no log and no argument list.
+- **Two host names.** The enrollment host has no client
+  authentication, and the ko host requires it. A request with the
+  SNI of the enrollment host and the `Host` of the ko host gets 421
+  from Caddy.
+- **DNS only.** The records are not proxied: Cloudflare's proxy would
+  end the TLS connection, so Caddy would never see the device
+  certificate, and it would not pass the UDP of QUIC.
+- **A browser on the user's Mac** cannot reach the key, and ko
+  refuses every request with an `Origin` header (docs/protocol.md,
+  section 1); Caddy passes the header.
+- **A pane is `me`.** It can run `sudo ko-pair` and pair a device.
+  Nothing defends against it: `sudo` in a pane is the user's own.
 
 ## Test locally
 
@@ -359,9 +419,19 @@ kow/kow kow/vm ssh true                               # pins the host key; no pr
 `build/ko/share/ko/linux/aarch64/` to `~/ko-install/linux/`,
 `build/koa/` to `~/ko-install/koa/`, the output of `kow/kow --extract
 DIR` to `~/ko-install/deploy/`, and the certificate to `~/ko-install`,
-with rsync (`-e "ssh -F kow/vm/ssh_config"`), then run `sudo
-~/ko-install/deploy/provision.sh --tls-cert ... ko.vm.test
-192.168.64.0/24 10.99.0.0/24`.
+with rsync (`-e "ssh -F kow/vm/ssh_config"`). `provision.sh` stops
+when the payload has no digest of a staged tree ("Repeated
+installs"), and `kow install` is what writes them, so write them in
+the guest with the payload's own script, as the source identity too:
+
+```sh
+cd ~/ko-install/deploy
+python3 tree-identity.py ../linux | tee ko-tree >ko-source
+python3 tree-identity.py ../koa | tee koa-tree >koa-source
+```
+
+Then run `sudo ~/ko-install/deploy/provision.sh --tls-cert ...
+ko.vm.test 192.168.64.0/24 10.99.0.0/24`.
 
 The smoke test needs a curl with HTTP/3, and Debian's curl has it.
 Run the payload's `smoke.sh` in the guest, from a network namespace:

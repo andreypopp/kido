@@ -148,7 +148,8 @@ because the server cannot see a `replaceState` or a fragment; the
 server only stores it in the pane's `PaneWebview`
 (`ko_server/src/webview.rs`) and in the saved session (protocol.md,
 section 16, "The location of a page pane"). The creation command
-runs again at each restore, and the program reads the location from
+of a saved page pane (design-ko.md, "Saved sessions", gives which
+panes are saved) runs again at each restore, and the program reads the location from
 the first surface message before it serves. Limits: 2048 bytes of
 printable ASCII, no fragment, visible to every client of the user and
 stored in the session's file, and a page that no client showed after
@@ -196,7 +197,9 @@ in flight have a pane-local cap. Waiting requests remain connections
 and waiters under the server's loop rule, not worker threads. A slow
 page affects its pane's requests, not unrelated server work.
 
-A remote client uses its existing ko connection for the proxy. It
+A remote client uses its existing ko endpoint for the proxy: each
+proxy request is one more connection through the same socket or
+forward, or one more stream of the client's QUIC connection. It
 needs no additional SSH port forward. A runtime program uses the
 runtime listener and its pane token for serving; the proxy remains a
 host-client route. A pane's parent changes none of these rules, and a page pane uses

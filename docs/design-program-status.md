@@ -76,8 +76,11 @@ route set.
   `set` as well as a route `replace_subtrees` (protocol.md, section
   6). Nothing evicts. A `clear` always succeeds.
 - A report whose id is in the set and whose fields equal the stored
-  record changes nothing: no serial and no event. Otherwise the stored
-  record is removed and the new one appended.
+  record changes nothing: no serial and no event. The one exception
+  is a root report from another owner than the stored root's: it
+  rebinds the root and advances the serial, also when the fields are
+  equal. A report that differs replaces the stored record in its
+  place; a new id takes its place by the order rule below.
 - A `clear` with the empty id removes every record. A `clear` with id
   `x` removes `x` and every record whose id starts with `x/`.
 - A primary prompt start (OSC 133 `A`) removes every record whose
@@ -153,8 +156,9 @@ Kido.app draws non-root records as child rows under the pane row,
 nested by id, in the published order: a record nests under the
 nearest ancestor id that is present among the non-root records, and
 siblings keep their published order. The client does not sort. Each child row shows the record's title, or
-its id, its raw state and its message. A visit does not acknowledge
-them. Claude Code reports each subagent this way, and koa its
+its id, its raw state and its message. A visit acknowledges the
+set's serial with the pane's outcome, and a record's done or error
+then draws quiet (design-app.md, "Sidebar"). Claude Code reports each subagent this way, and koa its
 subagents and jobs, as one replacement derived from its state
 (design-koa.md, "Status records and signals").
 
@@ -244,7 +248,9 @@ the case that matters is covered.
 The pane title is OSC 0/2 as the terminal holds it; a page pane's is
 the `title` of its root record (`Pane::status_title`). An agent row uses
 it unchanged for `SomeAgent`, and for `KoaAgent` without a name. A
-`Terminal` row does not use it. Claude Code sets `Claude Code` at
+`Terminal` row's status title does not use it; a client still shows
+the pane title on that row unless the status title is an explicit
+one (`title` in `ko_client/src/status.rs`). Claude Code sets `Claude Code` at
 startup, then a session summary.
 
 A pane's `fixed_title`, which its creator sets (protocol.md, section
@@ -268,7 +274,10 @@ failed or refused write never stops ssh:
   fish000` and `ssh -l bob fish000` give `fish000`, and `ssh
   bob@fish000` gives `bob@fish000`. If ko cannot parse the arguments,
   or the destination is absent, empty or hyphen-prefixed, it deletes
-  the variable but still runs ssh.
+  the variable but still runs ssh. An argument that is not UTF-8 is
+  the exception: ko then runs ssh with no write at all, so the marks
+  of an earlier ssh in the same pane stay, and ko trusts them while
+  this ssh is the foreground.
 - `ssh.args`: a JSON array of strings. The last element is the
   destination. The preceding elements are the kept options and their
   values, in the user's order. The remote command is not included.
@@ -391,8 +400,8 @@ no runtime name: the row's `runtime` is the one source of it.
   later than ssh's start. Then the session stays `interactive` for
   that destination, and the remote shell's markers give the phase.
 - Priming: `ko ssh` primes the remote shell when stdin is a terminal,
-  there is no remote command, and none of `-N -T -W -f -s -n -O -Q -V
-  -G` is given (design.md, "Priming a remote shell"). Otherwise it
+  there is no remote command, and no no-login-shell option is given
+  (design.md, "Priming a remote shell"). Otherwise it
   runs ssh with unchanged arguments.
 
 ## The published status

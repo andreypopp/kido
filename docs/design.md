@@ -17,7 +17,7 @@ Each owner holds its own facts:
 facts (protocol.md, section 7):
 
 - the window and session that contain each pane;
-- each pane's immutable `parent` and `close`;
+- each pane's immutable `parent`, and its `close`;
 - the pane's surface, terminal or page, for its life;
 - the pane's foreground command;
 - which clients show a pane and which has focus;
@@ -53,8 +53,8 @@ See [design-koa.md](design-koa.md#agent-extension-subagents-and-jobs) for the ex
 
 `ko prompt` reads its text from stdin and sends it to the server with
 its pane identity, its pane as `from` and an id that it mints. The
-server picks the one agent of the caller's window other than the
-caller, unless `--target PANE[/RECORD]` names another live agent in
+server picks the one other agent among the panes shown with the
+caller (protocol.md, section 11, gives that scope), unless `--target PANE[/RECORD]` names another live agent in
 the caller's session or a promptable record of it, such as a koa
 subagent, and delivers (protocol.md, section 11). A pane whose message
 stream is open, and every record target, gets the text as a message
@@ -82,11 +82,11 @@ with `--target`. When ko answers that the pane is no live agent, the
 plugin drops the association and continues; any other failure keeps
 it and sends nothing more, because a second `ko prompt` has a new id
 and can deliver the text twice. Without an association, `ko prompt`
-picks the one other agent of the window. When there is none or more
+picks the one other agent shown with the caller. When there is none or more
 than one (exit 4 or 5), the plugin shows the live agent panes of the
 caller's session from `GET /layout`, and the chosen pane becomes the
 association; `:KSetAgent` shows the same picker. An automatic choice
-makes no association, so it follows the window. The association
+makes no association, so it follows what shows with the caller. The association
 lives in the Neovim process. Every ko call is asynchronous.
 
 **Loading.** Neovim adds `$XDG_DATA_DIRS[i]/nvim/site` to its
@@ -385,8 +385,8 @@ bin directory is again first on PATH as the last step.
 `ssh host`. ko passes the command line unchanged, without `-t` or a
 remote command, unless all priming conditions apply: a destination, no
 user-supplied remote command, a local tty, and none of the
-no-login-shell options `-N`, `-T`, `-W`, `-f`, `-n`, `-s`, `-O`, `-Q`,
-`-V`, `-G`. For priming, ko adds `-t`. Every remote failure (an
+no-login-shell options (`interactive` in
+`ko_config/src/ssh_args.rs`). For priming, ko adds `-t`. Every remote failure (an
 unsupported shell, a missing `mktemp` or `base64`, a decoding failure)
 starts the same login shell without priming; a failed terminfo install
 only changes `TERM`. ko execs ssh, so signals, exit status and tty

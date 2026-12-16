@@ -55,7 +55,10 @@ this harness; its classification belongs to the status model.
 The host needs Node 24 or later and an installed pi. The client that
 shows the page needs neither. `koa/koa-child.ts` finds pi's package
 from its executable, including Homebrew's wrapper layout.
-`koa/koa-sdk.ts` loads that package, not a second installed copy.
+`koa/koa-sdk.ts` loads that package, not a second installed copy,
+and refuses a pi that is older than the one koa was built against
+(`checkPiVersion`): koa reads pi's private fields, so an older pi is
+a start failure with a message, not a later fault.
 Its resolve hook applies only to imports from koa's own directory,
 so a user's extension keeps its own module resolution.
 
@@ -431,9 +434,11 @@ a notice and keep serving. The surface decides only these edges:
   `OSC7577_TOKEN`, koa reports itself with OSC 7577 (docs/protocol.md)
   on stdout: `koa` and its restart arguments on the root session's
   file, with its directory, when the root first has a session file
-  and on each change of that file. A user quit (`/quit`, Control-C)
-  writes `clear`; `SIGTERM`, `SIGHUP`, the end of the view and
-  `/restart` do not, so the pane comes back with koa. A report
+  and on each change of that file. A user quit (`/quit`, or `SIGINT`
+  to the process) writes `clear`; `SIGTERM`, `SIGHUP`, the end of the
+  view and `/restart` do not, so the pane comes back with koa. The
+  page's Control-C key is not a quit: the page takes it to stop the
+  running command or turn. A report
   that the grammar would refuse (too many arguments, a control
   character, too long) is not sent.
 
@@ -590,7 +595,7 @@ other case, and a connection that the host did not see leave the
 root, takes a reset. A child's or a job's view, and a switch between
 root selections, keep the reset or state-only rules above.
 `pagehide` during a switch saves the memory of the view that still
-shows. A selection switch needs no request: it is one frame.
+shows. A selection switch resets no feed: it is one frame.
 
 A reload of the same document entry keeps this memory: the saved
 positions with the current reader anchor, the non-empty drafts and
@@ -1635,9 +1640,12 @@ is a page-local notice, not a transcript entry.
 A prompt sent while working uses pi's prompt method with streaming
 behavior. This still lets extension commands run. Escape takes back
 queued user text before aborting, so queued work cannot start after
-the abort. The abort request names its target, a command or a turn. `koa/koa-agents.ts` patches pi's clearQueue once to retain
-custom agent messages that pi would otherwise discard with user text.
-Remove the patch only when pi supplies that guarantee.
+the abort. The abort request names its target, a command or a turn. pi's
+`clearQueue` discards custom agent messages with the user text, so
+`clearPrompts` (`koa/koa-agents.ts`) reads the entries that were not
+taken, clears the queue and queues them again. It reads pi's private
+queue fields and fails loudly when pi changes them. Replace it only
+when pi supplies that guarantee.
 
 A single-entry removal must clear and resend pi's queue because pi
 has no single-entry removal API. koa verifies the entry by its send
@@ -2329,7 +2337,8 @@ that topic shows it.
 
 `list_topics` gives one line for each listed topic, archived ones
 too, in the form of the context's line. A turn that ends with text
-and no post shows only its `output` step: no nudge and no hint. A
+and no post shows only its `output` step; the page adds no hint, and
+the hidden reminder of "The agent's posts" is the one nudge. A
 post gets the question controls of `pi-infer-questions` as a reply
 does: koa's `koa:post` event gives the post's text to the producer,
 and an annotation whose block is the `post_message` call applies to
@@ -2374,7 +2383,9 @@ the agent decides where its answer goes.
 ### The user's changes
 
 The page's routes for a name, an archive, a merge and a message's
-move are in `koa/page/http.ts`; each appends one entry. A merged id
+move are in `koa/page/http.ts`; each appends one topic entry, and a
+merge or a move also appends read state where the change would
+otherwise make a read topic unread. A merged id
 acts on its target, an unknown or dropped id is refused, and a
 request that changes nothing appends nothing. A topic can be archived
 while the session works.
@@ -2401,8 +2412,9 @@ A move names its row by the feed's epoch and seq (a tree navigation
 to another branch rebuilds the feed and uses the seqs again). A user's message and a
 post can move; the view derives the message's key from the item and
 appends a `koa.message` entry with
-the new topic. Each message moves alone: the steps are in every chat,
-and an answer does not follow its question. A move puts one
+the new topic. Each message moves alone: an answer does not follow
+its question, and the steps follow their messages by the filing
+rules ("Where the work shows"). A move puts one
 `retopic` item in the feed, as a metadata item for the cursor's sake,
 with the one row and its new topic. A merge has no item: the state
 lists each merged topic with its target, and the page sets the topic
@@ -2419,8 +2431,10 @@ so the step names the target and is hidden in the target's chat.
 ### The page
 
 The page keeps one store of every loaded row and shows a projection
-of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, which
-the host's topic window uses too). Runs, the layout table, find
+of it (`projectRows` and `shownInTopic` in `koa/runs.ts`). The host
+does not project: it keeps an index of the same filing
+(`koa/koa-history.ts`) and answers a topic's window from it. Both
+use the filing rules of `koa/runs.ts`, so they agree. Runs, the layout table, find
 and copy work on the projection.
 
 History is per selection. The reset's window and the live feed stay
@@ -2437,8 +2451,10 @@ The root's selection (`RootSelection` in `koa/records.ts`) is all
 topics or one topic; all topics is never a topic id. A new session,
 and a session with no saved selection and no `topic=` in its URL,
 opens on all topics. A selection switch is a view switch with no
-request: one frame with the new projection, the landing and one
-write ("The scroll contract"). `koa/page/topics.ts` keeps, for each session, the
+feed reset: the page posts the selection to the host (`/view`), which
+changes the pane's selection and keeps the feed, and the page draws
+one frame with the new projection, the landing and one write ("The
+scroll contract"). `koa/page/topics.ts` keeps, for each session, the
 selection, the topics of its last state and the aliases of merged
 topics, and it is the one owner of the aliases. All topics stays
 selected through a merge, a move, an archive and a send that makes
@@ -2691,11 +2707,6 @@ counts go on.
 - The phone's decoder (the `ios-native` branch) does not know the
   `retopic` item, the required topic of a prompt or the session-wide
   steps.
-- A topic with few messages over a long session gets a large history
-  page, because the page holds every step of the session between its
-  rows.
-- An older session's turn markers are not read: all its rows show in
-  its first topic.
 - A reply annotation accepts a `text` block only, and a root's model
   item has none, so the questions of a root's model text are not
   annotated.
@@ -2739,11 +2750,10 @@ Discovery trusts ko's classified koa-agent status, not a stale variable
 on a shell. Resume liveness also checks a live pane's held session id,
 since a starting root can be absent from status.
 
-The root emits `koa:post` on `pi.events` at `turn_end`, for each
-`post_message` call of the turn that ran with no error. It is the one
-hook that koa offers to other extensions: a post is a tool call, so
-an extension that reads the model's text, such as
-`pi-infer-questions`, does not see it otherwise. The contract is in
+The root's `koa:post` event is the one hook that koa offers to other
+extensions: a post is a tool call, so an extension that reads the
+model's text, such as `pi-infer-questions`, does not see it
+otherwise. The contract is in
 [reply-annotations.md](reply-annotations.md#posts).
 
 The ko skill is discovered only where the extension's host tools can
@@ -3007,23 +3017,21 @@ the `topic` and `z` subtrees.
 The sidebar uses the widget's topic list and gives each non-archived
 entry one idle record with its name (or "New topic") and colour. The
 pane's own row is all topics (`app/design/sidebar/topic-rows.html`,
-form 1). Its address is
-`topic/<index>-<key>`: the index is the topic's place in the order of
-creation, eight hex digits; it never changes on an archive, a restore
-or a new activity, so a selection, a close or a prompt that names a
-record survives a reorder. The replacement's array gives the
+form 1). `topicAddress` in `koa/koa-status.ts` defines its address,
+from the topic's place in the order of creation and a key of the
+topic's id. The place never changes on an archive, a restore or a new
+activity, so a selection, a close or a prompt that names a record
+survives a reorder. The replacement's array gives the
 sidebar's order (design-program-status.md, "The record set"): the
 topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
-the `z` records. The
-key is the topic id: `u` and its 128 bits in base64url, or the id
-itself when it is short (an imported pi entry id). A topic with
-another id has no record. A topic record is selectable, not
+the `z` records. A topic whose id has no key (an id that is neither
+koa's own nor a short imported pi entry id) has no record. A topic record is selectable, not
 promptable or closeable; a select of it shows the topic, and a
 select of the empty record shows all topics. The shown topic is
 `selected`; on all topics or a child's view no topic is. The label is
-the topic's count of unread replies, `99+` above 99, absent at zero
-and on the shown topic. The counts come from the host's read state
+the topic's count of unread replies, capped, absent at zero and on
+the shown topic. The counts come from the host's read state
 ("Unread"), so a label is correct also while no page is open. A
 falling count is published at once; a rising count waits 300 ms,
 and each rise starts the wait again, so a reply that an attentive
@@ -3033,8 +3041,7 @@ page's own counts have no wait.
 A subagent's record is `/a/<session key>` under its parent's record,
 or under its topic's record for a child of the root; a job's is
 `/j/<job id>` under its agent's record, or under its own topic's
-record for a root job. The session key is the session's 128 bits in
-base64url, never its name. A child with no topic, of an archived
+record for a root job. The session key comes from the session's id, never from its name. A child with no topic, of an archived
 topic or of a topic without a record goes under `z`, after the topics,
 and moves back when its topic is restored. An address is resolved
 only against the live entries, so a stale click after a merge, an
@@ -3233,12 +3240,10 @@ koa's last release, release the matching koa with ko or Kido.app and
 tell users to upgrade both. koa has no version gate or compatibility
 fallback for a mismatched API.
 
-New Agent needs a matching pair. Under a ko that starts New Agent as
-a page pane, an older koa serves its page but reports no route root,
-so its pane is no agent and has no root close. A koa with the page
-surface needs the serve stream's surface line, and under a ko
-without it waits for readiness and fails. Release ko and Kido.app
-with koa, and tell users to upgrade both before New Agent.
+New Agent needs a matching pair: ko starts koa as a page pane and
+reads its route root and its serve stream's surface line, so ko,
+Kido.app and koa release together when that boundary changes, and
+users upgrade both before New Agent.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place and replace their process when the
