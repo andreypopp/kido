@@ -1443,6 +1443,7 @@ function selectSentTopic() {
   if (topics.shown().type !== 'all') { cancelTopicSend(); return; }
   if (!hasRow || !listed) return;
   pending.phase = 'requested';
+  if ('topics' in state && pending.topic !== state.first) transcriptHistory.newTopic(pending.topic);
   showTopic(pending.topic, 'sent');
 }
 async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {

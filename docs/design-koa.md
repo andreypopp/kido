@@ -1305,7 +1305,11 @@ cannot fight the reader.
   switch, in every order of the answer and the feed row, so the
   switch frame is the row's first mount, and the slide starts above
   the topic chat's own composer, with the distance and the duration
-  of that view. No slide continues across a switch: one that went on
+  of that view. A topic that the send mints, other than the first,
+  has no earlier history, so its view requests none and shows no
+  "Load earlier" row: an empty answer that removed the row after the
+  switch moved the scroll and ended the slide (user report, a large
+  session). No slide continues across a switch: one that went on
   from the all-topics position painted a jump in the switch frame
   (user report). A reload, a reset, a view round trip, a landing
   that the reader cancelled, a hidden or unfocused page and Reduce

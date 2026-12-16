@@ -1606,18 +1606,22 @@ async function testKoaSendSlide() {
   const web = await scrollPage('scroll-follow', 'SendSlide');
   const push = pushFollow.bind(undefined, web);
   const newTopicFaults: string[] = [];
-  for (const kind of ['new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip', 'short-strip']) {
+  for (const kind of ['new-large', 'new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip', 'short-strip']) {
     await web.emulateMedia({ reducedMotion: kind === 'reduce' ? 'reduce' : 'no-preference' });
     const newTopic = kind.startsWith('new'), child = kind !== 'inline' && !newTopic, strip = kind.endsWith('-strip'), far = kind.startsWith('far');
     const queuedTopic = kind === 'new-queued';
-    const count = kind.startsWith('short') ? 1 : far ? 160 : 20;
+    const large = kind === 'new-large';
+    const count = large ? 2000 : kind.startsWith('short') ? 1 : far ? 160 : 20;
+    const start = large ? 1000 : 0;
     const text = 'Slide check: ' + kind;
     const state = child
       ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
       : `({...view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
         ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}}),view:{...view(root,[root]).view,selection:{type:'all'}}})`;
-    const history = `Array.from({length:${count}},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,text:'History ${kind} '+seq,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
-    await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:false,items:${history}})`);
+    const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:${start}+i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
+    if (large) await web.route('**/items?before=1000&topic=all&sessionId=s1', route =>
+      route.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } }), { times: 1 });
+    await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:${large},items:${history}})`);
     await webviewUntil(web, `document.querySelector('#items').textContent.includes('History ${kind} ${far ? '' : count - 1}')&&` +
       (kind === 'working' || queuedTopic ? "!document.querySelector('#field').inert&&!document.querySelector('#work').hidden" : koaIdle));
     const field = kind === 'inline' ? '#items .ko-reply' : '#prompt';
@@ -1633,6 +1637,10 @@ async function testKoaSendSlide() {
       const { selection } = route.request().postDataJSON();
       const held = await webviewJS(web, 'window.composer.text()');
       if (held !== text) newTopicFaults.push(kind + ': the composer cleared before the switch');
+      if (large) await web.route(url => url.pathname === '/items' && url.searchParams.get('topic') === selection.topic, async history => {
+        await webviewUntil(web, 'window.slideFrames.length>=2');
+        await history.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } });
+      }, { times: 1 });
       await route.fulfill({ json: {} });
       await push(`const selected=${sentState};push({...selected,view:{...selected.view,selection:${JSON.stringify(selection)}}})`);
     };
@@ -1651,14 +1659,14 @@ async function testKoaSendSlide() {
         await route.fulfill({ json: { disposition: 'started' } });
         await webviewUntil(web, 'window.promptAnswered');
       }
-      const item = JSON.stringify({ kind: 'user', seq: count, revision: 0, at: 1700000012020, final: true, text, topic, sendId, images: [], attachments: [] });
+      const item = JSON.stringify({ kind: 'user', seq: start + count, revision: 0, at: 1700000012020, final: true, text, topic, sendId, images: [], attachments: [] });
       if (kind === 'reset') await push(`push({type:'reset',epoch:'slide-rebuilt',more:false,items:[...${history},${item}]})`);
       else {
         if (kind === 'working') await webviewUntil(web, 'window.slideFrames.length>=2');
         await push(`${newTopic ? `push(${sentState});` : ''}push({type:'item',item:${item}})`);
       }
       if (kind === 'new') return;
-      if (kind === 'new-feed') await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
+      if (kind === 'new-feed' || large) await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
       else await webviewUntil(web, 'window.slideFrames.length>=2');
       await route.fulfill({ json: { disposition: kind === 'working' ? 'queued' : 'started' } });
     }, { times: 1 });
@@ -1771,6 +1779,10 @@ async function testKoaSendSlide() {
         equal(first.selection, 'topic', kind + ': first paint is in the new topic');
         equal(await webviewJS(web, 'window.emptyNewTopic'), false, kind + ': no frame shows an empty new topic');
         equal(first.waiting, queuedTopic, kind + ': switch paints the sent row');
+        if (large) {
+          require(old.scroll > 5 * first.height, kind + ': starts deep in All topics');
+          equal(frames.map(frame => frame.scroll).filter(top => top !== 0), [], kind + ': the first and later frames have the final scroll position');
+        }
         near(first.row[2], first.edge, 1, kind + ': starts above the new topic composer');
         const duration = Math.min(360, 180 + 180 * distance / first.height);
         near(requireValue(first.duration), duration, 1, kind + ': duration scales with the distance in the new topic');

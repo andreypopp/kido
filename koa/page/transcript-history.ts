@@ -78,6 +78,7 @@ export function createTranscriptHistory(deps: {
     get more() { return loadable(read(key())); }, get stopped() { const range = read(key()); return range.stopped === range.covered; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
     get coverage() { return coverage; },
     use(next: HistoryCoverage) { request = undefined; coverage = next; },
+    newTopic(topic: TopicId) { coverage.byKey.set(scopeKey({ type: 'topic', topic }), { covered: 0, more: false }); },
     reopen(destination?: TopicId) {
       if (request?.key === 'all' || destination && request?.key === 'topic:' + destination) request = undefined;
       reopenHistory(coverage, destination);
