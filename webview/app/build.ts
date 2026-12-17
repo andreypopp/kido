@@ -311,7 +311,7 @@ export async function checkApp(o: AppOptions, { exports, browserInputs, serverIn
     skipLibCheck: false, noEmit: false,
     typeRoots: [join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
     rootDir: resolve("/"), outDir: join(dir, "types"), tsBuildInfoFile: join(dir, "server.tsbuildinfo") },
-    files: [...serverInputs.filter(source), generated], include: [] };
+    files: [...(o.main ? serverModules : serverInputs.filter(source)), generated], include: [] };
   const rules = quote(join(runtime, "json.d.ts"));
   const checks = exports.map((e, i) => {
     const test = e.kind.type === "stream" ? "Stream" : e.kind.type === "bytes" ? "Bytes" : "Call";

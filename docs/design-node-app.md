@@ -239,7 +239,14 @@ state under the app's `build/koapp/`; `koapp build` installs nothing
 when it fails, so no installed app skips it. It has three parts.
 
 **The server project** judges the signatures. It is composite, has
-Node's types and emits declarations. A generated file holds one line
+Node's types and emits declarations. Without `--main` its roots are
+every source of the server bundle, which the generated entry
+reaches only through the server modules. With `--main` its roots
+are the server modules, and it follows their value and type imports;
+an app's own main graph is the app's own `tsc`, because a main such
+as koa's reaches pi, whose declarations a check with `skipLibCheck`
+off and declaration emit cannot finish in time. A file that only the
+main reaches is in no project of koapp. A generated file holds one line
 for each export, which applies `Call`, `Stream` or `Bytes` of
 `json.d.ts` to it, with the upload positions that the build found.
 An error names the export and the parameter or the result.
@@ -281,7 +288,9 @@ a module that both graphs import is checked only with Node's types,
 and `process` in it would pass. The build therefore checks those
 modules a third time through the TypeScript API: one program with
 the browser project's options and no reference, whose roots are the
-shared modules, and only their diagnostics count. The check is
+shared modules, and only their diagnostics count. A module that the
+page shares only with the main graph is not a root of the server
+project, so the browser project checks it in full. The check is
 one-sided on purpose: DOM use in a shared module fails in the server
 project, where the module is a root without the DOM library.
 
