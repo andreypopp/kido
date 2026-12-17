@@ -409,16 +409,30 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
   }
 }
 
-let app: { modules: Record<string, Module>; build: string; document: URL } | undefined;
+type Build = { build: string; server: string };
+type Install = { type: "bundle"; server: string } | { type: "placeholder"; build: string };
+let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
 
-export function register(modules: Record<string, Module>, build: string, document: URL) {
-  app = { modules, build, document };
+export function register(modules: Record<string, Module>, install: Install, document: URL) {
+  app = { modules, install, document };
 }
 
-let serving: { document: string; dispatch: ReturnType<typeof dispatcher>; view?: Webview } | undefined;
+let serving: { build: string; document: string; dispatch: ReturnType<typeof dispatcher>; view?: Webview } | undefined;
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
+
+function replacePage(state: NonNullable<typeof serving>, modules: Record<string, Module>, build: string, document: string): boolean {
+  if (state.build === build) return false;
+  Object.assign(state, { build, document, dispatch: dispatcher(modules, build) });
+  return true;
+}
+
+async function publishedDocument(path: URL, manifest: URL, before: string): Promise<string> {
+  const document = await readFile(path, "utf8");
+  if (before !== await readFile(manifest, "utf8")) throw new Error("App build changed while reading its page");
+  return document;
+}
 
 export function devRuntime() {
   const state = development ??= { streams: new Set(), diagnostic: "" };
@@ -433,7 +447,7 @@ export function devRuntime() {
     },
     replace(build: string, document: string) {
       if (!app || !serving) throw new Error("App is not serving");
-      Object.assign(serving, { document, dispatch: dispatcher(app.modules, build) });
+      replacePage(serving, app.modules, build, document);
       for (const stream of streams) stream.end(reload);
       streams.clear();
     },
@@ -445,9 +459,36 @@ export function devRuntime() {
   };
 }
 
+export async function refresh(): Promise<"current" | "page" | "server"> {
+  if (!app || !serving) throw new Error("App is not serving");
+  const { modules, install, document: path } = app;
+  if (install.type !== "bundle") throw new Error("App has no installed bundle");
+  const state = serving;
+  const manifest = new URL("./build.json", path);
+  const before = await readFile(manifest, "utf8");
+  const { build, server: installed } = JSON.parse(before) as Build;
+  if (installed !== install.server) return "server";
+  if (build === state.build) return "current";
+  const document = await publishedDocument(path, manifest, before);
+  return replacePage(state, modules, build, document) ? "page" : "current";
+}
+
 export async function serve(options?: { target?: "pane" | "browser" }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
-  const state: NonNullable<typeof serving> = { dispatch: dispatcher(app.modules, app.build), document: await readFile(app.document, "utf8") };
+  const { modules, install, document: path } = app;
+  let build: string, document: string;
+  if (install.type === "placeholder") {
+    build = install.build;
+    document = await readFile(path, "utf8");
+  } else {
+    const manifest = new URL("./build.json", path);
+    const before = await readFile(manifest, "utf8");
+    const installed = JSON.parse(before) as Build;
+    if (installed.server !== install.server) throw new Error("Installed app server changed before startup");
+    build = installed.build;
+    document = await publishedDocument(path, manifest, before);
+  }
+  const state: NonNullable<typeof serving> = { build, dispatch: dispatcher(modules, build), document };
   serving = state;
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];

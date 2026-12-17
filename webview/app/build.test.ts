@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
+import { browserChild, buildId } from "./app-fixture.ts";
+import { assemble, buildApp, installApp, type AppOptions } from "./build.ts";
 
 const root = import.meta.dirname;
 const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(root, "cli.ts"), ...args], { cwd: root, timeout: 8000 });
@@ -23,27 +25,158 @@ test("koapp installs one build and serves its document and RPCs", async t => {
   await cli(["build", "testdata/app/page.ts", "--main", "testdata/app/main.ts", "--name", "fixture", "--out", out]);
   const share = join(out, "share/fixture");
   const [server, document] = await Promise.all([readFile(join(share, "server.js"), "utf8"), readFile(join(share, "index.html"), "utf8")]);
-  const build = /^const __APP_BUILD__ = "([a-f0-9]{64})";/.exec(server)?.[1];
-  assert.ok(build);
-  assert.ok(document.includes(`const __APP_BUILD__ = "${build}";`));
+  const build = buildId(document);
+  const manifestPath = join(share, "build.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  assert.equal(manifest.build, build);
+  assert.match(server, new RegExp(`^const __APP_SERVER__ = "${manifest.server}";`));
   assert.match(document, /<style>[\s\S]*#root/);
-  const child = spawn(join(out, "bin/fixture"), [], { stdio: ["pipe", "pipe", "inherit"] });
-  const closed = once(child, "close");
-  const deadline = setTimeout(() => child.kill(), 5000);
-  t.after(async () => { child.stdin.end(); await closed; clearTimeout(deadline); });
-  const lines = createInterface({ input: child.stdout });
-  const [line] = await Promise.race([once(lines, "line"), closed.then(() => { throw new Error("fixture exited before serving"); })]);
-  const { url, note } = JSON.parse(line);
+  await t.test("the install contains a server source map without source content", async () => {
+    const sourceMap = JSON.parse(await readFile(join(share, "server.js.map"), "utf8"));
+    assert.ok(sourceMap.sources.includes("testdata/app/main.ts"));
+    assert.equal(sourceMap.sources.some((path: string) => path.startsWith("/")), false);
+    assert.equal(sourceMap.sourcesContent, undefined);
+  });
+  await t.test("the launcher maps server stack frames to source", async () => {
+    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), ["--fail"], { timeout: 5000 }), {
+      code: 1, stderr: /at .*testdata\/app\/main\.ts:4:\d+/,
+    });
+  });
+  const launcher = join(out, "bin/fixture");
+  async function start(context: TestContext) {
+    const child = spawn(launcher, [], { stdio: ["pipe", "pipe", "inherit"] });
+    const closed = once(child, "close");
+    const deadline = setTimeout(() => child.kill(), 5000);
+    context.after(async () => { child.stdin.end(); await closed; clearTimeout(deadline); });
+    const lines = createInterface({ input: child.stdout });
+    const [line] = await Promise.race([once(lines, "line"), closed.then(() => { throw new Error("fixture exited before serving"); })]);
+    const { url, note } = JSON.parse(line);
+    return { child, closed, lines, url, note };
+  }
+  const { child, closed, lines, url, note } = await start(t);
   assert.deepEqual(note, { text: "ready: main" });
-  const request = (path: string, init?: RequestInit) => fetch(new URL(path, url), { ...init, signal: AbortSignal.timeout(2000) });
+  const request = (path: string, init?: RequestInit, origin = url) => fetch(new URL(path, origin), { ...init, signal: AbortSignal.timeout(2000) });
   assert.equal(await (await request("/")).text(), document);
   assert.equal(await (await request("/?x=1")).text(), document);
   assert.equal((await request("/nope")).status, 404);
   assert.equal((await request(`/@rpc/@dev?b=${build}`)).status, 404);
-  const call = (id: string) => request("/@rpc/testdata/app/notes/read", { method: "POST",
-    headers: { "Content-Type": "application/json", "X-App-Build": id }, body: '[{"text":"RPC"}]' });
+  const call = (id: string, origin = url) => request("/@rpc/testdata/app/notes/read", { method: "POST",
+    headers: { "Content-Type": "application/json", "X-App-Build": id }, body: '[{"text":"RPC"}]' }, origin);
   assert.deepEqual(await (await call(build)).json(), { text: "ready: RPC" });
   assert.equal((await call("stale")).status, 409);
+
+  const refresh = async () => {
+    const reply = Promise.race([once(lines, "line"), closed.then(() => { throw new Error("fixture exited during refresh"); })]);
+    child.stdin.write("refresh\n");
+    const [result] = await reply;
+    return JSON.parse(result);
+  };
+  const html = join(out, "page.html");
+  await writeFile(html, '<!doctype html><title>Page update</title><!-- style --><div id="root"></div><!-- script -->');
+  const options = { root, entry: "testdata/app/page.ts", main: "testdata/app/main.ts", html, out, name: "fixture",
+    external: [], runtime: "bundled" } satisfies AppOptions & { out: string; name: string };
+  await t.test("an unchanged build stays current", async () => {
+    assert.equal(await refresh(), "current");
+  });
+  await t.test("a page rebuild serves the new page and rejects RPCs from the old build", async sub => {
+    await installApp(options, await assemble(options, await buildApp(options)));
+    assert.equal(await (await request("/")).text(), document);
+    assert.equal(await refresh(), "page");
+    const updated = await (await request("/")).text();
+    assert.equal(updated, await readFile(join(share, "index.html"), "utf8"));
+    assert.match(updated, /<title>Page update<\/title>/);
+    const oldCall = await call(build);
+    assert.equal(oldCall.status, 409);
+    assert.deepEqual(await oldCall.json(), { reload: true });
+    assert.equal(await (await request(`/@rpc/testdata/app/notes/events?a=[]&b=${build}`)).text(), "event: reload\ndata:\n\n");
+    assert.deepEqual(await (await call(buildId(updated))).json(), { text: "ready: RPC" });
+    assert.equal(await refresh(), "current");
+    assert.equal(await readFile(join(share, "server.js"), "utf8"), server);
+    const fresh = await start(sub);
+    assert.equal(await (await request("/", undefined, fresh.url)).text(), updated);
+    assert.deepEqual(await (await call(buildId(updated), fresh.url)).json(), { text: "ready: RPC" });
+  });
+  const served = await (await request("/")).text();
+  await t.test("a staging failure preserves the installed publication", async sub => {
+    const previous = await readFile(manifestPath, "utf8");
+    await rename(launcher, `${launcher}.saved`);
+    await mkdir(launcher);
+    sub.after(async () => { await rm(launcher, { recursive: true }); await rename(`${launcher}.saved`, launcher); });
+    const changed = { ...options, main: undefined };
+    await assert.rejects(installApp(changed, await assemble(changed, await buildApp(changed))), /Cannot publish app file over directory/);
+    assert.equal(await readFile(manifestPath, "utf8"), previous);
+    assert.equal(await readFile(join(share, "index.html"), "utf8"), served);
+    assert.equal(await readFile(join(share, "server.js"), "utf8"), server);
+  });
+  await t.test("a server rebuild leaves the served page unchanged", async () => {
+    const changed = { ...options, main: undefined };
+    await installApp(changed, await assemble(changed, await buildApp(changed)));
+    assert.notEqual(await readFile(join(share, "index.html"), "utf8"), served);
+    assert.equal(await refresh(), "server");
+    assert.equal(await (await request("/")).text(), served);
+    assert.deepEqual(await (await call(buildId(served))).json(), { text: "ready: RPC" });
+    await writeFile(join(share, "server.js"), server);
+    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), [], { timeout: 5000 }), {
+      code: 1, stderr: /Installed app server changed before startup/,
+    });
+  });
+  await t.test("an unpublished build leaves the served page unchanged", async () => {
+    await rm(join(share, "build.json"));
+    assert.match(await refresh(), /ENOENT.+build\.json/);
+    assert.equal(await (await request("/")).text(), served);
+  });
+});
+
+test("koapp build --watch keeps the last good install and republishes a corrected page", async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page.ts"), notes = join(dir, "notes.ts"), types = join(dir, "types.ts");
+  const out = join(dir, "out");
+  const share = join(out, "share/page");
+  const document = () => readFile(join(share, "index.html"), "utf8");
+  const manifest = () => readFile(join(share, "build.json"), "utf8");
+  const map = () => readFile(join(share, "server.js.map"), "utf8");
+  const notesSource = '"use server";\nexport async function read() { return "notes"; }\n';
+  const pageSource = (title: string) => `import { read } from "./notes.ts"; void read(); document.title = ${JSON.stringify(title)};`;
+  async function edit(path: string, source: string) {
+    await writeFile(`${path}.tmp`, source);
+    await rename(`${path}.tmp`, path);
+  }
+  await Promise.all([
+    writeFile(page, pageSource("watch first")), writeFile(notes, notesSource), writeFile(types, "type WatchTitle = string;"),
+    writeFile(join(dir, "tsconfig.json"), JSON.stringify({ files: ["page.ts", "types.ts"] })),
+  ]);
+  const child = browserChild(t, process.execPath,
+    [join(root, "cli.ts"), "build", "page.ts", "--out", out, "--tsconfig", "tsconfig.json", "--watch"], { cwd: dir });
+  const built = /^koapp: built page ([a-f0-9]{12}) in \d+ ms$/;
+  const initialLine = await child.stderr(built);
+  const first = await document();
+  const firstManifest = await manifest();
+  assert.equal(built.exec(initialLine)?.[1], buildId(first).slice(0, 12));
+  assert.match(first, /watch first/);
+  const failed = child.stderr(/^koapp: .*types\.ts.*Cannot find name 'MissingWatchType'/);
+  await edit(types, "type WatchTitle = MissingWatchType;");
+  await edit(page, pageSource("watch corrected"));
+  await failed;
+  assert.equal(await document(), first);
+  assert.equal(await manifest(), firstManifest);
+  const rebuilt = child.stderr(built);
+  await edit(types, "type WatchTitle = string;");
+  const rebuiltLine = await rebuilt;
+  const corrected = await document();
+  assert.match(corrected, /watch corrected/);
+  const nextManifest = await manifest();
+  const next = JSON.parse(nextManifest);
+  assert.equal(next.build, buildId(corrected));
+  assert.equal(built.exec(rebuiltLine)?.[1], next.build.slice(0, 12));
+  assert.notEqual(next.build, buildId(first));
+  assert.equal(next.server, JSON.parse(firstManifest).server);
+  const oldMap = await map();
+  const mapped = child.stderr(built);
+  await edit(notes, `\n${notesSource}`);
+  assert.equal(built.exec(await mapped)?.[1], next.build.slice(0, 12));
+  assert.equal(await manifest(), nextManifest);
+  assert.notEqual(await map(), oldMap);
+  assert.equal(child.errors.length, 4);
 });
 
 test("koapp refuses invalid wire types without installing the app", async t => {

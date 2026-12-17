@@ -1,1 +1,1 @@
-export { encoded, RpcError, serve, type Upload } from "./server.ts";
+export { encoded, refresh, RpcError, serve, type Upload } from "./server.ts";

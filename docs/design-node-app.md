@@ -119,7 +119,11 @@ A built app is a launcher and a share tree with the
 document and the server bundle, and needs no `node_modules`: each
 bundle holds its runtime and its npm packages, except the packages
 that `--external` names. The launcher checks for Node 24 or later on
-the PATH, as `koa/bin/koa` does. ko, ko-bin and Kido.app ship no app
+the PATH, as `koa/bin/koa` does, and runs Node with
+`--enable-source-maps`: the server bundle's map is installed beside
+it, without the sources and with paths relative to the app's root,
+so a stack names the source files and no path of the build host
+ships. The page has no map. ko, ko-bin and Kido.app ship no app
 and no `koapp`; `koapp` with esbuild and TypeScript is a development
 tool.
 
@@ -140,6 +144,30 @@ the SDK's. It answers `/@rpc/` and serves the document for a GET of
 calls, streams, uploads and byte calls carry everything. In a
 terminal pane, `serve` shows the page over the terminal, so an app
 started in a shell appears.
+
+An installed server serves only a page built beside it. `serve`
+reads the manifest, the document and the manifest again ("The
+build"); a manifest that names another server hash, or none, makes
+the start fail, so an old server never serves a new page that would
+get `reload` for ever. The next start takes the new bundle. With an
+equal server hash, the served build is the manifest's, also when a
+page-only rebuild made it newer than the bundle's own. Dev's
+placeholder after a failed first build is its own case, with no
+manifest.
+
+**Refresh.** `refresh()` (server side, in `@kido/app`) takes a
+newer install without a restart, for an app with a reload command
+such as koa's `/reload`. It answers from the installed manifest:
+`server` when the server hash differs, and then nothing changes,
+because a page runs only beside the server bundle it was built
+with; `current` when the build is the served one; `page` after it
+serves the new document and its dispatcher takes the new build
+identity, so a page of the old build gets `reload` on its next call
+or stream. An unreadable manifest, or one that changes during the
+read, is an error and changes nothing. An app gets no way to pass a
+document: the runtime alone decides which page it serves. Dev's
+page swap goes through the same swap, so `refresh()` after it
+answers `current`.
 
 ## The build
 
@@ -179,7 +207,27 @@ pin of esbuild, the same version as koa's.
    depend on itself. Each call and stream sends it, and a server
    with another identity answers `reload`. This is koa's rule "one
    install is one build" (docs/design-koa.md, "Reload, restart and
-   failure"): there is no protocol version.
+   failure"): there is no protocol version. The server bundle also
+   carries the hash of its own code, the server hash, which tells
+   a page-only change from a server change.
+7. **The publication.** The install writes every file under a
+   temporary name, then renames each into place, and the manifest
+   `build.json` (the build identity and the server hash) last; it
+   removes the old manifest before the first rename. An error while
+   it writes leaves the last install whole; a rename that fails
+   after another succeeded leaves no manifest, so the install counts
+   as incomplete until the next build. Dev's page-only write uses
+   the same publication.
+
+`koapp build --watch` builds, checks and installs, then watches the
+inputs as dev does, with the same scheduler, and repeats on each
+change, with a line `koapp: built NAME BUILD in N ms` on stderr or
+the errors. Unlike dev the check runs before the install, so no
+install skips it; a failed build or check installs nothing, and
+watches the files its errors name. It restarts nothing: a running
+app takes the install through its own reload or restart. On the
+shelf example a page-only rebuild took 317 ms, of which the check
+was 133 ms.
 
 A module that both graphs import is in both bundles. A module with
 state that both import is a fault that the build cannot see.

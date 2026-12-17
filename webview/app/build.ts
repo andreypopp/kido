@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,7 +159,7 @@ const serverPaths = { "@kido/app": [app] };
 
 export type AppOptions = { root: string; entry: string; main?: string; html?: string; tsconfig?: string; external: string[]; nodePaths?: string[]; runtime: "bundled" | "external" };
 type AppGraph = { exports: ServerExport[]; browserInputs: string[]; serverInputs: string[] };
-type AppBuild = AppGraph & { script: string; style: string; code: string; map?: string };
+type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string };
 
 export function checkDir({ root, entry }: AppOptions) {
   const key = createHash("sha256").update(resolve(root, entry)).digest("hex").slice(0, 16);
@@ -184,7 +184,8 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
   const exports: ServerExport[] = [];
   const browser = await bundle({ ...common, tsconfig: o.tsconfig ? resolve(root, o.tsconfig) : tsconfig,
     entryPoints: [entry], platform: "browser", target: "safari26", outdir: dir, nodePaths: o.nodePaths,
-    define: { "process.env.NODE_ENV": '"production"' }, plugins: [appPlugin({ root, typescript, tsconfig, ast, found: e => exports.push(e) })] });
+    define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [appPlugin({ root, typescript, tsconfig, ast, found: e => exports.push(e) })] });
   exports.sort((a, b) => a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
   const modules = new Map<string, { path: string; calls: string[]; streams: string[]; bytes: string[] }>();
   for (const e of exports) {
@@ -204,11 +205,11 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     return `[${quote(id)}]: { ${maps.join(", ")} }`;
   });
   const main = o.main && resolve(root, o.main);
-  const contents = [...imports, `register({ ${registry.join(", ")} }, __APP_BUILD__, new URL("./index.html", import.meta.url));`,
+  const contents = [...imports, `register({ ${registry.join(", ")} }, { type: "bundle", server: __APP_SERVER__ }, new URL("./index.html", import.meta.url));`,
     main ? `await import(${quote(main)});` : 'const view = await serve(); if (view.url) process.stdout.write(view.url + "\\n");'].join("\n");
   const node = await bundle({ ...common, stdin: { contents, resolveDir: root }, platform: "node", target: "node24",
     external: o.external,
-    sourcemap: o.runtime === "external" ? "linked" : false,
+    sourcemap: "linked", sourcesContent: o.runtime === "external",
     outfile: join(dir, "server.js"), plugins: [appPlugin({ root, typescript, tsconfig, runtime: o.runtime })] });
   const inputs = (result: BuildResult) => Object.keys(result.metafile?.inputs ?? {}).filter(path => !path.startsWith("<"))
     .map(path => resolve(root, path)).filter(path => !path.includes("/node_modules/")).sort();
@@ -217,30 +218,51 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
   return { exports, browserInputs: inputs(browser), serverInputs, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
     style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
     code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
-    map: node.outputFiles.find(file => file.path.endsWith(".js.map"))?.text };
+    serverMap: node.outputFiles.find(file => file.path.endsWith(".js.map"))!.text };
 }
 
-export async function assemble({ root, html }: AppOptions, { script, style, code, map }: AppBuild) {
-  const source = html ? await readFile(resolve(root, html), "utf8") : defaultHtml;
+export async function assemble(o: AppOptions, { script, style, code, serverMap }: AppBuild) {
+  const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
   const build = documentHash([script, style, code, source]);
   const identity = `const __APP_BUILD__ = ${quote(build)};\n`;
-  return { build, document: inlineDocument(source, style, identity + script), code: identity + code, map };
+  const server = documentHash([code]);
+  const preamble = `const __APP_SERVER__ = ${quote(server)};\n`;
+  return { build, server, document: inlineDocument(source, style, identity + script), code, serverMap, preamble,
+    mapRoot: o.runtime === "bundled" ? { root: o.root, dir: checkDir(o) } : undefined };
 }
 
-export async function writeApp(dir: string, { document, code, map }: Awaited<ReturnType<typeof assemble>>) {
-  const files = [writeFile(join(dir, "index.html"), document), writeFile(join(dir, "server.js"), code)];
-  if (map !== undefined) {
-    const sourceMap = JSON.parse(map);
-    sourceMap.mappings = `;${sourceMap.mappings}`;
-    files.push(writeFile(join(dir, "server.js.map"), quote(sourceMap)));
+type Output = { path: string; contents: string; mode?: number };
+
+export async function writeApp(dir: string, { build, server, document, code, serverMap, preamble, mapRoot }: Awaited<ReturnType<typeof assemble>>,
+  target: { type: "app"; launcher?: Output } | { type: "page" } = { type: "app" }) {
+  const files: Output[] = [{ path: join(dir, "index.html"), contents: document }];
+  if (target.type === "app") {
+    const map = JSON.parse(serverMap) as { sources: string[]; mappings: string };
+    if (mapRoot) map.sources = map.sources.map(path => relative(mapRoot.root, resolve(mapRoot.dir, path)));
+    map.mappings = ";".repeat(preamble.split("\n").length - 1) + map.mappings;
+    files.push({ path: join(dir, "server.js"), contents: preamble + code }, { path: join(dir, "server.js.map"), contents: quote(map) });
+    if (target.launcher) files.push(target.launcher);
   }
-  await Promise.all(files);
+  const manifest = join(dir, "build.json");
+  files.push({ path: manifest, contents: quote({ build, server }) });
+  const staged = files.map(file => ({ ...file, temporary: `${file.path}.${randomUUID()}.tmp` }));
+  try {
+    for (const { path, temporary, contents, mode } of staged) {
+      const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (existing?.isDirectory()) throw new Error(`Cannot publish app file over directory: ${path}`);
+      await writeFile(temporary, contents, { flag: "wx", mode });
+    }
+    await rm(manifest, { force: true });
+    for (const { path, temporary } of staged) await rename(temporary, path);
+  } finally {
+    await Promise.all(staged.map(({ temporary }) => rm(temporary, { force: true })));
+  }
 }
 
-export async function installApp(o: AppOptions & { out: string; name: string }, result: AppBuild) {
-  const { out, name } = o;
+export async function installApp({ out, name }: { out: string; name: string }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
-  const assembled = await assemble(o, result);
   const share = join(out, "share", name), bin = join(out, "bin");
   const launcher = `#!/bin/sh
 if ! command -v node >/dev/null 2>&1; then
@@ -251,10 +273,11 @@ if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0
   echo "${name}: node 24 or later is required on this host; found $(node --version)" >&2
   exit 127
 fi
-exec node "\${0%/*}/../share/${name}/server.js" "$@"
+exec node --enable-source-maps "\${0%/*}/../share/${name}/server.js" "$@"
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);
-  await Promise.all([writeApp(share, assembled), writeFile(join(bin, name), launcher, { mode: 0o755 })]);
+  await writeApp(share, assembled, { type: "app", launcher: { path: join(bin, name), contents: launcher, mode: 0o755 } });
+  return assembled.build;
 }
 
 function appConfig(root: string) {

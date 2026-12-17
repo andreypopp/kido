@@ -27,6 +27,12 @@ export async function fail(): Promise<void> {
   try { throw new Error("map check"); }
   catch (error) { process.stderr.write((error as Error).stack + "\\n"); throw error; }
 }
+export async function refreshBuild() {
+  const { refresh } = await import("@kido/app");
+  const { readFile } = await import("node:fs/promises");
+  const { build } = JSON.parse(await readFile(new URL("./build.json", import.meta.url), "utf8")) as { build: string };
+  return { build, result: await refresh() };
+}
 `;
   const browser = (text: string) => `import { read } from "./notes.ts"; document.title = ${JSON.stringify(text)} + (await read()).text;`;
   const hook = join(dir, "hook.mjs");
@@ -95,6 +101,7 @@ syncBuiltinESMExports();
   assert.equal(await stream.text(), `event: errors\ndata: \n\n${reload}`);
   const secondBuild = await document("second");
   assert.notEqual(secondBuild, firstBuild);
+  assert.deepEqual(await (await call(secondBuild, "refreshBuild")).json(), { build: secondBuild, result: "current" });
   assert.deepEqual(await read(secondBuild), { text: "before", count: 2, pid });
   assert.equal(await (await events(firstBuild)).text(), reload);
 
