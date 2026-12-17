@@ -14,7 +14,8 @@ them. A Rust/oxc `ko app` branch was dropped in favour of this plan.
   that send each call to the server. A module that a `"use server"`
   module imports runs on the server (user).
 - An export of a `"use server"` module is a function that returns a
-  promise. Arguments and results are JSON values (user).
+  promise. Arguments and results are JSON values (user). The one
+  other argument is a single `FormData`, which carries bytes (user).
 - The browser imports no `node:` module. Server code has all of Node
   and npm (user).
 - Enforcement is static only: the build's syntactic checks and a type
@@ -200,8 +201,9 @@ serve(options?: { target?: "pane" | "browser"; handler?: (request: IncomingMessa
 returns the SDK's `Webview`, so the surface, `status`, `end` and
 `close` stay the SDK's. It answers `/@rpc/...`, then asks `handler`,
 then serves the document for a GET of `/` with any query, else 404.
-`handler` is the raw path for what is not JSON: the files, images
-and byte uploads of "koa on this runtime".
+`handler` is the raw path for what the RPC does not carry: the
+images and file previews of "koa on this runtime", until open
+question 2 is decided.
 
 ## The build
 
@@ -222,9 +224,19 @@ One build makes both bundles, with the esbuild version that koa pins.
    export const events = stream("koa-feed", "events"); // export async function*
    ```
 
-   The plugin needs the export names and their kinds. It takes them
-   from the syntax: it strips the types with esbuild's `transform`
-   and parses the result (open question 3).
+   The plugin needs the export names and the kind of each: a call
+   or a stream. esbuild's metafile lists the export names of an
+   output, but not the kind. The plugin reads both through the
+   TypeScript API (user), although TypeScript 7.0.2 has it only as
+   `typescript/unstable/sync`: an exact pin of TypeScript goes with
+   it. The API's `Checker` has `getExportsOfModule`,
+   `getTypeOfSymbol`, `getSignaturesOfType` and
+   `getReturnTypeOfSignature`, so the checker can give the kind
+   from the types: a return type `Promise` is a call and
+   `AsyncGenerator` is a stream. The same pass does the export rules
+   of "The static checks". The first slice confirms this on one
+   module; these calls are read from the declaration file, not yet
+   run.
 3. **The server bundle.** `platform=node`, ESM, one file. Its entry is
    generated: it imports every recorded module and the server main,
    and registers each module under its id. One bundle gives one
@@ -300,7 +312,13 @@ that:
   fail through their function properties.
 - `Call<F>`: each parameter satisfies `Json`, the last may be an
   `AbortSignal`, no parameter before a signal is optional, and the
-  result is `Promise<Json | void>`. `Stream<F>`: the same parameters
+  result is `Promise<Json | void>`. The other accepted parameter
+  list is `[FormData]` or `[FormData, AbortSignal]`, where the type
+  is exactly `FormData` (assignable in both directions, so no union,
+  no optional and no subtype); `FormData` in any other position, or
+  inside a JSON value, fails `Json` through its methods. The build's
+  pass over the exports reads the same fact from the checker, to
+  make the form stub. `Stream<F>`: the same parameters
   and an `AsyncGenerator` of `Json`.
 
 **When it runs.** `koapp check` runs it, with incremental state.
@@ -325,6 +343,27 @@ send it, koa's present rule), the build identity in a header, and
 the arguments as one JSON array. The client refuses a body over
 `MAX_BODY` before it sends. The reply is 200 with the result as
 JSON, or 204 for no result. The server runs `fn(...args, signal)`.
+The identity header is required: a call without it is refused, so
+no request that a cross-origin form can make is a call.
+
+**A call with a form.** A function whose one parameter is `FormData`
+gets a form stub. The argument crosses as `multipart/form-data`, not
+JSON; the result is JSON as for every call. The stub cannot give the
+`FormData` to `fetch`: in Kido.app a `Blob` or `FormData` body
+reaches the scheme handler with no body at all (docs/design-app.md,
+"Webview panes", pinned by `WebviewPaneTests`). So the stub encodes
+it first (`new Response(form)` gives the bytes and the content type
+with its boundary) and posts the bytes with that type. The server
+parses them with the web `Request` of Node (`formData()`) and calls
+`fn(form, signal)`; a `File` in the form arrives as a `File`.
+
+The encoded form, files and boundaries together, is at most
+`MAX_BODY`, 1 MiB; the client refuses a larger one before it sends,
+with the transport case of `RpcError`. The runtime does not split a
+form. A larger upload is the app's sequence of calls, as koa's is
+now: one call for each slice of the file (`File.slice`, koa's 768
+KiB of `ATTACHMENT_LIMITS`) with its id and offset as fields, so the
+progress, the resume and the cancel between chunks stay the app's.
 
 **A stream.** `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD` through
 `EventSource`; `ARGS` is the JSON array, percent-encoded. The client
@@ -390,12 +429,15 @@ its edge does.
   binding (`sessionOf`) stays an argument. The access and scope
   table of `koa/koa.ts` becomes a wrapper that each function calls;
   a failed check throws.
-- **Uploads, drops and files.** A page sends bytes only as a byte
-  array (docs/design-koa.md, "Requests and delivery"), and JSON
-  would add a third to a 768 KiB chunk. The chunk route, `/images/`,
-  `/path-previews/` and the step files stay HTTP routes on `handler`
-  (open question 2). Their `<img>` and preview URLs do not change.
-  The upload's create and delete are calls.
+- **Uploads and drops.** The upload's create and delete are JSON
+  calls. The chunk route becomes a form call: the id, the offset and
+  one 768 KiB slice as a `File` field, with the present reply
+  (`UploadProgress`).
+- **Files.** `/images/`, `/path-previews/` and the step files answer
+  bytes to an `<img>` or to `window.ko.preview`, which take a URL.
+  They stay HTTP routes on `handler` until open question 2 is
+  decided; with `Blob` results they become functions, and koa's raw
+  handler goes.
 - **The editor.** `/editor/open`, `/editor/path` and `/editor/ack`
   are calls. The result still arrives as state on the feed, with the
   `opener` token. The float pane is the server half's work with `ko
@@ -460,41 +502,53 @@ The rewrite of koa is a later plan, written after the slice passes.
 - Publication of `@kido/app` or `koapp` for apps outside this
   repository.
 
+## Decisions
+
+- Plain HTTP is the transport, with a budget of 4 open streams for
+  each document (user). `MAX_IN_FLIGHT` does not move in this plan.
+- Bytes cross the RPC as a `FormData` argument (user): "A call with
+  a form".
+- The build reads the exports through the TypeScript API (user),
+  not through a second parser.
+- `Command::Webview` replaces `Command::Page` when koa and kodiff
+  move to this runtime; `Command::Argv` and `Command::Shell` are not
+  part of this plan (user).
+- The names are `@kido/app`, `webview/app/` and `koapp` (user).
+- `koapp dev` does not stop a reload on a type error; `koapp build`
+  and CI stop (user).
+- The slice passes within 5% or 1 ms at the median and the 95th
+  percentile (user).
+
 ## Open questions
 
-1. **Is the stream budget of 4 for each document accepted?** It
-   comes from the app's 6 active fetches. Recommendation: yes; koa
-   needs 2. An app that needs more sends tagged records on one
-   stream. The caps do not move in this plan. A rise of
-   `MAX_IN_FLIGHT` to 64 is optional and helps only a pane with
-   more than two clients; hundreds is not recommended.
-2. **Do bytes cross the RPC?** Choices: (a) no, bytes use `handler`
-   routes; (b) a `Uint8Array` as the one argument or the result,
-   sent as `application/octet-stream`. Recommendation: (a) for the
-   first version. koa's upload and file code moves as it is, and the
-   boundary keeps one rule, JSON.
-3. **How does the build read the exports?** Choices: (a) parse
-   esbuild's type-stripped output with `acorn`, one new development
-   dependency; (b) scan esbuild's printed output with a pattern and
-   compare with the metafile's export list, no dependency.
-   TypeScript 7.0.2 has only an unstable API, so it is not a choice.
-   Recommendation: (a): the rule is exact, and the dependency ships
-   in no installed app.
-4. **The fields of `Command::Webview`.** Decided (user): it
-   replaces `Command::Page` when koa and kodiff move to this
-   runtime, and `Command::Argv` and `Command::Shell` are not part
-   of this plan. Open: its fields. `Command::Page` needs an absolute
-   argv and does not use the login PATH. Recommendation: `Webview {
-   name, args }`, which runs `<its ko> shell -- NAME`, so the login
-   PATH finds the app and Node as it finds koa now; decide it in the
-   plan of the move, with the `Koa` case and the `Config` case of
-   plans/webview-panes.md.
-5. **The names** `@kido/app`, `webview/app/` and `koapp`.
-   Recommendation: keep them until the slice passes; the slice has
-   no CLI.
-6. **Does `koapp dev` stop a reload on a type error?**
-   Recommendation: no; `koapp build` and CI stop. A slow gate on
-   each save removes the reason for esbuild.
-7. **Is the pass rule of the slice right** (5% or 1 ms at the median
-   and the 95th percentile)? Recommendation: yes, with the user's
-   own look at the Kido.app run before the rewrite starts.
+1. **The fields of `Command::Webview`.** `Command::Page` needs an
+   absolute argv and does not use the login PATH. Recommendation:
+   `Webview { name, args }`, which runs `<its ko> shell -- NAME`, so
+   the login PATH finds the app and Node as it finds koa now; decide
+   it in the plan of the move, with the `Koa` case and the `Config`
+   case of plans/webview-panes.md.
+2. **A `Blob` result.** A function that returns `Promise<Blob>`
+   would answer the blob as the raw response body, with the blob's
+   type as `Content-Type`, and not JSON; the stub returns
+   `response.blob()`. Recommendation: yes, with three rules.
+   - Such a function is also reachable by GET, and its stub has
+     `fn.url(...args)`, which gives `/@rpc/MODULE/EXPORT?a=ARGS&b=BUILD`.
+     An image needs it: the proxy's CSP has `img-src 'self' data:`
+     (`ko_wire/src/http.rs`), so a `blob:` URL does not load, and
+     `window.ko.preview` takes only a URL of the pane's origin. So
+     the function must be a read with no effect; the type cannot
+     check that.
+   - The server streams the blob and holds no copy: a file is
+     `fs.openAsBlob`, and koa's previews are up to 64 MiB. A `File`
+     result gives its name as `Content-Disposition`. Every blob
+     response has `nosniff` and the sandbox CSP of `fileHeaders` in
+     `koa/koa-http.ts`, because the bytes can be a document that the
+     user did not write.
+   - The check: the result type is exactly `Promise<Blob>` or
+     `Promise<File>`, and the parameters are JSON only, so that they
+     fit the URL.
+
+   With the form call this covers koa's chunk upload, images,
+   previews and step files, so `handler` has no user in koa. It
+   stays in `serve` only if another app needs it; else the unit
+   that ports the files removes it.
