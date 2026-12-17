@@ -41,6 +41,7 @@ use ko_wire::protocol::{
     LayoutPanes, Limits, Listing, PaneDead, PasteResult, PutLayout, Pwd, Row, Selection, Snapshot,
     StatusChange, Title, VarCondition, ViewEvent, ViewRequest, Welcome,
 };
+use ko_wire::protocol::{binary, webview::ServeIn};
 use ko_wire::vars::Refusal as VarRefusal;
 
 const SERVER_MAX_TOTAL: usize = 16 << 20;
@@ -2015,27 +2016,47 @@ impl State {
             let Some((role, wire)) = self.conns[index].role_mut() else {
                 break;
             };
-            let text = match wire.ws.next(wire.out, poll, token, &mut reads) {
-                Next::Text(text) => text,
-                Next::Wait | Next::Close => break,
-            };
-            match *role {
-                Role::Client(_) => self.client_text(poll, index, text.as_bytes()),
-                Role::View(_) => self.view_text(poll, index, text.as_bytes()),
-                Role::Search(_) => wire.ws.reject(wire.out, crate::ws::Rejection::Invalid),
-                Role::Messages(pane) => self.stream_text(poll, index, pane, text.as_bytes()),
-                Role::Exec(_) => self.exec_text(poll, index, text.as_bytes()),
-                Role::Visit(_) => {
+            let next = wire.ws.next(wire.out, poll, token, &mut reads);
+            match (role, next) {
+                (_, Next::Wait | Next::Close) => break,
+                (Role::WebviewServe(pane), Next::Text(text)) => {
+                    let pane = *pane;
+                    self.webview_message(
+                        poll,
+                        index,
+                        pane,
+                        protocol::decode(text.as_bytes()).map_err(|_| binary::Error::Header),
+                    );
+                }
+                (Role::WebviewServe(pane), Next::Binary(data)) => {
+                    let pane = *pane;
+                    self.webview_message(poll, index, pane, ServeIn::decode_binary(&data));
+                }
+                (Role::Exec(_), Next::Binary(data)) => self.exec_binary(poll, index, &data),
+                (_, Next::Binary(_)) => wire.ws.end_read(wire.out, Cause::Refused),
+                (Role::Client(_), Next::Text(text)) => {
+                    self.client_text(poll, index, text.as_bytes())
+                }
+                (Role::View(_), Next::Text(text)) => self.view_text(poll, index, text.as_bytes()),
+                (Role::Search(_), Next::Text(_)) => {
+                    wire.ws.reject(wire.out, crate::ws::Rejection::Invalid)
+                }
+                (Role::Messages(pane), Next::Text(text)) => {
+                    let pane = *pane;
+                    self.stream_text(poll, index, pane, text.as_bytes());
+                }
+                (Role::Exec(_), Next::Text(text)) => self.exec_text(poll, index, text.as_bytes()),
+                (Role::Visit(_), Next::Text(text)) => {
                     self.visit_text(poll, index, text.as_bytes());
                     self.runtimes_changed(poll);
                 }
-                Role::WebviewServe(pane) => self.webview_text(poll, index, pane, text.as_bytes()),
-                Role::WebviewProxy { .. } | Role::Forward(_) => break,
+                (Role::WebviewProxy { .. } | Role::Forward(_), Next::Text(_)) => break,
             }
         }
         if let Some(conn) = self.conns.get_mut(index) {
             conn.reads = reads;
         }
+        self.pump_exec(poll, index);
     }
 
     fn webview_supported(&self) -> bool {
@@ -2337,26 +2358,22 @@ impl State {
     }
 
     fn ping(&mut self, poll: &mut Poll, timer: Timer) {
-        if self
-            .conns
-            .iter_mut()
-            .find(|conn| conn.timer == timer)
-            .is_some_and(Conn::expire_close)
-        {
+        let Some(index) = self.conns.iter().position(|conn| conn.timer == timer) else {
+            return;
+        };
+        let conn = &mut self.conns[index];
+        if conn.expire_close() {
             return;
         }
-        if let Some(index) = self.conns.iter().position(|conn| {
-            conn.timer == timer
-                && matches!(conn.phase, Phase::Handling(crate::conn::Handling::Exec(_)))
-        }) {
+        if matches!(conn.phase, Phase::Handling(crate::conn::Handling::Exec(_))) {
             self.exec_fail(poll, index, "no upload input for 60 seconds".to_owned());
             return;
         }
-        if let Some(Conn {
+        if let Conn {
             out,
             phase: Phase::Ws(link),
             ..
-        }) = self.conns.iter_mut().find(|conn| conn.timer == timer)
+        } = conn
         {
             let now = Instant::now();
             let reads = link.role.reads();
@@ -2364,9 +2381,9 @@ impl State {
                 out.shut();
                 return;
             }
-            let left = link.ws.ping(out, now, reads);
-            if let Ping::After(left) = left {
+            if let Ping::After(left) = link.ws.ping(out, now, reads) {
                 let _ = poll.start(timer, left, None);
+                self.pump_exec(poll, index);
             }
         }
     }
@@ -2441,20 +2458,23 @@ impl State {
         }
         for index in 0..self.conns.len() {
             self.settle_forward(poll, index);
-            let interest = self.webview_interest(index);
+            let mut interest = self.webview_interest(index);
             let Some(conn) = self.conns.get_mut(index) else {
                 break;
             };
-            if interest.reads() != poll.interest_of(conn.token).reads()
+            let token = conn.token;
+            if interest.reads() != poll.interest_of(token).reads()
                 && let Phase::Ws(link) = &mut conn.phase
             {
                 let now = Instant::now();
                 link.ws.reads_changed(interest.reads(), now);
                 if let Ping::After(left) = link.ws.ping(&mut conn.out, now, link.role.reads()) {
                     let _ = poll.start(conn.timer, left, None);
+                    self.pump_exec(poll, index);
+                    interest = self.webview_interest(index);
                 }
             }
-            poll.interest(conn.token, interest);
+            poll.interest(token, interest);
         }
     }
 }

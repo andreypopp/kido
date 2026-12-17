@@ -42,7 +42,7 @@ if (module !== 'topics') {
     sessions.add(record.sessionId); selection.push([record.sessionId, { type: 'topic', topic: fixtureTopic }]);
   }
 }
-const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance).replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},drafts:[],...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
+const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance).replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
 const store = mkdtempSync(join(tmpdir(), `koa-replay-${process.pid}-`));
 const attached = attachments(store);
 

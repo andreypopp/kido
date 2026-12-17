@@ -10,9 +10,9 @@ final class WebviewToy: @unchecked Sendable {
     private var delayed: [NWConnection] = []
     private var documents: [NWConnection] = []
     var heldDocumentCount: Int { queue.sync { documents.count } }
-    func releaseDocuments() {
+    func releaseDocuments(append: String = "") {
         queue.sync {
-            let body = Data(Self.page.utf8)
+            let body = Data((Self.page + append).utf8)
             for connection in documents {
                 connection.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
             }
@@ -246,13 +246,11 @@ final class WebviewToy: @unchecked Sendable {
     window.themeEvents=0;window.keys=[];window.ready=false;window.documentToken=Math.random();
     if(location.pathname==='/held' && new URLSearchParams(location.search).has('record')){
       window.selectCalls=[];
-      window.holdSelection=new URLSearchParams(location.search).has('hold');
-      let reports=0;
-      window.reportSelection=id=>history.replaceState(null,'','?record='+encodeURIComponent(id)+'&report='+ ++reports);
+      window.reportSelection=id=>{history.replaceState(null,'','?record='+encodeURIComponent(id));};
       window.__koSelect=id=>{
         if(!['','x','y'].includes(id))return;
         selectCalls.push(id);
-        if(!holdSelection)reportSelection(id);
+        reportSelection(id);
       };
     }
     window.httpsPolicy=new Promise(resolve=>addEventListener('securitypolicyviolation',e=>{if(e.blockedURI.startsWith('https://example.invalid'))resolve(e.violatedDirective)}));

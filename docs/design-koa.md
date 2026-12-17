@@ -612,6 +612,26 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
+Drafts live in the origin's `localStorage`, one key
+`koa.drafts.<session id>` for each koa session, written at each
+change of a draft's text, selection or ready attachments, so a
+teardown without `pagehide` loses nothing; an empty draft removes
+its entry, so a send clears it. A write changes only the changed
+drafts' keys in the stored entry, so two pages of one origin keep
+each other's drafts; a failed write removes the entry. The page reads them once at start
+and validates them as untrusted input; a draft without a session id
+stays in memory. Each entry has the time its session last showed or changed:
+at start the page removes entries older than 30 days and keeps the
+50 newest. Attachments are kept as references, with the upload
+lifetime of the koa process (`koa-uploads` in the page's head,
+which `/reload` keeps): a new process has removed the uploads, so
+the page drops the references and keeps the text. In Kido.app the
+origin's store lives as long as the pane on that client
+(design-app.md, "Sandbox"), so drafts survive the view's eviction,
+a reload, `/reload`, `/restart` and a session switch and return.
+In browser mode a new koa process has a new port and so a new
+origin.
+
 The page holds the root's stream for the life of the document and,
 while it shows a subagent or a job, one stream of that view (`Stream`
 in `koa/page/page.ts`). Each stream reconnects on its own, with its
@@ -657,8 +677,8 @@ a topic pick from a child's view applies its topic in that frame.
 shows. A selection switch resets no feed: it is one frame.
 
 A reload of the same document entry keeps this memory: the saved
-positions with the current reader anchor, the non-empty drafts and
-each session's selection.
+positions with the current reader anchor and each session's
+selection.
 The page writes
 them to `history.state` on `pagehide`, so a `reload` record and the app's Reload Page keep them,
 and reads them once at start. `history.state` needs no storage
@@ -696,8 +716,18 @@ the subagent or job. A subagent or job view writes only `record=` and
 keeps the root's session, selection and position. A shown view with
 no record (a topic without one, "Status records and signals", or a
 subagent that the root's state does not list yet) has no `record=`,
-so the app highlights no row. Nothing is written while a restore is
-pending. A restore reads `record=` once: when the first ready root
+so the app highlights no row. A change of `record=` writes the
+location at once; a write that keeps the record (a settled position)
+waits 500 ms, so a fast series of positions writes once. The app
+reads the record from the location, and a delayed write could skip a
+switch that returns to the URL's record before it, or name a view
+that a later pick has replaced. `record=` follows the shown view in
+every state, so an old record never outlives a session switch: while
+the root is not ready, the location keeps its other parameters and
+drops `record=` (no view); a ready root without a session file still
+writes the record of its view. Nothing is written
+while a restore is pending, including the root's view of a child
+restore. A restore reads `record=` once: when the first ready root
 state lists that subagent or job among its children, the page opens
 its view, with the root's saved topic kept for the return; else it
 shows the root. The location is the one source of the view to
@@ -3353,9 +3383,10 @@ The selection hook `window.__koSelect(id)` takes a status record id
 (a topic, a subagent or a job, or the empty id for all topics) and
 runs the page's own switch to that view, as a link in the page does;
 the id of the shown record and an id that names no live view change
-nothing. The page reports the
-record of its shown view in its location (`record=`, "Views"), so
-the app reads what the page shows from the URL that it observes.
+nothing. It returns nothing: the hook is a command, and the page is
+the one writer of its view. The page reports the record of its shown
+view in its location (`record=`, "Views"), so the app reads what the
+page shows from the URL that it observes.
 The empty id and a topic's record switch the root's topic in the
 page, also from a child's view; a subagent's or a job's record opens
 its view's stream. No hook call sends a request that changes a view.
@@ -3369,7 +3400,7 @@ with the restored topic kept for a return. A held or later id that
 the ready root state does not list yet stays pending for that
 session: the app's status can list a record before the page's state
 does. The first later root state of the session that lists it
-applies it. A newer hook call, the user's own switch in the page and
+applies it, also while a child's view is shown. A newer hook call, the user's own switch in the page and
 a switch to another session cancel it; no timer does, because a
 record id is not reused, so an id that never appears never applies.
 

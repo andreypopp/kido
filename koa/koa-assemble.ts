@@ -39,7 +39,7 @@ export async function readPage(location: URL): Promise<PageSource> {
   return second;
 }
 
-export function assemblePage({ document, style, script }: PageSource, instance: string, metrics?: MetricsMode): string {
-  const meta = `<meta name="koa-instance" content="${instance}">${metrics ? `<meta name="koa-metrics" content="${metrics}">` : ""}`;
+export function assemblePage({ document, style, script }: PageSource, instance: string, metrics?: MetricsMode, uploads = instance): string {
+  const meta = `<meta name="koa-instance" content="${instance}"><meta name="koa-uploads" content="${uploads}">${metrics ? `<meta name="koa-metrics" content="${metrics}">` : ""}`;
   return inlineDocument(document.replace("<head>", () => `<head>${meta}`), style, script);
 }

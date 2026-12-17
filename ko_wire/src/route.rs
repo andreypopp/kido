@@ -317,7 +317,7 @@ pub(crate) enum Kind {
         errors: &'static [(u16, SchemaFn)],
     },
     Ws {
-        send: Content,
+        send: &'static [Content],
         recv: &'static [Content],
     },
 }
@@ -372,9 +372,9 @@ macro_rules! method {
 pub(crate) use method;
 
 macro_rules! kind {
-    (WS { reply: [], errors: [], send: [$send:ty], recv: [$($recv:ty),+] }) => {
+    (WS { reply: [], errors: [], send: [$($send:ty),+], recv: [$($recv:ty),+] }) => {
         $crate::route::Kind::Ws {
-            send: <$send as $crate::route::Media>::CONTENT,
+            send: &[$(<$send as $crate::route::Media>::CONTENT),+],
             recv: &[$(<$recv as $crate::route::Media>::CONTENT),+],
         }
     };
@@ -459,7 +459,7 @@ macro_rules! routes {
             $(, caller: $caller:ident )?
             $(, reply: $reply:ty )?
             $(, errors: { $( $es:literal $( : $et:ty )? ),* $(,)? } )?
-            $(, send: $send:ty, recv: $recv:ty $( | $more:ty )* )?
+            $(, send: $send:ty $( | $send_more:ty )*, recv: $recv:ty $( | $more:ty )* )?
             $(,)?
         }
     )*) => {
@@ -534,7 +534,7 @@ macro_rules! routes {
                     kind: $crate::route::kind!($method $(($verb))? {
                         reply: [$($reply)?],
                         errors: [$($($es $(: $et)?),*)?],
-                        send: [$($send)?],
+                        send: [$($send $(, $send_more)*)?],
                         recv: [$($recv $(, $more)*)?]
                     }),
                 },

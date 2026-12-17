@@ -20,7 +20,7 @@ use ko_wire::http::{Head, MAX_HEAD};
 
 use ko_wire::protocol::{CloseCode, CloseReason, EXEC_CHUNK};
 use ko_wire::ws::{self, RECORD_HEADER};
-const FRAME_HEADER: usize = 10;
+pub(crate) const FRAME_HEADER: usize = 10;
 const MAX_HEADER: usize = FRAME_HEADER + RECORD_HEADER;
 
 pub(crate) fn forward_room(out: &Output) -> usize {
@@ -172,6 +172,7 @@ fn writer(out: &mut Output, limit: Limit) -> Io<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Next {
     Text(String),
+    Binary(tungstenite::Bytes),
     Wait,
     Close,
 }
@@ -288,6 +289,7 @@ impl Ws {
     ) -> Next {
         let cause = match self.message(out, poll, token, reads) {
             Ok(Some(Message::Text(text))) => return Next::Text(text.as_str().to_owned()),
+            Ok(Some(Message::Binary(data))) => return Next::Binary(data),
             Ok(None) => return Next::Wait,
             Ok(Some(Message::Close(_))) => Cause::PeerClosed,
             Ok(Some(_)) => Cause::Refused,
@@ -310,7 +312,7 @@ impl Ws {
         }
     }
 
-    pub(crate) fn forward_send(&mut self, out: &mut Output, data: tungstenite::Bytes) {
+    pub(crate) fn binary_send(&mut self, out: &mut Output, data: tungstenite::Bytes) {
         self.send_message(out, Message::Binary(data));
     }
 
@@ -364,19 +366,18 @@ impl Ws {
     }
 
     pub(crate) fn send(&mut self, out: &mut Output, text: impl Into<Utf8Bytes>) {
-        let text: Utf8Bytes = text.into();
+        self.send_message(out, Message::Text(text.into()));
+    }
+
+    pub(crate) fn send_message(&mut self, out: &mut Output, message: Message) {
         if !out.is_open() {
             return;
         }
-        if text.as_str().len() > MAX_SENT {
+        if matches!(&message, Message::Text(text) if text.len() > MAX_SENT) {
             out.closing(Cause::MessageTooLarge);
             out.close();
             return;
         }
-        self.send_message(out, Message::Text(text));
-    }
-
-    fn send_message(&mut self, out: &mut Output, message: Message) {
         if self
             .ctx
             .write(&mut writer(out, self.limit), message)

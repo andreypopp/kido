@@ -197,6 +197,9 @@ fn read_reader(poll: &mut Poll, reader: &mut Reader, buffer: &mut [u8]) -> Chunk
     if !reader.open {
         return Chunk::End;
     }
+    if buffer.is_empty() {
+        return Chunk::Wait;
+    }
     match ko_sys::fd::read(reader.fd.as_fd(), buffer) {
         Ok(count) if count > 0 => Chunk::Data(count),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Chunk::Wait,
@@ -579,6 +582,38 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_output_budget_does_not_close_the_helper_pipe() {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+
+        let mut poll = Poll::new();
+        let (pipe, mut writer) = io::pipe().unwrap();
+        let mut stderr = reader(&mut poll, pipe).unwrap();
+        writer.write_all(b"diagnostic").unwrap();
+
+        assert_eq!(read_reader(&mut poll, &mut stderr, &mut []), Chunk::Wait);
+        assert!(stderr.open);
+
+        let mut buffer = [0; 10];
+        assert_eq!(
+            read_reader(&mut poll, &mut stderr, &mut buffer),
+            Chunk::Data(10)
+        );
+        assert_eq!(&buffer, b"diagnostic");
+        drop(writer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match read_reader(&mut poll, &mut stderr, &mut buffer) {
+                Chunk::End => break,
+                chunk => assert_eq!(chunk, Chunk::Wait),
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(!stderr.open);
+    }
 
     #[test]
     fn a_request_needs_a_program_and_clean_words() {

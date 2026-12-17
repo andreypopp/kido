@@ -1714,7 +1714,30 @@
         "type": "object"
       },
       "ExecClient": {
-        "description": "A message of the client of an exec session. The first one must be exec. The data of stdin is\nat most 64 KiB before its encoding.",
+        "anyOf": [
+          {
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/Base64"
+              },
+              "type": {
+                "const": "stdin",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/ExecClientControl"
+          }
+        ]
+      },
+      "ExecClientControl": {
+        "description": "The first message from an exec client must be exec.",
         "oneOf": [
           {
             "allOf": [
@@ -1730,22 +1753,6 @@
             },
             "required": [
               "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "data": {
-                "$ref": "#/components/schemas/Base64"
-              },
-              "type": {
-                "const": "stdin",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "data"
             ],
             "type": "object"
           },
@@ -1810,8 +1817,7 @@
         "type": "object"
       },
       "ExecServer": {
-        "description": "A message of the server in an exec session. After exit the server closes with 1000, and\nafter error with 1011. Error is the one way a session ends without exit.",
-        "oneOf": [
+        "anyOf": [
           {
             "properties": {
               "data": {
@@ -1844,6 +1850,14 @@
             ],
             "type": "object"
           },
+          {
+            "$ref": "#/components/schemas/ExecServerControl"
+          }
+        ]
+      },
+      "ExecServerControl": {
+        "description": "After exit the server closes with 1000, and after error with 1011.",
+        "oneOf": [
           {
             "anyOf": [
               {
@@ -4358,56 +4372,6 @@
           },
           {
             "properties": {
-              "data": {
-                "$ref": "#/components/schemas/WebviewData"
-              },
-              "more": {
-                "type": "boolean"
-              },
-              "req": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "body",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "req",
-              "data",
-              "more"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "binary": {
-                "type": "boolean"
-              },
-              "data": {
-                "$ref": "#/components/schemas/Base64"
-              },
-              "req": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "frame",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "req",
-              "data",
-              "binary"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
               "code": {
                 "$ref": "#/components/schemas/CloseCode"
               },
@@ -4498,31 +4462,6 @@
           },
           {
             "properties": {
-              "data": {
-                "$ref": "#/components/schemas/WebviewData"
-              },
-              "more": {
-                "type": "boolean"
-              },
-              "req": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "body",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "req",
-              "data",
-              "more"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
               "req": {
                 "minimum": 0,
                 "type": "integer"
@@ -4560,31 +4499,6 @@
               "req",
               "path",
               "headers"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "binary": {
-                "type": "boolean"
-              },
-              "data": {
-                "$ref": "#/components/schemas/WebviewData"
-              },
-              "req": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "const": "frame",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "req",
-              "data",
-              "binary"
             ],
             "type": "object"
           },
@@ -5746,12 +5660,6 @@
       },
       "WebviewBody": {
         "maxLength": 1048576,
-        "type": "string"
-      },
-      "WebviewData": {
-        "contentEncoding": "base64",
-        "maxLength": 87384,
-        "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
         "type": "string"
       },
       "WebviewHeaders": {
@@ -7717,10 +7625,24 @@
         },
         "x-ko-websocket": {
           "recv": {
-            "$ref": "#/components/schemas/ServeOut"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServeOut"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
           },
           "send": {
-            "$ref": "#/components/schemas/ServeIn"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServeIn"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
           }
         }
       }
@@ -8132,10 +8054,24 @@
         },
         "x-ko-websocket": {
           "recv": {
-            "$ref": "#/components/schemas/ExecServer"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecServerControl"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
           },
           "send": {
-            "$ref": "#/components/schemas/ExecClient"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecClientControl"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
           }
         }
       }

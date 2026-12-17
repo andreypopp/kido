@@ -100,61 +100,15 @@ impl JsonSchema for PageLocation {
 
 pub const MAX_IN_FLIGHT: usize = 16;
 
-const MAX_ENCODED_DATA: usize = super::EXEC_CHUNK.div_ceil(3).saturating_mul(4);
-
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use super::{CloseCode, CloseReason};
+use super::{
+    CloseCode, CloseReason,
+    binary::{self, Error, Kind},
+};
 use crate::protocol::Method;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Data(super::Text);
-
-impl Data {
-    pub fn new(bytes: Vec<u8>) -> Result<Self, &'static str> {
-        if bytes.len() > super::EXEC_CHUNK {
-            Err("webview data exceeds 64 KiB")
-        } else {
-            Ok(Self(super::Text(bytes)))
-        }
-    }
-    pub fn empty() -> Self {
-        Self(super::Text(Vec::new()))
-    }
-    pub fn bytes(&self) -> &[u8] {
-        &self.0.0
-    }
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0.0
-    }
-}
-
-impl TryFrom<String> for Data {
-    type Error = &'static str;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() > MAX_ENCODED_DATA {
-            return Err("webview data exceeds 64 KiB");
-        }
-        Self::new(super::Text::try_from(value)?.0)
-    }
-}
-
-impl From<Data> for String {
-    fn from(value: Data) -> Self {
-        value.0.into()
-    }
-}
-
-impl JsonSchema for Data {
-    fn schema_name() -> Cow<'static, str> {
-        "WebviewData".into()
-    }
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({"type":"string","contentEncoding":"base64","pattern":r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$","maxLength":MAX_ENCODED_DATA})
-    }
-}
+use tungstenite::Message;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<(String, String)>", into = "Vec<(String, String)>")]
@@ -236,9 +190,7 @@ impl JsonSchema for Status {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(from = "bool", into = "bool")]
-#[schemars(with = "bool")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
     Text,
     Binary,
@@ -295,9 +247,10 @@ pub enum ServeOut {
         path: RequestTarget,
         headers: Headers,
     },
+    #[serde(skip)]
     Body {
         req: u64,
-        data: Data,
+        data: Vec<u8>,
         more: bool,
     },
     Cancel {
@@ -308,10 +261,10 @@ pub enum ServeOut {
         path: RequestTarget,
         headers: Headers,
     },
+    #[serde(skip)]
     Frame {
         req: u64,
-        data: Data,
-        #[schemars(with = "bool")]
+        data: Vec<u8>,
         binary: FrameKind,
     },
     Close {
@@ -340,15 +293,16 @@ pub enum ServeIn {
         status: Status,
         headers: Headers,
     },
+    #[serde(skip)]
     Body {
         req: u64,
-        data: Data,
+        data: Vec<u8>,
         more: bool,
     },
+    #[serde(skip)]
     Frame {
         req: u64,
-        data: super::Text,
-        #[schemars(with = "bool")]
+        data: Vec<u8>,
         binary: FrameKind,
     },
     Close {
@@ -357,6 +311,53 @@ pub enum ServeIn {
         reason: CloseReason,
     },
 }
+
+macro_rules! serve_codec {
+    ($message:ident, $body:ident) => {
+        impl $message {
+            pub fn encode(&self) -> Result<Message, Error> {
+                let (kind, data) = match self {
+                    Self::Body { req, more, data } => (
+                        Kind::$body {
+                            req: *req,
+                            more: *more,
+                        },
+                        data,
+                    ),
+                    Self::Frame { req, binary, data } => (
+                        Kind::Frame {
+                            req: *req,
+                            kind: *binary,
+                        },
+                        data,
+                    ),
+                    control => return Ok(Message::Text(super::json(control).into())),
+                };
+                Ok(Message::Binary(kind.encode(data)?.into()))
+            }
+
+            pub fn decode_binary(bytes: &[u8]) -> Result<Self, Error> {
+                let (message, data) = binary::decode(bytes)?;
+                match message {
+                    Kind::$body { req, more } => Ok(Self::Body {
+                        req,
+                        more,
+                        data: data.to_vec(),
+                    }),
+                    Kind::Frame { req, kind } => Ok(Self::Frame {
+                        req,
+                        binary: kind,
+                        data: data.to_vec(),
+                    }),
+                    _ => Err(Error::Direction),
+                }
+            }
+        }
+    };
+}
+
+serve_codec!(ServeIn, Response);
+serve_codec!(ServeOut, Request);
 
 #[cfg(test)]
 mod tests {

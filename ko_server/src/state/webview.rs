@@ -1,4 +1,4 @@
-use ko_wire::protocol::webview::FrameKind;
+use ko_wire::protocol::{binary, webview::FrameKind};
 
 use crate::webview::{Phase, ProxyRequest, Refusal, Serving, Wait};
 use std::collections::VecDeque;
@@ -8,9 +8,7 @@ use crate::ws::Ws;
 use ko_sys::event::Interest;
 use ko_wire::http::{self, Policy, Status};
 use ko_wire::protocol::Method;
-use ko_wire::protocol::webview::{
-    AbortReason, Data, Headers, MAX_IN_FLIGHT, Page, ServeIn, ServeOut,
-};
+use ko_wire::protocol::webview::{AbortReason, Headers, MAX_IN_FLIGHT, Page, ServeIn, ServeOut};
 use ko_wire::protocol::{CloseCode, CloseReason};
 use ko_wire::protocol::{Error, ErrorKind};
 
@@ -206,7 +204,7 @@ impl State {
             if body.is_empty() {
                 pending.push_back(ServeOut::Body {
                     req: serial,
-                    data: Data::empty(),
+                    data: Vec::new(),
                     more: false,
                 });
             } else {
@@ -225,8 +223,7 @@ impl State {
                 while let Some(body) = chunks.next() {
                     pending.push_back(ServeOut::Body {
                         req: serial,
-                        data: Data::new(body)
-                            .map_err(|message| Error::new(ErrorKind::Invalid, message))?,
+                        data: body,
                         more: chunks.peek().is_some(),
                     });
                 }
@@ -282,7 +279,10 @@ impl State {
                 break;
             };
             if let Some((_, wire)) = conn.role_mut() {
-                wire.ws.send(wire.out, protocol::json(&message));
+                match message.encode() {
+                    Ok(message) => wire.ws.send_message(wire.out, message),
+                    Err(_) => wire.out.close(),
+                }
             }
         }
     }
@@ -322,26 +322,26 @@ impl State {
         }
     }
 
-    pub(super) fn webview_text(
+    pub(super) fn webview_message(
         &mut self,
         poll: &mut Poll,
         index: usize,
         pane: PaneId,
-        bytes: &[u8],
+        message: Result<ServeIn, binary::Error>,
     ) {
-        let message = match protocol::decode::<ServeIn>(bytes) {
-            Ok(message) => message,
+        let req = match &message {
+            Ok(
+                ServeIn::Response { req, .. }
+                | ServeIn::Body { req, .. }
+                | ServeIn::Frame { req, .. }
+                | ServeIn::Close { req, .. }
+                | ServeIn::Abort { req, .. },
+            )
+            | Err(binary::Error::TooLarge(binary::Kind::Frame { req, .. })) => *req,
             Err(_) => {
                 self.conns[index].out.close();
                 return;
             }
-        };
-        let req = match &message {
-            ServeIn::Response { req, .. }
-            | ServeIn::Body { req, .. }
-            | ServeIn::Frame { req, .. }
-            | ServeIn::Close { req, .. }
-            | ServeIn::Abort { req, .. } => *req,
         };
         let Some(mut wait) = self
             .panes
@@ -356,13 +356,13 @@ impl State {
         let conn = &mut self.conns[target];
         let outcome = match (message, &mut wait.phase) {
             (
-                ServeIn::Abort { reason, .. },
+                Ok(ServeIn::Abort { reason, .. }),
                 Phase::Head | Phase::Upgrade(_) | Phase::Body { .. },
             ) => Outcome::Aborted(reason),
             (
-                ServeIn::Response {
+                Ok(ServeIn::Response {
                     status, headers, ..
-                },
+                }),
                 phase @ (Phase::Head | Phase::Upgrade(_)),
             ) => {
                 if let Phase::Upgrade(accept) = phase
@@ -390,9 +390,9 @@ impl State {
                     Outcome::Invalid
                 }
             }
-            (ServeIn::Body { data, more, .. }, Phase::Body { allowed }) => {
+            (Ok(ServeIn::Body { data, more, .. }), Phase::Body { allowed }) => {
                 if *allowed {
-                    conn.out.send_chunk(data.bytes(), more);
+                    conn.out.send_chunk(&data, more);
                 }
                 if more {
                     Outcome::Keep
@@ -400,20 +400,17 @@ impl State {
                     Outcome::Complete
                 }
             }
-            (ServeIn::Frame { data, binary, .. }, Phase::Socket) => {
-                if data.0.len() > protocol::EXEC_CHUNK {
-                    Outcome::TooLarge
+            (Err(binary::Error::TooLarge(_)), Phase::Socket) => Outcome::TooLarge,
+            (Ok(ServeIn::Frame { data, binary, .. }), Phase::Socket) => {
+                if let Some((_, wire)) = conn.role_mut()
+                    && wire.ws.proxy_send(wire.out, data, binary).is_err()
+                {
+                    Outcome::InvalidText
                 } else {
-                    if let Some((_, wire)) = conn.role_mut()
-                        && wire.ws.proxy_send(wire.out, data.0, binary).is_err()
-                    {
-                        Outcome::InvalidText
-                    } else {
-                        Outcome::Keep
-                    }
+                    Outcome::Keep
                 }
             }
-            (ServeIn::Close { code, reason, .. }, Phase::Socket) => {
+            (Ok(ServeIn::Close { code, reason, .. }), Phase::Socket) => {
                 if let Some((_, wire)) = conn.role_mut() {
                     wire.ws.proxy_close(wire.out, code, reason);
                 }
@@ -507,11 +504,7 @@ impl State {
         };
         let outgoing = match wire.ws.message(wire.out, poll, token, reads) {
             Ok(Some(message)) => match FrameKind::from_message(message) {
-                Ok((binary, bytes)) => {
-                    Data::new(bytes)
-                        .ok()
-                        .map(|data| ServeOut::Frame { req, data, binary })
-                }
+                Ok((binary, data)) => Some(ServeOut::Frame { req, data, binary }),
                 Err(tungstenite::Message::Close(close)) => {
                     let close = close
                         .map(|close| {
@@ -726,7 +719,7 @@ mod tests {
                 pane,
                 ServeOut::Body {
                     req: 1,
-                    data: Data::new(vec![b'x'; 32]).unwrap(),
+                    data: vec![b'x'; 32],
                     more: true,
                 },
             );
@@ -814,6 +807,7 @@ mod tests {
                         assert_eq!(supporteds, 1);
                     }
                 }
+                Ok(tungstenite::Message::Binary(_)) => {}
                 Err(tungstenite::Error::Io(error))
                     if error.kind() == std::io::ErrorKind::WouldBlock =>
                 {

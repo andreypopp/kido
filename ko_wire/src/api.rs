@@ -10,11 +10,11 @@ use serde_json::Value;
 
 use crate::ids::{ClientId, PaneId, SessionId, VarName, WindowId};
 use crate::protocol::{
-    Candidate, ClientEvent, ClientRequest, DeleteVars, DownRuntime, Empty, ExecClient, ExecServer,
-    HistoryDef, Images, Input, InputResult, LayoutPanes, Listing, Message, NewWindow, PanePatch,
-    Placement, Posted, PutLayout, RuntimeInfo, RuntimeWait, SearchEvent, SendMessage, SendPrompt,
-    Sent, ServerVersion, Snapshot, StatusReport, StopPane, StreamRequest, VarValue, ViewEvent,
-    ViewRequest, VisitClient, VisitServer,
+    Candidate, ClientEvent, ClientRequest, DeleteVars, DownRuntime, Empty, ExecClientControl,
+    ExecServerControl, HistoryDef, Images, Input, InputResult, LayoutPanes, Listing, Message,
+    NewWindow, PanePatch, Placement, Posted, PutLayout, RuntimeInfo, RuntimeWait, SearchEvent,
+    SendMessage, SendPrompt, Sent, ServerVersion, Snapshot, StatusReport, StopPane, StreamRequest,
+    VarValue, ViewEvent, ViewRequest, VisitClient, VisitServer,
 };
 use crate::route::{Invalid, Param, RawBody, StreamBody, binary, pixels, routes, text};
 
@@ -718,8 +718,8 @@ routes! {
         method: WS,
         path: /panes/{id: PaneId}/webview_serve,
         caller: optional,
-        send: crate::protocol::webview::ServeIn,
-        recv: crate::protocol::webview::ServeOut,
+        send: crate::protocol::webview::ServeIn | binary,
+        recv: crate::protocol::webview::ServeOut | binary,
     }
     /// Fetch a resource or open a WebSocket of the pane's page. Requires a live Ko-Client.
     WebviewGet { method: PROXY(GET), path: /panes/{id: PaneId}/webview/{path: Rest}, body: RawBody, reply: binary, errors: { 429, 502, 503 } }
@@ -890,8 +890,8 @@ routes! {
         path: /runtimes/{name: RuntimeName}/exec,
         query: { session: Option<SessionId> },
         caller: optional,
-        send: ExecClient,
-        recv: ExecServer,
+        send: ExecClientControl | binary,
+        recv: ExecServerControl | binary,
     }
     /// Takes the runtime down, as down without force does, and removes its files except the empty io directory.
     DeleteRuntime { method: DELETE, path: /runtimes/{name: RuntimeName}, query: { session: Option<SessionId> }, reply: Empty }

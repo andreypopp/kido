@@ -10,9 +10,9 @@ import type { Attachment } from '../koa-records.ts';
 type Chip = { key: number; owner: AttachmentState; controller: AbortController; state: { type: 'pending'; name: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
 const sizeLabel = (size: number) => size >= 1048576 ? (size / 1048576).toFixed(size >= 10 * 1048576 ? 0 : 1) + ' MB' : size >= 1024 ? Math.ceil(size / 1024) + ' KB' : size + ' B';
 
-export type AttachmentState = { chips: Chip[] };
+export type AttachmentState = { chips: Chip[]; persist(): void };
 let nextKey = 0;
-export function attachmentState(files: readonly Attachment[] = []): AttachmentState { const owner: AttachmentState = { chips: [] }; owner.chips = files.map(file => ({ key: nextKey++, owner, controller: new AbortController(), state: { type: 'ready', file } })); return owner; }
+export function attachmentState(persist: () => void, files: readonly Attachment[] = []): AttachmentState { const owner: AttachmentState = { chips: [], persist }; owner.chips = files.map(file => ({ key: nextKey++, owner, controller: new AbortController(), state: { type: 'ready', file } })); return owner; }
 export const attachmentBusy = (state: AttachmentState): boolean => state.chips.some(chip => chip.state.type === 'pending');
 export const attachmentFiles = (state: AttachmentState): Attachment[] => state.chips.flatMap(chip => chip.state.type === 'ready' ? [chip.state.file] : []);
 export const isAttachmentFiles = (value: unknown): value is Attachment[] => Array.isArray(value) && value.every(file => typeof file === 'object' && file !== null && typeof file.id === 'string' && typeof file.name === 'string' && typeof file.path === 'string' && Number.isFinite(file.size) && (file.kind === 'file' || file.kind === 'image' && typeof file.mimeType === 'string' && (file.width === undefined || Number.isFinite(file.width)) && (file.height === undefined || Number.isFinite(file.height))));
@@ -60,7 +60,7 @@ export function mountAttachments(changed: () => void, refusal: () => 'command' |
   const remove = (chip: Chip) => {
     const { chips } = chip.owner, index = chips.indexOf(chip); if (index < 0) return;
     chips.splice(index, 1); chip.controller.abort();
-    if (chip.state.type === 'ready') deleteFile(chip.state.file.id);
+    if (chip.state.type === 'ready') { deleteFile(chip.state.file.id); chip.owner.persist(); }
     changed();
   };
   const create = (owner: AttachmentState, state: Chip['state']) => {
@@ -83,6 +83,7 @@ export function mountAttachments(changed: () => void, refusal: () => 'command' |
         const file = await attach(source, AbortSignal.any([chip.controller.signal, stall.signal]));
         if (!chip.owner.chips.includes(chip)) { deleteFile(file.id); return; }
         chip.state = { type: 'ready', file };
+        chip.owner.persist();
       } catch (error) {
         if (!chip.owner.chips.includes(chip)) return;
         chip.state = { type: 'refused', name, reason: stall.signal.aborted ? 'upload timed out' : error instanceof Error ? error.message : 'not readable' };
@@ -151,12 +152,15 @@ export function mountAttachments(changed: () => void, refusal: () => 'command' |
     get files() { return attachmentFiles(current); },
     sent(files: readonly Attachment[], state = current) {
       const ids = new Set(files.map(file => file.id));
-      for (let index = state.chips.length - 1; index >= 0; index--) { const chip = state.chips[index]; if (chip.state.type === 'ready' && ids.has(chip.state.file.id)) state.chips.splice(index, 1); }
+      const count = state.chips.length;
+      for (let index = count - 1; index >= 0; index--) { const chip = state.chips[index]; if (chip.state.type === 'ready' && ids.has(chip.state.file.id)) state.chips.splice(index, 1); }
+      if (state.chips.length !== count) state.persist();
       changed();
     },
     restore(files: readonly Attachment[], scope?: string) {
-      const owner = scope === undefined ? current : resolve(scope), target = owner.chips;
+      const owner = scope === undefined ? current : resolve(scope), target = owner.chips, count = target.length;
       for (const file of files) if (!target.some(chip => chip.state.type === 'ready' && chip.state.file.id === file.id)) target.push({ key: nextKey++, owner, controller: new AbortController(), state: { type: 'ready', file } });
+      if (target.length !== count) owner.persist();
       changed();
     },
   };

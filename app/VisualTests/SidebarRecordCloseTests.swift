@@ -54,14 +54,12 @@ import XCTest
         let record = try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" })
         var selected: [ShownRecord] = []
         var shown: [PaneID: ShownRecord] = [:]
-        list.showRecord = { [weak list] _, pane, record in
-            selected.append(record)
-            shown[pane] = record
-            list?.shown = { _ in shown }
-            list?.shownRecordsChanged()
-        }
-        list.activateDestination = { [weak list] _, _ in
-            guard let list else { return }
+        list.activateDestination = { [weak list] destination, _ in
+            guard let list, case .pane(let position, let picked?) = destination.selection else { return }
+            selected.append(picked)
+            shown[position.pane] = picked
+            list.shown = { _ in shown }
+            if picked == .root { list.shownRecordsChanged(); return }
             var unrelated = away
             unrelated.clock = .init(now: 1, local: 1)
             list.showFixture(unrelated, shown: shown)
@@ -76,7 +74,6 @@ import XCTest
         XCTAssertEqual(selected, [.record("agents/reviewer")])
         XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == record.id }).focused)
         XCTAssertFalse(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
-        list.activateDestination = { _, _ in }
         list.press(.pane(.init(number: 0), .init(number: 1)))
         XCTAssertEqual(selected, [.record("agents/reviewer"), .root])
         XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
@@ -137,7 +134,9 @@ import XCTest
         let (window, list) = try shown(records: records)
         var selected: [ShownRecord] = []
         var closed: [String] = []
-        list.showRecord = { _, _, record in selected.append(record) }
+        list.activateDestination = { destination, _ in
+            if case .pane(_, let record?) = destination.selection { selected.append(record) }
+        }
         list.closeRecord = { _, _, record in closed.append(record) }
         func menu(_ title: String) throws -> NSMenu? {
             let index = try XCTUnwrap(list.visualRows.firstIndex { $0.title == title })

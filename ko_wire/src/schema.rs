@@ -163,17 +163,15 @@ fn operation(generator: &mut SchemaGenerator, route: &RouteInfo) -> Value {
                 "101".to_owned(),
                 json!({"description": Status::SwitchingProtocols.reason()}),
             );
-            let received: Vec<Value> = recv
-                .iter()
-                .map(|content| message(generator, *content))
-                .collect();
-            let received = match received.as_slice() {
-                [only] => only.clone(),
-                _ => json!({"oneOf": received}),
+            let mut messages = |contents: &[Content]| match contents {
+                [only] => message(generator, *only),
+                _ => {
+                    json!({"oneOf": contents.iter().map(|content| message(generator, *content)).collect::<Vec<_>>()})
+                }
             };
             operation.insert(
                 "x-ko-websocket".to_owned(),
-                json!({"send": message(generator, *send), "recv": received}),
+                json!({"send": messages(send), "recv": messages(recv)}),
             );
         }
         Kind::Http { reply, errors } | Kind::Proxy { reply, errors } => {
@@ -278,6 +276,8 @@ pub fn components() -> Map<String, Value> {
 
 fn document() -> Value {
     let mut generator = generator();
+    generator.subschema_for::<protocol::ExecClient>();
+    generator.subschema_for::<protocol::ExecServer>();
     let mut paths = Map::new();
     for route in ROUTES {
         let item = paths

@@ -227,7 +227,10 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
       EditorView.contentAttributes.of({ 'aria-label': presentation === 'full' ? 'Message koa' : 'Reply', ...(presentation === 'inline' ? { tabindex: '-1' } : {}) }),
       hint.of(placeholder(label)),
       locked.of(EditorState.readOnly.of(false)),
-      EditorView.updateListener.of(update => { if (update.docChanged) { refreshMode(); if (!recalling) prompts.reset(); handlers.input(update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) !== undefined)); } }),
+      EditorView.updateListener.of(update => {
+        if (update.docChanged) { refreshMode(); if (!recalling) prompts.reset(); }
+        if (update.docChanged || update.selectionSet) handlers.input(update.docChanged && update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) !== undefined));
+      }),
     ],
   });
   return {

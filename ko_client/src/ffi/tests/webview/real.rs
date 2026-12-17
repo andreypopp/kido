@@ -1,4 +1,23 @@
 use super::*;
+use ko_wire::protocol::binary::{self, Kind};
+use ko_wire::protocol::webview::FrameKind;
+
+fn binary_message(program: &mut Ws, kind: Kind, data: &[u8]) {
+    program
+        .send(Message::binary(kind.encode(data).unwrap()))
+        .unwrap();
+}
+
+fn response_body(program: &mut Ws, req: &Value, more: bool, data: &[u8]) {
+    binary_message(
+        program,
+        Kind::Response {
+            req: req.as_u64().unwrap(),
+            more,
+        },
+        data,
+    );
+}
 
 fn event(program: &mut Ws, kind: &str) -> Value {
     for _ in 0..128 {
@@ -140,29 +159,32 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
     let request = event(&mut program, "request");
     assert_eq!(request["method"], "GET");
     assert_eq!(request["path"], "/serve");
-    assert_eq!(event(&mut program, "body")["data"], "cG9zdGVk");
     let req = request["req"].clone();
-    send(&mut program,&serde_json::json!({"type":"response","req":req,"status":201,"headers":[["content-type","text/html"]]}).to_string());
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"b25l","more":true}).to_string(),
+    let Message::Binary(body) = program.read().unwrap() else {
+        panic!("expected a binary request body");
+    };
+    assert_eq!(
+        binary::decode(&body),
+        Ok((
+            Kind::Request {
+                req: req.as_u64().unwrap(),
+                more: false
+            },
+            b"posted".as_slice()
+        ))
     );
+    send(&mut program,&serde_json::json!({"type":"response","req":req,"status":201,"headers":[["content-type","text/html"]]}).to_string());
+    response_body(&mut program, &req, true, b"one");
     assert!(matches!(next(&events), WebviewSeen::Response(201, _)));
     assert_eq!(next(&events), WebviewSeen::Body(b"one".to_vec()));
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"dHdv","more":false}).to_string(),
-    );
+    response_body(&mut program, &req, false, b"two");
     assert_eq!(next(&events), WebviewSeen::Body(b"two".to_vec()));
     assert_eq!(next(&events), WebviewSeen::End(Code::Ok, String::new()));
     cancel_fetch(handle);
     let encoded = fetch(client, &probe, c"/encoded");
     let req = event(&mut program, "request")["req"].clone();
     send(&mut program, &serde_json::json!({"type":"response","req":req,"status":200,"headers":[["content-encoding","gzip"]]}).to_string());
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"YWJj","more":false}).to_string(),
-    );
+    response_body(&mut program, &req, false, b"abc");
     let WebviewSeen::End(code, message) = next(&events) else {
         panic!("encoded head reached callback")
     };
@@ -192,11 +214,7 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
                     .recv_timeout(Duration::from_micros([170, 2300, 490, 7100, 40][i % 5]))
                     .is_err()
             );
-            let data = ko_wire::protocol::webview::Data::new(record.into_bytes()).unwrap();
-            send(
-                &mut program,
-                &serde_json::json!({"type":"body","req":req,"data":data,"more":true}).to_string(),
-            );
+            response_body(&mut program, &req, true, record.as_bytes());
         }
         stopped.recv_timeout(WAIT).unwrap();
         program
@@ -229,10 +247,7 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
         &mut program,
         &serde_json::json!({"type":"response","req":req,"status":404,"headers":[]}).to_string(),
     );
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"bm8=","more":false}).to_string(),
-    );
+    response_body(&mut program, &req, false, b"no");
     assert!(matches!(next(&events), WebviewSeen::Response(404, _)));
     assert_eq!(next(&events), WebviewSeen::Body(b"no".to_vec()));
     assert_eq!(next(&events), WebviewSeen::End(Code::Ok, String::new()));
@@ -243,10 +258,7 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
         &mut program,
         &serde_json::json!({"type":"response","req":req,"status":200,"headers":[]}).to_string(),
     );
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"b25l","more":true}).to_string(),
-    );
+    response_body(&mut program, &req, true, b"one");
     assert!(matches!(next(&events), WebviewSeen::Response(200, _)));
     assert!(matches!(next(&events), WebviewSeen::Body(_)));
     cancel_fetch(handle);
@@ -262,23 +274,21 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
         &serde_json::json!({"type":"response","req":req,"status":101,"headers":[]}).to_string(),
     );
     assert!(matches!(next(&events), WebviewSeen::Response(101, _)));
-    for (data, binary, encoded) in [
-        (b"hi".as_slice(), false, "aGk="),
-        ([0, 255].as_slice(), true, "AP8="),
-    ] {
+    for (data, binary) in [(b"hi".as_slice(), false), ([0, 255].as_slice(), true)] {
         assert_eq!(
             // SAFETY: the open socket and message bytes are live for this call.
             unsafe { ko_webview_ws_send(handle, data.as_ptr(), data.len(), binary) },
             Code::Ok
         );
-        let frame = event(&mut program, "frame");
-        assert_eq!(frame["binary"], binary);
-        assert_eq!(frame["data"], encoded);
-        send(
-            &mut program,
-            &serde_json::json!({"type":"frame","req":req,"data":encoded,"binary":binary})
-                .to_string(),
-        );
+        let kind = Kind::Frame {
+            req: req.as_u64().unwrap(),
+            kind: FrameKind::from(binary),
+        };
+        let Message::Binary(frame) = program.read().unwrap() else {
+            panic!("expected a binary page frame");
+        };
+        assert_eq!(binary::decode(&frame), Ok((kind, data)));
+        binary_message(&mut program, kind, data);
         assert_eq!(next(&events), WebviewSeen::Message(data.to_vec(), binary));
     }
     assert_eq!(
@@ -300,10 +310,7 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
         &mut program,
         &serde_json::json!({"type":"response","req":req,"status":200,"headers":[]}).to_string(),
     );
-    send(
-        &mut program,
-        &serde_json::json!({"type":"body","req":req,"data":"b25l","more":true}).to_string(),
-    );
+    response_body(&mut program, &req, true, b"one");
     assert!(matches!(next(&events), WebviewSeen::Response(200, _)));
     assert!(matches!(next(&events), WebviewSeen::Body(_)));
     close(client);

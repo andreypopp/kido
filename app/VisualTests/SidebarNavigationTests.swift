@@ -702,7 +702,7 @@ import WebKit
         let programs = list.visualRows.indices.filter { if case .program = list.visualRows[$0].id { true } else { false } }
         XCTAssertEqual(programs.count, 4)
         var requests: [Navigation] = []
-        list.activateDestination = { destination, _ in if case .pane(let position) = destination.selection { requests.append(.jump(position)) } }
+        list.activateDestination = { destination, _ in if case .pane(let position, _) = destination.selection { requests.append(.jump(position)) } }
         for index in programs {
             XCTAssertEqual(list.tableView(list.visualTable, shouldSelectRow: index), list.visualRows[index].expandable)
             list.visualJump(list.visualRows[index])

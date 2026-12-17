@@ -32,28 +32,13 @@ import SidebarFeed
     owner.sidebar.list.activateDestination = { [weak owner] destination, focus in
         guard let owner, destination.target.place == owner.connection.id, destination.target.instance == owner.snapshot?.serverInstance else { return }
         owner.selectInitially(.init(instance: destination.target.instance, session: destination.target.session, selection: destination.selection, focus: focus))
+        if case .pane(let position, let record?) = destination.selection, owner.connection.validates(destination.target) {
+            owner.pick(record, instance: destination.target.instance, pane: position.pane, connection: owner.connection)
+        }
     }
-    owner.sidebar.list.shown = { [weak connection] target in
-        guard let connection, target.place == connection.id else { return [:] }
-        return connection.shownRecords(in: target.instance)
-    }
-    owner.sidebar.list.showRecord = { [weak connection] target, pane, record in
-        guard let connection, connection.validates(target) else { return }
-        connection.show(record, instance: target.instance, pane: pane)
-    }
+    owner.sidebar.list.shown = { [weak owner] in owner?.shownRecords($0) ?? [:] }
     owner.sidebar.list.closeRecord = { [weak owner] target, pane, record in
         owner?.connection.closeRecord(target, pane: pane, record: record) { _ in }
-    }
-    let mountedReports = connection.mountedReports
-    connection.mountedReports = { [weak owner] key in
-        let reports = mountedReports(key)
-        return owner?.webview(key)?.reportedRecord.map { reports + [$0] } ?? reports
-    }
-    let shownChanged = connection.shownChanged
-    connection.shownChanged = { [weak owner] key, record in
-        shownChanged(key, record)
-        owner?.sidebar.list.shownRecordsChanged()
-        if let record { owner?.webview(key)?.select(record) }
     }
     owner.sidebar.list.closePane = { [weak owner] target, row, force in
         guard let owner, target.place == owner.connection.id, target.instance == owner.snapshot?.serverInstance, let pane = row.target?.pane else { return }

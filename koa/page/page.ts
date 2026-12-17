@@ -66,7 +66,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 type DraftData = { text: string; selection: { anchor: number; head: number }; revision: number; attachments: Attachment[] };
 type DraftScope = { session: string | undefined; view: string; target: DraftTarget };
 type DraftRecord = Omit<DraftData, 'attachments'> & { scope: DraftScope; attachments: AttachmentState };
-type PageMemory = { scroll: ScrollMemory; drafts: [key: string, data: DraftData][]; topics: [sessionId: string, selection: RootSelection][] };
+type PageMemory = { scroll: ScrollMemory; topics: [sessionId: string, selection: RootSelection][] };
 const stored: unknown = history.state;
 function decodeDraftKey(key: string): DraftScope | undefined {
   const at = key.indexOf('\n');
@@ -91,25 +91,84 @@ const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) &
   if (saved.room !== undefined && (!isRecord(saved.room) || typeof saved.room.sendId !== 'string'
     || !Number.isSafeInteger(saved.room.after))) return false;
   return !('anchor' in saved) || parseAnchor(saved.anchor) !== undefined;
-}) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined)) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && decodeDraftKey(entry[0]) !== undefined && isRecord(entry[1]) && typeof entry[1].text === 'string' && Number.isInteger(entry[1].revision) && isRecord(entry[1].selection) && Number.isInteger(entry[1].selection.anchor) && Number.isInteger(entry[1].selection.head) && isAttachmentFiles(entry[1].attachments));
+}) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined));
 const memory = pageMemory(stored) ? stored : undefined;
-const drafts = new Map<string, DraftRecord>((memory?.drafts ?? []).flatMap<[string, DraftRecord]>(([key, data]) => { const scope = decodeDraftKey(key); return scope ? [[key, { ...data, scope, attachments: attachmentState(data.attachments) }]] : []; }));
+const draftPrefix = 'koa.drafts.', draftExpiry = 30 * 24 * 60 * 60 * 1000;
+const uploadLifetime = document.querySelector<HTMLMetaElement>('meta[name="koa-uploads"]')?.content;
+const drafts = new Map<string, DraftRecord>(), restoreStoredDrafts = new Set<string>();
+const isDraftData = (value: unknown): value is DraftData => isRecord(value) && typeof value.text === 'string' && Number.isSafeInteger(value.revision) && isRecord(value.selection) && Number.isSafeInteger(value.selection.anchor) && Number.isSafeInteger(value.selection.head) && isAttachmentFiles(value.attachments);
+function readStoredDrafts(key: string) {
+  const entries = new Map<string, DraftData>();
+  let value: unknown;
+  try { value = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch {}
+  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, dirty: true };
+  const session = key.slice(draftPrefix.length), uploads = uploadLifetime !== undefined && value.uploadLifetime === uploadLifetime;
+  let dirty = false;
+  for (const entry of value.entries) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') { dirty = true; continue; }
+    const [key, data] = entry;
+    if (decodeDraftKey(key)?.session !== session || !isDraftData(data)) { dirty = true; continue; }
+    const text = data.text.replace(/\r\n?/g, '\n'), attachments = uploads ? data.attachments : [];
+    const clamp = (offset: number) => Math.max(0, Math.min(text.length, offset));
+    const anchor = clamp(data.selection.anchor), head = clamp(data.selection.head);
+    if (text !== data.text || anchor !== data.selection.anchor || head !== data.selection.head || attachments.length !== data.attachments.length) dirty = true;
+    if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments });
+    else dirty = true;
+  }
+  return { seen: value.seen, entries, dirty };
+}
+function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number) {
+  if (entries.size) try {
+    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime, entries: [...entries] }));
+    return;
+  } catch {}
+  try { localStorage.removeItem(key); } catch {}
+}
+function persistDrafts(session: string | undefined, ...changed: string[]) {
+  if (session === undefined) return;
+  const key = draftPrefix + session, { entries } = readStoredDrafts(key);
+  for (const id of changed) {
+    const draft = drafts.get(id), attachments = draft ? attachmentFiles(draft.attachments) : [];
+    if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments });
+    else entries.delete(id);
+  }
+  writeStoredDrafts(key, entries, Date.now());
+}
+try {
+  const cutoff = Date.now() - draftExpiry, saved: ({ key: string } & ReturnType<typeof readStoredDrafts>)[] = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(draftPrefix)) saved.push({ key, ...readStoredDrafts(key) });
+  }
+  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, dirty }, index) => {
+    if (seen < cutoff || index >= 50) entries.clear();
+    const session = key.slice(draftPrefix.length);
+    for (const [id, data] of entries) {
+      const scope = decodeDraftKey(id);
+      if (!scope) continue;
+      drafts.set(id, { ...data, scope, attachments: attachmentState(() => persistDrafts(session, id), data.attachments) });
+      restoreStoredDrafts.add(session);
+    }
+    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen);
+  });
+} catch {}
 function draftRecord(key: string): DraftRecord {
   let value = drafts.get(key);
   if (!value) {
     const scope = decodeDraftKey(key);
     if (!scope) throw Error('Invalid draft key');
-    value = { scope, text: '', selection: { anchor: 0, head: 0 }, revision: 0, attachments: attachmentState() }; drafts.set(key, value);
+    value = { scope, text: '', selection: { anchor: 0, head: 0 }, revision: 0, attachments: attachmentState(() => persistDrafts(scope.session, key)) }; drafts.set(key, value);
   }
   return value;
 }
 function writeDraft(key: string, text: string, selection = { anchor: text.length, head: text.length }) {
   const value = draftRecord(key);
+  if (value.text === text && value.selection.anchor === selection.anchor && value.selection.head === selection.head) return;
   if (value.text !== text) value.revision++;
   value.text = text; value.selection = selection;
+  persistDrafts(value.scope.session, key);
 }
 const draftText = (key: string) => drafts.get(key)?.text;
-const savedDrafts = (): PageMemory['drafts'] => [...drafts].filter(([, value]) => value.text || attachmentFiles(value.attachments).length).map(([key, value]) => [key, { text: value.text, selection: value.selection, revision: value.revision, attachments: attachmentFiles(value.attachments) }]);
 
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
@@ -228,10 +287,10 @@ if (window.ko) {
   window.__koFind = (query, backwards) => finder.find(query, backwards);
   window.__koFindCancel = () => finder.cancel();
   window.__koSelect = id => {
-    if (nativeSelection.type === 'waiting') nativeSelection.id = id;
-    else {
-      selectRecord(id);
-      if (widgetRoot?.sessionId && !listed(id, widgetRoot)) nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
+    if (nativeSelection.type === 'waiting') { nativeSelection.id = id; return; }
+    selectRecord(id);
+    if (widgetRoot?.sessionId && !listed(id, widgetRoot)) {
+      nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
     }
   };
 }
@@ -336,22 +395,22 @@ const activeBinding = (): EditorBinding => {
 window.composer = bottomEditor;
 const inlineHost = node('div', undefined, 'ko-draft');
 const inline = composer(inlineHost, {
-  input(user) { if (switchingInput || !focusedReply) return; writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); if (user) escaped = false; refreshComposer(); },
+  input(user) { if (switchingInput || !focusedReply) return; if (!sessionSearching) writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); if (user) escaped = false; refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   drop: event => draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
   blur() { void Promise.resolve().then(() => { if (focusedReply && !inline.hasFocus()) activateInput(); }); },
 }, 'inline');
 inline.readonly(true);
 function activateInput(reply?: ReplyTarget) {
-  if (switchingInput || sameReply(reply)) return;
+  if (switchingInput || sessionSearching || sameReply(reply)) return;
   switchingInput = true;
-  writeDraft(draftKey(inputTarget()), activeBinding().editor.text(), activeBinding().editor.selection());
+  if (!sessionSearching) writeDraft(draftKey(inputTarget()), activeBinding().editor.text(), activeBinding().editor.selection());
   focusedReply = reply;
   transcript.focusReply(reply?.key);
   draft.view(draftKey(inputTarget()));
   const data = draftRecord(draftKey(inputTarget()));
   inline.readonly(!reply);
-  if (reply) inline.setText(data.text); else { inline.setText(''); bottomEditor.setText(data.text, data.selection); }
+  if (reply) inline.setText(data.text, data.selection); else { inline.setText(''); bottomEditor.setText(data.text, data.selection); }
   switchingInput = false;
   refreshComposer();
 }
@@ -491,12 +550,11 @@ function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.
   return draftKey(topic === undefined ? { type: 'agent', view } : resolved ? { type: 'topic', topic: resolved } : { type: 'new' }, view, sessionId);
 }
 function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments'>[], key = draftKey(inputTarget())) {
-  const visible = key === draftKey(inputTarget()), text = [visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+  const visible = !sessionSearching && key === draftKey(inputTarget()), text = [visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
   if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
   draft.restore(entries.flatMap(entry => entry.attachments), key);
   if (visible) { refreshComposer(); activeBinding().editor.focus(); }
 }
-let restoreStoredDrafts = memory !== undefined;
 function restoreUnsent(entries: QueuedPrompt[], view: string, session: string | undefined) {
   const grouped = new Map<string, QueuedPrompt[]>();
   for (const entry of entries) {
@@ -727,6 +785,7 @@ function moveDraft(source: string, target: string) {
   } else if (edit?.key === target && moved) edit.combined = true;
   writeDraft(target, [before, moved].filter(Boolean).join('\n\n'));
   draft.move(source, target); drafts.delete(source);
+  persistDrafts(draftRecord(target).scope.session, source, target);
 }
 function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
   owner.submitting.delete(key);
@@ -735,8 +794,12 @@ function finishSubmission(view: string, key: string, owner: ReturnType<typeof pe
   if (moved) {
     const resolved = to && topics.resolveTopic(owner.sessionId, to);
     const target = draftKey(resolved ? { type: 'topic', topic: resolved } : { type: 'new' }, view, owner.sessionId);
-    writeDraft(draftKey(inputTarget()), activeBinding().editor.text()); moveDraft(key, target);
-    if (target === draftKey(inputTarget())) activeBinding().editor.setText(draftText(target) ?? '');
+    if (!sessionSearching) {
+      const editor = activeBinding().editor;
+      writeDraft(draftKey(inputTarget()), editor.text(), editor.selection());
+    }
+    moveDraft(key, target);
+    if (!sessionSearching && target === draftKey(inputTarget())) activeBinding().editor.setText(draftText(target) ?? '');
   }
   if (state.view.id === view) refreshComposer();
   invalidateTopics();
@@ -752,43 +815,46 @@ let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
-  if (wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
+  if (restoringChild || wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
   try { history.replaceState(history.state, '', '/' + wantedSearch); } catch {}
-}
-function shownRecord(): string | undefined {
-  const view = state.view;
-  switch (view.type) {
-    case 'root': return topics.shown().type === 'all' ? '' : shownTopicRow()?.record;
-    case 'job': return view.record;
-    case 'subagent': return widgetRoot?.children?.find(child => child.view === view.id)?.id;
-  }
 }
 function writeLocation(live = false) {
   const view = state.view;
   let params: URLSearchParams;
-  if (view.type === 'root') {
-    if (!state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
+  if (view.type === 'root' && state.sessionFile && state.sessionId && state.life.type === 'ready') {
     const selection = topics.shown();
     let anchor: Anchor | undefined;
     if (live) anchor = transcript.scroll.mode.kind === 'reader' ? transcript.anchor() : undefined;
     else anchor = transcript.memory().positions.find(saved => saved.scope.view === view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
     params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
   } else params = new URLSearchParams(wantedSearch ?? location.search);
-  if (restoringChild && !live) { wantedSearch = '?' + params; return; }
-  const record = shownRecord();
-  if (record === undefined) params.delete('record'); else params.set('record', record);
-  wantedSearch = '?' + params;
-  if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
+  if (!restoringChild) {
+    let record: string | undefined;
+    switch (view.type) {
+      case 'root': if (state.life.type === 'ready') record = topics.shown().type === 'all' ? '' : shownTopicRow()?.record; break;
+      case 'job': record = view.record; break;
+      case 'subagent': record = widgetRoot?.children?.find(child => child.view === view.id)?.id; break;
+    }
+    if (record === undefined) params.delete('record'); else params.set('record', record);
+  }
+  wantedSearch = params.size ? '?' + params : '';
+  if (restoringChild) return;
+  if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
+  else if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function saveBottomDraft(key = draftKey(bottomTarget())) {
-  writeDraft(key, bottomEditor.text(), bottomEditor.selection());
+  if (!sessionSearching) writeDraft(key, bottomEditor.text(), bottomEditor.selection());
 }
 function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: TopicId | undefined }[] = [], landing?: number) {
   activateInput();
   moveDrafts(moves);
   draft.view(draftKey(to.type === 'topic' ? to : { type: 'new' }));
   transcriptHistory.cancel();
-  rescope(); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
+  rescope();
+  if (!sessionSearching) {
+    const binding = activeBinding();
+    binding.editor.setText(binding.draft.text, binding.draft.selection);
+  }
   refreshComposer(); dialogs();
   if (landing !== undefined && transcript.store.items.has(landing)) transcript.navigate({ key: 'u' + landing, seq: landing, offset: 0 }, 'lead');
   if (!transcript.store.items.size && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
@@ -819,9 +885,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   let nativePick: string | undefined, restoreChild: string | undefined;
   if (root?.life.type === 'ready' && root.sessionId && nativeSelection.type !== 'ready') {
     const pick = nativeSelection.id;
-    if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
-    else if (pick !== undefined && !listed(pick, root)) nativeSelection = { type: 'pending', id: pick, session: root.sessionId };
-    else { nativePick = pick; nativeSelection = { type: 'ready' }; }
+    nativePick = takeNativePick(root);
     const id = pick ?? query.get('record');
     restoreChild = root.children?.find(child => child.id === id)?.view;
     if (restoreChild) restoringChild = true;
@@ -849,26 +913,35 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const change = restore ? undefined : topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
   const landing = movedTurn && change && !scopeChanged && change.from.type === 'topic' && change.from.topic === movedTurn.from && change.to.type === 'topic' && change.to.topic === movedTurn.to ? movedTurn.seq : undefined;
   movedTurn = undefined;
-  if (restoreStoredDrafts && record.view.type === 'root' && record.sessionId !== undefined) {
+  if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId !== undefined && restoreStoredDrafts.delete(record.sessionId)) {
     for (const [key, draft] of drafts) if (draft.scope.session === record.sessionId && draft.scope.view === record.view.id) {
       const from = keyTopic(key);
       if (from) { const to = topics.resolveTopic(record.sessionId, from); if (from !== to) moves.push({ from, to }); }
     }
-    restoreStoredDrafts = false;
+  }
+  if (record.sessionId !== undefined && state.sessionId !== record.sessionId) {
+    persistDrafts(record.sessionId);
   }
   state = record;
   if (record.view.type === 'root' && 'topics' in record) setWidgetRoot(record);
   else if (widgetRoot?.view.id !== record.view.path[0]?.id) widgetRoot = undefined;
   pendingSubmissions(); invalidateTopics();
   if (!change || scopeChanged) {
-    if (!scopeChanged && moves.length) writeDraft(previousKey, activeBinding().editor.text());
+    if (!scopeChanged && moves.length && !sessionSearching) {
+      const editor = activeBinding().editor;
+      writeDraft(previousKey, editor.text(), editor.selection());
+    }
     moveDrafts(moves);
-    if (!scopeChanged && moves.some(move => draftKey(move.to ? { type: 'topic', topic: move.to } : { type: 'new' }, record.view.id) === previousKey)) activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
+    if (!scopeChanged && !sessionSearching && moves.some(move => draftKey(move.to ? { type: 'topic', topic: move.to } : { type: 'new' }, record.view.id) === previousKey)) activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
   }
   if (aliasesChanged && !scopeChanged) transcript.merged(new Map(merged));
   if (scopeChanged || restore) {
     transcriptHistory.cancel();
-    draft.view(draftKey(inputTarget())); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
+    draft.view(draftKey(inputTarget()));
+    if (!sessionSearching) {
+      const binding = activeBinding();
+      binding.editor.setText(binding.draft.text, binding.draft.selection);
+    }
     rescope();
     if (scopeChanged && !bindSnapshot) transcriptHistory.use(preparedCoverage ?? (record.view.type === 'root' ? transcript.root?.coverage ?? historyCoverage() : historyCoverage()));
     if (aliasesChanged && scopeChanged) transcript.merged(new Map(merged));
@@ -921,7 +994,10 @@ function leaveView() {
   closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
   activeBinding().editor.resetCompletion(); transcriptHistory.cancel(); escaped = false;
   setAlert('');
-  if (previous) writeDraft(draftKey(inputTarget()), activeBinding().editor.text());
+  if (previous) {
+    const editor = activeBinding().editor;
+    writeDraft(draftKey(inputTarget()), editor.text(), editor.selection());
+  }
 }
 
 let jobFoot: Dock['job'];
@@ -1079,6 +1155,13 @@ function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): R
 function listed(id: string, root: RootState) {
   return id === '' || root.topics.some(row => row.record === id) || !!root.children?.some(child => child.id === id);
 }
+function takeNativePick(root: RootState): string | undefined {
+  if (root.life.type !== 'ready' || !root.sessionId || nativeSelection.type === 'ready') return;
+  const { id } = nativeSelection;
+  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
+  else if (id !== undefined && !listed(id, root)) nativeSelection = { type: 'pending', id, session: root.sessionId };
+  else { nativeSelection = { type: 'ready' }; return id; }
+}
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
   if (selection) showTopic(selection.type === 'all' ? 'all' : selection.topic);
@@ -1188,6 +1271,8 @@ function hiddenRoot(record: RootRecord) {
       if (coverage) for (const [from, to] of root.aliases) if (previous?.aliases.get(from) !== to) reopenHistory(coverage, to);
     }
     invalidateTopics();
+    const pick = nativeSelection.type === 'pending' ? takeNativePick(root) : undefined;
+    if (pick !== undefined) selectRecord(pick);
     if (state.view.type === 'subagent') writeLocation();
     return;
   }
@@ -1244,7 +1329,7 @@ function receive(stream: Stream, record: PageRecord) {
     const id = stream.view;
     returnToRoot();
     if (id !== undefined) submissions.delete(id);
-    for (const [key, draft] of drafts) if (draft.scope.view === id) drafts.delete(key);
+    for (const [key, draft] of drafts) if (draft.scope.view === id) { drafts.delete(key); persistDrafts(draft.scope.session, key); }
     return;
   }
   if (stream === rootStream && state.view.type !== 'root') {
@@ -1348,7 +1433,7 @@ let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
 let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
 let sessionPicker: 'closed' | 'loading' | 'list' | 'error' | 'switching' | 'confirm' = 'closed';
-let sessionDraft: string | undefined, sessionError = '';
+let sessionSearching = false, sessionError = '';
 const sessionsOpen = () => sessionPicker === 'loading' || sessionPicker === 'list' || sessionPicker === 'error';
 const renderSessionPage = mountSessions(element('sessions'), {
   open: openSessionRow,
@@ -1400,7 +1485,7 @@ function closeSessions() {
   topicPresentation();
   dialogs();
   renderSessionPage(undefined, '');
-  if (sessionDraft !== undefined) { const text = sessionDraft; sessionDraft = undefined; activeBinding().editor.plain(false); activeBinding().editor.setText(text); }
+  if (sessionSearching) { sessionSearching = false; const { editor, draft } = activeBinding(); editor.plain(false); editor.setText(draft.text, draft.selection); }
   refreshComposer(); focusComposer();
 }
 function sessionsModel(): Sessions {
@@ -1447,7 +1532,7 @@ async function openSessions(scope: SessionScope = 'current') {
   closePicker(); sessionScan?.abort(); sessionScan = undefined;
   sessionScope = scope; sessionPicker = 'loading';
   document.addEventListener('keydown', sessionKeys, { capture: true });
-  if (sessionDraft === undefined) { sessionDraft = activeBinding().editor.text(); activeBinding().editor.plain(true); activeBinding().editor.setText(''); }
+  if (!sessionSearching) { activateInput(); sessionSearching = true; bottomEditor.plain(true); bottomEditor.setText(''); }
   refreshSessions(); refreshComposer(); activeBinding().editor.focus();
   if (sessionRows[scope]) { sessionPicker = 'list'; refreshSessions(); refreshComposer(); return; }
   const scan = new AbortController(); sessionScan = scan;
@@ -1700,8 +1785,7 @@ document.addEventListener('click', event => {
 window.addEventListener('pagehide', () => {
   writeLocation(true); flushLocation();
   transcript.cancel();
-  writeDraft(draftKey(inputTarget()), activeBinding().editor.text(), activeBinding().editor.selection());
-  const saved: PageMemory = { scroll: transcript.memory(), drafts: savedDrafts(), topics: topics.memory() };
+  const saved: PageMemory = { scroll: transcript.memory(), topics: topics.memory() };
   try { history.replaceState(saved, ''); } catch {}
 });
 document.addEventListener('visibilitychange', () => {

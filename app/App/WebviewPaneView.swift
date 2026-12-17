@@ -174,18 +174,19 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    private(set) var reportedRecord: ShownRecord?
-    private var inFlight: [ShownRecord] = []
+    private(set) var reportedRecord: ShownRecord? {
+        didSet { if oldValue != reportedRecord { pane?.recordReported(reportedRecord) } }
+    }
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
 
-    init(pane: PaneView, client: KoClient) {
+    init(pane: PaneView, client: KoClient, dataStore: WKWebsiteDataStore) {
         self.pane = pane
         self.client = client
         let bridge = WebviewBridge()
         self.bridge = bridge
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = dataStore
         config.writingToolsBehavior = .none
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -203,7 +204,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.navigationDelegate = self
         locationObservation = browser.observe(\.url, options: [.new]) { [weak self] _, _ in
             guard let self, !stopped else { return }
-            if case .loaded(_, .finished) = document { reportShownRecord(allowUnnamed: true) }
+            if case .loaded(_, .finished) = document { reportShownRecord() }
             guard locationReport == nil, case .page? = self.pane?.paneContent else { return }
             let report = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -415,6 +416,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func close() {
         guard !stopped else { return }
         stopped = true
+        reportedRecord = nil
         locationObservation?.invalidate()
         locationObservation = nil
         locationReport?.cancel()
@@ -556,33 +558,29 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard case .loaded(let active, .committed) = document, active === navigation else { return }
         document = .loaded(active, .finished)
-        if let stored = pane?.reportRecord(nil, true) { select(stored) }
-        else { reportShownRecord(allowUnnamed: false) }
+        let command = pane?.wantedRecord()
+        reportShownRecord()
+        if let command { select(command) }
         #if KIDO_VISUAL
         visualDocuments += 1
         #endif
     }
 
-    private func reportShownRecord(allowUnnamed: Bool) {
-        guard !stopped, let url = browser.url, allowed(url) else { return }
-        let record = ShownRecord(location: url)
-        guard allowUnnamed || record != .unnamed else { return }
-        let previous = reportedRecord
-        let first = previous == nil
-        reportedRecord = record
-        if let index = inFlight.lastIndex(of: record) {
-            inFlight.removeFirst(index + 1)
-        } else if previous != record {
-            if !first { inFlight.removeAll() }
-            _ = pane?.reportRecord(record, first)
-        }
+    private func reportShownRecord() {
+        guard let url = browser.url, allowed(url) else { return }
+        reportedRecord = ShownRecord(location: url)
     }
 
     func select(_ record: ShownRecord) {
-        guard !stopped, case .loaded(_, .finished) = document, record != (inFlight.last ?? reportedRecord),
-              let id = record.hookArgument else { return }
-        inFlight.append(record)
-        browser.callAsyncJavaScript("window.__koSelect&&window.__koSelect(id)", arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
+        guard !stopped, case .loaded(_, .finished) = document, let id = record.hookArgument else { return }
+        browser.callAsyncJavaScript("window.__koSelect?.(id)", arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !stopped else { return }
+        reportedRecord = nil
+        document = .waiting(.retained)
+        load()
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -600,7 +598,6 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard let pendingDocument, pendingDocument.navigation === navigation else { return }
         generation = pendingDocument.generation
         reportedRecord = nil
-        inFlight.removeAll()
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
         if ownsFocus { window?.makeFirstResponder(browser) }

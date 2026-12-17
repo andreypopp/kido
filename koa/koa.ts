@@ -157,11 +157,11 @@ Everything after -- is message text.
   const pass = restartArgs(parsed, undefined);
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
   type Served = { html: string; instance: string; hash: string };
-  const source = await readPage(location), instance = randomUUID();
-  let served: Served = { html: assemblePage(source, instance, metrics), instance, hash: source.hash };
+  const source = await readPage(location), uploadLifetime = randomUUID();
+  let served: Served = { html: assemblePage(source, uploadLifetime, metrics), instance: uploadLifetime, hash: source.hash };
   const swapPage = (source: PageSource) => {
     const instance = randomUUID();
-    served = { html: assemblePage(source, instance, metrics), instance, hash: source.hash };
+    served = { html: assemblePage(source, instance, metrics, uploadLifetime), instance, hash: source.hash };
     reloadPages();
   };
   const identity = await installedIdentity(location).catch(() => undefined);

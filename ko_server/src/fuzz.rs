@@ -63,7 +63,11 @@ fn drive(parts: &[&[u8]]) -> Vec<Next> {
                 return true;
             }
             text => {
-                assert!(matches!(&text, Next::Text(body) if body.len() <= 1 << 20));
+                assert!(match &text {
+                    Next::Text(body) => body.len() <= 1 << 20,
+                    Next::Binary(body) => body.len() <= 1 << 20,
+                    Next::Wait | Next::Close => false,
+                });
                 seen.push(text);
             }
         }

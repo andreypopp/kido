@@ -180,7 +180,7 @@ platforms and the installed layout. These requirements are fixed:
   in `Cargo.toml` holds the denied lints; `clippy.toml` permits
   `unwrap`, `expect`, `panic!` and indexing in tests. A reader of
   untrusted bytes (the frame, ring, webview and OSC 7577
-  parsers of `ko_pane_wire`, the HTTP, WebSocket and exec readers of `ko_wire`,
+  parsers of `ko_pane_wire`, the HTTP, WebSocket, binary message and exec readers of `ko_wire`,
   `ko_server`'s `pane_proc.rs` and `ws.rs`, `ko_pane`'s `io.rs`) also
   denies `clippy::indexing_slicing` and
   `clippy::arithmetic_side_effects`. `print_stdout` and

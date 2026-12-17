@@ -84,10 +84,12 @@ enum Command {
     ///
     /// With --stream, the command upgrades a WebSocket endpoint instead and prints each text
     /// message as one line. Each non-empty line of standard input goes to the server as one text
-    /// message; at the end of standard input the command sends nothing more and goes on printing.
+    /// message. For an exec session, stdin, stdout and stderr are base64 in JSON lines and raw
+    /// bytes on the WebSocket. At the end of standard input the command sends nothing more
+    /// and goes on printing.
     /// It exits 0 when the server closes the socket with the normal close
     /// code 1000. It exits 1 on any other end (another close code, no close frame, a lost
-    /// connection, a binary message) and writes "ko api: closed:" and the code and reason for a
+    /// connection, an unexpected binary message) and writes "ko api: closed:" and the code and reason for a
     /// close. On a refused upgrade it prints the error body and exits 1, as for a status that is
     /// not 2xx.
     Api(ApiArgs),
@@ -438,9 +440,9 @@ pub(crate) fn table(rows: &[Vec<String>]) {
     }
 }
 
-fn stream(link: Link) -> ExitCode {
+fn stream(link: Link, route: &Route) -> ExitCode {
     let mut out = io::stdout().lock();
-    let ended = api::forward(link, io::stdin().as_fd(), |text| {
+    let ended = api::forward(link, route, io::stdin().as_fd(), |text| {
         writeln!(out, "{text}").and_then(|()| out.flush())
     });
     match ended {
@@ -477,10 +479,13 @@ fn api(args: ApiArgs, server: Option<PathBuf>) -> ExitCode {
         None => target(server),
     };
     let response = if args.stream {
-        match api::stream(&dir, caller, &args.path) {
-            Ok(Ok(link)) => return stream(link),
-            Ok(Err(response)) => Ok(response),
-            Err(error) => Err(error),
+        match Route::of_request("GET", &args.path) {
+            Ok(route) => match api::stream(&dir, caller, &route) {
+                Ok(Ok(link)) => return stream(link, &route),
+                Ok(Err(response)) => Ok(response),
+                Err(error) => Err(error),
+            },
+            Err(_) => Err(api::Error::NotWebsocket),
         }
     } else {
         api::request(&dir, caller, &method, &args.path, &body)

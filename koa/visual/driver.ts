@@ -276,7 +276,6 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     window.koaFocused = false;
     history.replaceState({
       scroll: { positions: [] },
-      drafts: [],
       topics: []
     }, '');
     const Source = EventSource;
@@ -612,7 +611,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   await context.until(web, "!!document.querySelector('#topics .ko-topics:hover')");
   await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
   await web.locator('#prompt .cm-content').press('Enter');
-  await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+  await context.until(web, "document.querySelector('#items>[data-seq=\"12\"]')?.textContent.includes('client_reconnect')&&document.querySelectorAll('#items>.user').length===document.querySelectorAll('#items>.user[data-seq]').length&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
   await capture('sent'); await web.unroute('**/prompt');
   await web.setViewportSize({ width: 460, height: 700 }); await ready(web); await capture('narrow');
   equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"]').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The sent message stays below the pinned header');
@@ -663,7 +662,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
 if (context.fixture === 'ChildWidget') {
   const initial = topicClock + `window.widgetStreams=[];const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);const stream={view:JSON.parse(new URL(url,location.href).searchParams.get('a'))[0],states:0};widgetStreams.push(stream);this.addEventListener('message',event=>{if(JSON.parse(event.data).type==='state')stream.states++})}};`;
-  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');`]);
+  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');`]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
   const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
@@ -890,7 +889,7 @@ if (context.fixture === 'ProvisionalTopic') {
   return;
 }
 if (context.fixture === 'TopicsWidget') {
-  const initial = topicClock + `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
+  const initial = topicClock + `history.replaceState({scroll:{positions:[]},topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
   const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!!document.querySelector(\'#topics .ko-topic-current[data-topic-colour="' + colour + '"]\')&&!document.querySelector("#presentation")'); await ready(web); };
   const advance = () => advanceReplay(web);
@@ -993,7 +992,7 @@ if (context.fixture === 'TopicsWidget') {
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
 if (context.fixture === 'TopicOrder') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
+  const initial = `history.replaceState({scroll:{positions:[]},topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topic-messages', 'TopicOrder', context.replayRoot(), { width: 400, height: 900 }, [initial]);
   await context.until(web, "!!document.querySelector('.ko-topics-line-name')");
   await web.locator('#topics button.ko-topics-line').click();
@@ -1008,7 +1007,7 @@ if (context.fixture === 'TopicOrder') {
   await web.keyboard.up('Control'); context.captured.add('order'); return;
 }
 if (context.fixture === 'TopicMessages') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;
+  const initial = `history.replaceState({scroll:{positions:[]},topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;
     const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.trailingSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.trailingState=record})}};`; 
   const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
@@ -1061,7 +1060,7 @@ if (context.fixture === 'TopicMessages') {
   return;
 }
 if (context.fixture === 'Topics') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}}]]},'');Date.now=()=>${now};`;
+  const initial = `history.replaceState({scroll:{positions:[]},topics:[[${JSON.stringify(session)},{type:'topic',topic:new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}}]]},'');Date.now=()=>${now};`;
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
@@ -2661,7 +2660,7 @@ async function testKoaWebviewScrollbarJumpMountsHistory() {
     }
 async function testKoaWebviewPaintRestore() {
   const selection = { type: 'topic', topic: 'bbbbbbbb' }, anchor = { key: 'u6', seq: 6, offset: -20 };
-  const memory = { topics: [['s1', selection]], drafts: [], scroll: { positions: [{ scope: { type: 'root', view: 's1', sessionId: 's1', selection },
+  const memory = { topics: [['s1', selection]], scroll: { positions: [{ scope: { type: 'root', view: 's1', sessionId: 's1', selection },
     anchor, epoch: 'paint-restore' }] } };
   const setup = `history.replaceState(${JSON.stringify(memory)},'');
     Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(()=>{})});

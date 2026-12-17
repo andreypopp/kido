@@ -1818,7 +1818,7 @@ fn runtime_visit_keeps_the_host_pane_and_scopes_its_temporary_identity() {
     s.request("DELETE", &format!("/panes/{split_id}"), None, 200);
     let mut hold = s.ws("/runtimes/dev/exec");
     hold.send(&json!({"type":"exec", "argv":["/bin/sh", "-c", "printf ready; cat"], "stdin":true}));
-    hold.event("stdout");
+    assert_eq!(hold.read(), Message::Binary(b"\x02ready".to_vec()));
     o.line("exit");
     s.wait_row(&pane, "visit ended", |row| row["runtime"].is_null());
     assert!(s.row(&pane)["dead"].is_null());
@@ -2310,21 +2310,25 @@ pub(crate) struct Exec {
     pub(crate) end: Value,
 }
 
-pub(crate) fn decode(value: &Value) -> Vec<u8> {
+fn decode(value: &Value) -> Vec<u8> {
     ko_pane_wire::base64::decode(value["data"].as_str().unwrap()).unwrap()
 }
 
 pub(crate) fn read_exec(ws: &mut crate::harness::Ws) -> Exec {
     let mut exec = Exec::default();
     loop {
-        let crate::harness::Message::Text(text) = ws.read() else {
-            panic!("a binary message in an exec session");
-        };
-        let message: Value = serde_json::from_str(&text).unwrap();
-        match message["type"].as_str().unwrap() {
-            "stdout" => exec.stdout.extend(decode(&message)),
-            "stderr" => exec.stderr.extend(decode(&message)),
-            _ => {
+        match ws.read() {
+            Message::Binary(bytes) => match bytes.as_slice() {
+                [2, data @ ..] => exec.stdout.extend_from_slice(data),
+                [3, data @ ..] => exec.stderr.extend_from_slice(data),
+                _ => panic!("unexpected exec output: {bytes:?}"),
+            },
+            Message::Text(text) => {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                assert!(
+                    matches!(message["type"].as_str(), Some("exit" | "error")),
+                    "{message}"
+                );
                 exec.end = message;
                 return exec;
             }
@@ -2393,16 +2397,58 @@ runtimes:
     closed_with(&mut ws, 1000);
 
     let mut ws = start_exec(&s, "dev", json!({"argv": ["/bin/cat"], "stdin": true}));
-    ws.send(&json!({"type": "stdin", "data": base64(b"hello ")}));
-    ws.send(&json!({"type": "stdin", "data": base64(b"world")}));
+    let data: Vec<u8> = (0..=255).collect();
+    for chunk in data.chunks(128) {
+        ws.socket
+            .send(tungstenite::Message::binary([&[1], chunk].concat()))
+            .unwrap();
+    }
     ws.send(&json!({"type": "eof"}));
     let done = read_exec(&mut ws);
     assert_eq!(
         (done.stdout, done.end),
-        (
-            b"hello world".to_vec(),
-            json!({"type": "exit", "status": 0})
+        (data.clone(), json!({"type": "exit", "status": 0}))
+    );
+    closed_with(&mut ws, 1000);
+
+    let lines = format!(
+        "{}\n{}\n{}",
+        json!({"type":"exec","argv":["/bin/sh","-c","printf '\\000\\377' >&2; exec /bin/cat"],"stdin":true}),
+        json!({"type":"stdin","data":base64(&data)}),
+        json!({"type":"eof"})
+    );
+    let output = s
+        .ko(&["api", "--stream", "/runtimes/dev/exec"], &lines)
+        .ok();
+    let (mut echoed, mut stderr) = (Vec::new(), Vec::new());
+    let mut lines = output.lines().peekable();
+    while let Some(line) = lines.next() {
+        let message: Value = serde_json::from_str(line).unwrap();
+        if lines.peek().is_none() {
+            assert_eq!(message, json!({"type":"exit","status":0}));
+        } else {
+            match message["type"].as_str() {
+                Some("stdout") => echoed.extend(decode(&message)),
+                Some("stderr") => stderr.extend(decode(&message)),
+                _ => panic!("unexpected exec line: {message}"),
+            }
+        }
+    }
+    assert_eq!(echoed, data);
+    assert_eq!(stderr, [0, 255]);
+    let invalid = s
+        .ko(
+            &["api", "--stream", "/runtimes/dev/exec"],
+            &format!(
+                "{}\n{}",
+                json!({"type":"exec","argv":["/bin/cat"],"stdin":true}),
+                json!({"type":"stdin","data":"!"})
+            ),
         )
+        .error(1);
+    assert_eq!(
+        invalid,
+        "ko api: data did not match any variant of untagged enum ExecClient\n"
     );
 
     let mut ws = start_exec(
@@ -2469,24 +2515,29 @@ runtimes:
         json!({"type": "exit", "signal": "TERM"})
     );
 
-    let bad = [
-        (
-            json!({"type": "stdin", "data": ""}),
-            "the first message must be exec",
-        ),
-        (
-            json!({"type": "exec", "argv": [], "stdin": false}),
-            "argv needs a program",
-        ),
-    ];
-    for (message, why) in bad {
-        let mut ws = s.ws("/runtimes/dev/exec");
-        ws.send(&message);
-        let end = read_exec(&mut ws).end;
-        assert_eq!(end["type"], "error");
-        assert!(end["message"].as_str().unwrap().contains(why), "{end}");
-        closed_with(&mut ws, 1011);
-    }
+    let mut ws = s.ws("/runtimes/dev/exec");
+    ws.socket
+        .send(tungstenite::Message::binary(vec![1]))
+        .unwrap();
+    assert_eq!(
+        read_exec(&mut ws).end,
+        json!({"type":"error","message":"the first message must be exec"})
+    );
+    closed_with(&mut ws, 1011);
+    let mut ws = start_exec(&s, "dev", json!({"argv": ["/bin/cat"], "stdin": true}));
+    ws.send(&json!({"type": "stdin", "data": ""}));
+    assert_eq!(
+        read_exec(&mut ws).end,
+        json!({"type":"error","message":"invalid message"})
+    );
+    closed_with(&mut ws, 1011);
+
+    let mut ws = start_exec(&s, "dev", json!({"argv": [], "stdin": false}));
+    assert_eq!(
+        read_exec(&mut ws).end,
+        json!({"type":"error","message":"argv needs a program"})
+    );
+    closed_with(&mut ws, 1011);
     let mut ws = start_exec(
         &s,
         "dev",

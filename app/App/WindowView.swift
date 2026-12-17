@@ -404,7 +404,7 @@ final class WindowView: NSView {
         for (id, host) in floatWindows { host.content.subviews = floating[id] ?? [] }
         syncHosts()
         for view in views.values where !view.isHiddenOrHasHiddenAncestor {
-            if let surface = session?.surface(view.pane) { view.updateSurface(surface) }
+            session?.updateSurface(view)
         }
         updateFocusTreatment()
         session?.updateWebview()
@@ -639,7 +639,8 @@ final class WindowView: NSView {
     private func bindPane(_ view: PaneView) {
         let id = view.pane
         view.onURL = { [weak self] in self?.session?.onURL($0) }
-        view.reportRecord = { [weak self] record, first in self?.session?.reportRecord(id, record, first) }
+        view.recordReported = { [weak self] record in self?.session?.recordReported(id, record) }
+        view.wantedRecord = { [weak self] in self?.session?.wantedRecord(id) }
         view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
         view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
         view.onSelect = { [weak self] in

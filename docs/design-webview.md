@@ -217,9 +217,11 @@ A program can send a stricter CSP, not weaken the server's policy.
 Inline scripts permit a one-document page, so an author must still
 escape text it did not produce.
 
-Each native view has its own non-persistent store. A pane origin does
+Each pane has its own non-persistent store, which its native views
+reuse while the pane lives on one client. A pane origin does
 not name its server: sharing stores would join equal pane names from
-two servers or two server lifetimes. Page-to-page communication and
+two servers or two server lifetimes, so the store ends with the pane
+and with the client. Page-to-page communication and
 general network access are not features of this transport.
 
 A real clicked external link follows the app's terminal-link policy;

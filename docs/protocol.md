@@ -44,7 +44,14 @@ multiplexing of streams inside one connection, so a flood on one never
 delays another.
 
 WebSocket rules: binary messages carry bytes and snapshot slices, text
-messages carry JSON. One message is one record; nothing is split
+messages carry JSON. On the exec session (section 15) and the serve
+stream (section 16), a binary message carries data as raw bytes after
+a header of one tag byte (`ko_wire/src/protocol/binary.rs`, the only
+code that reads or writes it); the tag names the stream, the body
+side or the page message, and a tag that names a request also carries
+its `req` as 8 bytes, little-endian. Bit 7 of a body's tag is `more`.
+A message that the receiving side does not expect, a short header or
+an unknown tag is a protocol error. One message is one record; nothing is split
 across messages. A message from a client is at most 1 MiB. A message
 from the server is at most 32 MiB (`MAX_SENT` in `ko_server/src/ws.rs`,
 half of a connection's output queue), because a welcome's or layout
@@ -1656,17 +1663,25 @@ is a `runtimes_error` event, whose `message` is absent when the file
 decodes again. One error covers the whole file, because the file
 decodes as a whole.
 
-**The exec session**, `GET /runtimes/NAME/exec`, is a WebSocket of
-JSON text messages that runs one command in the runtime without a
-pane. The first client message is `exec`; nothing else is read before
-it. The server sends `stdout` and `stderr` records, then `exit` with a
+**The exec session**, `GET /runtimes/NAME/exec`, is a WebSocket
+that runs one command in the runtime without a pane. Its controls are
+JSON text messages (`ExecClientControl` and `ExecServerControl` in
+`ko_wire/src/protocol.rs`), and stdin, stdout and stderr are binary
+messages of raw bytes (section 1). The first client message is the
+text `exec`; nothing else is read before it. The server sends stdout
+and stderr messages, then `exit` with a
 status or a signal and closes with 1000; `error` closes with 1011 and
 is the one way a session ends without `exit`: the runtime failed to
 start, the command could not start, the
 transport failed (ssh's own exit 255), no session slot came free in
 time, or a message did not parse. A missing program or cwd is `exit`
-127 or 1, with the reason on stderr. A `data`
-payload is at most 64 KiB before its encoding. `argv` runs without a
+127 or 1, with the reason on stderr. A data
+message carries at most 64 KiB (`EXEC_CHUNK`) after its header. `ko api
+--stream` is the one place where exec data is base64: it prints each
+message as a JSON line, `stdout` and `stderr` with base64 `data`, and
+sends a `stdin` line as a binary message (`ExecClient` and
+`ExecServer`), so a harness such as koa reads one line format.
+`argv` runs without a
 shell. Nothing of the caller's environment crosses: the runtime's
 `env`, then the request's, apply. The server reads the WebSocket only
 while the command takes input and sends output only while the
@@ -1769,8 +1784,10 @@ first `surface` message carries it. The location is in every client's
 secret or a draft there.
 
 **The serve stream**, `GET /panes/{id}/webview_serve`, a WebSocket of
-JSON text messages (`ServeIn` and `ServeOut` in
-`ko_wire/src/protocol/webview.rs`). Only the pane itself opens it: the
+JSON text messages for the controls and binary messages for the data
+(`ServeIn` and `ServeOut` in `ko_wire/src/protocol/webview.rs`, with
+the header of section 1): a request or response body piece and a page
+WebSocket message, text or binary, each travel as raw bytes. Only the pane itself opens it: the
 user and every other pane are `refused`. It is in the runtime gate's
 list, so a program in a runtime serves over the runtime listener. A
 pane has at most one; a second upgrade is `refused`. The server's
@@ -1778,9 +1795,9 @@ first message is the pane's `surface`, so the program learns which
 kind of pane it serves. Then it sends
 `supported` with the current value, and again on each change. For each
 proxied request or page WebSocket, the server mints a `req` serial,
-which only increases. A `data` payload is at most `EXEC_CHUNK` before its
-encoding, as in the exec session (section 15), and a `body` with `more: false`
-ends its side. The program sees the method, the path with its query
+which only increases. A data message carries at most `EXEC_CHUNK`
+after its header, as in the exec session (section 15), and a body
+piece without `more` ends its side. The program sees the method, the path with its query
 (`RequestTarget`: a `/` and printable ASCII, checked when a message
 decodes, so no client or proxy writes another target into a request
 line) and the headers as the page sent them, with the hop-by-hop headers,
@@ -1803,11 +1820,12 @@ page would get the compressed bytes. A program that cannot finish one
 response sends `abort` with its `req` and a reason (`AbortReason`);
 before the head the page gets `502`, after it the connection closes
 with no final chunk, and the other requests continue. An `abort` or a
-`body` for a `req` that has ended is ignored.
+body piece for a `req` that has ended is ignored.
 
 A page's WebSocket is an `upgrade`. The program accepts it with a
 `response` of status 101, and any other status is the proxy's answer.
-After 101, a `frame` is one WebSocket message in either direction, and
+After 101, a page message is one WebSocket message in either
+direction, with its kind (text or binary) in the tag, and
 a `close` ends it from either side. A message over `EXEC_CHUNK` closes that
 WebSocket with 1009, in both directions. The proxy does not pass on
 `Sec-WebSocket-Extensions` in either direction, and it refuses a

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::fs;
 
-use crate::harness::{Message, Server, base64, poll, quote, start, text_of};
+use crate::harness::{Message, Server, poll, quote, start, text_of};
 use crate::panes::{api, new_pane, refused};
 use crate::runtime::{fifo, release};
 
@@ -196,9 +196,12 @@ fn page_contract_proxy_status_and_refusals() {
     );
     let request = serving.event("request");
     assert_eq!(request["path"], "/");
-    serving.event("body");
+    assert_eq!(
+        serving.read(),
+        Message::Binary(crate::webview_proxy::serve_bytes(4, &request["req"], b""))
+    );
     serving.send(&json!({"type":"response","req":request["req"],"status":200,"headers":[]}));
-    serving.send(&json!({"type":"body","req":request["req"],"data":base64(b"page"),"more":false}));
+    crate::webview_proxy::send_serve(&mut serving, 5, &request["req"], b"page");
     assert_eq!(s.read_reply(response), (200, b"page".to_vec()));
     api(
         &s,

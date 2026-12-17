@@ -298,7 +298,7 @@ private class AlertEscape: NSView {
         let intent: Intent
         init(instance: ServerInstance, session: SessionID, selection: SessionDestination.Selection = .session, focus: SelectionFocus? = .pane) {
             self.instance = instance; self.session = session
-            intent = switch selection { case .session: .session(focus: focus); case .pane(let position): .pane(position, focus: focus) }
+            intent = switch selection { case .session: .session(focus: focus); case .pane(let position, _): .pane(position, focus: focus) }
         }
         init(instance: ServerInstance, session: SessionID, newWindow: NewPaneProgram) {
             self.instance = instance; self.session = session; intent = .newWindow(newWindow)
@@ -1310,9 +1310,20 @@ private class AlertEscape: NSView {
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
-        view.reportRecord = { [weak self] pane, record, first in
+        view.recordReported = { [weak self] pane, record in
+            guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return }
+            if let record {
+                note("webview record reported pane=\(pane) record=\(record)")
+                switch record {
+                case .root, .record: connection.want(record, instance: instance, pane: pane)
+                case .unnamed: break
+                }
+            }
+            sidebar.list.shownRecordsChanged()
+        }
+        view.wantedRecord = { [weak self] pane in
             guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return nil }
-            return connection.report(record, first: first, instance: instance, pane: pane)
+            return connection.wanted(instance: instance, pane: pane)
         }
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
@@ -1762,9 +1773,17 @@ private class AlertEscape: NSView {
         #endif
     }
 
-    func webview(_ key: Connection.PaneKey) -> WebviewPaneView? {
-        guard snapshot?.serverInstance == key.instance else { return nil }
-        return session?.views.lazy.compactMap { $0.webview(key.pane) }.first
+    func shownRecords(_ target: SessionMenuRow.Target) -> [PaneID: ShownRecord] {
+        guard target.place == connection.id, target.instance == snapshot?.serverInstance, let session else { return [:] }
+        return Dictionary(uniqueKeysWithValues: session.retainedPanes.compactMap { pane in
+            pane.webviewView?.reportedRecord.map { (pane.pane, $0) }
+        })
+    }
+
+    func pick(_ record: ShownRecord, instance: ServerInstance, pane: PaneID, connection: Connection) {
+        connection.want(record, instance: instance, pane: pane)
+        guard self.connection === connection, snapshot?.serverInstance == instance else { return }
+        session?.views.lazy.compactMap { $0.webview(pane) }.first?.select(record)
     }
 
     private func adopt(_ snapshot: Snapshot) {
