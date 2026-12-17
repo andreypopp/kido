@@ -384,6 +384,13 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
   const parameters = args(url.searchParams.get("a") ?? "");
   if (!parameters) { response.end('event: fail\ndata: {"message":"RPC stream arguments must be a JSON array"}\n\n'); return; }
   response.flushHeaders();
+  const limit = 16 * 1024;
+  let body = "", size = 0, scheduled = false;
+  const flush = () => {
+    if (body && !signal.aborted) response.write(body);
+    body = "";
+    size = 0;
+  };
   try {
     const it = stream(...[...parameters, signal] as never[]);
     const stop = () => { void it.return(undefined).catch(() => {}); };
@@ -392,15 +399,28 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
       while (!signal.aborted) {
         const { done, value } = await it.next();
         if (signal.aborted) break;
-        if (done) { response.end("event: end\ndata:\n\n"); break; }
-        if (!response.writableCorked) {
-          response.cork();
-          process.nextTick(() => response.uncork());
-        }
-        response.write(frame(value instanceof Encoded ? value.json : JSON.stringify(value)));
         if (response.writableNeedDrain) await once(response, "drain", { signal });
+        if (signal.aborted) break;
+        if (done) { flush(); response.end("event: end\ndata:\n\n"); break; }
+        const chunk = frame(value instanceof Encoded ? value.json : JSON.stringify(value));
+        const bytes = Buffer.byteLength(chunk);
+        if (body && size + bytes > limit) {
+          flush();
+          if (response.writableNeedDrain) await once(response, "drain", { signal });
+          if (signal.aborted) break;
+        }
+        body += chunk;
+        size += bytes;
+        if (size >= limit) {
+          flush();
+          if (response.writableNeedDrain) await once(response, "drain", { signal });
+        } else if (!scheduled) {
+          scheduled = true;
+          setImmediate(() => { scheduled = false; flush(); });
+        }
       }
     } finally {
+      flush();
       signal.removeEventListener("abort", stop);
       if (!signal.aborted) await it.return(undefined);
     }

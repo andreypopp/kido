@@ -19,7 +19,8 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   const closed = Promise.withResolvers<void>();
   const stalled = Promise.withResolvers<void>();
   let pulls = 0, calls = 0, streams = 0;
-  const { socketPath } = await rpcFixture(t, { fixture: { calls: {
+  const multibyte = Array.from({ length: 32 }, (_, i) => `${i}:${'é'.repeat(300)}`);
+  const { socketPath, server } = await rpcFixture(t, { fixture: { calls: {
     sum: async (a: number, b: number) => { calls++; return a + b; },
     empty: async () => {},
     length: async (text: string) => Buffer.byteLength(text),
@@ -30,6 +31,10 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
       yield encoded("{ \"value\" : 1 }");
       if (fail) throw new RpcError("bad stream", 20);
       yield 2;
+    },
+    async *burst(large: boolean) {
+      if (large) yield* multibyte;
+      else for (let i = 0; i < 32; i++) yield i;
     },
     async *bulk() {
       const record = encoded(JSON.stringify('a'.repeat(1024 * 1024)));
@@ -52,12 +57,23 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
       }
     },
   }, bytes: {} }, '@upload/photos': { calls: { async view() { return 'photo'; } }, streams: {}, bytes: {} } }, dir);
+  const burstWrites: number[] = [];
+  server.prependListener('request', (req, res) => {
+    if (!req.url?.startsWith('/@rpc/fixture/burst?')) return;
+    res.write = new Proxy(res.write, {
+      apply(write, receiver, args) {
+        burstWrites.push(Buffer.byteLength(args[0]));
+        return Reflect.apply(write, receiver, args);
+      },
+    });
+  });
   assert.equal(await call('@upload/photos', 'view')(), 'photo');
   async function send(name: string, method: string, data?: string, id?: string) {
     const req = request({ socketPath, path: `/@rpc/fixture/${name}`, method, headers: id ? { "X-App-Build": id } : {} });
     const result = once(req, "response");
     req.end(data);
     const [res] = await result;
+    res.setEncoding('utf8');
     let body = "";
     for await (const chunk of res) body += chunk;
     return [res.statusCode, body];
@@ -80,6 +96,14 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   assert.equal((await send(`values?a=%5B%22${maxTarget}${targetSuffix}`, 'GET'))[0], 200);
   assert.deepEqual(await send(`values?a=%5B%22${maxTarget}x${targetSuffix}`, 'GET'), [414, '']);
   assert.deepEqual(await send("values?a=[false]&b=test", "GET"), [200, 'data: { "value" : 1 }\n\ndata: 2\n\nevent: end\ndata:\n\n']);
+  const burst = Array.from({ length: 32 }, (_, i) => `data: ${i}\n\n`).join('');
+  assert.deepEqual(await send('burst?a=[false]&b=test', 'GET'), [200, burst + 'event: end\ndata:\n\n']);
+  assert.deepEqual(burstWrites, [Buffer.byteLength(burst)]);
+  burstWrites.length = 0;
+  const largeBurst = multibyte.map(value => `data: ${JSON.stringify(value)}\n\n`).join('');
+  assert.deepEqual(await send('burst?a=[true]&b=test', 'GET'), [200, largeBurst + 'event: end\ndata:\n\n']);
+  assert.ok(burstWrites.every(bytes => bytes <= 16 * 1024), `burst write sizes: ${burstWrites.join(', ')}`);
+  assert.ok(burstWrites.length > 1, 'a burst over 16 KiB uses multiple writes');
   assert.deepEqual(await send("values?a=[true]&b=test", "GET"), [200, 'data: { "value" : 1 }\n\nevent: fail\ndata: {"message":"bad stream","data":20}\n\n']);
   assert.deepEqual(await send("values?a=[]&b=old", "GET"), [200, 'event: reload\ndata:\n\n']);
   const req = request({ socketPath, path: "/@rpc/fixture/watch?a=[]&b=test" });

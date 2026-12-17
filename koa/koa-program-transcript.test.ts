@@ -106,6 +106,22 @@ test('wrong RPC stream arities do not open a feed', async t => {
   }
 });
 
+test('the program feed sends a burst of notices in order', async t => {
+  const messages = Array.from({ length: 32 }, (_, i) => `burst ${i}: ${'é'.repeat(300)}`);
+  const app = await realFixture(t, {
+    replies: [],
+    extensions: { 'burst.ts': `export default function(pi) {
+      pi.registerCommand('burst', { handler: async (_args, ctx) => {
+        for (const text of ${JSON.stringify(messages)}) ctx.ui.notify(text, 'info');
+      } });
+    }` },
+  });
+  await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await app.post('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
+  await app.until(ofType('item', ({ item }) => item.kind === 'notify' && item.text.text === messages.at(-1)));
+  assert.deepEqual(app.records().flatMap(record => record.type === 'item' && record.item.kind === 'notify' && record.item.text.text.startsWith('burst ') ? [record.item.text.text] : []), messages);
+});
+
 test('a consumed reset no longer increases the cap of a stalled queue', () => {
   const listeners = new Set<Subscriber>(), signal = new AbortController();
   const counters = { bytes: 0, highWater: 0, caps: 0 };

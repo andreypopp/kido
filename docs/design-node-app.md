@@ -372,9 +372,13 @@ browser never reconnects. A server event named `error` would reach
 the listener of `EventSource`'s own connection error, so the names
 differ. A refusal that the page must read is a 200 event stream,
 because `EventSource` cannot read a status; only a wrong URL gives a
-plain 404 or 405. The server corks the writes of one turn, so values
-that are ready together leave as one write, and waits for `drain`
-before it pulls the next value. The runtime never reconnects and
+plain 404 or 405. The server collects the frames of the values that
+are ready before the event loop turns and writes them as one write,
+at 16 KiB or on the next `setImmediate`; it never waits for a value
+that is not ready, and a collected frame precedes the `end` or
+`fail` event. It waits for `drain` before it pulls the next value.
+One write for each value made the server's delivery, not the page,
+the limit of a burst. The runtime never reconnects and
 keeps no cursor: resume is the app's protocol, with its own cursor as
 an argument.
 
@@ -499,7 +503,11 @@ and the 95th percentile of received, applied and frame within 5% or
 - The burst: the page applied a record in 2.33 µs with the present
   transport and 3.13 µs with the RPC (medians), a difference inside
   the RPC's own run-to-run noise of 1.4 µs; the server's write was
-  equal. The bytes were equal and no subscriber was capped.
+  equal. The bytes were equal and no subscriber was capped. A later
+  quieter run gave 2.13 µs against 2.35 µs (run-to-run noise
+  0.05 µs), a real difference; with the collected writes above the
+  RPC applies a record in 2.25 µs. The rest is the server's step for
+  each value of the generator.
 - Kido.app, local and through `bench/rtt_proxy.py`, was not
   measured; the user's look at a Kido.app run is part of the closing
   demo of the feature.
