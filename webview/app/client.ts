@@ -31,6 +31,8 @@ function reloadError() {
   return new RpcError("App build changed", { type: "reload" });
 }
 
+const MAX_TARGET = 8192;
+const MAX_BODY = 1024 * 1024;
 const UPLOAD_CHUNK = 768 * 1024;
 const MAX_UPLOADS = 1;
 let activeUploads = 0;
@@ -41,7 +43,7 @@ const bytePaths = new WeakMap<object, string>();
 function post(target: string, signal?: AbortSignal, payload?: { json: unknown } | { bytes: Uint8Array<ArrayBuffer> }) {
   const raw = payload && "bytes" in payload;
   const body = raw ? payload.bytes : payload ? JSON.stringify(payload.json) : undefined;
-  if (typeof body === "string" && new TextEncoder().encode(body).length > 1024 * 1024) {
+  if (typeof body === "string" && new TextEncoder().encode(body).length > MAX_BODY) {
     throw new RpcError("RPC body exceeds 1 MiB", { type: "transport" });
   }
   return fetch(target, {
@@ -53,7 +55,7 @@ function post(target: string, signal?: AbortSignal, payload?: { json: unknown } 
 
 function getTarget(target: string, args: unknown[]) {
   const address = `${target}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(__APP_BUILD__)}`;
-  if (address.length > 8192) throw new RpcError("RPC target exceeds 8 KiB", { type: "transport" });
+  if (address.length > MAX_TARGET) throw new RpcError("RPC target exceeds 8 KiB", { type: "transport" });
   return address;
 }
 

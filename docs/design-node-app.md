@@ -1,0 +1,470 @@
+# Node apps: `@kido/app` and `koapp`
+
+An app is TypeScript. Its primary runtime is the browser: the entry
+runs in the page pane's WebKit view. A module whose first statement
+is the directive `"use server"` runs in Node, as the page pane's
+program. The page imports the exports of such a module and calls
+them; the build replaces the module in the browser bundle with stubs
+that send each call to the server. A module that a server module
+imports runs on the server.
+
+ko does not change for an app. An app is a page program
+(docs/design-webview.md, "Page panes"): ko starts it, gives it a
+serve stream and proxies its page. ko has no knowledge of the RPC.
+
+The rules of the boundary:
+
+- An export of a server module is an async function: a call, a
+  stream (an async generator) or a byte call (a result of `Blob` or
+  `File`). Arguments and results are JSON. The one other argument
+  type is `Upload`, which carries bytes.
+- The browser imports no `node:` module. Server code has all of Node
+  and npm.
+- Enforcement is static only: the build's syntactic checks and a
+  type check. The boundary does no runtime validation. A value that
+  has another type than it declares (a cast, an `any` of a library)
+  crosses as
+  `JSON.stringify` gives it: a `Date` arrives as a string.
+
+koa uses the runtime for one path today, its feed stream under
+`--metrics-transport rpc` ("koa's measured slice"). The port of koa
+and of kodiff is plans/node-app.md.
+
+## The pieces
+
+The package is `webview/app/`, `@kido/app`, beside the webview SDK
+(`webview/index.ts`), which it uses. It is not published.
+
+- `client.ts`: the browser runtime: the stub factories, `url`,
+  `onProgress` and `RpcError`.
+- `server.ts`: the Node runtime: the dispatcher, `serve`, `encoded`,
+  `RpcError`, and the registration and dev hooks of the runner.
+- `app.ts`: the server side of `@kido/app`, with only the names that
+  an app uses. The runner's hooks are not in it, so `@kido/app`
+  gives an app no way to enable the dev route.
+- `types.ts`: `Upload`, the one type that both halves export. It
+  has no imports.
+- `build.ts`: the esbuild plugin, the two bundles, the document, the
+  build identity, the install and the type check.
+- `dev.ts`: `koapp dev`.
+- `cli.ts` and `bin/koapp`: the tool, with `build`, `check` and
+  `dev`.
+- `json.d.ts`: the types of the signature check.
+- `examples/shelf/`: an example app that uses every form of the API.
+- `webview/document.ts`: the inline document and its hash, shared
+  with koa (`koa/koa-assemble.ts`).
+
+`@kido/app` resolves through the build, not through `package.json`:
+an app outside the package has no `node_modules` link to it. The
+plugin maps the name to `client.ts` in the browser bundle and to
+`app.ts` in the server bundle, and each generated tsconfig has
+the same mapping in `paths`. A module that both halves import and
+that imports `RpcError` gets the browser class in the page and the
+Node class on the server; the two differ on purpose.
+
+## Transport
+
+The RPC runs over plain HTTP: one POST for each call, one
+`EventSource` for each stream, and the close of a request as its
+cancel. A multiplexed WebSocket was rejected. The facts:
+
+- It is koa's transport (docs/design-koa.md, "Requests and
+  delivery"), so a call has exactly the cost of a koa request.
+- ko already bounds, cancels and back-pressures each proxied
+  request: WebKit's `stop` closes the proxy connection, the program
+  gets `cancel` (docs/protocol.md, section 16), `ko webview serve`
+  closes that request's Unix connection, and Node reports the close.
+  A slow response does not block the other requests of the pane.
+- A WebSocket in Kido.app is a script shim over base64 messages
+  (docs/design-app.md, "Webview panes"), with a 64 KiB message limit
+  and a bounded queue. One multiplexed socket would need its own
+  flow control and cancel for each stream; a large reset would delay
+  every call behind it, and one reconnect would fail every call in
+  flight.
+- An open-ended `fetch` body can hold its last bytes in WebKit (bug
+  322545, pinned by `WebviewPaneTests`). So a stream is an
+  `EventSource`: a GET with no body, its arguments in the URL.
+
+**Budgets.** Kido.app runs at most 6 fetches of one page at once
+(`maxActiveFetches` in `app/App/WebviewPaneView.swift`), and a plain
+browser has the same number of connections for each host. Every
+request of the page counts: a call, a stream, an upload request and
+an `<img>`. Without a budget, a page with 6 open streams makes every
+call wait with no error. So the client runtime holds:
+
+- at most 4 open streams for each document (`MAX_STREAMS` in
+  `client.ts`); the fifth open fails at once, and 2 slots stay for
+  calls;
+- one active upload call for each document (`MAX_UPLOADS`); a
+  further upload call waits in the page, with no request, until the
+  active one ends. Two upload calls whose functions wait on each
+  other could otherwise hold every free slot.
+
+The server's cap, `MAX_IN_FLIGHT` for each pane
+(`ko_wire/src/protocol/webview.rs`), does not change. It counts all
+clients of the pane, and the page's cap binds first. A higher cap
+needs a raised descriptor limit of the server and a raised stream
+limit of Caddy for remote clients; an app that needs many streams
+sends tagged records on one stream.
+
+## The runner
+
+An app is a page program. `Command::Page` starts its launcher from
+an absolute argv with the server's environment, not the login PATH,
+so Node must be on the PATH of the server itself. In a terminal
+pane the same program shows its page in webview mode. Outside a
+pane `serve` uses the SDK's browser target and prints the page's
+URL, so the three cases of the SDK hold for every app.
+A built app is a launcher and a share tree with the
+document and the server bundle, and needs no `node_modules`: each
+bundle holds its runtime and its npm packages, except the packages
+that `--external` names. The launcher checks for Node 24 or later on
+the PATH, as `koa/bin/koa` does. ko, ko-bin and Kido.app ship no app
+and no `koapp`; `koapp` with esbuild and TypeScript is a development
+tool.
+
+The server half runs where ko starts the program: on the server's
+host, or inside a runtime when the command names one
+(docs/design-runtimes.md, "A page pane in a runtime"); there the
+image needs Node and the app. The browser half runs in the client
+that shows the page.
+
+**The start.** The generated server entry imports every server
+module statically and registers each under its id, so no request
+runs before every module is evaluated. It then calls `serve()`, or
+imports the app's own server main (`--main`), which calls `serve`
+itself. `serve` makes the `node:http` server and gives it to the
+SDK's `webview()`, so the surface, `status`, `end` and `close` stay
+the SDK's. It answers `/@rpc/` and serves the document for a GET of
+`/` with any query; everything else is 404. It has no raw handler:
+calls, streams, uploads and byte calls carry everything. In a
+terminal pane, `serve` shows the page over the terminal, so an app
+started in a shell appears.
+
+## The build
+
+`koapp build` bundles, checks and installs; `koapp check` bundles
+and checks. One build makes both bundles, with the package's own
+pin of esbuild, the same version as koa's.
+
+1. **The browser bundle.** The plugin loads each source file. A file
+   whose first statement is `"use server"` is not bundled: the plugin
+   returns a stub module and records the module's exports. The
+   directive at another place is an error, and so is an import of
+   `node:` or a Node built-in, with its import chain.
+2. **The exports.** The plugin reads each export's name and kind
+   through the TypeScript API (`typescript/unstable/sync`, which is
+   why TypeScript has an exact pin): a `Promise` result is a call, a
+   `Promise` of the platform's own `Blob` or `File` is a byte call,
+   an `AsyncGenerator` is a stream, and a parameter of exactly
+   `Upload` is an upload position. A same-named type of the app is
+   not `Blob` or `File`, and a `this` parameter takes no position.
+   Each value export must be an `async function` or `async
+   function*` declaration; a default export, `export const`, `export
+   *` and a re-export are errors. Type exports pass.
+3. **The stub.** One line for each export, which calls the client
+   runtime's factory for its kind with the module's id (its path
+   from the app's root, without the extension) and its name. The
+   factories are imported under names that no export can take.
+4. **The server bundle.** ESM, one file, generated from the recorded
+   exports: the registry `{ calls, streams, bytes }` for each
+   module, then the start. One bundle gives one instance of each
+   module, so server modules share state.
+5. **The document.** One HTML response with the script and the
+   styles inline (`webview/document.ts`), from the app's HTML file or
+   a default one. The proxy's CSP permits it
+   (docs/design-webview.md, "Sandbox boundary").
+6. **The build identity.** The hash of both bundles and the document
+   source, written into both bundles after the hash, so it does not
+   depend on itself. Each call and stream sends it, and a server
+   with another identity answers `reload`. This is koa's rule "one
+   install is one build" (docs/design-koa.md, "Reload, restart and
+   failure"): there is no protocol version.
+
+A module that both graphs import is in both bundles. A module with
+state that both import is a fault that the build cannot see.
+
+## The static checks
+
+The syntactic checks run in every build ("The build"). The type
+check runs in `koapp check` and `koapp build`, with incremental
+state under the app's `build/koapp/`; `koapp build` installs nothing
+when it fails, so no installed app skips it. It has three parts.
+
+**The server project** judges the signatures. It is composite, has
+Node's types and emits declarations. A generated file holds one line
+for each export, which applies `Call`, `Stream` or `Bytes` of
+`json.d.ts` to it, with the upload positions that the build found.
+An error names the export and the parameter or the result.
+
+- `Json` accepts primitives, arrays and tuples of JSON, and objects
+  of JSON properties, so an interface passes with no index
+  signature. It refuses `any`, `unknown`, `bigint`, `symbol` and
+  functions, so `Date`, `Map`, `Buffer` and a class with methods fail
+  through their methods. A property may be `undefined`, required or
+  optional, because `JSON.stringify` omits it and the reader gets
+  `undefined` again. An array element may not: it arrives as `null`.
+- A parameter is JSON, or `Upload` exactly at a detected position.
+  A type with the same members as `Upload`, or an `Upload` inside a
+  value, fails `Json`.
+  A byte call takes JSON parameters only.
+- The last parameter may be an `AbortSignal`. Every other parameter
+  is required and does not include `undefined`, and there is no rest
+  parameter: the server appends its signal after the page's
+  arguments, so an optional parameter that the page leaves out would
+  receive the signal. A missing value is `null`.
+- A result is `Promise` of JSON or `void`, a stream's yields are
+  JSON, and a byte call's result is exactly `Blob` or `File`.
+
+**The browser project** has the DOM library and no Node types, and a
+reference to the server project, so an import of a server module
+resolves to its declaration. A Node global in browser code fails
+here. The project sets `skipLibCheck`: the declarations of server
+modules reach the server runtime's declarations, which import
+`node:http`, and a check of declaration files would fail every app.
+The page's own sources are checked in full, and no accepted
+signature can name a Node type, because the server project refuses
+it. An app passes its own page tsconfig with `--tsconfig`, which the
+browser project extends with its roots and options; koa does this
+for its page (docs/dev-koa.md, "Source layout and types").
+
+**The shared pass.** tsc gives a referencing project the
+declaration of a file that is a root of the referenced project. So
+a module that both graphs import is checked only with Node's types,
+and `process` in it would pass. The build therefore checks those
+modules a third time through the TypeScript API: one program with
+the browser project's options and no reference, whose roots are the
+shared modules, and only their diagnostics count. The check is
+one-sided on purpose: DOM use in a shared module fails in the server
+project, where the module is a root without the DOM library.
+
+## The API
+
+A server module and a page that uses it; the page imports the
+functions and calls them.
+
+```ts
+"use server";
+import type { Upload } from "@kido/app";
+export async function read(path: string): Promise<{ text: string }> { … }
+export async function* watch(path: string, signal?: AbortSignal): AsyncGenerator<{ text: string }> { … }
+export async function attach(name: string, file: Upload): Promise<{ bytes: number }> { … }
+export async function image(id: string): Promise<Blob> { return openAsBlob(pathOf(id), { type: "image/png" }); }
+```
+
+```ts
+import { url, onProgress } from "@kido/app";
+import { read, watch, attach, image } from "./notes.ts";
+const { text } = await read("/tmp/a.md");
+for await (const { text } of watch("/tmp/a.md")) show(text);
+onProgress(file, sent => bar.value = sent);
+await attach(file.name, file);
+img.src = url(image, id);
+```
+
+- **A call** is one POST; the arguments and the result are each JSON
+  once.
+- **A stream** is one request that stays open, of the stream budget.
+  The request starts when the iteration starts. The server pulls the
+  next value only when the response takes writes.
+- **An upload** takes a `Blob` or a `File` from the page for an
+  `Upload` parameter. `Upload` is structural (`types.ts`): a `Blob`
+  has its members and a `File` also has the name, so the page needs
+  no second type. The server reads `upload.stream()`. There is no
+  total limit; the app sets its own.
+- **A byte call** is one GET whose response is the bytes. `url(fn,
+  ...args)` gives the URL for an element, so the bytes go from the
+  disk to WebKit's loader and the script holds no copy; `await
+  fn(...)` gives a `Blob`. It is a function of the client runtime and
+  not a member `fn.url`, because the page sees the server function's
+  own type, which has no such member. The proxy's CSP has no `blob:`
+  image source (`ko_wire/src/http.rs`), so an element needs the URL.
+- **Cancel.** A function that declares an `AbortSignal` as its last
+  parameter can be cancelled in every form; a `break` out of a
+  stream's loop also cancels. The page passes its signal; the server
+  function gets the server's own signal, aborted when the request
+  closes, and a stream's `finally` runs.
+- **Errors.** A thrown error crosses as `{ message, data? }` without
+  a stack; `data` is the JSON that the server gave to `new
+  RpcError(message, data)`. The page gets an `RpcError` whose case
+  is a server error, a transport failure (a status of the proxy, a
+  lost connection, a refused size) or `reload`, so a caller can
+  retry only a transport failure. On `reload` the client runtime
+  reloads the page.
+- **Push.** A stream is the only push. An app that needs push holds
+  one stream and sends tagged records on it, as koa's feed does.
+- **`encoded(json)`** yields or returns a value that is already JSON
+  text, which the dispatcher writes as it is. koa's feed encodes a
+  record once for all subscribers and counts its bytes.
+
+## The wire
+
+All paths are under `/@rpc/`, which the runtime owns. The registry
+of the server bundle names each function's kind: a POST finds only
+calls, a GET finds only streams and byte calls, a name of another
+kind is 405, and an unknown module or name is 404. A GET never runs
+a call.
+
+**A call** is `POST /@rpc/MODULE/EXPORT` with `Content-Type:
+application/json`, which a cross-origin form cannot send, the build
+identity in `X-App-Build`, and the arguments as one JSON array. The
+browser target of the SDK strips request headers that start with
+`kido-`, so the header has another name. A call without the header
+is refused, so no request that another origin can make is a call;
+another identity is 409 with `reload`. The reply is the result as
+JSON, or 204 for none. The client refuses a body over ko's request
+limit (`MAX_BODY`) before it sends.
+
+**A stream** is `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD` through
+`EventSource`, with the arguments as a JSON array in the URL; the
+client refuses a target over its limit, half of ko's head limit. Each
+value is one `data:` event. The generator's return is `event: end`,
+a throw is `event: fail` with the error, and another build is
+`event: reload`; the client closes the source on each, so the
+browser never reconnects. A server event named `error` would reach
+the listener of `EventSource`'s own connection error, so the names
+differ. A refusal that the page must read is a 200 event stream,
+because `EventSource` cannot read a status; only a wrong URL gives a
+plain 404 or 405. The server corks the writes of one turn, so values
+that are ready together leave as one write, and waits for `drain`
+before it pulls the next value. The runtime never reconnects and
+keeps no cursor: resume is the app's protocol, with its own cursor as
+an argument.
+
+**An upload call.** The server asks and the browser sends; one call
+has one request in flight, whatever the number of its uploads.
+
+1. The open is the call's POST with a call id that the client mints,
+   the JSON arguments and the upload positions, where each position
+   holds the blob's name, type and size. The function starts at
+   once. The answer waits until the server knows what the function
+   wants: the position of an upload that a reader waits on, or done.
+2. A chunk is `POST /@rpc/@upload/CALL/POSITION` with raw bytes, no
+   JSON and no base64 of the runtime's, and a flag on the last one.
+   It is valid only for the position that the last answer named, and
+   goes directly to the waiting reader: the server keeps no buffer.
+   The answer names the next position, or done when the function has
+   ended or every upload has its last chunk. A chunk is at most
+   `UPLOAD_CHUNK`, under ko's request limit; the page copies
+   one slice at a time (`Blob.slice`, then bytes, because a `Blob`
+   body does not reach Kido.app's scheme handler).
+3. The result is a separate request, answered as a plain call.
+
+That is the back-pressure: a function that does not read gets no
+bytes, and it reads its uploads in any order. A design with one
+sequence of chunks for each upload, each with a chunk in flight, was
+rejected: with the page's 6 slots, a function that first reads an
+upload whose chunk waits for a slot never gets it, because the held
+chunks are answered only when they are read. A chunk for another
+position is refused and fails the call. A byte count that differs
+from the size fails the stream. The page's signal aborts the request
+in flight and posts `/@rpc/@upload/CALL/abort` at once, also during a
+slow slice. A request of the call that closes before its answer, an
+abort, or the idle time with no request of the call in flight (a page
+that went) aborts the function's signal; the idle timer runs only
+between requests. `onProgress` reports the bytes of a blob whose
+chunks the server took; the last report can lag, because a chunk is
+answered when the function reads again or ends.
+
+**A byte call** is the stream's URL form, but its refusals are
+statuses, because an element or `fetch` reads them: another build
+is 409 with `reload`, bad arguments are 400 and a target over the
+limit is 414. An `<img>` of a page from an older build stays broken
+until the page reloads. Its response has the
+blob's type and size, `Accept-Ranges`, `nosniff`, the sandbox CSP and
+`no-store`, and for a `File` its name as `Content-Disposition`, as
+koa's file routes do (`fileHeaders` in `koa/koa-http.ts`), because
+the bytes can be a document that the user did not write. A single
+`Range` gets 206 from `blob.slice`, which costs nothing for a file
+blob; an unsatisfiable one is 416. The server reads the first chunk
+before it sends the head, so an error before the first byte is the
+JSON error with its status; a later error ends the response. A byte
+call is a GET that an element can repeat and that carries no
+identity header, the one RPC path that another origin's element can
+request, so its function must be a read with no effect. The types
+cannot check that. Whether Kido.app's scheme handler gives a
+`<video>` a 206 that it accepts is not checked.
+
+## Dev
+
+`koapp dev ENTRY` is itself the program of the pane: it builds, loads
+the server bundle into its own process with the runtime outside the
+bundle, so both share one runtime instance, and watches every input
+of both graphs. Its errors print to its output, which the page
+hides in a terminal pane and which no route returns in a page pane,
+so the page also shows them: the dev stream carries the newest build
+or type-check diagnostics, and a dev-only overlay in a shadow root,
+with no dependence on the app's styles, shows them as a bottom panel
+and goes when they are fixed. A page that opens gets the present
+diagnostics at once.
+
+- After each rebuild the outputs decide. A changed server bundle
+  restarts the process in place (`process.execve`), as koa's
+  `/restart` does, because Node's module cache has no eviction. The
+  pane and the pid stay, the serve stream opens again, and the page
+  loads the new document. The replacement starts from the bundle
+  that the old process built, so an edit during the restart cannot
+  leave the pane without a server.
+- A change of only the page swaps the document in the running
+  server and sends `reload` on the dev stream: in dev every page
+  holds one `EventSource` of `/@rpc/@dev`, one of its 6 slots, and
+  reloads on its event. The route exists only in dev. A dev stream
+  that names another build gets `reload` at once, so a page that
+  outlived a restart reloads.
+- The type check runs after each rebuild and prints its errors; it
+  never delays a reload, and only the check of the newest edit
+  prints. A build error prints and keeps the running page.
+- A first build that fails does not end dev: it serves a document
+  with only the overlay, watches the inputs that the failed build
+  named, and starts the app in place with the first good build.
+
+The limits: a restart loses the server's state; an app that must
+keep it reads it from its own files, as koa reads its session. In the
+browser target a restart takes a new port, so the old tab is dead. A
+page swap loses the uploads in flight.
+
+## koa's measured slice
+
+koa serves its feed stream through the runtime beside `/events`, to
+measure the transport before any port. `koa/koa-events.ts` is a
+server module with the feed stream `events` and one call,
+`promptHistory`; `koa/koa-events-resolver.ts` binds them to koa's
+program. Both transports share the feed's subscribers
+(`koa/koa-feed.ts`) and its cap. koa's page bundle holds both
+transports, and `--metrics-transport rpc` (with `--metrics`) selects
+the RPC feed; koa's page type check goes through `koapp check`.
+koa is not bundled, so `koa/koa.ts` writes the registry of its one
+server module by hand. `events` requires the dispatcher's signal in
+its last parameter and refuses a call without it, so a wrong number
+of arguments cannot leave a subscriber behind.
+
+`make -C koa measure` (`koa/scripts/measure-feed.ts`) runs the
+measure in headless WebKit with `--metrics` and alternates the two
+transports: a streamed answer, a cold open of a long session, a
+resume with a cursor, a switch to a subagent's view and back, and a
+burst of patches through the real broadcast path. The pass rule of the slice was the median
+and the 95th percentile of received, applied and frame within 5% or
+1 ms of the present transport. The result on a loaded host:
+
+- The four latency cases gave no result, and no failure: no metric
+  differed by more than its own run-to-run noise, the medians were
+  equal or 1 ms apart, and the 1 ms rule is the resolution of the
+  stamps. So the rule is not shown as passed.
+- The burst: the page applied a record in 2.33 µs with the present
+  transport and 3.13 µs with the RPC (medians), a difference inside
+  the RPC's own run-to-run noise of 1.4 µs; the server's write was
+  equal. The bytes were equal and no subscriber was capped.
+- Kido.app, local and through `bench/rtt_proxy.py`, was not
+  measured; the user's look at a Kido.app run is part of the closing
+  demo of the feature.
+
+
+## Not built
+
+- A call from the server into the browser.
+- Runtime validation at the boundary, and a schema of the functions.
+- Server rendering: the browser renders; the document is static.
+- Streamed request bodies in ko's proxy. With them, `Upload` uses one
+  request in place of the chunks, with no change for an app.
+- The loopback WebSocket bridge, until an app needs it.
+- Publication of `@kido/app` or `koapp` outside this repository.

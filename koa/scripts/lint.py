@@ -23,6 +23,9 @@ def lexical(text):
     return re.sub(pattern, mask, text), comments
 
 ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/page/transcript/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/page/*.tsx') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/scripts/*.mjs') + glob.glob('kodiff/visual/*.ts')
+for directory, children, files in os.walk('webview/app'):
+    children[:] = [name for name in children if name not in {'node_modules', 'build'}]
+    ts_sources.extend(os.path.join(directory, name) for name in files if name.endswith('.ts'))
 signal_sites = {'koa/koa-agent.ts': {'function': 'signalJob', 'count': 0}, 'koa/koa-child.ts': {'function': 'signalChild', 'count': 0}}
 for path in ts_sources:
     text = pathlib.Path(path).read_text()

@@ -20,6 +20,9 @@ repeat them.
   extension, subagents, jobs and release.
 - [docs/dev-koa.md](docs/dev-koa.md): koa's development: build,
   checks, fakes, replay and the page's visual checks.
+- [docs/design-node-app.md](docs/design-node-app.md): `@kido/app`
+  and `koapp`: TypeScript apps on a page pane, their RPC, build,
+  checks and dev mode.
 - [docs/design-kodiff.md](docs/design-kodiff.md): kodiff, the
   review page for a diff, its checks and release.
 - [docs/design-app.md](docs/design-app.md): Kido.app.

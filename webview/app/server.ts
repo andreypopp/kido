@@ -6,7 +6,11 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { webview, type Webview } from "../index.ts";
+import type { Diagnostics } from "./dev-diagnostics.ts";
 import type { Upload } from "./types.ts";
+
+const MAX_TARGET = 8192;
+const MAX_BODY = 1024 * 1024;
 
 export type Module = {
   calls: Record<string, (...args: never[]) => Promise<unknown>>;
@@ -75,6 +79,16 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
 
 async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number) {
   const url = new URL(target, "http://localhost");
+  if (url.pathname === "/@rpc/@dev") {
+    if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    if (url.searchParams.get("b") !== build) { response.end(reload); return; }
+    const { streams, diagnostic } = development;
+    response.write(diagnosticsFrame(diagnostic));
+    streams.add(response);
+    response.once("close", () => streams.delete(response));
+    return;
+  }
   const uploadPath = /^\/@rpc\/@upload\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (uploadPath) return runUploadRequest(request, response, uploadPath[1]!, uploadPath[2]!, url, build, uploads);
   let parts: string[];
@@ -91,7 +105,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   response.once("close", () => abort.abort());
   if (request.method === "POST" && call) return runCall(request, response, call, build, abort.signal, uploads, idleMs);
   if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
-  if (Buffer.byteLength(target) > 8192) { response.writeHead(414).end(); return; }
+  if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
   if (bytes) return runBytes(request, response, url, bytes, build, abort.signal);
   return runStream(response, url, stream!, build, abort.signal);
 }
@@ -103,7 +117,7 @@ async function runCall(request: IncomingMessage, response: ServerResponse, call:
   request.setEncoding("utf8");
   for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<string>) {
     bytes += Buffer.byteLength(chunk);
-    if (bytes > 1024 * 1024) { response.writeHead(413).end(); return; }
+    if (bytes > MAX_BODY) { response.writeHead(413).end(); return; }
     body += chunk;
   }
   let parameters: unknown;
@@ -242,9 +256,8 @@ function runUploadOpen(response: ServerResponse, body: unknown, fn: Module["call
       };
       if (result !== undefined || part?.state.type === "closed") return answer(response);
       if (part?.state.type !== "reading") { refuse(409, "Upload position has no waiting reader"); return; }
-      const limit = 1024 * 1024;
       const length = request.headers["content-length"] === undefined ? undefined : Number(request.headers["content-length"]);
-      if (length !== undefined && length > limit) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
+      if (length !== undefined && length > MAX_BODY) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
       if (length !== undefined && (length > part.remaining || (last && length !== part.remaining))) {
         refuse(410, "Upload size does not match"); return;
       }
@@ -255,7 +268,7 @@ function runUploadOpen(response: ServerResponse, body: unknown, fn: Module["call
         for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
           if (result !== undefined || part.state.type !== "reading") break;
           const end = size + chunk.length;
-          if (end > limit) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
+          if (end > MAX_BODY) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
           if (end > part.remaining) { refuse(410, "Upload size does not match"); return; }
           if (buffer) chunk.copy(buffer, size);
           else fragments.push(chunk);
@@ -402,17 +415,53 @@ export function register(modules: Record<string, Module>, build: string, documen
   app = { modules, build, document };
 }
 
+let serving: { document: string; dispatch: ReturnType<typeof dispatcher>; view?: Webview } | undefined;
+let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
+const reload = "event: reload\ndata:\n\n";
+const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
+
+export function devRuntime() {
+  const state = development ??= { streams: new Set(), diagnostic: "" };
+  const { streams } = state;
+  return {
+    diagnostics(report?: Diagnostics) {
+      const diagnostic = report ? JSON.stringify(report) : "";
+      if (state.diagnostic === diagnostic) return;
+      state.diagnostic = diagnostic;
+      const message = diagnosticsFrame(diagnostic);
+      for (const stream of streams) stream.write(message);
+    },
+    replace(build: string, document: string) {
+      if (!app || !serving) throw new Error("App is not serving");
+      Object.assign(serving, { document, dispatch: dispatcher(app.modules, build) });
+      for (const stream of streams) stream.end(reload);
+      streams.clear();
+    },
+    async close() {
+      for (const stream of streams) stream.end();
+      streams.clear();
+      await serving?.view?.close(false);
+    },
+  };
+}
+
 export async function serve(options?: { target?: "pane" | "browser" }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
-  const dispatch = dispatcher(app.modules, app.build);
-  const document = await readFile(app.document);
+  const state: NonNullable<typeof serving> = { dispatch: dispatcher(app.modules, app.build), document: await readFile(app.document, "utf8") };
+  serving = state;
   const server = createServer((request, response) => {
-    if (dispatch(request, response)) return;
-    if (request.method === "GET" && request.url?.split("?", 1)[0] === "/") {
-      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(document);
+    const path = request.url?.split("?", 1)[0];
+    if (state.dispatch(request, response)) return;
+    if (request.method === "GET" && path === "/") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(state.document);
     } else response.writeHead(404).end();
   });
-  const view = await webview(server, options);
+  const view = await webview(server, { target: options?.target ?? (process.env.KO_PANE ? "pane" : "browser") });
   if (!view) throw new Error("Webview is not available");
+  state.view = view;
+  if (view.surface?.type === "terminal") {
+    view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
+    if (view.supported) await view.show();
+  }
   return view;
 }

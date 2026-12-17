@@ -1,0 +1,27 @@
+@import "../../../theme.css";
+
+:root {
+  color-scheme: light dark;
+  background: var(--ko-bg);
+  color: var(--ko-fg);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+main { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+header, li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+h1 { margin: 0; flex: 1; font-size: 1.65rem; }
+button { font: inherit; padding: .2rem .6rem; cursor: pointer; }
+#drop {
+  display: grid;
+  gap: .6rem;
+  padding: 1rem;
+  margin-top: 1rem;
+  border: 1px dashed var(--ko-color-4);
+  border-radius: .5rem;
+  cursor: pointer;
+}
+#drop.dragging { background: color-mix(in srgb, var(--ko-color-4) 15%, transparent); }
+ul { padding: 0; }
+li { padding: .6rem 0; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+li span { flex: 1; overflow-wrap: anywhere; min-width: 8rem; }
+img { width: 4rem; height: 4rem; object-fit: contain; border-radius: .25rem; }
+progress { width: 8rem; accent-color: var(--ko-color-4); }

@@ -496,6 +496,12 @@ not import pi types: pi's declarations would introduce Node globals
 into the DOM-only type check. Compile-time checks at the host boundary
 compare the shared pi value sets and statistics.
 
+The feed also has a second transport, for measurement only: under
+`--metrics-transport rpc` the page reads it through `events` of
+`koa/koa-events.ts`, an `@kido/app` stream, with the same
+subscribers, records and cap (design-node-app.md, "koa's measured
+slice").
+
 POST bodies must have the required non-simple content type. This
 rejects cross-origin form submissions even if a browser omits Origin.
 Bodies are strings or bytes. WebKit does not give the scheme handler

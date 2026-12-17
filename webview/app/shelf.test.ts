@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { copyFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { browserChild, buildId, sse } from "./app-fixture.ts";
+import { bytes, call, upload } from "./client.ts";
+
+test("the installed shelf lists, watches and transfers an image", async t => {
+  const dir = await mkdtemp("/tmp/koapp-shelf-");
+  const shelf = "app/examples/shelf";
+  const out = join(dir, "out");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await cp(join(import.meta.dirname, "examples/shelf"), join(dir, shelf), { recursive: true });
+  await copyFile(join(import.meta.dirname, "../theme.css"), join(dir, "theme.css"));
+  await promisify(execFile)(process.execPath, [join(import.meta.dirname, "cli.ts"), "build", `${shelf}/page.ts`,
+    "--name", "shelf", "--out", out], { cwd: dir, timeout: 5000 });
+  const child = browserChild(t, join(out, "bin/shelf"), [], { cwd: dir, env: { SHELF_DIR: join(dir, "images") } });
+  const origin = await child.address();
+  const native = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (path: string, init?: RequestInit) => native(new URL(path, origin), {
+    ...init, signal: AbortSignal.any([AbortSignal.timeout(5000), ...(init?.signal ? [init.signal] : [])]),
+  }));
+  const id = buildId(await (await fetch("/")).text());
+  Object.defineProperty(globalThis, "__APP_BUILD__", { configurable: true, value: id });
+  t.after(() => Reflect.deleteProperty(globalThis, "__APP_BUILD__"));
+  const module = `${shelf}/shelf`;
+  const list = call(module, "list");
+  assert.deepEqual(await list(), []);
+  const stream = sse(await fetch(`/@rpc/${module}/changes?a=[]&b=${id}`));
+  try {
+    assert.equal(await stream.frame(), 'data: {"count":0}');
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=", "base64");
+    const added = await upload(module, "add", [0])(new File([png], "one.png", { type: "image/png" })) as { id: string };
+    assert.equal(await stream.frame(), 'data: {"count":1}');
+    assert.deepEqual(await list(), [{ id: added.id, name: "one.png", size: png.length }]);
+    const blob = await bytes(module, "image")(added.id);
+    assert.equal(blob.type, "image/png");
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), png);
+  } finally { await stream.close(); }
+});

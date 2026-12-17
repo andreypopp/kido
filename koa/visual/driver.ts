@@ -319,6 +319,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
           && [...document.querySelectorAll('.ko-topic-group')].every(title=>getComputedStyle(title,'::after').opacity===(title.closest('.ko-topic-stuck')?'1':'0'));
       })()`);
       if (rule) await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(rule.selector)}),'::after').opacity===${JSON.stringify(rule.opacity)}`);
+      if (name === 'sent') await context.until(web, `Array.from(document.querySelectorAll('#topics .ko-topics:hover .ko-topic:not(.ko-topic-all)')).at(-1)?.matches('.ko-topic-current[data-topic-colour="3"]')`);
       await context.pageSnapshot(name + '-' + theme, context.fixture === 'StickyTopics' ? 'testKoaStickyTopics()' : 'testKoaAllTopics()');
     }
   };
@@ -602,6 +603,8 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},sendId:${JSON.stringify(request.sendId)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
     await route.fulfill({ json: { disposition: 'started' } });
   });
+  await web.locator('#prompt .cm-content').hover();
+  await web.locator('#topics .ko-topic-all').hover();
   await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
   await web.locator('#prompt .cm-content').press('Enter');
   await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");

@@ -28,13 +28,24 @@ Start at these owners rather than duplicating their contracts:
 
 - `webview/ko-api.d.ts` is generated from ko's schema (`make schemas`).
 - `webview/index.ts`: pane and browser transports.
+- `webview/app/`: `@kido/app` and `koapp` (design-node-app.md).
+  `koa/koa-events.ts` is koa's one server module, the feed stream
+  of the measured slice.
 
 `koa/package.json` and its lockfile pin the build and test
 dependencies, including the real pi used by tests. Each target that
 needs them runs `npm ci` when the lockfile changed. TypeScript checks
-the Node side with `koa/tsconfig.json` and the page with
-`koa/page/tsconfig.json`. The page check has DOM globals only. Keep
-type-only ko imports at the boundary; do not hand-copy API shapes.
+the Node side with `koa/tsconfig.json`. The page goes through
+`koapp check` with `--tsconfig koa/page/tsconfig.json`, so its
+options stay in that file, and `--node-path` for the UI packages
+of `webview/ui/`. The page check has DOM globals only, and it gets
+the types of `koa/koa-events.ts` from the server declarations that
+the check emits, with no hand-written copy. Like every app's
+browser project it does not check declaration files
+(design-node-app.md, "The static checks"). `make -C koa
+typecheck` also checks `webview/app/`, its fixture app and its
+example. Keep type-only ko imports at the boundary; do not
+hand-copy API shapes.
 
 ## Build, install and run
 
@@ -58,7 +69,9 @@ module except tests, fixtures and the fake provider, so a new module
 needs no list edit; `koa/koa-build.test.ts` fails when a module that
 the program, extension or page imports is not shipped. Its output in
 `build/koa/` has a launcher and a share tree with the program, built
-page, extension, skill and webview SDK. The program and SDK remain
+page, extension, skill and webview SDK, with the SDK's
+`webview/document.ts` and the Node runtime `webview/app/server.ts`
+of `@kido/app`, which koa's program imports. The program and SDK remain
 TypeScript; only the page is bundled. The bundle is unminified for
 WebKit inspection and is not committed. The checkout and installed
 share tree keep koa and webview as siblings so relative imports agree.
@@ -251,4 +264,10 @@ The layers for a topic rule:
 ## Measurement
 
 `koa --metrics PATH` writes the page's rendering metrics
-(`koa/page/metrics.ts`); `--metrics-mode` selects the measure.
+(`koa/page/metrics.ts`); `--metrics-mode` selects the measure, and
+`--metrics-transport rpc` serves the feed through `@kido/app`.
+`make -C koa measure` compares the two feed transports in headless
+WebKit and writes its report to `build/koa-measure/`
+(design-node-app.md, "koa's measured slice"). It takes about ten
+minutes; run it through `async_bash`, and only for a change of the
+feed's transport.

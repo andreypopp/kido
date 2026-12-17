@@ -2,31 +2,51 @@ import { basename, extname, resolve } from "node:path";
 import { buildApp, checkApp, installApp } from "./build.ts";
 
 function parseArgs([command, entry, ...options]: string[]) {
-  const flags = "[--name N] [--main F] [--html F] [--tsconfig F] [--external P]… [--node-path DIR]…";
-  const usage = `Usage: koapp build ENTRY --out DIR ${flags}\n       koapp check ENTRY ${flags}`;
-  if ((command !== "build" && command !== "check") || !entry || entry.startsWith("-") || !/\.tsx?$/.test(entry)) throw new Error(usage);
+  const flags = "[--main F] [--html F] [--tsconfig F] [--external P]… [--node-path DIR]…";
+  const usage = `Usage: koapp build ENTRY --out DIR [--name N] ${flags}\n       koapp check ENTRY ${flags}\n       koapp dev ENTRY ${flags}`;
+  if ((command !== "build" && command !== "check" && command !== "dev") || !entry || entry.startsWith("-") || !/\.tsx?$/.test(entry)) throw new Error(usage);
   const external: string[] = [], nodePaths: string[] = [];
   const values = new Map<string, string>();
+  const resume = command === "dev" && options.at(-1) === "--resume";
+  if (resume) options.pop();
   for (let i = 0; i < options.length; i += 2) {
     const [option, value] = options.slice(i, i + 2);
     if (!value || value.startsWith("--")) throw new Error(usage);
     if (option === "--external") external.push(value);
     else if (option === "--node-path") nodePaths.push(resolve(value));
-    else if (option && ["--name", "--main", "--html", "--out", "--tsconfig"].includes(option) && !values.has(option)) values.set(option, value);
+    else if (option && (["--main", "--html", "--out", "--tsconfig"].includes(option) || command === "build" && option === "--name")
+      && !values.has(option)) values.set(option, value);
     else throw new Error(usage);
   }
   const out = values.get("--out");
-  if (command === "build" ? !out : out !== undefined) throw new Error(usage);
-  return { root: process.cwd(), entry, name: values.get("--name") ?? basename(entry, extname(entry)),
-    out: out && resolve(out), main: values.get("--main"), html: values.get("--html"), tsconfig: values.get("--tsconfig"), external, nodePaths };
+  const app = { root: process.cwd(), entry, main: values.get("--main"), html: values.get("--html"),
+    tsconfig: values.get("--tsconfig"), external, nodePaths };
+  if (command === "build") {
+    if (!out) throw new Error(usage);
+    return { command, app, out: resolve(out), name: values.get("--name") ?? basename(entry, extname(entry)) } as const;
+  }
+  if (out !== undefined) throw new Error(usage);
+  return { command, app, resume } as const;
+}
+
+function report(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`koapp: ${text}\n`);
+  return text;
 }
 
 try {
   const options = parseArgs(process.argv.slice(2));
-  const result = await buildApp(options);
-  await checkApp(options, result);
-  if (options.out) await installApp({ ...options, out: options.out }, result);
+  if (options.command === "dev") {
+    const { dev } = await import("./dev.ts");
+    await dev({ ...options.app, runtime: "external" }, options.resume, report);
+  } else {
+    const build = { ...options.app, runtime: "bundled" as const };
+    const result = await buildApp(build);
+    await checkApp(build, result);
+    if (options.command === "build") await installApp({ ...build, out: options.out, name: options.name }, result);
+  }
 } catch (error) {
-  process.stderr.write(`koapp: ${error instanceof Error ? error.message : String(error)}\n`);
+  report(error);
   process.exitCode = 1;
 }

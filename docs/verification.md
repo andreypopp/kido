@@ -14,7 +14,8 @@ describes the build. Kido.app's checks are in design-app.md,
 their commands and the default list with its order: a scrubbed build,
 the static Linux build, lint (`lint-rs` is lint without
 `scripts/lint.sh`, `lint-sh` only that script), ko's cargo tests,
-ko's e2e, the TypeScript suite (`ts`) and Verus. `STAGES=` selects
+ko's e2e, the TypeScript suite (`ts`; `make -C koa typecheck test`
+also checks and tests `webview/app/`) and Verus. `STAGES=` selects
 stages, and `E2E=client_` limits the e2e stage to the tests whose
 names contain the text (a cargo test filter). `scripts/lint.sh docs`
 runs only the doc reference and Markdown checks, with no build. The

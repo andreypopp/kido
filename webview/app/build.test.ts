@@ -39,6 +39,7 @@ test("koapp installs one build and serves its document and RPCs", async t => {
   assert.equal(await (await request("/")).text(), document);
   assert.equal(await (await request("/?x=1")).text(), document);
   assert.equal((await request("/nope")).status, 404);
+  assert.equal((await request(`/@rpc/@dev?b=${build}`)).status, 404);
   const call = (id: string) => request("/@rpc/testdata/app/notes/read", { method: "POST",
     headers: { "Content-Type": "application/json", "X-App-Build": id }, body: '[{"text":"RPC"}]' });
   assert.deepEqual(await (await call(build)).json(), { text: "ready: RPC" });

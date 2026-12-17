@@ -60,7 +60,9 @@ by writing the escape.
 A page pane uses the pane model unchanged: the layout document,
 floats, `parent`, variables, messages, status records, the pane
 token, the serve stream and the proxy route. Its first user is koa
-(design.md, "Starting a koa agent").
+(design.md, "Starting a koa agent"). `@kido/app` builds page
+programs whose page calls Node functions over plain HTTP
+(design-node-app.md).
 
 **The command decides the surface.** `Command` in
 `ko_wire/src/protocol.rs` names the cases, and `birth` in
