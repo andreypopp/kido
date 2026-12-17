@@ -604,7 +604,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   });
   await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
   await web.locator('#prompt .cm-content').press('Enter');
-  await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+  await context.until(web, "document.querySelector('#items>[data-seq=\"12\"]')?.textContent.includes('client_reconnect')&&document.querySelectorAll('#items>.user').length===document.querySelectorAll('#items>.user[data-seq]').length&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
   await capture('sent'); await web.unroute('**/prompt');
   await web.setViewportSize({ width: 460, height: 700 }); await ready(web); await capture('narrow');
   equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"]').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The sent message stays below the pinned header');
