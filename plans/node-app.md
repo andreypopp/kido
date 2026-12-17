@@ -155,8 +155,12 @@ A new package `webview/app/`, `@kido/app`, beside `@kido/webview`
 (`ko_wire/src/protocol.rs`) starts an absolute argv with the
 server's environment, and `Command::Koa` starts koa through `<its
 ko> shell -- koa`, so the login PATH finds koa and Node
-(docs/design.md, "Starting a koa agent"). Both exist. This plan adds
-no command and no route. In a terminal pane the same program shows
+(docs/design.md, "Starting a koa agent"). Both exist. The first
+slice adds no command and no route. When koa and kodiff move to this
+runtime, `Command::Webview` replaces `Command::Page` (user); its
+fields are decided in the plan of that move. `Command::Argv` and
+`Command::Shell` do not change in this plan: the user handles them
+later (user). In a terminal pane the same program shows
 its page in webview mode, and outside a pane it uses the SDK's
 browser target; `@kido/webview` already has the three cases.
 
@@ -451,6 +455,8 @@ The rewrite of koa is a later plan, written after the slice passes.
 - Runtime validation at the boundary, and a schema of the functions.
 - Server rendering. The browser renders; the document is static.
 - A change of ko, of the serve stream or of the caps.
+- The loopback WebSocket bridge: deferred until an app needs it
+  (user).
 - Publication of `@kido/app` or `koapp` for apps outside this
   repository.
 
@@ -474,12 +480,15 @@ The rewrite of koa is a later plan, written after the slice passes.
    TypeScript 7.0.2 has only an unstable API, so it is not a choice.
    Recommendation: (a): the rule is exact, and the dependency ships
    in no installed app.
-4. **A typed command for apps in ko?** `Command::Page` needs an
-   absolute argv and does not use the login PATH. A case `App { name,
-   args }` that runs `<its ko> shell -- NAME` would start any
-   installed app, and would replace the `Config` case of
-   plans/webview-panes.md. Recommendation: not now. koa has
-   `Command::Koa`; decide with the first app that is not koa.
+4. **The fields of `Command::Webview`.** Decided (user): it
+   replaces `Command::Page` when koa and kodiff move to this
+   runtime, and `Command::Argv` and `Command::Shell` are not part
+   of this plan. Open: its fields. `Command::Page` needs an absolute
+   argv and does not use the login PATH. Recommendation: `Webview {
+   name, args }`, which runs `<its ko> shell -- NAME`, so the login
+   PATH finds the app and Node as it finds koa now; decide it in the
+   plan of the move, with the `Koa` case and the `Config` case of
+   plans/webview-panes.md.
 5. **The names** `@kido/app`, `webview/app/` and `koapp`.
    Recommendation: keep them until the slice passes; the slice has
    no CLI.
