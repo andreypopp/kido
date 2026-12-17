@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -14,8 +14,8 @@ test("the installed shelf lists, watches and transfers an image", async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   await cp(join(import.meta.dirname, "examples/shelf"), join(dir, shelf), { recursive: true });
   await copyFile(join(import.meta.dirname, "../theme.css"), join(dir, "theme.css"));
-  await promisify(execFile)(process.execPath, [join(import.meta.dirname, "cli.ts"), "build", `${shelf}/page.ts`,
-    "--name", "shelf", "--out", out], { cwd: dir, timeout: 5000 });
+  const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(import.meta.dirname, "cli.ts"), ...args], { cwd: dir, timeout: 5000 });
+  await cli(["build", `${shelf}/page.ts`, "--name", "shelf", "--out", out]);
   const child = browserChild(t, join(out, "bin/shelf"), [], { cwd: dir, env: { SHELF_DIR: join(dir, "images") } });
   const origin = await child.address();
   const native = globalThis.fetch;
@@ -39,4 +39,6 @@ test("the installed shelf lists, watches and transfers an image", async t => {
     assert.equal(blob.type, "image/png");
     assert.deepEqual(Buffer.from(await blob.arrayBuffer()), png);
   } finally { await stream.close(); }
+  await appendFile(join(dir, `${shelf}/shelf.ts`), '\nconst count: number = "wrong";\n');
+  await assert.rejects(cli(["check", `${shelf}/page.ts`]), { code: 1, stderr: /shelf\.ts.*Type 'string' is not assignable to type 'number'/ });
 });
