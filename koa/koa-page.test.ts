@@ -603,7 +603,10 @@ const full = (source: string, final = false) => {
 
 test("page assembly inlines the built document, style and module once", async () => {
   const location = new URL("../build/koa/share/koa/koa/koa.ts", import.meta.url);
-  const page = (assemblePage(await readPage(location), "instance")).replace(/<meta name="koa-instance"[^>]*>/, "");
+  const html = assemblePage(await readPage(location), "instance", undefined, "uploads");
+  const metadata = '<meta name="koa-instance" content="instance"><meta name="koa-uploads" content="uploads">';
+  assert.ok(html.includes(metadata));
+  const page = html.replace(metadata, "");
   assert.equal(page.match(/<script type="module">/g)?.length, 1);
   const [document, style, bundle] = await Promise.all(["page.html", "page.css", "page.js"].map(name => readFile(new URL(name, location), "utf8")));
   for (const part of document.split(/<!-- (?:style|script) -->/)) assert.equal(page.split(part).length - 1, 1);

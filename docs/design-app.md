@@ -2320,8 +2320,11 @@ as `httpBodyStream`, and a `fetch` whose body is a `Blob` or a
 byte array arrives whole. A page sends its bodies as strings or bytes.
 `WebviewPaneTests` pins this, so it fails when WebKit changes.
 
-**Sandbox.** Each view has its own `WKWebsiteDataStore.nonPersistent()`,
-so a page's storage ends with its view: the origin `ko://pane_N` names no
+**Sandbox.** Each pane has its own `WKWebsiteDataStore.nonPersistent()`,
+which `SessionView` keeps for the pane, so a view that eviction
+released and created again keeps the page's storage, such as koa's
+drafts. The store ends when the pane leaves the open sessions, when
+the client changes and at quit: the origin `ko://pane_N` names no
 server, and two servers, or one server after a restart, can each have a
 `pane_1`. Every view shares one compiled `WKContentRuleList` that blocks the other schemes
 (the list in `WebviewPaneView.swift`), with one rule for each scheme, because WebKit refuses a

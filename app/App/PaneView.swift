@@ -7,6 +7,7 @@ import KoClient
 import PaneGeometry
 import KoModel
 import SidebarFeed
+import WebKit
 
 private final class TerminalView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -2024,7 +2025,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     }
     var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill] + [find].compactMap { $0 } }
 
-    func updateSurface(_ surface: KoSchema.Surface) {
+    func updateSurface(_ surface: KoSchema.Surface, dataStore: @autoclosure () -> WKWebsiteDataStore = .nonPersistent()) {
         let path: String
         let serving: Bool
         switch (paneContent, surface) {
@@ -2061,7 +2062,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             endCopy()
             unmarkText()
             find?.close()
-            let view = WebviewPaneView(pane: self, client: client)
+            let view = WebviewPaneView(pane: self, client: client, dataStore: dataStore())
             switch paneContent { case .terminal(let terminal): terminal.page = view; terminal.backing.isHidden = true; case .page(let page): page.presentation = .webview(view) }
             installPageHost(view)
         }

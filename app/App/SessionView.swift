@@ -4,16 +4,37 @@ import KoClientKit
 import KoModel
 import PaneGeometry
 import SidebarFeed
+import WebKit
 
 final class SessionView: NSView {
     // The client whose views feed the panes.
-    weak var client: KoClient?
+    weak var client: KoClient? {
+        didSet {
+            if client !== oldValue {
+                webviewStores.removeAll()
+                for pane in retainedPanes { pane.releaseWebview() }
+            }
+        }
+    }
+    private var webviewStores: [PaneID: WKWebsiteDataStore] = [:]
     var host = Host.local
     var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
     var paneTitle: (PaneID) -> String = { _ in "" }
     var reportRecord: (PaneID, ShownRecord?, Bool) -> ShownRecord? = { _, _, _ in nil }
     private var hiddenWebview: [PaneID] = []
     private var webviewQueued = false
+
+    func updateSurface(_ pane: PaneView) {
+        guard let value = surface(pane.pane) else { pane.releaseWebview(); return }
+        pane.updateSurface(value, dataStore: webviewStore(pane.pane))
+    }
+
+    private func webviewStore(_ id: PaneID) -> WKWebsiteDataStore {
+        if let store = webviewStores[id] { return store }
+        let store = WKWebsiteDataStore.nonPersistent()
+        webviewStores[id] = store
+        return store
+    }
 
     func updateWebview() {
         guard !webviewQueued else { return }
@@ -29,7 +50,7 @@ final class SessionView: NSView {
             let release = Set(hiddenWebview.prefix(max(0, hiddenWebview.count - runtime.values.webview.keepHidden)))
             for pane in live {
                 if release.contains(pane.pane) { pane.releaseWebview() }
-                else { if let value = surface(pane.pane) { pane.updateSurface(value) } }
+                else { updateSurface(pane) }
             }
             hiddenWebview.removeAll { release.contains($0) }
             for view in views { view.releaseUnusedPanes() }
@@ -135,6 +156,7 @@ final class SessionView: NSView {
 
     func close() {
         for view in views { view.close() }
+        webviewStores.removeAll()
         windows = [:]
         floatLayers = [:]
         recent = []
@@ -161,6 +183,10 @@ final class SessionView: NSView {
         let previousUpdate = updating
         updating = true
         defer { finishUpdate(previousUpdate) }
+        if !webviewStores.isEmpty {
+            let live = Set(sessions.flatMap { $0.windows.flatMap(\.panes) + $0.floats.map(\.pane) })
+            webviewStores = webviewStores.filter { live.contains($0.key) }
+        }
         let marked = self.marks
         self.marks = marks
         let changed = Set(marked.keys).union(marks.keys).filter { marked[$0] != marks[$0] }

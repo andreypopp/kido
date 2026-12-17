@@ -183,13 +183,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
 
-    init(pane: PaneView, client: KoClient) {
+    init(pane: PaneView, client: KoClient, dataStore: WKWebsiteDataStore) {
         self.pane = pane
         self.client = client
         let bridge = WebviewBridge()
         self.bridge = bridge
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = dataStore
         config.writingToolsBehavior = .none
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all

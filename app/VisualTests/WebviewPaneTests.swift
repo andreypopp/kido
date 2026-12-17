@@ -1826,7 +1826,7 @@ import PaneGeometry
         }
         let marker = "kido-marker-" + UUID().uuidString
         try await webviewEqual(webview.browser, "(()=>{localStorage.setItem('\(marker)','present');return localStorage.getItem('\(marker)')})()", "\"present\"")
-        let second = WebviewPaneView(pane: pane, client: try XCTUnwrap(client))
+        let second = WebviewPaneView(pane: pane, client: try XCTUnwrap(client), dataStore: .nonPersistent())
         defer { second.close() }
         second.frame = webview.frame
         window.contentView?.addSubview(second)

@@ -589,6 +589,26 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
+Drafts live in the origin's `localStorage`, one key
+`koa.drafts.<session id>` for each koa session, written at each
+change of a draft's text, selection or ready attachments, so a
+teardown without `pagehide` loses nothing; an empty draft removes
+its entry, so a send clears it. A write changes only the changed
+drafts' keys in the stored entry, so two pages of one origin keep
+each other's drafts; a failed write removes the entry. The page reads them once at start
+and validates them as untrusted input; a draft without a session id
+stays in memory. Each entry has the time its session last showed or changed:
+at start the page removes entries older than 30 days and keeps the
+50 newest. Attachments are kept as references, with the upload
+lifetime of the koa process (`koa-uploads` in the page's head,
+which `/reload` keeps): a new process has removed the uploads, so
+the page drops the references and keeps the text. In Kido.app the
+origin's store lives as long as the pane on that client
+(design-app.md, "Sandbox"), so drafts survive the view's eviction,
+a reload, `/reload`, `/restart` and a session switch and return.
+In browser mode a new koa process has a new port and so a new
+origin.
+
 The page holds the root's stream for the life of the document and,
 while it shows a subagent or a job, one stream of that view (`Stream`
 in `koa/page/page.ts`). Each stream reconnects on its own, with its
@@ -634,8 +654,8 @@ a topic pick from a child's view applies its topic in that frame.
 shows. A selection switch resets no feed: it is one frame.
 
 A reload of the same document entry keeps this memory: the saved
-positions with the current reader anchor, the non-empty drafts and
-each session's selection.
+positions with the current reader anchor and each session's
+selection.
 The page writes
 them to `history.state` on `pagehide`, so a `reload` record and the app's Reload Page keep them,
 and reads them once at start. `history.state` needs no storage

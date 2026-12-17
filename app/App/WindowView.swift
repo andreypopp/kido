@@ -404,7 +404,7 @@ final class WindowView: NSView {
         for (id, host) in floatWindows { host.content.subviews = floating[id] ?? [] }
         syncHosts()
         for view in views.values where !view.isHiddenOrHasHiddenAncestor {
-            if let surface = session?.surface(view.pane) { view.updateSurface(surface) }
+            session?.updateSurface(view)
         }
         updateFocusTreatment()
         session?.updateWebview()

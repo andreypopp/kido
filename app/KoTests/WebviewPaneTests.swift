@@ -163,13 +163,36 @@ import XCTest
     func testControlTabReachesPage() throws { try document(.keys, pageOnly: true) }
 
     func testPageInputFontAndEvictionWithoutTerminal() throws {
-        let dir = try server()
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
-        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let dir = try stateDir(), socket = dir + "/document.sock"
+        let toy = try DocumentServer(path: socket, reply: .success)
+        try toy.start()
+        defer { toy.stop() }
+        _ = try server(at: dir)
+        let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
+        let tree = #"{"tree":{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[\#(tree),\#(tree)]}]}}"#, dir: dir)
+        let client = try connect(dir, hello: KoHello(webview: true), panes: 2) { _ in }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
         let session = SessionView(runtime: runtime)
         defer { session.close() }
-        let value = KoSchema.Surface.page(.init(page: .init(path: "/"), serving: false))
+        let value = KoSchema.Surface.page(.init(page: .init(path: "/"), serving: true))
+        session.client = client
+        session.surface = { _ in value }
+        wait("both page bridges serve") {
+            ([1, 2] as [UInt32]).allSatisfy { number in
+                guard case .page(let surface)? = (try? client.model())?.pane(PaneID(number: number))?.surface else { return false }
+                return surface.serving
+            }
+        }
+        func onPage(_ pane: PaneView, _ script: String) throws -> Any {
+            let view = try XCTUnwrap(pane.webviewView)
+            wait("the ko page loads for \(pane.pane)") { view.browser.url?.scheme == "ko" && !view.browser.isLoading && !view.browser.isHidden }
+            XCTAssertEqual(view.browser.url?.host, pane.pane.description)
+            XCTAssertFalse(view.browser.configuration.websiteDataStore.isPersistent)
+            return try javascript(view.browser, script)
+        }
+        let write = "localStorage.setItem('test-draft', 'kept')"
+        let read = "return localStorage.getItem('test-draft') ?? 'missing'"
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: value))
         pane.pageMetric = { (session.font, session.cell ?? .zero) }
         pane.onFontKey = { session.fontKey($0) }
@@ -179,8 +202,8 @@ import XCTest
         for view in pane.chromeViews { pane.addSubview(view) }
         defer { pane.dispose(); window.close() }
         pane.attach(client)
-        pane.updateSurface(value)
-        let first = try XCTUnwrap(pane.webviewView)
+        session.updateSurface(pane)
+        _ = try onPage(pane, write)
         XCTAssertTrue(window.makeFirstResponder(pane.inputResponder))
         XCTAssertTrue(pane.webviewFocused)
         XCTAssertNil(pane.surface)
@@ -189,7 +212,7 @@ import XCTest
             windowNumber: window.windowNumber, context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
         pane.keyDown(with: interrupt)
         pane.keyUp(with: interrupt)
-        first.doCommand(by: NSSelectorFromString("noop:"))
+        pane.webviewView?.doCommand(by: NSSelectorFromString("noop:"))
         pane.insertText("dropped", replacementRange: NSRange())
         pane.paste("dropped")
         XCTAssertTrue(pane.visualSent.isEmpty)
@@ -203,15 +226,36 @@ import XCTest
         XCTAssertEqual(WebviewTheme.data(pane).theme["--ko-font-size"], "\(CGFloat(pane.font) * CGFloat(runtime.values.webview.fontScale))px")
         pane.isHidden = true
         pane.releaseWebview()
-        pane.updateSurface(value)
+        session.updateSurface(pane)
         XCTAssertNil(pane.webviewView)
         pane.keyDown(with: interrupt)
         XCTAssertTrue(pane.visualSent.isEmpty)
         pane.isHidden = false
-        pane.updateSurface(value)
-        XCTAssertNotNil(pane.webviewView)
-        XCTAssertFalse(pane.webviewView === first)
+        session.updateSurface(pane)
+        XCTAssertEqual(try onPage(pane, read) as? String, "kept")
+        let other = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 2), font: 0, surface: value))
+        defer { other.dispose() }
+        other.attach(client)
+        session.updateSurface(other)
+        XCTAssertEqual(try onPage(other, read) as? String, "missing")
         XCTAssertNil(pane.surface)
+        pane.dispose()
+        let replacement = try XCTUnwrap(PaneView(runtime: runtime, pane: pane.pane, font: 0, surface: value))
+        defer { replacement.dispose() }
+        replacement.attach(client)
+        session.updateSurface(replacement)
+        XCTAssertEqual(try onPage(replacement, read) as? String, "kept")
+        replacement.releaseWebview()
+        session.update([], shown: nil, selected: nil, marks: [:])
+        session.updateSurface(replacement)
+        XCTAssertEqual(try onPage(replacement, read) as? String, "missing")
+        _ = try onPage(replacement, write)
+        replacement.releaseWebview()
+        let secondClient = try connect(dir, hello: KoHello(webview: true), panes: 2) { _ in }
+        session.client = secondClient
+        replacement.attach(secondClient)
+        session.updateSurface(replacement)
+        XCTAssertEqual(try onPage(replacement, read) as? String, "missing")
     }
 
     func testPlaceholderStartsBlankThenSpins() throws {
@@ -220,7 +264,7 @@ import XCTest
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: .page(.init(page: .init(path: "/"), serving: false))))
-        let view = WebviewPaneView(pane: pane, client: client)
+        let view = WebviewPaneView(pane: pane, client: client, dataStore: .nonPersistent())
         defer { view.close(); pane.dispose() }
         let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
         let spinner = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSProgressIndicator }.first)
@@ -308,7 +352,7 @@ import XCTest
             pane.updateSurface(.page(.init(page: .init(path: "/initial?at=a%20b"), serving: true)))
             view = try XCTUnwrap(pane.webviewView)
         } else {
-            view = WebviewPaneView(pane: pane, client: client)
+            view = WebviewPaneView(pane: pane, client: client, dataStore: .nonPersistent())
             view.frame = content.bounds
             view.autoresizingMask = [.width, .height]
             content.addSubview(view)

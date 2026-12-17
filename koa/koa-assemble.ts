@@ -31,7 +31,7 @@ export async function readPage(location: URL): Promise<PageSource> {
   return second;
 }
 
-export function assemblePage({ document, style, script }: PageSource, instance: string, metrics?: MetricsMode): string {
-  const meta = `<meta name="koa-instance" content="${instance}">${metrics ? `<meta name="koa-metrics" content="${metrics}">` : ""}`;
+export function assemblePage({ document, style, script }: PageSource, instance: string, metrics?: MetricsMode, uploads = instance): string {
+  const meta = `<meta name="koa-instance" content="${instance}"><meta name="koa-uploads" content="${uploads}">${metrics ? `<meta name="koa-metrics" content="${metrics}">` : ""}`;
   return document.replace("<head>", () => `<head>${meta}`).replace("<!-- style -->", () => `<style>${style}</style>`).replace("<!-- script -->", () => `<script type="module">${script.replace(/<\/script/gi, "<\\/script")}</script>`);
 }
