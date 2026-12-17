@@ -12,7 +12,7 @@ type JobEnv = {
   root: HTMLElement;
   foot(foot: JobFoot | undefined): void;
   node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K];
-  log(label: HTMLElement): void;
+  log(label: HTMLAnchorElement): void;
   earlier(id: string, epoch: string, before: number): Promise<LogChunk>;
   resync(): void;
   changed(): void;
@@ -72,7 +72,7 @@ export function createJobPage(env: JobEnv) {
     const started = env.node('span'); started.append(env.node('span', 'started ', 'ko-fact-key'), at(job.startedAt));
     if (owner) started.append(env.node('span', ' by ', 'ko-fact-key'), by);
     const where = env.node('span'); where.append(env.node('span', 'on ', 'ko-fact-key'), place(job.place));
-    const path = env.node('a', job.log, 'ko-path-open'); path.href = '/job/log'; path.target = '_blank'; path.rel = 'noopener';
+    const path = env.node('a', job.log, 'ko-path-open'); path.target = '_blank'; path.rel = 'noopener';
     env.log(path);
     const log = env.node('span'); log.append(env.node('span', 'log ', 'ko-fact-key'), path);
     facts.append(started, where, log);

@@ -1,7 +1,7 @@
 import type { Attachment, PageRecord, Refusal } from '../koa-records.ts';
 import type { Api } from '../koa-program.ts';
 
-export type StepPath = keyof Api;
+export type StepPath = keyof typeof import('../koa-api.ts');
 export type Input = { body: unknown; attachments: Attachment[] };
 export type Batch = PageRecord[] | ((input: Input) => PageRecord[]);
 type Expect<P extends StepPath = StepPath> = { fn: P; body?: (value: unknown) => boolean };
@@ -20,10 +20,7 @@ export function sequence(phases: Scenario[]): Scenario {
   const prepared = phases.map((phase, index) => {
     const records = (batch: PageRecord[]): PageRecord[] => batch.map(record => record.type === 'reset' || record.type === 'job-reset' ? { ...record, epoch: `${index}:${record.epoch}` } : record);
     const batch = (value: Batch): Batch => typeof value === 'function' ? input => records(value(input)) : records(value);
-    for (const [name, contents] of Object.entries(phase.files)) {
-      if (name in files && files[name] !== contents) throw new Error(`Conflicting scenario file: ${name}`);
-      files[name] = contents;
-    }
+    for (const [key, contents] of Object.entries(phase.files)) files[`${index}:${key}`] = contents;
     return {
       open: records(phase.open),
       steps: phase.steps.map((step): Step => {

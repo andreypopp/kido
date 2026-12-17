@@ -46,7 +46,7 @@ export type ExecOptions = {
   cwd?: string;
   input?: Buffer;
   signal?: AbortSignal;
-  onStdout?: (data: Buffer) => void;
+  onStdout?: (data: Buffer<ArrayBuffer>) => void;
   onStderr?: (data: Buffer) => void;
 };
 

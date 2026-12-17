@@ -1,3 +1,6 @@
+import { url } from '../../../webview/app/client.ts';
+import { stepFile } from '../../koa-files.ts';
+import { sessionOf } from '../../koa-records.ts';
 import { noticeOf, noticeText, sessionFields, type NoticeData } from '../steps.ts';
 import { dots } from '../working.ts';
 import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
@@ -47,7 +50,8 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?
   if (content.type === 'markdown') shown.append(prose(ctx, undefined, content.text, true));
   else if (result?.type === 'export') {
     const path = node('span', result.path, 'ko-path ko-path-open preview-file');
-    ctx.host.previewFile(path, '/steps/' + (content.type === 'command' ? content.seq : 0) + '/0/file');
+    const seq = content.type === 'command' ? content.seq : 0;
+    ctx.host.previewFile(path, () => url(stepFile, sessionOf(ctx.host.state()), seq, 0));
     shown.append(node('span', text.slice(0, -result.path.length)), path);
   } else if (result?.type === 'session') {
     shown.textContent = text; details = node('div', undefined, 'ko-facts');

@@ -98,6 +98,6 @@ export const scenarios: Scenarios = {
         ];
       } }),
     ],
-    files: { "/images/0.0?e=epoch3&r=0": `${dir}/shot.png` } };
+    files: { "epoch3:0.0:0": `${dir}/shot.png` } };
   },
 };

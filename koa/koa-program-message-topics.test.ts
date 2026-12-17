@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { realFixture } from './koa-program-fixture.ts';
+import { upload, realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { Api } from './koa-program.ts';
 
@@ -99,8 +99,8 @@ test('a failed resend returns the selected prompt and every undelivered prompt',
   await app.call('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);
   await app.call('prompt', { topic: A, text: 'selected', mode: 'prompt', attachments: [] });
-  const uploaded = await (await app.post('attachments', { name: 'resend.txt', type: 'text/plain', size: 1 })).json();
-  assert.equal((await fetch(app.url(`attachments/${uploaded.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array([120]) })).status, 200);
+  const uploaded = await (await upload(app.base, new File(['x'], 'resend.txt', { type: 'text/plain' }))).json();
+
   await app.call('prompt', { topic: B, text: 'retained', mode: 'prompt', attachments: [uploaded.id] });
   const { rm } = await import('node:fs/promises');
   await rm(uploaded.path);

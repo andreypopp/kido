@@ -12,7 +12,7 @@ export function newestTopic(topics: readonly Topic[]): TopicId | undefined {
   return newest?.id;
 }
 
-export const ATTACHMENT_LIMITS = { files: 16, fileBytes: 64 * 1024 * 1024, chunkBytes: 768 * 1024, pendingBytes: 256 * 1024 * 1024 };
+export const ATTACHMENT_LIMITS = { files: 16, fileBytes: 64 * 1024 * 1024, pendingBytes: 256 * 1024 * 1024 };
 
 export type CompletionCommand = { name: string; description?: string; source: "extension" | "prompt" | "skill" | "builtin" };
 export type CompletionOption = { label: string; detail?: string; insert: string; cursor?: number } & ({ kind: "command"; source: CompletionCommand["source"]; matched: number[] } | { kind: "agent"; matched: number[] } | { kind: "file" | "directory" });
@@ -31,7 +31,7 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 export type Text = { text: string; cut: number };
 export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });
-export type UploadProgress = { received: number; attachment?: Attachment };
+
 export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };
@@ -106,7 +106,6 @@ export type SeenTime = { topic: TopicId; at: number };
 export type Session = { sessionId: string | undefined } & ViewRequest;
 export const sessionOf = ({ sessionId, view }: Pick<State, 'sessionId' | 'view'>): Session => ({ sessionId, ...(view.type === 'root' ? {} : { view: view.id }) });
 export type Refusal = { kind: 'view_gone'; view: string } | { kind: 'topic_required' } | { kind: 'stale' } | { kind: 'unsent'; steering: QueuedPrompt[]; followUp: QueuedPrompt[] };
-export type ViewGone = { kind: "view_gone"; view: string; error: string };
 
 const pageSources = { frame: true, key: true, scroll: true, pointer: true, animationend: true, ResizeObserver: true, other: true };
 export type WriteSource = keyof typeof pageSources | `apply:${PageRecord["type"]}`;

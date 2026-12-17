@@ -510,8 +510,10 @@ shape, so koa checks only values: ids, ranges, limits and the
 session and state rules. A server module imports no pi type and no
 type that names one (`ResolvedView` stays in `koa/koa.ts`): `koapp
 check` follows the type imports of a server module into the page's
-check. The uploads and the file reads are koa's own HTTP routes
-(`koa/page/http.ts`, `koa/koa-attach.ts`). The records are in
+check. An upload is `attach`, whose file is an `Upload` of the
+runtime, and the file reads are the byte calls of `koa/koa-files.ts`
+("Images, attachments and previews"); `koa/koa-calls.ts` holds the
+records of both modules. The records are in
 `koa/koa-records.ts`. Page records do
 not import pi types: pi's declarations would introduce Node globals
 into the DOM-only type check. Compile-time checks at the host boundary
@@ -1920,14 +1922,16 @@ extension. Any other regular file opens in the page's file preview
 (Quick Look in Kido.app). A directory or a special file, such as a
 FIFO, opens the editor without a read, so a click never blocks on
 it. The click's resolution, in the host or in
-the runtime, also produces the preview: the answer carries a URL with
-an unguessable token for the resolved path (a host symlink's
+the runtime, also produces the preview: the answer carries an
+unguessable token for the resolved path (a host symlink's
 target, with the clicked name), its context, the agent and the
 session. The URL carries the originating view, and a job view is
 refused. The token lives 60 s, and koa keeps at most eight. The
-preview route takes no path, so the page cannot read an arbitrary
-file through it. A routed file streams through the runtime's exec
-with no deadline on the whole transfer; a closed response stops it.
+page reads the preview through the byte call `pathPreview`, which
+takes the token and no path, so the page cannot read an arbitrary
+file through it. A routed file is read through the runtime's exec
+into memory, because a byte call returns a whole `File`, with no
+deadline on the whole transfer; a closed request stops the exec.
 The file limit is the attachment limit.
 
 ### Images, attachments and previews
@@ -1940,23 +1944,38 @@ image revision because WebKit can retain decoded pixels for a URL
 despite cache headers. Closed tool steps do not create image elements
 until opened.
 
-`koa/koa-attach.ts` receives copied bytes in bounded chunks. The page
-cannot ask it to attach an arbitrary host path. This works for local,
+`koa/koa-attach.ts` receives copied bytes through `attach`, whose
+file is an `Upload`: the runtime carries it in bounded chunks
+(design-node-app.md, "The wire"). The page cannot ask it to attach
+an arbitrary host path. This works for local,
 remote and browser pages and avoids requiring ko to have the app's
 macOS file-access grant. Folders are refused without discarding files
 from the same drop. Image attachments go to pi as images only; other
 files become path lines. pi, not the page, resizes images for a model.
 
 `ATTACHMENT_LIMITS` in `koa/koa-records.ts` is shared by both sides.
-Aborted or idle uploads release their files and quota. Used files
+An aborted upload, or one that the runtime ends after its idle time,
+releases its file and quota; a chip removed during its upload aborts
+the call. The runtime runs one upload at a time, so the page sends
+its uploads one after another, and its deadline is 30 s with no
+progress, not a bound on the whole file. Used files
 cannot be deleted or moved back to queued by a late acknowledgement.
 Take-back restores queued files. Live sends keep typed text and chips
 separate; a rebuild without that send record shows pi's saved path
 lines and thumbnails. A thumbnail reserves its box before its image
 loads ("Windowing, scrolling, find and copy").
 
-`koa/koa-http.ts` serves only checked regular files within its size
-bound, with nosniff, a restrictive file CSP and a disposition name.
+Each file read is a byte call of `koa/koa-files.ts` (an
+attachment, an image, a step's file, a path preview, a job's log),
+which the page links with `url()`, so an `<img>` or a tab loads it;
+it takes no signal and has no deadline, as a page's image load has
+none. `koa/koa-http.ts` gives only checked regular files within
+its size bound, as a `File` that the runtime serves with nosniff, a
+restrictive file CSP and a disposition name with `filename*`, which
+Kido.app's preview reads. A file that changes after its check fails
+when it is read; it is not served from the checked state. A job's
+log is the exception, because a running job appends to it: its read
+stops at the size of the check.
 The page cannot turn a claimed image into a document on koa's origin.
 Step previews name a transcript step, never a free-form path. The
 host resolves the path from its own item. This lookup is host-side;

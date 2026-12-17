@@ -12,8 +12,12 @@ import { readFile } from "node:fs/promises";
 import { sessionOf, type FeedCursor, type PageRecord, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { calls } from './koa-calls.ts';
+import { calls, files } from './koa-calls.ts';
+import { bytesUrl } from './koa-program-fixture.ts';
+import type { Attachment } from './koa-records.ts';
 import { RpcError } from '../webview/app/client.ts';
+
+const rpcFailure = ({ error, message, data }: { error?: string; message?: string; data?: unknown }) => new RpcError(message ?? error ?? 'Request failed', { type: 'server', data });
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -95,14 +99,14 @@ test('a running trailing row joins above the post at completion, and a trailing 
 test('review C1 delayed sends clear another editor displaying the same revision', async () => {
   for(const origin of ['inline','bottom']){
     const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});
-    let release:((value:{ok:boolean;json:()=>Promise<object>})=>void)|undefined;
-    app.context.fetch=async()=>new Promise(resolve=>{release=resolve});
+    let release:((value:object)=>void)|undefined;
+    app.context.rpc=async()=>new Promise(resolve=>{release=resolve});
     evaluate("for(const record of records)apply(record);renderDirty()");
     if(origin==='inline')evaluate("focusReply(0);activeBinding().editor.setText('sent');globalThis.version=activeBinding().draft.revision;globalThis.allowed=canSend(activeBinding());globalThis.sentRequest=send(activeBinding());focusReply(6)");
     else evaluate("showTopic('aaaaaaaa');editor.setText('sent');globalThis.version=activeBinding().draft.revision;globalThis.allowed=canSend(activeBinding());globalThis.sentRequest=send(activeBinding());showTopic('bbbbbbbb');showTopic('aaaaaaaa')");
     assert.equal(evaluate('allowed'),true,origin+' allowed');
     assert.equal(evaluate("draftRecord(draftKey({type:'topic',topic:'aaaaaaaa'})).revision"),evaluate('version'),origin+' revision');
-    assert.ok(release);release({ok:true,json:async()=>({disposition:'started'})});await evaluate('globalThis.sentRequest');
+    assert.ok(release);release({disposition:'started'});await evaluate('globalThis.sentRequest');
     assert.equal(evaluate('activeBinding().editor.text()'),'',origin);
     evaluate('bottomEditor.focus()');assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"),'');
   }
@@ -112,9 +116,9 @@ test('an editor replaces only its draft through a merge or drop', async () => {
     const app = await page(undefined, 'raw'), evaluate = app.repl();
     Object.assign(app.context, { records: idleTopicRecords(), editedTopic, merge });
     let opener: string | undefined;
-    app.context.fetch = async (path?: string, init?: { body: string }) => {
+    app.context.rpc = async (path?: string, init?: { body: string }) => {
       if (path === '/editorOpen') opener = JSON.parse(init?.body ?? '').opener;
-      return { ok: true, json: async () => ({ pane: 'editor' }) };
+      return { pane: 'editor' };
     };
     evaluate(`for (const record of records) apply(record);editor.setText('All draft');
       showTopic('aaaaaaaa');editor.setText('A draft');showTopic('bbbbbbbb');editor.setText('B draft');showTopic(editedTopic)`);
@@ -157,9 +161,9 @@ test('review E1 text-only streaming preserves projection and unrelated extent ca
 test('ordinary sends from All topics mint distinct topics', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: { topic: string }[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     if (path === '/prompt') requests.push(JSON.parse(init?.body ?? '{}'));
-    return { ok: true, json: async () => ({ disposition: 'started' }) };
+    return { disposition: 'started' };
   };
   evaluate("for(const record of records)apply(record);renderDirty();editor.setText('First')");
   await evaluate('send(activeBinding())'); evaluate("renderDirty();showTopic('all');editor.setText('Second')"); await evaluate('send(activeBinding())');
@@ -171,8 +175,8 @@ test('ordinary sends from All topics mint distinct topics', async () => {
 test('a new ! command selects its topic only after the send answer and first row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let release: ((response: { ok: boolean; json: () => Promise<object> }) => void) | undefined, topic = '', sendId = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  let release: ((response: object) => void) | undefined, topic = '', sendId = '';
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt'); ({ topic, sendId } = JSON.parse(init?.body ?? '{}'));
     return new Promise(resolve => { release = resolve; });
   };
@@ -185,7 +189,7 @@ test('a new ! command selects its topic only after the send answer and first row
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)"), undefined);
   assert.equal(evaluate('bottomEditor.text()'), '! pwd');
-  assert.ok(release); release({ ok: true, json: async () => ({ disposition: 'handled', row: true, action: { type: 'none' } }) }); await sent;
+  assert.ok(release); release({ disposition: 'handled', row: true, action: { type: 'none' } }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
   assert.equal(evaluate('transcript.scroll.mode.anchor?.seq'), 9);
@@ -196,11 +200,11 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'Queued new question';
   Object.assign(app.context, { records: idleTopicRecords(), text, mode });
   let topic = '', id = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt');
     const body = JSON.parse(init?.body ?? '{}'); ({ topic, sendId: id } = body);
     assert.equal(body.mode, mode);
-    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+    return { disposition: 'queued' };
   };
   evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)");
   await evaluate('send(activeBinding(),mode)');
@@ -221,10 +225,10 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   assert.equal(evaluate("element('transcript').dataset.topicColour"), '2');
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)===window.localRow"), true);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').mode"), mode === 'prompt' ? 'steer' : 'follow-up');
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/queueClear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
     evaluate("apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()");
-    return { ok: true, json: async () => queue };
+    return queue;
   };
   await evaluate('takeBack()'); evaluate('renderDirty()');
   assert.equal(evaluate('topics.shown().type'), 'all');
@@ -247,10 +251,10 @@ test('the first feed row does not switch back to a new topic after a manual sele
   const app = await page(undefined, 'raw'), evaluate = app.repl(), text = 'New question';
   Object.assign(app.context, { records: idleTopicRecords(), text });
   let release: (() => void) | undefined, topic = '', id = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt'); ({ topic, sendId: id } = JSON.parse(init?.body ?? '{}'));
     await new Promise<void>(resolve => { release = resolve; });
-    return { ok: true, json: async () => ({ disposition: 'started' }) };
+    return { disposition: 'started' };
   };
   evaluate("for(const record of records)apply(record);renderDirty();editor.setText(text)");
   const send = evaluate('send(activeBinding())');
@@ -269,11 +273,11 @@ test('a refused new topic keeps the newer draft and restores the sent text and a
   const file = { id: 'sent-file', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', size: 2 };
   Object.assign(app.context, { records: idleTopicRecords(), file });
   let release: (() => void) | undefined, topic = '', id = '';
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt'); const prompt = JSON.parse(init?.body ?? '{}');
     ({ topic, sendId: id } = prompt); assert.deepEqual(prompt.attachments, [file.id]);
     await new Promise<void>(resolve => { release = resolve; });
-    return { ok: false, status: 409, json: async () => ({ error: 'Test refusal' }) };
+    return rpcFailure({ error: 'Test refusal' });
   };
   evaluate("for(const record of records)apply(record);renderDirty();editor.setText('Send this');draft.restore([file])");
   const sent = evaluate('send(activeBinding())');
@@ -301,12 +305,12 @@ for (const working of [false, true]) test(`an unknown slash prompt from all topi
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), working });
   const bodies: { text: string; topic?: string; sendId?: string }[] = [];
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt');
     const body = JSON.parse(init?.body ?? '{}');
     bodies.push(body);
-    if (!body.topic) return { ok: false, status: 500, json: async () => ({ message: 'A topic is required', data: { kind: 'topic_required' } }) };
-    return { ok: true, json: async () => ({ disposition: working ? 'queued' : 'started' }) };
+    if (!body.topic) return rpcFailure({ message: 'A topic is required', data: { kind: 'topic_required' } });
+    return { disposition: working ? 'queued' : 'started' };
   };
   evaluate("for(const record of records)apply(record);if(working)state={...state,turn:{since:1,from:3}};editor.setText('/x')");
   await evaluate('send(activeBinding())');
@@ -329,10 +333,10 @@ test('a new topic send skips listed, archived and merged topic IDs', async () =>
     const id = ids.shift(); assert.ok(id); return id;
   } });
   let sent: string | undefined;
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt');
     sent = JSON.parse(init?.body ?? '{}').topic;
-    return { ok: true, json: async () => ({ disposition: 'started' }) };
+    return { disposition: 'started' };
   };
   evaluate(`for (const record of records) apply(record);
     apply({...state, topics: state.topics.map(row => ({...row, archived: row.id === '${B}'})), merged: [[alias, '${A}']]});
@@ -344,7 +348,7 @@ test('a built-in from all topics neither mints nor selects a topic', async () =>
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   let body: { topic?: string } | undefined;
-  app.context.fetch = async (_path?: string, init?: { body?: string }) => { body = JSON.parse(init?.body ?? '{}'); return { ok: true, json: async () => ({ disposition: 'handled', row: false, action: { type: 'none' } }) }; };
+  app.context.rpc = async (_path?: string, init?: { body?: string }) => { body = JSON.parse(init?.body ?? '{}'); return { disposition: 'handled', row: false, action: { type: 'none' } }; };
   evaluate("for(const record of records)apply(record);editor.setText('/help')");
   await evaluate('send(activeBinding())');
   assert.equal(body?.topic, undefined);
@@ -372,8 +376,8 @@ test('unit3 unread precedes a group title and archive and paint changes refresh 
 test('unit3 older inline field owns one draft and inline send keeps focus and lands its row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    const body = JSON.parse(init?.body ?? '{}'); Object.assign(app.context, { replySendId: body.sendId }); requests.push([path, body]); return { ok: true, json: async () => ({ disposition: 'started' }) }; };
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}'); Object.assign(app.context, { replySendId: body.sendId }); requests.push([path, body]); return { disposition: 'started' }; };
   evaluate("for(const record of records)apply(record);renderDirty();transcript.scroll.mode={kind:'reader'};focusReply(0);activeBinding().editor.setText('Older Alpha draft')");
   assert.equal(evaluate('focusedReply.key'), 'f0');
   assert.equal(evaluate('replyText(6)'), '');
@@ -393,9 +397,9 @@ test('unit3 older inline field owns one draft and inline send keeps focus and la
 test('all topics keeps the inline reply while a send is placed, queued and delivered', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  app.context.fetch = async (_path?: string, init?: { body: string }) => {
+  app.context.rpc = async (_path?: string, init?: { body: string }) => {
     Object.assign(app.context, { sendKey: JSON.parse(init?.body ?? '{}').sendId });
-    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+    return { disposition: 'queued' };
   };
   evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();focusReply(6);inline.setText('ok')");
   await evaluate('send(activeBinding())');
@@ -420,10 +424,10 @@ test('a send while working lands without reading other topics', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
   let minted = '';
-  app.context.fetch = async (_path?: string, init?: { body?: string }) => {
+  app.context.rpc = async (_path?: string, init?: { body?: string }) => {
     minted = JSON.parse(init?.body ?? '{}').topic;
-    return minted ? { ok: true, json: async () => ({ disposition: 'queued' }) }
-      : { ok: false, status: 500, json: async () => ({ message: 'A topic is required', data: { kind: 'topic_required' } }) };
+    return minted ? ({ disposition: 'queued' })
+      : rpcFailure({ message: 'A topic is required', data: { kind: 'topic_required' } });
   };
   evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
@@ -455,60 +459,79 @@ test('unit3 focused IME field survives extension and virtualisation of its group
 test('unit3 late inline send preserves new source revision and other topic attachments', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let release: ((response: {ok:boolean;json:()=>Promise<object>}) => void) | undefined;
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+  let release: ((response: object) => void) | undefined;
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt'); Object.assign(app.context, { sendKey: JSON.parse(init?.body ?? '{}').sendId });
     return new Promise(resolve => { release = resolve; });
   };
   evaluate("for(const record of records)apply(record);renderDirty();focusReply(0);activeBinding().editor.setText('sent Alpha');draft.restore([{id:'a',name:'a.txt',path:'/tmp/a',kind:'file',size:1}]);globalThis.sent=send(activeBinding());activeBinding().editor.setText('new Alpha');draft.restore([{id:'c',name:'c.txt',path:'/tmp/c',kind:'file',size:1}]);focusReply(3);activeBinding().editor.setText('Beta draft');draft.restore([{id:'b',name:'b.txt',path:'/tmp/b',kind:'file',size:1}])");
   evaluate("apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:'aaaaaaaa',sendId:sendKey,text:'sent Alpha',images:[],attachments:[]}});renderDirty()");
   assert.equal(evaluate('replyText(6)'), 'new Alpha');
-  assert.ok(release); release({ok:true,json:async()=>({disposition:'started'})}); await evaluate('sent');
+  assert.ok(release); release({disposition:'started'}); await evaluate('sent');
   assert.equal(evaluate('activeBinding().editor.text()'), 'Beta draft');
   assert.equal(evaluate('draft.files.map(file=>file.id).join()'), 'b');
   evaluate('focusReply(0)');
   assert.equal(evaluate('activeBinding().editor.text()'), 'new Alpha');
   assert.equal(evaluate('draft.files.map(file=>file.id).join()'), 'c');
 });
+test('upload timers start at the head of the queue and reset on progress', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = await page(), evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'}};refreshComposer()");
+  const started: string[] = [], progress = new WeakMap<File, () => void>();
+  Object.assign(app.context, { onProgress: (file: File, sent: () => void) => progress.set(file, sent) });
+  app.upload.add = (file, signal) => {
+    started.push(file.name);
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  const first = new File(['x'], 'first'), waiting = new File(['x'], 'waiting');
+  app.listeners.get('drop')?.({ dataTransfer: { files: [first, waiting], items: [] }, preventDefault() {} });
+  await Promise.resolve();
+  assert.deepEqual(started, ['first']);
+  t.mock.timers.tick(25000);
+  progress.get(first)?.();
+  t.mock.timers.tick(10000);
+  await Promise.resolve();
+  assert.equal(evaluate('draft.busy'), true);
+  evaluate('window.chipsShown.find(chip=>chip.name==="waiting").remove()');
+  t.mock.timers.tick(20000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['first']);
+  assert.equal(evaluate('draft.busy'), false);
+  assert.equal(evaluate('window.chipsShown[0].detail'), 'upload timed out');
+});
+
 test('unit3 same-topic field focus preserves a pending attachment upload', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate('for(const record of records)apply(record);renderDirty();focusReply(6)');
-  let release: ((response: {ok:boolean;json:()=>Promise<object>}) => void) | undefined;
+  let release: ((response: Attachment) => void) | undefined, uploadSignal: AbortSignal | undefined;
   const deleted: string[] = [];
-  app.context.fetch = async (path?: string, options?: {signal?: AbortSignal}) => {
-    if(path==='/attachments')return new Promise((resolve, reject)=>{
-      release=resolve;
-      options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
-    });
-    if(path==='/attachments/late/delete') { deleted.push(path); return {ok:true,json:async()=>({})}; }
-    assert.equal(path,'/attachments/upload/0'); assert.equal(options?.signal?.aborted,false);
-    return {ok:true,json:async()=>({received:1,attachment:{id:'upload',name:'a.txt',path:'/tmp/a',kind:'file',size:1}})};
-  };
+  app.upload.add = (_file, signal) => { uploadSignal = signal; return new Promise(resolve => { release = resolve; }); };
+  app.upload.remove = async id => { deleted.push(id); };
   app.listeners.get('drop')?.({defaultPrevented:false,dataTransfer:{files:[new File(['a'],'a.txt')],items:[]},preventDefault(){}});
   assert.equal(evaluate('draft.busy'),true);
   evaluate('focusReply(0)'); assert.equal(evaluate('draft.busy'),true);
-  assert.ok(release);release({ok:true,json:async()=>({id:'upload'})});await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(uploadSignal?.aborted, false);
+  assert.ok(release); release({ id: 'upload', name: 'a.txt', path: '/tmp/a', kind: 'file', size: 1 });await new Promise<void>(resolve=>setImmediate(resolve));
   assert.equal(evaluate('draft.busy'),false);assert.equal(evaluate('draft.files[0].id'),'upload');
   app.listeners.get('drop')?.({dataTransfer:{files:[new File(['b'],'b.txt')],items:[]},preventDefault(){}});
   assert.equal(evaluate('draft.busy'),true);
   evaluate('focusReply(3)');
-  release({ok:true,json:async()=>({id:'late'})});await new Promise<void>(resolve=>setImmediate(resolve));
-  assert.deepEqual(deleted, ['/attachments/late/delete']);
+  assert.equal(uploadSignal?.aborted, true);
+  assert.ok(release); release({ id: 'late', name: 'b.txt', path: '/tmp/b', kind: 'file', size: 1 });await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(deleted, ['late']);
   assert.equal(evaluate('draft.files.length'), 0);
 });
 test('all topics routes inline attachments by the paste field and the drop row', async () => {
   const records = idleTopicRecords(), app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records });
   let submitted: unknown;
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    if (path === '/attachments') return { ok: true, json: async () => ({ id: JSON.parse(init?.body ?? '{}').name }) };
-    if (path === '/prompt') { submitted = JSON.parse(init?.body ?? '{}'); return { ok: true, json: async () => ({ disposition: 'started' }) }; }
-    if (path === '/attachments/alpha.txt/delete') return { ok: true, json: async () => ({}) };
-    const match = /^\/attachments\/(\w+\.txt)\/0$/.exec(path ?? '');
-    assert.ok(match, path);
-    const id = match[1];
-    return { ok: true, json: async () => ({ received: 1, attachment: { id, name: id, path: '/tmp/' + id, kind: 'file', size: 1 } }) };
+  app.upload.add = async file => ({ id: file.name, name: file.name, path: '/tmp/' + file.name, kind: 'file', size: file.size });
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt');
+    submitted = JSON.parse(init?.body ?? '{}');
+    return { disposition: 'started' };
   };
   const files = (name: string) => ({ files: [new File(['x'], name + '.txt')], types: ['Files'], items: [] });
   const transfer = async (kind: 'paste' | 'drop', name: string, target: string) => {
@@ -566,13 +589,12 @@ test('all topics routes inline attachments by the paste field and the drop row',
 test('a moved turn keeps its reply row but binds drops and sends to the destination topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   const records = idleTopicRecords(), prompts: unknown[] = [];
+  app.upload.add = async file => ({ id: 'moved', name: file.name, path: '/tmp/note.txt', kind: 'file', size: file.size });
   Object.assign(app.context, { records });
-  app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    if (path === '/attachments') return { ok: true, json: async () => ({ id: 'moved' }) };
-    if (path === '/attachments/moved/0') return { ok: true, json: async () => ({ received: 1, attachment: { id: 'moved', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', size: 1 } }) };
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
     assert.equal(path, '/prompt');
     prompts.push(JSON.parse(init?.body ?? '{}'));
-    return { ok: true, json: async () => ({ disposition: 'started' }) };
+    return { disposition: 'started' };
   };
   evaluate(`for (const record of records) apply(record); renderDirty(); focusReply(0); inline.setText('Alpha draft');
     writeDraft(draftKey({type:'topic',topic:'bbbbbbbb'}), 'Beta draft');
@@ -612,7 +634,7 @@ test('unit3 a title landed at the lead follows a newly pinned header but message
 test('all topics files a waiting row at the end and removes it by id', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
-  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return {}; };
   evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{id:'beta',text:'Beta queued',topic:'bbbbbbbb',attachments:[]}],followUp:[]}});renderDirty()");
   assert.equal(evaluate("transcript.view.rows.slice(-4).map(row=>row.key).join()"), 'pending:sbeta,sbeta,pending:fbeta,end');
   evaluate("transcript.mounted.get('sbeta').view.el.querySelector('.waiting-remove').onclick()");
@@ -622,8 +644,8 @@ for (const stateFirst of [true, false]) test(`a dropped shown topic shows all to
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   const prompt = { id: 'only', topic: B, text: 'Taken back', attachments: [] };
   Object.assign(app.context, { records: idleTopicRecords(), prompt });
-  const reply = Promise.withResolvers<{ ok: boolean; json(): Promise<object> }>();
-  app.context.fetch = async (path?: string) => {
+  const reply = Promise.withResolvers<object>();
+  app.context.rpc = async (path?: string) => {
     assert.equal(path, '/queueClear');
     return reply.promise;
   };
@@ -633,7 +655,7 @@ for (const stateFirst of [true, false]) test(`a dropped shown topic shows all to
   const taken = evaluate('takeBack()');
   const drop = () => evaluate("apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),queue:{steering:[],followUp:[]}})");
   if (stateFirst) drop();
-  reply.resolve({ ok: true, json: async () => ({ steering: [prompt], followUp: [] }) });
+  reply.resolve({ steering: [prompt], followUp: [] });
   await taken;
   if (!stateFirst) drop();
   assert.equal(evaluate('topics.shown().type'), 'all');
@@ -643,8 +665,8 @@ for (const stateFirst of [true, false]) test(`a dropped shown topic shows all to
 test('a waiting remove control stays disabled across a queue update', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
-  app.context.fetch = async (path?: string) => {
+  let release: ((response: object) => void) | undefined;
+  app.context.rpc = async (path?: string) => {
     assert.equal(path, '/queueRemove');
     return new Promise(resolve => { release = resolve; });
   };
@@ -655,7 +677,7 @@ test('a waiting remove control stays disabled across a queue update', async () =
   evaluate("applyState({...state,queue:{steering:[{id:'one',text:'Updated',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
   assert.equal(evaluate(remove + '.disabled'), true);
   assert.ok(release);
-  release({ ok: true, json: async () => ({}) });
+  release({});
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(evaluate(remove + '.disabled'), false);
 });
@@ -845,9 +867,9 @@ test('an answer switch preserves the neutral draft', async () => {
 test('attachment queue restores chips and separates sent paths', async () => {
   const app = await page(), evaluate = app.repl(), requests: { path: string; body: unknown }[] = [];
   const file = { id: 'note', name: 'notes.md', path: '/tmp/uploads/my notes.md', kind: 'file', size: 12 };
-  app.context.fetch = async (path = '', options?: { body?: string }) => {
+  app.context.rpc = async (path = '', options?: { body?: string }) => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
-    return { ok: true, json: async () => path === '/queueClear' ? { steering: [{ text: 'Review', topic: fixtureTopic, attachments: [file] }], followUp: [] } : { disposition: 'started' } };
+    return path === '/queueClear' ? { steering: [{ text: 'Review', topic: fixtureTopic, attachments: [file] }], followUp: [] } : { disposition: 'started' };
   };
   evaluate('apply({...state,type:"state",view:{type:"root",id:"root",path:[]},sessionId:"s",life:{type:"ready"},queue:{steering:[{id:"review",text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}});refreshComposer()');
   evaluate("renderDirty()");
@@ -999,15 +1021,22 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (): Promise<unknown> => ({}) };
+
+  const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
+  Object.assign(context, {
+    attach: (file: File, signal: AbortSignal) => upload.add(file, signal),
+    detach: ({ id }: { id: string }) => upload.remove(id),
+    ...files, onProgress() {},
+    url: (fn: { name: string }, ...args: unknown[]) => bytesUrl('/', fn.name, ...args),
+  });
   const feeds: { view: string | null; cursor: FeedCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
-  const fetchCall = async (path: string, body: object, signal?: AbortSignal) => {
-    const response = await Reflect.apply(context.fetch, context, [path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }]);
-    const result = await response.json();
-    if (!response.ok) throw new RpcError(result.message ?? result.error ?? 'Request failed', { type: 'server', data: result.data });
+  const invoke = async (path: string, body: object, signal?: AbortSignal) => {
+    const result = await Reflect.apply(context.rpc, context, [path, { body: JSON.stringify(body), signal }]);
+    if (result instanceof RpcError) throw result;
     return result;
   };
-  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, fetchCall, items: (body: object, signal: AbortSignal) => fetchCall('/items', body, signal) });
+  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, items: (body: object, signal: AbortSignal) => invoke('/items', body, signal) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1016,10 +1045,10 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   Object.assign(document, { createTreeWalker: () => ({ nextNode: () => false }), createRange: () => { let target: Node | undefined; return { selectNodeContents(node: Node) { target = node; }, setStartAfter(node: Node) { assert.equal(node.parentNode, target); }, getClientRects: () => target?.rects ?? [] }; } });
   Object.assign(context, { NodeFilter: { SHOW_TEXT: 4 }, getSelection: () => context.window.getSelection() });
   const attachSource = pageSource('page/attach.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  const httpSource = pageSource('page/http.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  const callSource = pageSource('page/call.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const previewSource = pageSource('page/preview.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(previewSource + '\n({preview,previewKey,closeLightbox})', context));
-  Object.assign(context, { ...runInNewContext(httpSource + '\n({callSignal,refusal,scoped,uploadJSON})', context), ...runInNewContext(attachSource + '\n({attach,attachmentState,attachmentFiles,attachmentBusy,isAttachmentFiles})', context) });
+  Object.assign(context, { ...runInNewContext(callSource + '\n({callSignal,refusal})', context), ...runInNewContext(attachSource + '\n({mountAttachments,attachmentState,attachmentFiles,attachmentBusy,isAttachmentFiles})', context) });
   const jobSource = ['page/job-output.ts', 'page/job.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
   Object.assign(context, runInNewContext(jobSource + '\n({createJobPage})', { ...context, atob, TextDecoder, Uint8Array }));
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -1079,7 +1108,7 @@ const topicHost=createTopicHost();
 const stateRecord=applyState;applyState=(record,...args)=>{if(record.view.type==='root')topicHost.accept({...record,type:'state'});stateRecord(record,...args)};
 let callApi = (path, body, signal) => {
   const reply=topicHost.request(path,body);
-  if(!reply)return fetchCall(path,body,signal);
+  if(!reply)return invoke(path,body,signal);
   if(reply.status!==200)return Promise.reject(new RpcError('pi session changed',{type:'server',data:{kind:'stale'}}));
   for(const record of reply.records)apply(record);
   return Promise.resolve({});
@@ -1116,7 +1145,7 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
   const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
     + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
-  return { feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
+  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
 
@@ -1250,7 +1279,7 @@ test('query restoration selects the shown topic and retains an unloaded message 
   const anchor = { key: 't100.0', seq: 100, offset: -23 };
   app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: JSON.stringify(anchor) }).toString();
   const requests: { before?: number; topic?: string }[] = [];
-  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 200, ...(item.kind === 'work' && { through: item.through + 200 }) })) } : record), fetch: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(() => {}); } });
+  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 200, ...(item.kind === 'work' && { through: item.through + 200 }) })) } : record), rpc: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(() => {}); } });
   evaluate('const root=records.find(record=>record.type==="state");apply({...root,sessionFile:"/saved",life:{type:"starting"},topics:[]});for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved"} : record);renderDirty()');
   assert.equal(evaluate('activeTopic()'), B);
   assert.equal(evaluate("JSON.stringify(transcript.memory().positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='topic'&&saved.scope.selection.topic===activeTopic())?.anchor)"), JSON.stringify(anchor), 'the shown topic keeps the unloaded anchor');
@@ -1273,7 +1302,7 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.equal(evaluate('document.getElementById("dock").dataset.topicColour'),'1');
   evaluate('editor.setText("Beta draft");window.topicsShown.onShow("aaaaaaaa");renderDirty()');
   assert.equal(evaluate('editor.text()'),'Alpha draft');
-  const calls: unknown[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{ok:true,json:async()=>({})}}});
+  const calls: unknown[]=[];Object.assign(app.context,{rpc:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{}}});
   evaluate('window.topicsShown.onName("aaaaaaaa","Renamed");window.topicsShown.onArchive("bbbbbbbb",true);window.topicsShown.onMerge("bbbbbbbb","aaaaaaaa")');
   assert.deepEqual(calls,[['/topicsName',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topicsArchive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topicsMerge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
@@ -1379,8 +1408,8 @@ test('a superseded or ended child cannot change the next view', async () => {
 for (const outcome of ['handled', 'failed'] as const) test(`a parked root clears its waiting row when a send is ${outcome}`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
-  app.context.fetch = async (path?: string) => {
+  let release: ((response: object) => void) | undefined;
+  app.context.rpc = async (path?: string) => {
     assert.equal(path, '/prompt');
     return new Promise(resolve => { release = resolve; });
   };
@@ -1392,7 +1421,7 @@ for (const outcome of ['handled', 'failed'] as const) test(`a parked root clears
   assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting')"), true);
   evaluate('window.leave()');
   assert.ok(release);
-  release({ ok: outcome === 'handled', json: async () => ({ disposition: 'handled', row: false, action: { type: 'none' } }) });
+  release((outcome === 'handled' ? ({ disposition: 'handled', row: false, action: { type: 'none' } }) : rpcFailure({})));
   await evaluate('window.sent');
   evaluate('window.back()');
   assert.equal(evaluate('state.view.type'), 'root');
@@ -1401,8 +1430,8 @@ for (const outcome of ['handled', 'failed'] as const) test(`a parked root clears
 test('removing a queued prompt while parked clears its root request', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
-  app.context.fetch = async (path?: string) => {
+  let requests = 0, release: ((response: object) => void) | undefined;
+  app.context.rpc = async (path?: string) => {
     assert.equal(path, '/queueRemove');
     requests++;
     return new Promise(resolve => { release = resolve; });
@@ -1414,18 +1443,18 @@ test('removing a queued prompt while parked clears its root request', async () =
     viewRecord({type:'reset',epoch:'child',items:[],more:false});
     window.back=()=>{returnToRoot();renderDirty();}`);
   assert.equal(requests, 1);
-  assert.ok(release); release({ok:true,json:async()=>({})});
+  assert.ok(release); release({});
   await new Promise<void>(resolve => setImmediate(resolve));
   evaluate('window.back();window.remove().onclick()');
   assert.equal(requests, 2);
-  release({ok:true,json:async()=>({})});
+  release({});
 });
 test('removing a local queued prompt before its queue report clears it while parked', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
-  app.context.fetch = async (path?: string) => {
-    if (path === '/prompt') return { ok: true, json: async () => ({ disposition: 'queued' }) };
+  let requests = 0, release: ((response: object) => void) | undefined;
+  app.context.rpc = async (path?: string) => {
+    if (path === '/prompt') return { disposition: 'queued' };
     assert.equal(path, '/queueRemove');
     requests++;
     return new Promise(resolve => { release = resolve; });
@@ -1439,7 +1468,7 @@ test('removing a local queued prompt before its queue report clears it while par
     viewRecord({type:'reset',epoch:'child',items:[],more:false});
     window.back=()=>{returnToRoot();renderDirty();}`);
   assert.equal(requests, 1);
-  assert.ok(release); release({ok:true,json:async()=>({})});
+  assert.ok(release); release({});
   await evaluate('window.removed');
   evaluate('window.back()');
   assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting')"), false);
@@ -1512,12 +1541,12 @@ test('the widget hands focused controls back to the composer',async()=>{
 });
 test('a pending Alpha send cannot move Beta after a widget switch and another send',async()=>{
   const app=await page({scroll:{positions:[]},drafts:[],topics: [[session, { type: 'topic', topic: A }]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('rendered=()=>Promise.resolve();for(const record of records)apply(record);renderDirty();editor.setText("Alpha pending")');
-  const calls:string[]=[],answers:((value:object)=>void)[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{assert.equal(path,'/prompt');calls.push(JSON.parse(options.body).topic);return new Promise(resolve=>answers.push(resolve))}});
+  const calls:string[]=[],answers:((value:object)=>void)[]=[];Object.assign(app.context,{rpc:async(path:string,options:{body:string})=>{assert.equal(path,'/prompt');calls.push(JSON.parse(options.body).topic);return new Promise(resolve=>answers.push(resolve))}});
   const alpha=evaluate('send(activeBinding())');evaluate('window.topicsShown.onShow("bbbbbbbb");editor.setText("Beta pending")');const beta=evaluate('send(activeBinding())');
   assert.deepEqual(calls,[A,B]);evaluate('renderDirty();window.betaMode=JSON.stringify(transcript.scroll.mode)');
-  answers[0]({ok:true,json:async()=>({disposition:'started'})});await alpha;
+  answers[0]({disposition:'started'});await alpha;
   assert.equal(evaluate('activeTopic()'),B);assert.equal(evaluate('editor.text()'),'');evaluate('renderDirty()');assert.equal(evaluate('JSON.stringify(transcript.scroll.mode)===window.betaMode'),true);
-  answers[1]({ok:true,json:async()=>({disposition:'queued'})});await beta;
+  answers[1]({disposition:'queued'});await beta;
 });
 test('Control Tab cycles live topics and new topic without opening or focusing the widget',async()=>{
   const app=await page({scroll:{positions:[]},drafts:[],topics: [[session, { type: 'topic', topic: A }]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);applyState({...state,topics:state.topics.map(row=>({...row,archived:row.id==="cccccccc"}))});editor.focus()');
@@ -1657,9 +1686,9 @@ test('reset rows are authoritative before a rollback state replaces aliases', as
 });
 test('incoming history and live rows resolve the current merged aliases', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open, fetch: async (path: string, init?: { body?: string }) => {
+  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open, rpc: async (path: string, init?: { body?: string }) => {
     const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, B); assert.deepEqual(body.before, 10);
-    return { ok: true, json: async () => ({ epoch: 'topics', from: 7, more: false, items: [{ kind: 'user', seq: 7, revision: 0, at: 1, final: true, topic: A, text: 'Historical Alpha', images: [], attachments: [] }] }) };
+    return { epoch: 'topics', from: 7, more: false, items: [{ kind: 'user', seq: 7, revision: 0, at: 1, final: true, topic: A, text: 'Historical Alpha', images: [], attachments: [] }] };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record);apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});
     const user=(seq,text)=>({kind:'user',seq,revision:0,at:1,final:true,topic:'aaaaaaaa',text,images:[],attachments:[]});apply({type:'item',item:user(18,'Live Alpha')});renderDirty();`);
@@ -1673,17 +1702,17 @@ for (const fails of [false, true]) test(`a pending send stays owned through a me
   Object.assign(app.context, { topicRecords: records });
   evaluate('rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record);renderDirty();editor.setText("Beta pending")');
   const requests: string[] = []; let release: ((response: object) => void) | undefined;
-  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
-    if (path === '/items') { assert.deepEqual(JSON.parse(options?.body ?? '{}').topic, 'cccccccc'); return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) }; }
+  Object.assign(app.context, { rpc: async (path: string, options?: { body?: string }) => {
+    if (path === '/items') { assert.deepEqual(JSON.parse(options?.body ?? '{}').topic, 'cccccccc'); return { epoch: 'topics', from: 0, more: false, items: [] }; }
     assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); requests.push(body.topic);
     if (requests.length === 1) return new Promise(resolve => { release = resolve; });
-    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+    return { disposition: 'queued' };
   } });
   const first = evaluate('send(activeBinding())');
   await evaluate('send(activeBinding())'); assert.deepEqual(requests, [B]);
   evaluate(`applyState({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']],turn:{topic:'cccccccc'}});renderDirty();editor.setText('Gamma draft')`);
   try { await evaluate('send(activeBinding())'); assert.deepEqual(requests, [B]); }
-  finally { assert.ok(release); release({ ok: !fails, json: async () => fails ? { error: 'Beta send failed' } : { disposition: 'queued' } }); await first; }
+  finally { assert.ok(release); release((fails ? rpcFailure({ error: 'Beta send failed' }) : { disposition: 'queued' })); await first; }
   assert.deepEqual(evaluate('activeTopic()'), 'cccccccc');
   assert.deepEqual(evaluate('editor.text()'), fails ? 'Gamma draft\n\nBeta pending' : 'Gamma draft');
 });
@@ -1691,10 +1720,10 @@ test('a root send stays pending across a child view and the child can send', asy
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('for(const record of rootRecords)apply(record);editor.setText("Root pending")');
   const requests: string[] = []; let release: ((response: object) => void) | undefined;
-  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, options?: { body?: string }) => {
     assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); requests.push(body.sessionId);
     if (body.sessionId === session) { assert.deepEqual(body.topic, B); return new Promise(resolve => { release = resolve; }); }
-    assert.deepEqual(body.sessionId, 'child-session'); assert.equal('topic' in body, false); return { ok: true, json: async () => ({ disposition: 'queued' }) };
+    assert.deepEqual(body.sessionId, 'child-session'); assert.equal('topic' in body, false); return { disposition: 'queued' };
   } });
   const root = evaluate('send(activeBinding())');
   try {
@@ -1702,14 +1731,14 @@ test('a root send stays pending across a child view and the child can send', asy
     await evaluate('send(activeBinding())'); assert.deepEqual(requests, [session, 'child-session']);
     evaluate('for(const record of rootRecords)apply(record)'); await evaluate('send(activeBinding())');
     assert.deepEqual(requests, [session, 'child-session']);
-  } finally { assert.ok(release); release({ ok: true, json: async () => ({ disposition: 'queued' }) }); await root; }
+  } finally { assert.ok(release); release({ disposition: 'queued' }); await root; }
   assert.deepEqual(evaluate('isSubmitting()'), false);
 });
 test('an old session response cannot clear the new session submission', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, {type:'topic',topic:B}], ['next-session', {type:'topic',topic:B}]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('for(const record of rootRecords)apply(record);editor.setText("Old session")');
   const replies: ((response: object) => void)[] = [], requests: string[] = [];
-  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, options?: { body?: string }) => {
     assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); assert.deepEqual(body.topic, B); requests.push(body.sessionId);
     return new Promise(resolve => { replies.push(resolve); });
   } });
@@ -1717,9 +1746,9 @@ test('an old session response cannot clear the new session submission', async ()
   evaluate(`for(const record of rootRecords)receive(rootStream,record.type==='state'?{...record,sessionId:'next-session'}:{...record,epoch:'next'});editor.setText('New session')`);
   const current = evaluate('send(activeBinding())');
   try {
-    assert.deepEqual(requests, [session, 'next-session']); replies[0]({ ok: true, json: async () => ({ disposition: 'queued' }) }); await old;
+    assert.deepEqual(requests, [session, 'next-session']); replies[0]({ disposition: 'queued' }); await old;
     await evaluate('send(activeBinding())'); assert.deepEqual(requests, [session, 'next-session']); assert.deepEqual(evaluate('editor.text()'), 'New session');
-  } finally { for (const reply of replies) reply({ ok: true, json: async () => ({ disposition: 'queued' }) }); await current; }
+  } finally { for (const reply of replies) reply({ disposition: 'queued' }); await current; }
 });
 test('a hidden merged draft appends its text and attachments to the shown draft', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
@@ -1740,7 +1769,7 @@ test('an editor restoration names its hidden topic and does not change the shown
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');writeDraft(draftKey({type:'topic',topic:'aaaaaaaa'}),'Alpha draft')`);
   let acknowledgements = 0;
-  Object.assign(app.context, { fetch: async (path: string) => { assert.deepEqual(path, '/editorAck'); acknowledgements++; return { ok: true, json: async () => ({}) }; } });
+  Object.assign(app.context, { rpc: async (path: string) => { assert.deepEqual(path, '/editorAck'); acknowledgements++; return {}; } });
   evaluate(`apply({...state,editor:{id:'restore-alpha',topic:'aaaaaaaa',text:'Failed Alpha',attachments:[]}})`);
   assert.deepEqual(evaluate('editor.text()'), 'Beta draft'); assert.deepEqual(evaluate('activeTopic()'), B);
   assert.deepEqual(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft\n\nFailed Alpha'); assert.deepEqual(acknowledgements, 1);
@@ -1764,9 +1793,9 @@ test('a stored unknown topic draft joins the new draft on the first root state',
 test('an empty shown projection requests its older topic history before layout', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); const requests: string[] = [];
-  Object.assign(app.context, { fetch: async (path: string, init?: { body?: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, init?: { body?: string }) => {
     const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, 'cccccccc'); assert.deepEqual(body.before, 20); requests.push(path);
-    return { ok: true, json: async () => ({ epoch: 'topics', from: 1, more: false, items: [{ kind: 'user', seq: 1, revision: 1, at: 0, final: true, topic: 'cccccccc', text: 'Earlier Gamma', images: [], attachments: [] }] }) };
+    return { epoch: 'topics', from: 1, more: false, items: [{ kind: 'user', seq: 1, revision: 1, at: 0, final: true, topic: 'cccccccc', text: 'Earlier Gamma', images: [], attachments: [] }] };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20,...(item.kind==='work'&&{through:item.through+20})}))}:record)`);
   await evaluate('transcriptHistory.earlier()');
@@ -1778,11 +1807,11 @@ for (const parked of [false, true]) test(`late bash ownership reopens ${parked ?
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic }]] }, 'raw'), evaluate = app.repl();
   const requests: string[] = [];
   const item = { kind: 'bash', seq: 1, revision: 1, at: 1, final: true, topic, command: 'true', excludeFromContext: false, result: { output: { text: '', cut: 0 }, exit: 0, cancelled: false, truncated: false } };
-  Object.assign(app.context, { rootRecords: idleTopicRecords(), fetch: async (path: string, init?: { body?: string }) => {
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string, init?: { body?: string }) => {
     const body = JSON.parse(init?.body ?? '{}');
     assert.deepEqual([path, body.topic, body.before], ['/items', topic, 20]);
     requests.push(path);
-    return { ok: true, json: async () => ({ epoch: 'topics', from: requests.length === 1 ? 20 : 1, more: false, items: requests.length === 1 ? [] : [item] }) };
+    return { epoch: 'topics', from: requests.length === 1 ? 20 : 1, more: false, items: requests.length === 1 ? [] : [item] };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20}))}:record)`);
   await evaluate('transcriptHistory.earlier()');
@@ -1804,20 +1833,23 @@ for (const parked of [false, true]) test(`late bash ownership reopens ${parked ?
 test('an upload in progress finishes in the merged draft', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record)');
-  let release: ((response: object) => void) | undefined, finish: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+  let release: ((response: Attachment) => void) | undefined, finish: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   const done = new Promise<void>((resolve, reject) => { finish = resolve; timer = setTimeout(() => reject(Error('The merged upload did not finish')), 5000); });
   Object.defineProperty(app.context.window, 'chipsShown', { configurable: true, set(values: { name: string; pending: boolean }[]) { if (values.some(value => value.name === 'note.txt' && !value.pending)) finish?.(); } });
-  Object.assign(app.context, { fetch: async (path: string, options?: { body?: unknown; signal?: AbortSignal }) => {
-    if (path === '/items') return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) };
-    if (path === '/attachments') { assert.deepEqual(JSON.parse(String(options?.body)), { name: 'note.txt', type: 'text/plain', size: 1 }); return new Promise(resolve => { release = resolve; }); }
-    assert.deepEqual(path, '/attachments/upload/0'); assert.ok(options && ArrayBuffer.isView(options.body)); assert.deepEqual(options.body.byteLength, 1); assert.deepEqual(options.signal?.aborted, false);
-    return { ok: true, json: async () => ({ received: 1, attachment: { id: 'upload', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', mimeType: 'text/plain', size: 1 } }) };
+  app.upload.add = (file, signal) => {
+    assert.equal(file.name, 'note.txt'); assert.equal(file.type, 'text/plain'); assert.equal(file.size, 1);
+    assert.equal(signal.aborted, false);
+    return new Promise(resolve => { release = resolve; });
+  };
+  Object.assign(app.context, { rpc: async (path: string) => {
+    if (path === '/items') return { epoch: 'topics', from: 0, more: false, items: [] };
+    throw Error('Unexpected call: ' + path);
   } });
   try {
     app.listeners.get('drop')?.({ defaultPrevented: false, dataTransfer: { files: [new File(['x'], 'note.txt', { type: 'text/plain' })], items: [] }, preventDefault() {} });
     assert.deepEqual(evaluate('draft.busy'), true);
     evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']]})`);
-    assert.ok(release); release({ ok: true, json: async () => ({ id: 'upload', path: '/tmp/note.txt' }) }); await done;
+    assert.ok(release); release({ id: 'upload', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', size: 1 }); await done;
     assert.deepEqual(evaluate('activeTopic()'), 'cccccccc'); assert.deepEqual(evaluate('draft.busy'), false);
     assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(draft.files.map(file=>file.id))'))), ['upload']);
   } finally { clearTimeout(timer); }
@@ -1864,9 +1896,9 @@ test('a successful merged send removes only its submitted draft text', async () 
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record);editor.setText('Beta sent');writeDraft(draftKey({type:'topic',topic:'cccccccc'}),'Gamma earlier')`);
   let release: ((response: object) => void) | undefined;
-  Object.assign(app.context, { fetch: async (path: string) => path === '/items' ? { ok: true, json: async () => ({ epoch:'topics',from:0,more:false,items:[] }) } : new Promise(resolve => { assert.equal(path,'/prompt');release=resolve; }) });
+  Object.assign(app.context, { rpc: async (path: string) => path === '/items' ? ({ epoch:'topics',from:0,more:false,items:[] }) : new Promise(resolve => { assert.equal(path,'/prompt');release=resolve; }) });
   const sent = evaluate('send(activeBinding())'); evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']]})`);
-  assert.ok(release); release({ok:true,json:async()=>({disposition:'queued'})}); await sent;
+  assert.ok(release); release({disposition:'queued'}); await sent;
   assert.deepEqual(evaluate('editor.text()'), 'Gamma earlier');
 });
 test('stored live notice coverage waits for the matching initial snapshot epoch', async () => {
@@ -1876,7 +1908,7 @@ test('stored live notice coverage waits for the matching initial snapshot epoch'
 });
 test('a live notice outside a reload snapshot is not recovered by topic history', async () => {
   const app=await page({scroll:{positions:[]},drafts:[],topics: [[session, { type: 'topic', topic: A }]],since:[[A,'topics',0]]},'raw'),evaluate=app.repl();
-  Object.assign(app.context,{rootRecords:idleTopicRecords(),fetch:async(path:string, init?: { body?: string })=>{const body=JSON.parse(init?.body ?? '{}');assert.equal(path,'/items');assert.equal(body.before,1);return{ok:true,json:async()=>({epoch:'topics',from:1,more:false,items:[]})}}});
+  Object.assign(app.context,{rootRecords:idleTopicRecords(),rpc:async(path:string, init?: { body?: string })=>{const body=JSON.parse(init?.body ?? '{}');assert.equal(path,'/items');assert.equal(body.before,1);return{epoch:'topics',from:1,more:false,items:[]}}});
   evaluate(`rendered=()=>Promise.resolve();apply(rootRecords[0]);editor.setText('Unsent Alpha');apply({type:'reset',epoch:'topics',more:true,items:[{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]})`);await evaluate('transcriptHistory.earlier()');evaluate('renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify([...transcript.view.items.keys()])'))),[1]);assert.deepEqual(evaluate('activeTopic()'),A);assert.deepEqual(evaluate('editor.text()'),'Unsent Alpha');
 });
@@ -2129,7 +2161,7 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
 
 test('Escape cancels a command before taking back and aborting a concurrent turn', async () => {
   const app = await page(), requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ steering: [], followUp: [] }) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { steering: [], followUp: [] }; };
   const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
   const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
   escape(); await new Promise<void>(resolve => setImmediate(resolve));
@@ -2203,7 +2235,7 @@ test('/copy keeps an empty response warning local and does not clear the clipboa
 
 test('questions project method, detail, expiry and queued requests and send scoped answers', async () => {
   const app = await page(), evaluate = app.repl(), requests: unknown[] = [];
-  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return {}; };
   evaluate("state={...state,sessionId:'s',dialogs:[{id:'q',method:'input',title:'Question',message:'Detail',placeholder:'Answer',timeout:5000,expires:1700000017000},{id:'next',title:'Next'}]};dialogs()");
   const question = JSON.parse(String(evaluate('JSON.stringify(window.questionShown)')));
   assert.equal(question.method, 'input');
@@ -2428,7 +2460,7 @@ test('session search matches letters in order, keeps newest first, and restores 
 test('resume consumes only command text and confirms before opening the picker', async () => {
   const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessionsList' ? { rows: [] } : {} }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessionsList' ? { rows: [] } : {}; };
   evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
@@ -2444,7 +2476,7 @@ test('resume consumes only command text and confirms before opening the picker',
 test('session confirmation opens the picker without page-owned aborts', async () => {
   for (const working of [false, true]) {
     const app = await page(), evaluate = app.repl(), requests: string[] = [];
-    app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ rows: [] }) }; };
+    app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { rows: [] }; };
     evaluate(`state={...state,life:{type:'ready'},turn:${working ? '{since:0,from:0}' : 'undefined'},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
     assert.equal(evaluate('window.questionShown.detail'), working ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.');
     assert.deepEqual(requests, []);
@@ -2477,10 +2509,10 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
   const calls: string[] = [];
   let release: () => void = () => {};
   let signal: AbortSignal | undefined;
-  app.context.fetch = async (path?: string, init?: { signal?: AbortSignal }) => {
+  app.context.rpc = async (path?: string, init?: { signal?: AbortSignal }) => {
     signal = init?.signal;
     calls.push(path ?? '');
-    return new Promise<{ ok: boolean; json(): Promise<object> }>(resolve => { release = () => resolve({ ok: true, json: async () => ({}) }); });
+    return new Promise<object>(resolve => { release = () => resolve({}); });
   };
   const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
@@ -2629,7 +2661,7 @@ test('annotation map attaches a late reply, hides items and re-renders final tex
 
 test('/name keeps draft attachments for the next prompt', async () => {
   const app = await page(), requests: { text: string; attachments: string[] }[] = [];
-  app.context.fetch = async (path?: string, options?: { body?: string }) => { assert.equal(path, '/prompt'); requests.push(JSON.parse(options?.body ?? '{}')); return { ok: true, json: async () => requests.length === 1 ? ({ disposition: 'handled', row: false, action: { type: 'none' } }) : ({ disposition: 'started' }) }; };
+  app.context.rpc = async (path?: string, options?: { body?: string }) => { assert.equal(path, '/prompt'); requests.push(JSON.parse(options?.body ?? '{}')); return requests.length === 1 ? ({ disposition: 'handled', row: false, action: { type: 'none' } }) : ({ disposition: 'started' }); };
   app.run("state={...state,life:{type:'ready'}};draft.restore([{id:'file',name:'note.txt',path:'/tmp/note.txt',kind:'file',size:4}]);editor.setText('/name saved')");
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(Reflect.get(app.context.window, 'chipsShown').length, 1); assert.equal(app.text(), '');
@@ -2658,12 +2690,16 @@ test("file drops attach bytes without inserting text and send their ids", async 
   const requests: { path: string; body: unknown }[] = [];
   let uploaded: () => void = () => {};
   const complete = new Promise<void>(resolve => { uploaded = resolve; });
-  app.context.fetch = async (path?: string, options?: { body?: unknown }) => {
+  app.context.rpc = async (path?: string, options?: { body?: unknown }) => {
     const body = typeof options?.body === 'string' ? JSON.parse(options.body) : options?.body;
     requests.push({ path: path ?? '', body });
-    if (path === '/attachments') { assert.deepEqual(body, { name: 'note.txt', type: 'text/plain', size: 4 }); return { ok: true, json: async () => ({ id: 'copy', path: '/tmp/attachments/copy/note.txt' }) }; }
-    if (path === '/attachments/copy/0') { assert.ok(ArrayBuffer.isView(body)); assert.equal(Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString(), 'note'); uploaded(); return { ok: true, json: async () => ({ received: 4, attachment: { id: 'copy', path: '/tmp/attachments/copy/note.txt', name: 'note.txt', size: 4, kind: 'file' } }) }; }
-    assert.equal(path, '/prompt'); return { ok: true, json: async () => ({}) };
+    assert.equal(path, '/prompt'); return {};
+  };
+  app.upload.add = async (input, signal) => {
+    assert.equal(input.name, 'note.txt'); assert.equal(input.type, 'text/plain');
+    assert.equal(await input.text(), 'note'); assert.equal(signal.aborted, false);
+    uploaded();
+    return { id: 'copy', path: '/tmp/attachments/copy/note.txt', name: 'note.txt', size: 4, kind: 'file' };
   };
   const file = new File(['note'], 'note.txt', { type: 'text/plain' });
   let prevented = false;
@@ -2677,7 +2713,7 @@ test("file drops attach bytes without inserting text and send their ids", async 
 test("composer completion handler sends the selected mode", async () => {
   const app = await page(), evaluate = app.repl();
   const requests: { path: string; body: object }[] = [];
-  app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return {}; };
   evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
   app.handlers()?.send('follow_up');
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -2724,7 +2760,7 @@ test("async send and dialog completion preserve focus while the document lacks f
     const app = await page();
     app.context.document.hasFocus = () => false;
     let release: () => void = () => {};
-    app.context.fetch = async () => { await new Promise<void>(resolve => { release = resolve; }); return { ok: true, json: async () => ({}) }; };
+    app.context.rpc = async () => { await new Promise<void>(resolve => { release = resolve; }); return {}; };
     const pending = action === 'send' ? app.run("state={...state,life:{type:'ready'}};editor.setText('draft');send(activeBinding())") : undefined;
     if (action === 'send') { release(); await pending; }
     else if (action === 'dialog') app.run("dialogId='done';state.dialogs=[];dialogs()");
@@ -2832,7 +2868,7 @@ test('transcript shortcuts send, follow up and take back without composer focus'
 test('Ctrl-d quits from the transcript only with an empty draft', async () => {
   const app = await page();
   const requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   const evaluate = app.repl();
   evaluate("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();element('messages').focus()");
   const key = () => app.listeners.get('keydown')?.({ key: 'd', ctrlKey: true, target: app.context.document.activeElement, preventDefault() {} });
@@ -2861,7 +2897,7 @@ test('completion Enter stays handled before page send shortcuts', async t => {
 test('C-g from the transcript opens the editor but not from a dialog', async () => {
   const app = await page();
   const requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ pane: 'pane_10' }) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { pane: 'pane_10' }; };
   app.run("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();element('messages').focus()");
   let prevented = 0;
   const key = () => app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, target: app.context.document.activeElement, preventDefault() { prevented++; } });
@@ -2921,7 +2957,7 @@ test("an open picker keeps composer keys out and its callbacks choose or close",
   for (const key of ['Enter', 'Escape']) {
     const app = await page();
     const requests: string[] = [];
-    app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+    app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
     await app.run("state={...state,life:{type:'ready'},dialogs:[],levels:['off','low'],thinking:'off'};picker('thinking')");
     const host = app.elements.get('picker');
     assert.ok(host);
@@ -3121,7 +3157,7 @@ test("ended thinking is not active while assistant text streams", async () => {
 test("model picker matches provider and id", async () => {
   const app = await page();
   const selected: object[] = [];
-  app.context.fetch = async (path?: string, options?: {body?: string}) => { if (path === '/model' && options?.body) selected.push(JSON.parse(options.body)); return {ok:true,json:async()=>({models:[{id:'same',provider:'one'},{id:'same',provider:'two'}]})}; };
+  app.context.rpc = async (path?: string, options?: {body?: string}) => { if (path === '/model' && options?.body) selected.push(JSON.parse(options.body)); return {models:[{id:'same',provider:'one'},{id:'same',provider:'two'}]}; };
   const result = await app.run("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'}};picker('model').then(()=>{const model=window.pickerShown;window.pickerChoose(model.choices[model.current[0]]);return JSON.stringify(model.current)})");
   assert.equal(result, '[1]');
   assert.deepEqual(selected, [{provider:'two',modelId:'same'}]);
@@ -3129,7 +3165,7 @@ test("model picker matches provider and id", async () => {
 
 test('a narrow picker keeps both values in use and passes its initial filter to the view', async () => {
   const app = await page(), evaluate = app.repl();
-  app.context.fetch = async () => ({ ok: true, json: async () => ({ models: [{ id: 'same', provider: 'one' }, { id: 'same', provider: 'two' }] }) });
+  app.context.rpc = async () => ({ models: [{ id: 'same', provider: 'one' }, { id: 'same', provider: 'two' }] });
   await evaluate("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'},levels:['off','low'],thinking:'low'};element('thinking').offsetParent=null;element('model').offsetParent=null;element('field').getBoundingClientRect=()=>({left:24,top:200,bottom:240});picker('model','two/same')");
   assert.equal(evaluate('JSON.stringify(window.pickerShown.current)'), '[1,3]');
   assert.equal(evaluate('window.pickerShown.search'), 'two/same');
@@ -3158,7 +3194,7 @@ test("a held prompt response prevents duplicate draft submissions", async () => 
   let count = 0;
   let release: () => void = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
-  app.context.fetch = async () => { count++; await held; return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async () => { count++; await held; return {}; };
   const result = app.run("editor.setText('one draft'); Promise.all([send(activeBinding()),send(activeBinding())])");
   assert.equal(count, 1);
   release(); await result;
@@ -3192,7 +3228,7 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
 
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
-  app.context.fetch = async () => ({ ok: false, json: async () => ({ message: 'refused', data: { kind: 'unsent', steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }) });
+  app.context.rpc = async () => (rpcFailure({ message: 'refused', data: { kind: 'unsent', steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }));
   app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{id:'one',text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('one')");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
@@ -3201,7 +3237,7 @@ test('a remove that leaves unsent entries puts them into the draft and reports t
 
 test("unchanged state acknowledges an editor once", async () => {
   const app = await page(), requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return {ok:true,json:async()=>({})}; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},editor:{id:'one',text:'draft'}};apply(record);record.life={type:'ready'};apply(record);apply({...record})");
   assert.deepEqual(requests, ['/editorAck']);
 });
@@ -3382,10 +3418,10 @@ test('a folded fence counts its lines while streaming and stays open after its b
 test("buffered patches drain against the snapshot by revision", async () => {
   const gated = async (setup: string, buffered: string, items: object[]) => {
     const app = await page();
-    let release: (value: { ok: boolean; json: () => Promise<object> }) => void = () => {};
-    app.context.fetch = () => new Promise(resolve => { release = resolve; });
+    let release: (value: object) => void = () => {};
+    app.context.rpc = () => new Promise(resolve => { release = resolve; });
     const result = app.run(`let connects=0;restart=(_stream,reset)=>{if(reset)connects++};accept=item=>transcript.store.items.set(item.seq,item);rendered=()=>Promise.resolve();transcript.store.epoch='e';first=4;transcriptHistory.debug.more=true;${setup};const loading=transcriptHistory.earlier();const patch=(seq,baseRevision,revision,suffix)=>apply({type:'patch',seq,baseRevision,revision,final:false,stop:'',error:'',blocks:[{index:0,suffix}]});${buffered};loading.then(()=>[transcript.store.items.get(3).blocks[0].text,transcript.store.items.get(2)?.blocks[0].text,connects])`);
-    release({ ok: true, json: async () => ({ epoch: "e", more: false, items }) });
+    release({ epoch: "e", more: false, items });
     return Array.from(await result);
   };
   const text = (seq: number, revision: number, value: string) => ({ seq, revision, kind: "assistant", final: false, blocks: [{ type: "text", text: value }] });
@@ -3395,11 +3431,11 @@ test("buffered patches drain against the snapshot by revision", async () => {
 
 test("a history reply from before an epoch reset is dropped and does not block the next request", async () => {
   const app = await page();
-  const releases: ((value: { ok: boolean; json: () => Promise<object> }) => void)[] = [];
+  const releases: ((value: object) => void)[] = [];
   const signals: (AbortSignal | undefined)[] = [];
-  app.context.fetch = (_path?: string, init?: { signal?: AbortSignal }) => new Promise(resolve => { releases.push(resolve); signals.push(init?.signal); });
+  app.context.rpc = (_path?: string, init?: { signal?: AbortSignal }) => new Promise(resolve => { releases.push(resolve); signals.push(init?.signal); });
   Object.assign(app.context, {
-    release: (index: number, epoch: string, seq: number) => releases[index]({ ok: true, json: async () => ({ epoch, more: false, items: [{ seq, revision: 0, kind: "assistant", final: true, blocks: [] }] }) }),
+    release: (index: number, epoch: string, seq: number) => releases[index]({ epoch, more: false, items: [{ seq, revision: 0, kind: "assistant", final: true, blocks: [] }] }),
     count: () => releases.length,
   });
   const result = await app.run(`(async()=>{
@@ -3475,7 +3511,7 @@ test('folded work has no steps or requests, and a cancelled disclosure keeps onl
   const app = await page(), evaluate = app.repl();
   const requests: { type: string; refs: { seq: number; revision: number }[] }[] = [];
   const reply = Promise.withResolvers<object>();
-  Object.assign(app.context, { fetch: async (path: string, init: { body: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); requests.push(JSON.parse(init.body)); return reply.promise;
   } });
   evaluate(`apply({type:'state',...state,sessionId:'lazy'});apply({type:'reset',epoch:'one',more:false,items:[
@@ -3487,9 +3523,9 @@ test('folded work has no steps or requests, and a cancelled disclosure keeps onl
   evaluate(`runAt(1).firstElementChild.onclick();runAt(1).firstElementChild.onclick()`);
   assert.equal(requests.length, 1);
   const read = evaluate(`transcript.ctx.load([{seq:1,revision:1}])`);
-  reply.resolve({ ok: true, json: async () => ({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
+  reply.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
     { seq: 1, at: 1, revision: 1, final: true, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private thought' }] },
-  ] }] }) });
+  ] }] });
   await read;
   assert.equal(evaluate(`runAt(1).querySelector('.step')`), undefined);
   evaluate(`runAt(1).firstElementChild.onclick()`);
@@ -3504,7 +3540,7 @@ test('folded work has no steps or requests, and a cancelled disclosure keeps onl
 test('moving an item cancels its pending disclosure without discarding the canonical details', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   const response = Promise.withResolvers<object>(); let requests = 0;
-  Object.assign(app.context, { records: idleTopicRecords(), fetch: async (path: string) => {
+  Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string) => {
     assert.equal(path, '/runs'); requests++; return response.promise;
   } });
   evaluate(`apply(records[0]);apply({type:'reset',epoch:'one',more:false,items:[
@@ -3516,9 +3552,9 @@ test('moving an item cancels its pending disclosure without discarding the canon
   const pending = evaluate(`transcript.ctx.load([{seq:1,revision:1}])`);
   evaluate(`apply({type:'item',item:{kind:'retopic',seq:3,at:3,revision:1,final:true,ranges:[[0,0]],topic:'bbbbbbbb'}});renderDirty()`);
   assert.equal(evaluate('runAt(1)'), undefined);
-  response.resolve({ ok: true, json: async () => ({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
+  response.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
     { kind: 'assistant', seq: 1, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] },
-  ] }] }) });
+  ] }] });
   await pending;
   evaluate(`topics.show({type:'topic',topic:'bbbbbbbb'});rescope();renderDirty()`);
   assert.equal(evaluate("runAt(1).firstElementChild.getAttribute('aria-expanded')"), 'false');
@@ -3530,7 +3566,7 @@ test('moving an item cancels its pending disclosure without discarding the canon
 test('an old view answer cannot open an equal run address in the new view', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   const requests: { request: { view: string; epoch: string }; release(value: object): void }[] = [];
-  Object.assign(app.context, { records: idleTopicRecords(), fetch: async (path: string, init: { body: string }) => {
+  Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); return new Promise<object>(release => requests.push({ request: JSON.parse(init.body), release }));
   } });
   evaluate(`const root=records[0], row={kind:'work',seq:0,at:1,revision:1,final:true,id:0,through:0,role:'terminal',summary:{failed:false,aborted:false}};
@@ -3539,9 +3575,9 @@ test('an old view answer cannot open an equal run address in the new view', asyn
   assert.equal(requests.length, 1);
   const old = Promise.resolve(evaluate(`transcript.ctx.load([{seq:0,revision:1}])`));
   evaluate('window.switchRun()');
-  const release = (index: number, text: string) => requests[index].release({ ok: true, json: async () => ({ type: 'details', epoch: 'one', groups: [
+  const release = (index: number, text: string) => requests[index].release({ type: 'details', epoch: 'one', groups: [
     { ref: { seq: 0, revision: 1 }, items: [{ kind: 'assistant', seq: 0, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text }] }] },
-  ] }) });
+  ] });
   release(0, 'old private detail'); await assert.rejects(old, /transcript changed/);
   assert.equal(evaluate(`runAt(0).querySelector('.step')`), undefined);
   evaluate('openRun(runAt(0))');
@@ -3556,10 +3592,10 @@ test('an old view answer cannot open an equal run address in the new view', asyn
 test('a folded digest miss and whole export do not request raw details', async () => {
   const app = await page(), evaluate = app.repl();
   const requests: { type: string; query?: string; refs: { seq: number; revision: number }[] }[] = [];
-  Object.assign(app.context, { fetch: async (path: string, init: { body: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const body = JSON.parse(init.body); requests.push(body);
-    return { ok: true, json: async () => body.type === 'find' ? { type: 'find', epoch: 'one', counts: [0] }
-      : { type: 'copy', epoch: 'one', groups: [[{ seq: 1, text: 'Lead' }, { seq: 1, text: 'Body from history.' }]] } };
+    return body.type === 'find' ? { type: 'find', epoch: 'one', counts: [0] }
+      : { type: 'copy', epoch: 'one', groups: [[{ seq: 1, text: 'Lead' }, { seq: 1, text: 'Body from history.' }]] };
   } });
   evaluate(`apply({type:'state',...state,sessionId:'lazy'});apply({type:'reset',epoch:'one',more:false,items:[
     {seq:0,at:0,revision:0,final:true,kind:'user',text:'Question',images:[],attachments:[]},
@@ -3963,12 +3999,12 @@ test('agent card header phrases preserve kinds, directions, relations and failur
 
 test('step previews require exactly Shift-Command and a stationary press', async () => {
   const app = await page();
-  assert.equal(app.run(`(()=>{const urls=[];window.ko={preview:url=>urls.push(url)};const block={type:'tool',name:'read',args:{text:JSON.stringify({path:'file.txt'})},state:{type:'done',error:false,result:{text:'ok',images:[]}}};const item={seq:7,at:0,final:true,stop:'stop',blocks:[block]};const tree=run([{kind:'block',key:'7:2',index:2,item,block,slots:new Map()}]);const row=tree.children[1].children[0].children[0],label=row.children[1].children.find(node=>node?.classList?.contains('preview-file'));label.getBoundingClientRect=()=>({x:0,y:0,width:30,height:20});const event={button:0,clientX:2,clientY:3,shiftKey:true,metaKey:true,altKey:false,ctrlKey:false,preventDefault(){},stopPropagation(){}};label.onmousedown(event);label.onclick(event);for(const changes of [{shiftKey:false},{altKey:true},{ctrlKey:true}]){label.onmousedown({...event,...changes});label.onclick({...event,...changes})}label.onmousedown(event);label.onclick({...event,shiftKey:false,metaKey:false});if(urls.length!==2)return false;label.onmousedown(event);label.onclick({...event,clientX:5});return urls.length===2&&urls[0]==='/steps/7/2/file'})()`), true);
+  assert.equal(app.run(`(()=>{const urls=[];window.ko={preview:url=>urls.push(url)};const block={type:'tool',name:'read',args:{text:JSON.stringify({path:'file.txt'})},state:{type:'done',error:false,result:{text:'ok',images:[]}}};const item={seq:7,at:0,final:true,stop:'stop',blocks:[block]};const tree=run([{kind:'block',key:'7:2',index:2,item,block,slots:new Map()}]);const row=tree.children[1].children[0].children[0],label=row.children[1].children.find(node=>node?.classList?.contains('preview-file'));label.getBoundingClientRect=()=>({x:0,y:0,width:30,height:20});const event={button:0,clientX:2,clientY:3,shiftKey:true,metaKey:true,altKey:false,ctrlKey:false,preventDefault(){},stopPropagation(){}};label.onmousedown(event);label.onclick(event);for(const changes of [{shiftKey:false},{altKey:true},{ctrlKey:true}]){label.onmousedown({...event,...changes});label.onclick({...event,...changes})}label.onmousedown(event);label.onclick({...event,shiftKey:false,metaKey:false});if(urls.length!==2)return false;label.onmousedown(event);label.onclick({...event,clientX:5});return urls.length===2&&urls[0]===url(stepFile,{sessionId:undefined},7,2)})()`), true);
 });
 
 test('browser lightbox Escape closes before abort and keeps the draft', async () => {
   const app = await page();
-  const requests: string[] = []; app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  const requests: string[] = []; app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   assert.equal(app.run(`(()=>{state.life={type:'ready'};state.turn={since:0,from:0};editor.setText('draft');const target=node('button');preview('/images/0',target,'image',composerFocus);return document.querySelector('.lightbox')!==null})()`), true);
   let prevented = false;
   app.listeners.get('keydown')?.({ key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() {} });
@@ -3993,14 +4029,14 @@ test('path links keep code paths interactive and literal text plain', async () =
 
 test('path preview answers retain their originating view when native preview switches selection', async () => {
   const app = await page();
-  app.context.fetch = async () => ({ ok: true, json: async () => ({ type: 'preview', url: '/path-previews/token' }) });
+  app.context.rpc = async () => ({ type: 'preview', token: 'token' });
   await app.run(`(async()=>{state.view.id='original';window.ko={preview:url=>{state.view.id='other';window.pathPreview=url}};const fragment=document.createElement('div'),row=document.createElement('div'),code=document.createElement('code');row.dataset.seq='7';code.textContent='file.pdf';fragment.append(code);decoratePaths(transcript.ctx,fragment);code.closest=()=>row;code.getBoundingClientRect=()=>({x:0,y:0,width:20,height:10});const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
-  assert.equal(app.run('window.pathPreview'), '/path-previews/token?view=original');
+  assert.equal(app.run('window.pathPreview'), bytesUrl('/', 'pathPreview', { view: 'original' }, 'token'));
 });
 
 test('a failed image rescope resets its loading state and stale failure text', async () => {
   const app = await page();
-  assert.equal(app.run("const image=thumbnails(transcript.ctx,[{id:'x',revision:0,bytes:1}],new Map());image.load();const thumb=image.view.children[0];element('items').append(image.view);element('items').querySelectorAll=()=>[thumb];thumb.firstElementChild.onerror();state.sessionId='next';rescopeImages();thumb.classList.contains('ko-image-loading')&&!thumb.classList.contains('ko-image-gone')&&thumb.children.length===1"), true);
+  assert.equal(app.run("const image=thumbnails(transcript.ctx,[{id:'x',revision:0,bytes:1}],new Map());image.load();const thumb=image.view.children[0];element('items').append(image.view);element('items').querySelectorAll=()=>[thumb];thumb.firstElementChild.onerror();state.sessionId='next';rescopeImages(element('items'));thumb.classList.contains('ko-image-loading')&&!thumb.classList.contains('ko-image-gone')&&thumb.children.length===1"), true);
 });
 
 test('attachment preview uses the clicked chip rather than the focused composer', async () => {
@@ -4010,7 +4046,7 @@ test('attachment preview uses the clicked chip rather than the focused composer'
 
 test('thumbnails call native preview with their resource and rectangle', async () => {
   const app = await page();
-  assert.equal(app.run(`(()=>{window.ko={preview:(url,rect)=>{window.lastPreview={url,rect}}};const images=thumbnails(transcript.ctx,[{id:'0.0',revision:0,mimeType:'image/png',bytes:10}],new Map());images.load();const button=images.view.children[0];button.getBoundingClientRect=()=>({x:1,y:2,width:30,height:40});button.onclick();return window.lastPreview.url==='/images/0.0?e=&r=0'&&window.lastPreview.rect.width===30})()`), true);
+  assert.equal(app.run(`(()=>{window.ko={preview:(url,rect)=>{window.lastPreview={url,rect}}};const images=thumbnails(transcript.ctx,[{id:'0.0',revision:0,mimeType:'image/png',bytes:10}],new Map());images.load();const button=images.view.children[0];button.getBoundingClientRect=()=>({x:1,y:2,width:30,height:40});button.onclick();return window.lastPreview.url===url(image,sessionOf(state),'0.0',{epoch:'',revision:0})&&window.lastPreview.rect.width===30})()`), true);
 });
 
 test("user thumbnails reuse their image node and a failed image becomes non-interactive", async () => {
@@ -4023,7 +4059,7 @@ test("user thumbnails reuse their image node and a failed image becomes non-inte
     const second=find(put({...item}));
     if(first!==second)return false;
     const changed=find(put({...item,images:[{...item.images[0],revision:1}]}));
-    if(first!==changed||first.getAttribute('src')!=='/images/0.0?e=&r=1')return false;
+    if(first!==changed||first.getAttribute('src')!==url(image,sessionOf(state),'0.0',{epoch:'',revision:1}))return false;
     const thumb=first.parent;if(thumb.tagName!=='BUTTON'||thumb.type!=='button'||thumb.disabled)return false;
     first.onerror();return thumb.classList.contains('gone')&&thumb.attributes.get('role')==='img'&&thumb.disabled;
   })()`), true);
@@ -4066,7 +4102,7 @@ test('plain Control-C is consumed in every view without clearing an idle draft',
 
 test('Control-C stops a turn or bash command outside the job view and keeps an idle draft', async () => {
   const app = await page(), requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ steering: [], followUp: [] }) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { steering: [], followUp: [] }; };
   for (const view of ["{type:'root',id:'',path:[]}", "{type:'job',id:'job',path:[]}"]) {
     for (const bash of [false, true]) {
       app.run(`state={...state,view:${view},life:{type:'ready'},turn:{since:0,from:0},bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
@@ -4093,7 +4129,7 @@ test('C-g sends the draft to the editor route and focuses the float, and a refus
   Object.assign(app.context, { focused });
   app.run("window.ko.focus = pane => { focused.push(pane); }");
   let refuse = false;
-  app.context.fetch = async (path?: string, init?: { body: string }) => { requests.push({ path: path ?? '', body: JSON.parse(init?.body ?? '') }); return refuse ? { ok: false, json: async () => ({ error: 'C-g needs a ko pane' }) } : { ok: true, json: async () => ({ pane: 'pane_10' }) }; };
+  app.context.rpc = async (path?: string, init?: { body: string }) => { requests.push({ path: path ?? '', body: JSON.parse(init?.body ?? '') }); return refuse ? rpcFailure({ error: 'C-g needs a ko pane' }) : ({ pane: 'pane_10' }); };
   app.run("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();editor.setText('draft')");
   app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, preventDefault() {} });
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -4111,9 +4147,9 @@ test('C-g sends the draft to the editor route and focuses the float, and a refus
 
 test('a repeat before the edit state keeps the successful opener on refusal', async () => {
   const app = await page(), evaluate = app.repl(), openers: string[] = [];
-  app.context.fetch = async (path?: string, init?: { body: string }) => {
+  app.context.rpc = async (path?: string, init?: { body: string }) => {
     if (path === '/editorOpen') openers.push(JSON.parse(init?.body ?? '').opener);
-    return { ok: openers.length !== 2 || path !== '/editorOpen', json: async () => ({ pane: 'pane_10', error: 'Busy' }) };
+    return (openers.length !== 2 || path !== '/editorOpen' ? ({ pane: 'pane_10', error: 'Busy' }) : rpcFailure({ error: 'Busy' }));
   };
   evaluate(`state={...state,sessionId:'s',life:{type:'ready'}};editor.setText('Draft')`);
   const press = () => app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, preventDefault() {} });
@@ -4151,7 +4187,7 @@ test('editor results apply once to the opener and the owning draft after a view 
 
 test('while an editor is open the draft is read-only, sending and Escape do nothing and the composer names the editor', async () => {
   const app = await page(), requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   const result = app.run(`
     state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
     editor.setText('draft');refreshComposer();
@@ -4172,7 +4208,7 @@ test('while an editor is open the draft is read-only, sending and Escape do noth
 test('the draft is locked from the first C-g until the editor request answers', async () => {
   const app = await page();
   let answer: (value: object) => void = () => {};
-  app.context.fetch = async () => new Promise(resolve => { answer = value => resolve({ ok: true, json: async () => value }); });
+  app.context.rpc = async () => new Promise(resolve => { answer = value => resolve(value); });
   const result = app.run(`
     state={...state,life:{type:'ready'},sessionId:'s1'};editor.setText('draft');
     openEditor();
@@ -4188,7 +4224,7 @@ test('the draft is locked from the first C-g until the editor request answers', 
 
 test('while an editor is open the composer is dimmed, a click focuses the editor pane and Enter does nothing', async () => {
   const app = await page(), requests: string[] = [], focused: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   app.context.window.ko = { focus: (pane: string) => { focused.push(pane); } };
   const field = app.elements.get('field') ?? app.context.document.getElementById('field');
   const end = app.run(`
@@ -4474,7 +4510,7 @@ async function flowPage(margin = 0) {
   const reader = (value: number) => evaluate(`transcript.input({type:'input',direction:${value}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${value};element('scroll').onscroll();renderDirty()`);
   const offset = (seq: number) => Number(evaluate(`rowsOf(${seq})[0]?.getBoundingClientRect().top ?? shownTop(${seq})`));
   const open = (items: object[], more = false) => { evaluate(`viewRecord({type:'reset',epoch:'a',more:${more},items:${JSON.stringify(items)}})`); page.step(0); };
-  const gate = (items: {seq:number}[]) => { let release = () => {}; Object.assign(app.context, { fetch: () => new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: items[0]?.seq, more: false, items }) }); }) }); return () => release(); };
+  const gate = (items: {seq:number}[]) => { let release = () => {}; Object.assign(app.context, { rpc: () => new Promise(resolve => { release = () => resolve({ type: 'reset', epoch: 'a', from: items[0]?.seq, more: false, items }); }) }); return () => release(); };
   const settled = () => new Promise<void>(resolve => setImmediate(resolve));
   const checkFollowing = followMonitor(), monitor: { exemption?: FollowSample['exemption']; enabled: boolean; samples: FollowSample[] } = { enabled: true, samples: [] };
   let priorFolds = '', priorLive = '';
@@ -4912,14 +4948,14 @@ test('a reload restores an unloaded reader anchor after reset arrives before sta
   const anchor = page.offset(2);
   page.evaluate("transcript.scope({view:'',sessionId:undefined,type:'view'});state={...state,sessionId:undefined,view:{id:'',path:[]}};");
   const requests: { sessionId?: string }[] = [], held: ((value: unknown) => void)[] = [];
-  Object.assign(page.app.context, { fetch: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(resolve => held.push(resolve)); } });
+  Object.assign(page.app.context, { rpc: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(resolve => held.push(resolve)); } });
   page.open([page.text(20)], true);
   page.go('r'); page.settle(3);
   assert.ok(requests.length > 0);
   assert.ok(requests.every(request => request.sessionId === 's'), JSON.stringify(requests));
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'landing');
   assert.equal(page.evaluate("element('transcript').style.visibility"), 'hidden');
-  for (const release of held) release({ ok: true, json: async () => ({ epoch: 'a', from: 2, more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) }) });
+  for (const release of held) release({ epoch: 'a', from: 2, more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
   assert.equal(page.offset(2), anchor);
@@ -4932,15 +4968,15 @@ test('a reset replaces an in-flight anchor load without accepting its late resul
   page.reader(550); page.settle(3);
   page.go('a'); page.open([page.text(30)]);
   const held: ((value: unknown) => void)[] = [];
-  Object.assign(page.app.context, { fetch: () => new Promise(resolve => held.push(resolve)) });
+  Object.assign(page.app.context, { rpc: () => new Promise(resolve => held.push(resolve)) });
   page.go('r'); page.open([page.text(20)], true); page.settle(3);
   assert.equal(held.length, 1);
   page.open([page.text(20)], true); page.settle(3);
   assert.equal(held.length, 2, 'the new snapshot starts its own anchor load');
-  held[0]?.({ ok: true, json: async () => ({ epoch: 'old', from: 0, more: false, items: [] }) });
+  held[0]?.({ epoch: 'old', from: 0, more: false, items: [] });
   await page.settled(); page.settle(3);
   assert.equal(page.evaluate('!!switching'), true, 'the old load must not commit the switch');
-  held[1]?.({ ok: true, json: async () => ({ epoch: 'a', from: 5, more: false, items: Array.from({ length: 16 }, (_, seq) => page.text(seq + 5)) }) });
+  held[1]?.({ epoch: 'a', from: 5, more: false, items: Array.from({ length: 16 }, (_, seq) => page.text(seq + 5)) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scroll:transcript.scroll,pending:transcriptHistory.pending})')));
   assert.equal(page.evaluate('switching === undefined'), true, String(page.evaluate('JSON.stringify({switching,pending:transcriptHistory.pending})')));
@@ -4959,7 +4995,7 @@ test('the retained root restores the same measured rows and reader position with
   page.evaluate(`window.held=rowsOf(28)[0];window.measure=transcript.heights.get(window.held.dataset.key);window.item=transcript.store.items.get(28)`);
   page.evaluate(`connect();viewTo('a');const root=widgetRoot;childStream.source.take({...state,type:'state',sessionId:'child',view:{id:'a',type:'subagent',path:[...root.view.path,{id:'a',name:'child',type:'agent'}]}});childStream.source.take({type:'reset',epoch:'child',items:[],more:false})`);page.settle(3);
   let requests = 0;
-  page.app.context.fetch = async () => { requests++; return { ok: false, json: async () => ({}) }; };
+  page.app.context.rpc = async () => { requests++; return rpcFailure({}); };
   page.deliver({ type: 'item', item: { ...page.text(0), revision: 1 } }, 0);
   page.evaluate('returnToRoot()'); page.settle(8);
   assert.equal(page.evaluate('state.view.type'), 'root');
@@ -5345,7 +5381,7 @@ test('a name link opens the view of its agent, and a pane link still focuses the
 test('reads of a view carry the session that they were made for', async () => {
   const app = await page();
   const requests: unknown[] = [];
-  app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push([path, JSON.parse(options?.body ?? '{}')]); return { ok: true, json: async () => ({ models: [] }) }; };
+  app.context.rpc = async (path?: string, options?: { body?: string }) => { requests.push([path, JSON.parse(options?.body ?? '{}')]); return { models: [] }; };
   await app.run("state={...state,life:{type:'ready'},sessionId:'s9'};picker('model')");
   assert.deepEqual(requests, [['/models', { sessionId: 's9' }]]);
 });
@@ -5361,10 +5397,10 @@ async function jobPage() {
   };
   page.evaluate("element('scroll').getBoundingClientRect=()=>({top:0})");
   const held: ((chunk: object) => void)[] = [], failed: (() => void)[] = [];
-  Object.assign(page.app.context, { fetch: (path: string, init: { body: string }) => {
+  Object.assign(page.app.context, { rpc: (path: string, init: { body: string }) => {
     requests.push({ path, body: init.body });
-    if (path === '/jobEarlier') return new Promise(resolve => { held.push(chunk => resolve({ ok: true, json: async () => chunk })); failed.push(() => resolve({ ok: false, status: 404, json: async () => ({ error: 'gone' }) })); });
-    return Promise.resolve({ ok: true, json: async () => ({}) });
+    if (path === '/jobEarlier') return new Promise(resolve => { held.push(chunk => resolve(chunk)); failed.push(() => resolve(rpcFailure({ error: 'gone' }))); });
+    return Promise.resolve({});
   } });
   const b64 = (text: string) => Buffer.from(text).toString('base64');
   const job = (id: string, state: object = { type: 'running' }) => ({ name: 'build', command: 'make', service: false, startedAt: 1700000000000, place: { type: 'mac' }, log: '/tmp/koa/' + id + '.log', state });
@@ -5387,7 +5423,7 @@ test('a job snapshot commits its prepared presentation', async () => {
 test('file input during a view switch starts no upload and changes no draft', async () => {
   const app = await page(), evaluate = app.repl(), uploads: string[] = [];
   evaluate("state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'}};editor.setText('committed');receive(rootStream,{...state,type:'state',sessionId:'next'})");
-  app.context.fetch = async (path?: string) => { uploads.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  app.upload.add = async file => { uploads.push(file.name); throw Error('Unexpected upload'); };
   for (const type of ['drop', 'paste']) {
     let stopped = false;
     const transfer = { files: [new File(['x'], 'a.txt')], items: [] };
@@ -5482,7 +5518,7 @@ test('a job reader keeps their line when earlier output prepends, and a followed
 test('a job restore whose older request fails ends in the fallback after one request', async () => {
   const f = await jobPage();
   let earlier = 0;
-  Object.assign(f.app.context, { fetch: async (path: string) => { if (path === '/jobEarlier') { earlier++; return { ok: false, status: 500, json: async () => ({ error: 'broken' }) }; } return { ok: true, json: async () => ({}) }; } });
+  Object.assign(f.app.context, { rpc: async (path: string) => { if (path === '/jobEarlier') { earlier++; return rpcFailure({ error: 'broken' }); } return {}; } });
   f.evaluate("transcript.scroll.saved.set('j1:agent',{scope:{view:'j1',sessionId:'s',type:'view'},anchor:{key:'j50',seq:50,offset:0},epoch:'ej1'})");
   f.open('j1');
   f.reset('j1', 'cut\nlive\n', 100);
@@ -5926,9 +5962,9 @@ test('a run or job group is mounted whole or not at all, and a folded fence stay
 test('history allows a retry after HTTP failure but hides the row after no progress', async () => {
   const page = await windowPage(), requests: number[] = [];
   page.go('r');
-  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+  Object.assign(page.app.context, { rpc: async (_path: string, init?: { body?: string }) => {
     const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
-    return { ok: requests.length !== 1, json: async () => ({ epoch: 'a', from: before, more: true, items: [] }) };
+    return (requests.length !== 1 ? ({ epoch: 'a', from: before, more: true, items: [] }) : rpcFailure({}));
   } });
   page.open(page.rows(20, 100), true); page.settle(8);
   assert.equal(page.evaluate("element('older').hidden"), false);
@@ -5950,10 +5986,10 @@ test('a short reset fills the viewport from older pages and stops at the end or 
   for (const outcome of ['filled', 'end', 'failed', 'throws', 'already filled']) {
     const page = await windowPage(), requests: number[] = [];
     page.go('r'); page.evaluate("element('scroll').clientHeight=1000");
-    Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+    Object.assign(page.app.context, { rpc: async (_path: string, init?: { body?: string }) => {
       const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
       if (outcome === 'throws') throw Error('offline');
-      return { ok: outcome !== 'failed', json: async () => ({ type: 'reset', epoch: 'a', from: outcome === 'filled' ? 0 : before - 1, more: outcome !== 'end', items: page.rows(outcome === 'filled' ? 0 : before - 1, before) }) };
+      return (outcome !== 'failed' ? ({ type: 'reset', epoch: 'a', from: outcome === 'filled' ? 0 : before - 1, more: outcome !== 'end', items: page.rows(outcome === 'filled' ? 0 : before - 1, before) }) : rpcFailure({}));
     } });
     page.open(page.rows(20, outcome === 'already filled' ? 100 : 21), true);
     for (let turn = 0; turn < 6; turn++) { page.settle(4); await page.settled(); }
@@ -5965,9 +6001,9 @@ test('a short reset fills the viewport from older pages and stops at the end or 
 test('a reset followed by its initial state still fills short history', async () => {
   const page = await windowPage(), requests: string[] = [];
   page.evaluate("element('scroll').clientHeight=1000");
-  Object.assign(page.app.context, { fetch: async (path: string) => {
+  Object.assign(page.app.context, { rpc: async (path: string) => {
     requests.push(path);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: 0, more: false, items: page.rows(0, 20) }) };
+    return { type: 'reset', epoch: 'a', from: 0, more: false, items: page.rows(0, 20) };
   } });
   page.evaluate(`apply({type:'reset',epoch:'a',more:true,items:${JSON.stringify(page.rows(20, 21))}});apply({...state,type:'state',sessionId:'initial',view:{id:'initial',type:'root',path:[]}})`);
   for (let turn = 0; turn < 6; turn++) { page.settle(4); await page.settled(); }
@@ -5978,9 +6014,9 @@ test('a reset followed by its initial state still fills short history', async ()
 test('a short reset continues through multiple older pages', async () => {
   const page = await windowPage(), requests: number[] = [];
   page.go('r'); page.evaluate("element('scroll').clientHeight=1000");
-  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+  Object.assign(page.app.context, { rpc: async (_path: string, init?: { body?: string }) => {
     const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: before - 1, more: before > 19, items: page.rows(before - 1, before) }) };
+    return { type: 'reset', epoch: 'a', from: before - 1, more: before > 19, items: page.rows(before - 1, before) };
   } });
   page.open(page.rows(20, 21), true);
   for (let turn = 0; turn < 8; turn++) { page.settle(4); await page.settled(); }
@@ -5990,10 +6026,10 @@ test('a short reset continues through multiple older pages', async () => {
 test('returning to an absent anchor loads older pages until it is loaded, mounts it and restores the offset', async () => {
   const page = await windowPage();
   const requests: number[] = [];
-  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+  Object.assign(page.app.context, { rpc: async (_path: string, init?: { body?: string }) => {
     const before = Number(JSON.parse(init?.body ?? '{}').before), from = Math.max(0, before - 60);
     requests.push(before);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.rows(from, before) }) };
+    return { type: 'reset', epoch: 'a', from, more: from > 0, items: page.rows(from, before) };
   } });
   page.go('r'); page.open(page.rows(100, 300), true);
   page.settle(8);
@@ -6107,15 +6143,15 @@ async function findPage() {
 test('find hydrates only the selected folded Markdown or digest hit', async () => {
   const page = await findPage();
   const requests: { type: string; query?: string; refs: { seq: number; revision: number }[] }[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string, init: { body: string }) => {
+  Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const request = JSON.parse(init.body); requests.push(request);
     const { epoch, refs } = request;
-    if (request.type === 'find') return { ok: true, json: async () => ({ type: 'find', epoch,
-      counts: refs.map((ref: { seq: number }) => Number(ref.seq === (request.query === 'bold word' ? 1 : 3))) }) };
+    if (request.type === 'find') return { type: 'find', epoch,
+      counts: refs.map((ref: { seq: number }) => Number(ref.seq === (request.query === 'bold word' ? 1 : 3))) };
     const ref = refs[0], base = { seq: ref.seq, revision: 1, at: 2, final: true };
     const item = ref.seq === 1 ? { ...base, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'A **bold word** here.' }] }
       : { ...base, kind: 'summary', source: 'branch', text: 'Lead\n\nThe digest needle.' };
-    return { ok: true, json: async () => ({ type: 'details', epoch, groups: [{ ref, items: [item] }] }) };
+    return { type: 'details', epoch, groups: [{ ref, items: [item] }] };
   } });
   const user = (seq: number) => ({ kind: 'user', seq, at: seq, revision: 1, final: true, text: 'Question', images: [], attachments: [] });
   page.open([user(0), { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'work', summary: { failed: false, aborted: false } },
@@ -6131,12 +6167,12 @@ test('find hydrates only the selected folded Markdown or digest hit', async () =
 test('expanding a conditional post renders and finds its provider error once', async () => {
   const page = await findPage();
   const requests: string[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string, init: { body: string }) => {
+  Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const { type, epoch, refs } = JSON.parse(init.body); requests.push(type);
     assert.deepEqual(refs, [{ seq: 1, revision: 1 }]);
-    return { ok: true, json: async () => ({ type: 'details', epoch, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
+    return { type: 'details', epoch, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
       revision: 1, at: 1, final: true, stop: 'error', error: 'Provider failed', blocks: [{ type: 'tool', id: 'post', name: 'post_message',
-        post: { type: 'topic', topic: 'bbbbbbbb' }, args: { text: '{}', cut: 0 }, state: { type: 'done', error: false, result: { text: 'Posted', cut: 0, images: [] } } }] }] }] }) };
+        post: { type: 'topic', topic: 'bbbbbbbb' }, args: { text: '{}', cut: 0 }, state: { type: 'done', error: false, result: { text: 'Posted', cut: 0, images: [] } } }] }] }] };
   } });
   page.open([{ kind: 'user', seq: 0, at: 0, revision: 1, final: true, text: 'Question', images: [], attachments: [] },
     { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'terminal', posts: [{ topic: 'bbbbbbbb' }], error: 'Provider failed' }]);
@@ -6154,11 +6190,11 @@ test('expanding a conditional post renders and finds its provider error once', a
 test('find loads a folded run before revealing its local notice match', async () => {
   const page = await findPage();
   const requests: string[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string, init: { body: string }) => {
+  Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const { type, epoch, refs } = JSON.parse(init.body); requests.push(type);
-    if (type === 'find') return { ok: true, json: async () => ({ epoch, type, counts: [0] }) };
-    return { ok: true, json: async () => ({ epoch, type, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
-      revision: 1, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] }] }] }) };
+    if (type === 'find') return { epoch, type, counts: [0] };
+    return { epoch, type, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
+      revision: 1, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] }] }] };
   } });
   page.open([{ kind: 'user', seq: 0, at: 0, revision: 1, final: true, text: 'Question', images: [], attachments: [] },
     { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'terminal', summary: { failed: false, aborted: false } },
@@ -6268,7 +6304,7 @@ test('a collapsed thinking step counts and renders its markdown when current', a
 test('while history remains the answer is loading, and the count grows as older pages arrive', async () => {
   const page = await findPage();
   const requests: number[] = [];
-  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => { const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before); const from = Math.max(0, before - 20); return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }) }; } });
+  Object.assign(page.app.context, { rpc: async (_path: string, init?: { body?: string }) => { const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before); const from = Math.max(0, before - 20); return { type: 'reset', epoch: 'a', from, more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }; } });
   page.open(page.history({}, 100).slice(60), true);
   page.settle(8);
   const first = await page.answer('zyx');
@@ -6281,12 +6317,12 @@ test('while history remains the answer is loading, and the count grows as older 
 
 test('an older request that makes no progress ends the find as an error and a job view has no hook answer', {timeout:5000}, async () => {
   const page = await findPage();page.evaluate('transcriptHistory.fill=()=>{}');let release:((value:object)=>void)|undefined;
-  Object.assign(page.app.context, { fetch: () => new Promise(resolve=>{release=resolve}) });
+  Object.assign(page.app.context, { rpc: () => new Promise(resolve=>{release=resolve}) });
   page.open(page.history({}, 100).slice(60), true);
   assert.equal((await page.answer('zyx'))?.loading, true);
   const coverage = 'JSON.stringify({covered:transcriptHistory.covered,more:transcriptHistory.more,pending:transcriptHistory.pending,epoch:transcript.store.epoch})';
   const before = page.evaluate(coverage);
-  const loaded=page.evaluate('transcriptHistory.earlier()');assert.ok(release);release({ok:true,json:async()=>({epoch:'a',from:60,more:true,items:[]})});for(let i=0;i<20;i++){page.step(16);await page.settled()}await loaded;
+  const loaded=page.evaluate('transcriptHistory.earlier()');assert.ok(release);release({epoch:'a',from:60,more:true,items:[]});for(let i=0;i<20;i++){page.step(16);await page.settled()}await loaded;
   await assert.rejects(page.answer('zyx'), /Could not load earlier messages/, String(before) + ' ' + String(page.evaluate(coverage)));
   page.evaluate("state={...state,view:{...state.view,type:'job'}}");
   assert.equal(await page.answer('zyx'), null);
@@ -6512,11 +6548,11 @@ test('whole copy claims the clipboard and whole quote checks the draft before a 
   Object.assign(app.context, { Blob, ClipboardItem: class { readonly data: { 'text/plain': Promise<Blob>; 'text/html': Promise<Blob> }; constructor(data: { 'text/plain': Promise<Blob>; 'text/html': Promise<Blob> }) { this.data = data; } },
     navigator: { clipboard: { write: async ([item]: { data: { 'text/plain': Promise<Blob>; 'text/html': Promise<Blob> } }[]) => {
       writes++; await item.data['text/html']; written.resolve(await (await item.data['text/plain']).text());
-    } } }, fetch: async (path: string, init: { body: string }) => {
+    } } }, rpc: async (path: string, init: { body: string }) => {
       assert.equal(path, '/runs'); const body = JSON.parse(init.body); assert.equal(body.type, 'copy');
       assert.deepEqual(body.refs, [{ seq: 1, revision: 1 }]);
       await new Promise<void>(resolve => reads.push(resolve));
-      return { ok: true, json: async () => ({ type: 'copy', epoch: body.epoch, groups: [[{ seq: 1, text: 'Private detail' }]] }) };
+      return { type: 'copy', epoch: body.epoch, groups: [[{ seq: 1, text: 'Private detail' }]] };
     } });
   Object.assign(page.selection, { removeAllRanges: page.collapse });
   Object.assign(app.context.window, { getSelection: () => page.selection });
@@ -6540,15 +6576,15 @@ test('stop keeps its original topic through a same-view topic switch', async () 
   evaluate('for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0}})');
   let release: ((response: object) => void) | undefined;
   const calls: { topic?: string }[] = [];
-  Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => {
+  Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => {
     calls.push(JSON.parse(options.body));
     if (path === '/abort') return new Promise(resolve => { release = resolve; });
-    return { ok: true, json: async () => ({ steering: [{ topic: A, text: 'Restored A', attachments: [] }], followUp: [] }) };
+    return { steering: [{ topic: A, text: 'Restored A', attachments: [] }], followUp: [] };
   } });
   const pending = evaluate('stop()');
   assert.ok(release);
   evaluate('window.topicsShown.onShow("bbbbbbbb")');
-  release({ ok: true, json: async () => ({}) }); await pending;
+  release({}); await pending;
   assert.equal(calls[1].topic, A);
   assert.equal(evaluate('editor.text()'), '');
   assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Restored A');
@@ -6556,7 +6592,7 @@ test('stop keeps its original topic through a same-view topic switch', async () 
 
 test('failed take-back restores undelivered prompts into their own topic drafts', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords(), fetch: async () => ({ ok: false, json: async () => ({ message: 'resend failed', data: { kind: 'unsent', steering: [{ topic: A, text: 'Alpha draft', attachments: [] }, { topic: B, text: 'Beta draft', attachments: [] }], followUp: [] } }) }) });
+  Object.assign(app.context, { records: idleTopicRecords(), rpc: async () => (rpcFailure({ message: 'resend failed', data: { kind: 'unsent', steering: [{ topic: A, text: 'Alpha draft', attachments: [] }, { topic: B, text: 'Beta draft', attachments: [] }], followUp: [] } })) });
   evaluate('for(const record of records)apply(record)');
   await Promise.resolve(evaluate('takeBack()')).catch(() => {});
   assert.equal(evaluate('editor.text()'), 'Alpha draft');
@@ -6570,7 +6606,7 @@ test('topic drag targets only user rows in another topic with epoch and sequence
   Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, items: record.items.filter(item => item.seq !== 7) } : record) });
   evaluate('for(const record of records)apply(record);renderDirty()');
   const calls: unknown[] = [];
-  Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { calls.push([path, JSON.parse(options.body)]); return { ok: true, json: async () => ({}) }; } });
+  Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => { calls.push([path, JSON.parse(options.body)]); return {}; } });
   evaluate(`window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:rowOf(0),preventDefault(){}})`);
   assert.deepEqual(calls, [['/topicsTurn', { sessionId: session, epoch: 'topics', seq: 0, topic: B }]]);
   evaluate(`window.topicsShown.onDrag('aaaaaaaa');element('items').ondrop({target:rowOf(0),preventDefault(){throw Error('same topic')}});put({kind:'agent',seq:8,revision:0,at:1,final:true,direction:'in',from:{name:'parent'},text:{text:'Report',cut:0},inbound:{form:'report',relation:'child'}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:openStep('8:item'),preventDefault(){throw Error('agent row')}})`);
@@ -6593,7 +6629,7 @@ for (const dropFirst of [true,false]) test(`taking back an unmarked topic append
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for(const record of records)apply(record.type==='reset'?{...record,items:record.items.filter(item=>item.kind!=='user'||item.topic!=='bbbbbbbb')}:record);editor.setText('Existing draft')`);
   const drop = () => evaluate('applyState({...state,topics:state.topics.filter(row=>row.id!=="bbbbbbbb"),queue:{steering:[],followUp:[]}})');
-  Object.assign(app.context, { fetch: async () => { if(dropFirst)drop();return { ok: true, json: async () => ({ steering: [{ topic: B,text:'Taken back',attachments:[] }], followUp: [] }) }; } });
+  Object.assign(app.context, { rpc: async () => { if(dropFirst)drop();return { steering: [{ topic: B,text:'Taken back',attachments:[] }], followUp: [] }; } });
   await evaluate('takeBack()'); if(!dropFirst)drop();
   assert.equal(evaluate("topics.shown().type===\u0027all\u0027"), true);
   assert.equal(evaluate('editor.text()'), 'Existing draft\n\nTaken back');
@@ -6604,7 +6640,7 @@ for (const topic of [A,B]) test(`command precedence and queue take-back use the 
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0},bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
   const requests: { path: string; topic?: string; target?: string }[] = [];
-  Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return { ok:true,json:async()=>path==='/queueClear'?{steering:[],followUp:[]}:{} }; } });
+  Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return path==='/queueClear'?{steering:[],followUp:[]}:{}; } });
   await evaluate('stop()');
   assert.deepEqual(requests.map(({path,target,topic})=>({path,...(target?{target}:{}),...(topic?{topic}:{})})), topic===B ? [{path:'/abort',target:'command'}] : [{path:'/abort',target:'turn'},{path:'/queueClear',topic:A}]);
 });
@@ -6690,9 +6726,9 @@ test('a server unread reply outside the window lands with a line and survives re
   async function open(saved: unknown) {
     const app = await page(saved, 'raw'), evaluate = app.repl(), requests: { before?: number; topic?: string }[] = [];
     app.context.document.hasFocus = () => false;
-    Object.assign(app.context, { records, fetch: async (_path: string, init?: { body?: string }) => {
+    Object.assign(app.context, { records, rpc: async (_path: string, init?: { body?: string }) => {
       requests.push(JSON.parse(init?.body ?? '{}'));
-      return { ok: true, json: async () => ({ epoch, from: 1, more: false, items: [unreadPost(B, 1)] }) };
+      return { epoch, from: 1, more: false, items: [unreadPost(B, 1)] };
     } });
     evaluate("element('scroll').clientHeight=120;for(const record of records){apply(record);if(record.type==='state')renderDirty()}renderDirty()");
     await new Promise<void>(resolve => setImmediate(resolve));

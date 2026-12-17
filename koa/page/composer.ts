@@ -10,7 +10,7 @@ import { parser, GFM, Subscript, Superscript, Emoji } from '@lezer/markdown';
 import { bashCommand } from '../prompt.ts';
 import { completion } from './complete.ts';
 import { promptHistory } from './history.ts';
-import { callSignal } from './http.ts';
+import { callSignal } from './call.ts';
 import { calls } from '../koa-calls.ts';
 
 import type { PromptMode } from '../koa-records.ts';

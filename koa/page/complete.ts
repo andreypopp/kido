@@ -5,7 +5,7 @@ import { Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, 
 import { syntaxTree } from '@codemirror/language';
 import { fileToken, slashToken } from '../token.ts';
 
-import { callSignal } from './http.ts';
+import { callSignal } from './call.ts';
 import { calls } from '../koa-calls.ts';
 import { dots } from './working.ts';
 import type { CompletionOption, CompletionResult, ShellCompletion } from '../koa-records.ts';

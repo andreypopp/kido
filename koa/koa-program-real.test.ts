@@ -8,7 +8,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
-import { fresh, realFixture } from "./koa-program-fixture.ts";
+import { bytesUrl, fresh, posted, realFixture } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, sendId?: string) => app.call("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
@@ -76,7 +76,13 @@ test("model, thinking, statistics, copy and export use real pi", async t => {
   assert.equal(app.stdout().includes("\x1b]52;"), false);
   assert.equal((await (await send(app, "/export")).json()).row, true);
   const exported = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "export"));
-  assert.match(await (await fetch(app.url("steps/" + exported.item.seq + "/0/file"))).text(), /<html/i);
+  const state = app.records().findLast(ofType('state')); assert.ok(state);
+  const refused = await fetch(bytesUrl(app.base, 'stepFile', { sessionId: 'stale' }, exported.item.seq, 0));
+  assert.equal(refused.status, 500);
+  assert.deepEqual(await refused.json(), { message: 'pi session changed', data: { kind: 'stale' } });
+  const bytes = await fetch(bytesUrl(app.base, 'stepFile', { sessionId: state.sessionId }, exported.item.seq, 0));
+  assert.equal(bytes.status, 200);
+  assert.match(await bytes.text(), /<html/i);
   assert.equal((await send(app, '/quit')).status, 200);
   assert.equal((await app.close)[0], 0);
 });
@@ -105,10 +111,10 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
 
 test("streamed reasoning, text and fragmented tool arguments reach the transcript", async t => {
   const app = await realFixture(t, {
-    replies: [{ reasoning: "thinking hard", tools: [{ name: "write", args: { path: "out.txt", content: "héllo ✓ wörld" }, pieces: 7 }] }, { text: "wrote it" }],
+    replies: [{ reasoning: "thinking hard", tools: [{ name: "write", args: { path: "out.txt", content: "héllo ✓ wörld" }, pieces: 7 }] }, { text: "wrote it" }, ...posted('aaaaaaaa', 'file ready')],
   });
   const text = "write a file: héllo ✓ 😀 " + "ü".repeat(100000);
-  assert.equal((await send(app, text)).status, 200);
+  assert.equal((await app.call('prompt', { topic: 'aaaaaaaa', text, mode: 'prompt', attachments: [] })).status, 200);
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("wrote it")));
   assert.equal(userParts(app.provider.requests[0])[0]?.text, text);
   const rpcChildren = execFileSync("ps", ["-ax", "-o", "ppid=,command="], { encoding: "utf8" }).split("\n").filter(line => line.trim().startsWith(`${app.pid} `) && /\bpi\b|--mode rpc/.test(line.replace(/\/open\b.*/, "")));
@@ -116,6 +122,8 @@ test("streamed reasoning, text and fragmented tool arguments reach the transcrip
   const shown = JSON.stringify(app.records());
   assert.match(shown, /thinking hard/);
   assert.match(shown, /héllo ✓ wörld/);
+  await pollUntil(() => app.provider.requests.length === 4, 5000, 'provider turn after the post_message reminder');
+  assert.match(JSON.stringify(app.provider.requests[2]?.body.messages), /You ended your turn without post_message/);
   assert.deepEqual(app.provider.violations, []);
   const result = app.provider.requests[1]?.body.messages.find(message => message.role === "tool");
   assert.match(String(result?.content), /out\.txt/);

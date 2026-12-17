@@ -8,7 +8,7 @@ import { acceptCompletion, autocompletion, closeCompletion, completionStatus, mo
 import { syntaxTree } from '@codemirror/language';
 import { markdown } from '@codemirror/lang-markdown';
 import { fileToken, slashToken } from '../token.ts';
-import { callSignal } from '../page/http.ts';
+import { callSignal } from '../page/call.ts';
 import { bashCommand } from '../prompt.ts';
 
 export class Fake {

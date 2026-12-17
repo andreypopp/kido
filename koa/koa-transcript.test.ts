@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { dispatcher } from '../webview/app/server.ts';
+import { APP_BUILD } from './koa-assemble.ts';
+import { bytesUrl } from './koa-program-fixture.ts';
 import { createServer } from "node:http";
 
 import { test, type TestContext } from "node:test";
@@ -1399,12 +1402,13 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 test("image references keep disk bytes beyond the feed window and serve missing and unknown images", async t => {
   const dir = directory(t);
   const view = transcript({ sessionEntryToContextMessages, dir, flushMs: 1 });
-  const server = createServer((request, response) => { if (!view.handle(request, response)) { response.writeHead(404); response.end(); } });
+  const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: { image: (_: object, id: string, key: Parameters<typeof view.imageFile>[1]) => view.imageFile(id, key) } } }, APP_BUILD);
+  const server = createServer((request, response) => { rpc(request, response); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => { view.close(); server.closeAllConnections(); server.close(() => resolve()); }));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const url = `http://127.0.0.1:${address.port}`;
+  const get = (id: string, revision = 0, epoch = view.epoch) => fetch(bytesUrl(`http://127.0.0.1:${address.port}/`, 'image', {}, id, { epoch, revision }));
   const user = { role: "user" as const, timestamp: 1, content: [{ type: "text" as const, text: "Compare this" }, { type: "image" as const, mimeType: "image/png", data: png.toString("base64") }] };
   view.message(user, "end");
   const page = view.page(1);
@@ -1431,29 +1435,29 @@ test("image references keep disk bytes beyond the feed window and serve missing 
   const block = current.items[1]?.kind === "assistant" ? current.items[1].blocks[0] : undefined;
   assert.ok(block?.type === "tool" && "result" in block.state && block.state.result);
   assert.equal(block.state.result.images[0]?.revision, 1);
-  assert.deepEqual(Buffer.from(await (await fetch(url + "/images/1.0.0?r=1")).arrayBuffer()), changed);
+  assert.deepEqual(Buffer.from(await (await get("1.0.0", 1)).arrayBuffer()), changed);
   view.toolDone("b", content, false, 6);
   view.toolDone("a", [], false, 7);
-  assert.equal((await fetch(url + "/images/1.0.0")).status, 404);
-  assert.equal((await fetch(url + "/images/1.1.0")).status, 200, "another tool block keeps its image");
+  assert.equal((await get("1.0.0", 1)).status, 500);
+  assert.equal((await get("1.1.0")).status, 200, "another tool block keeps its image");
   for (let i = 0; i < 105; i++) view.message({ role: "user", timestamp: i + 2, content: "later" }, "end");
-  const response = await fetch(url + "/images/" + image.id);
+  const response = await get(image.id);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "image/png");
   assert.equal(response.headers.get("content-length"), String(png.length));
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
   rmSync(join(dir, "images", image.id));
-  assert.equal((await fetch(url + "/images/" + image.id)).status, 410);
-  assert.equal((await fetch(url + "/images/unknown")).status, 404);
+  assert.equal((await get(image.id)).status, 500);
+  assert.equal((await get("unknown")).status, 500);
   view.rebuild(...linked([user]));
   assert.deepEqual(readFileSync(join(dir, "images", image.id)), png);
   view.rebuild(...linked([]));
-  assert.equal((await fetch(url + "/images/" + image.id)).status, 404);
+  assert.equal((await get(image.id)).status, 500);
   for (const [mimeType, data] of [["text/html", "<!doctype html><script>globalThis.pwned=true</script>"], ["image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg"><script>globalThis.pwned=true</script></svg>']]) {
     assert.ok(mimeType !== undefined && data !== undefined);
     view.rebuild(...linked([{ role: "user", timestamp: 1, content: [{ type: "image", mimeType, data: Buffer.from(data).toString("base64") }] }]));
-    const response = await fetch(url + "/images/0.0");
+    const response = await get("0.0");
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), "application/octet-stream");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { posted, realFixture, writeSession } from './koa-program-fixture.ts';
+import { upload, posted, realFixture, writeSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.ts';
 import type { PageRecord, RunsReply } from './koa-records.ts';
 import type { Api } from './koa-program.ts';
@@ -672,12 +672,11 @@ test('take-back drops an unused topic and keeps occupied and ensured command top
   const app = await realFixture(t, { replies: [{ gate:'run', text:'done' }] });
   await send(app,'working'); await pollUntil(()=>app.provider.requests.length===1);
   for (const [action, topic] of [['clear', 'cccccccc'], ['remove', 'dddddddd']] as const) {
-    const uploaded = await (await app.post('attachments', { name: `${action}.txt`, type: 'text/plain', size: 1 })).json();
-    const chunk = await fetch(app.url(`attachments/${uploaded.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array([120]) });
-    assert.deepEqual(chunk.status, 200);
+    const uploaded = await (await upload(app.base, new File(['x'], `${action}.txt`, { type: 'text/plain' }))).json();
+
     const text = `held-${action}`;
     assert.deepEqual(await (await app.call('prompt', { topic, text, mode: 'prompt', attachments: [uploaded.id] })).json(), { disposition: 'queued' });
-    assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 409);
+    assert.deepEqual((await app.call('detach', { id: uploaded.id })).status, 500);
     const queued = await app.until(ofType('state', record => record.queue.steering.some(prompt => prompt.topic === topic && prompt.text === text)));
     const prompt = queued.queue.steering.find(prompt => prompt.topic === topic && prompt.text === text);
     assert.ok(prompt);
@@ -685,7 +684,7 @@ test('take-back drops an unused topic and keeps occupied and ensured command top
     const removed = await app.call(action === 'clear' ? 'queueClear' : 'queueRemove', action === 'clear' ? { topic } : { topic, id: prompt.id });
     assert.deepEqual(removed.status, 200);
     await app.until(ofType('state', record => !record.queue.steering.some(row => row.id === prompt.id)), removing);
-    assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 200, action);
+    assert.deepEqual((await app.call('detach', { id: uploaded.id })).status, 200, action);
   }
   await send(app,'unused',B);
   const made = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B) && record.queue.steering.some(row => row.text === 'unused')));

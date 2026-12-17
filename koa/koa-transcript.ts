@@ -3,9 +3,9 @@ import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } fr
 import { countedMessage, firstRunPart, isInput, liveSource, openWork, runParts } from './runs.ts';
 import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
-import type { IncomingMessage, ServerResponse } from "node:http";
+
 import { later } from "./koa-timer.ts";
-import { respond, serveFile } from "./koa-http.ts";
+import { fileBlob } from "./koa-file.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -790,14 +790,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)) throw new Error('The history scope is invalid');
     return { epoch, ...window(before, topic) };
   };
-  const handle = (request: IncomingMessage, req: ServerResponse): boolean => {
-    const url = new URL(request.url ?? "/", "http://ko");
-    if (request.method === "GET" && url.pathname.startsWith("/images/")) {
-      const image = images.get(url.pathname.slice(8));
-      if (!image) { respond(req, 404, "{}"); return true; }
-      void serveFile(req, image.path, image.ref.id + "." + (imageExtensions[image.ref.mimeType] ?? "bin"), 410);
-    } else return false;
-    return true;
+  const imageFile = (id: string, key: { epoch: string; revision: number }): Promise<File> => {
+    const image = images.get(id);
+    if (!image || key.epoch !== epoch || key.revision !== image.ref.revision) throw Error('Image is not available');
+    return fileBlob(image.path, image.ref.id + '.' + (imageExtensions[image.ref.mimeType] ?? 'bin'));
   };
   const itemFile = (seq: number, index: number): string | undefined => {
     const item = items[seq];
@@ -878,5 +874,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    open, historyEntries, page, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    open, historyEntries, page, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, stat, writeFile } from "node:fs/promises";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
 import { homedir, tmpdir } from "node:os";
@@ -12,11 +12,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AgentSession, SlashCommandSource } from "@earendil-works/pi-coding-agent";
 import { bashResult } from "./koa-transcript.ts";
 import { later } from "./koa-timer.ts";
-import { respond, serveFile, wrongPostType } from "./koa-http.ts";
+import { respond } from "./koa-http.ts";
+import { openFile, snapshotFile } from "./koa-file.ts";
 import { reloadPages, send } from "./koa-feed.ts";
 import { events } from "./koa-events.ts";
 
-import { calls } from './koa-calls.ts';
+import { calls, files } from './koa-calls.ts';
 import { bind, refuse, type Access, type Api, type Program } from "./koa-program.ts";
 import { dispatcher } from "../webview/app/server.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
@@ -30,11 +31,11 @@ import { pickSession, piPackage } from "./koa-child.ts";
 import { loadSdk } from "./koa-sdk.ts";
 import { parseKoaArgs, restartArgs, startupResult } from "./koa-args.ts";
 import { shellComplete } from "./koa-shell.ts";
-import { attachments, stepFile, UPLOAD_IDLE_MS } from "./koa-attach.ts";
+import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 import { installedIdentity } from './koa-identity.ts';
 import { bashCommand } from "./prompt.ts";
-import { koaEditor, openPathEditor } from "./koa-editor.ts";
+import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
@@ -45,7 +46,7 @@ import { jobRecord, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -164,10 +165,6 @@ Everything after -- is message text.
     reloadPages();
   };
   const identity = await installedIdentity(location).catch(() => undefined);
-
-
-  const uploadIdleMs = Number(process.env.KOA_UPLOAD_IDLE_MS ?? UPLOAD_IDLE_MS);
-  if (!Number.isFinite(uploadIdleMs) || uploadIdleMs <= 0) throw Error("KOA_UPLOAD_IDLE_MS must be positive");
   const packageRoot = await piPackage(executable, process.env.PATH ?? '');
   if (!packageRoot) throw Error(`cannot find pi's package from ${executable}`);
   const sdk = await loadSdk(packageRoot);
@@ -221,7 +218,7 @@ Everything after -- is message text.
     let stopping = false;
     teardown.push(() => { stopping = true; });
     const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
-    const attached = attachments(join(dir, "attachments"), uploadIdleMs);
+    const attached = attachments(join(dir, "attachments"));
     const previews = pathPreviews();
     teardown.push(() => attached.close());
     const root = () => tree.root;
@@ -615,6 +612,25 @@ Everything after -- is message text.
       return id;
     };
     const api: Program<Req>['api'] = {
+      async attach(_req, file, signal) {
+        if (stopping) throw Error('koa is stopping');
+        if (typeof file?.stream !== 'function') throw Error('Expected an upload');
+        return attached.add(file, signal);
+      },
+      async detach(_req, { id }) { attached.remove(id); return {}; },
+      async attachment(_req, { id }) { return attached.file(id); },
+      async image({ agent }, _session, id, key) { return agent.view.feed.imageFile(id, key); },
+      async stepFile({ agent }, _session, seq, index) {
+        const path = Number.isSafeInteger(seq) && Number.isSafeInteger(index) && seq >= 0 && index >= 0 ? agent.view.feed.itemFile(seq, index) : undefined;
+
+        const { cwd, home } = agent.view.state;
+        return stepFileAt(path, cwd, home);
+      },
+      async pathPreview({ agent }, _session, token, signal) { return previews.file(token, agent.view.state.sessionId, agent, signal); },
+      async jobLog(target) {
+        if (target.type !== 'job') throw Error('no job is open');
+        return snapshotFile(await openFile(target.job.mode.log), basename(target.job.mode.log));
+      },
       async history({ agent }) { return agent.view.feed.historyEntries(); },
       async items({ agent }, { before, topic }) { return agent.view.feed.page(before, topic); },
       async runs({ agent, valid }, value, signal) {
@@ -941,42 +957,12 @@ Everything after -- is message text.
         feed.open(subscriber, id, instance !== null, cursor ?? undefined);
       },
     });
-    const rpc = dispatcher({ 'koa-api': { calls, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
-    const handle = async (request: IncomingMessage, response: ServerResponse) => {
-      try {
-        if (wrongPostType(request)) { respond(response, 415, "{}"); return; }
-        if (rpc(request, response)) return;
-        const url = new URL(request.url ?? "/", "http://koa");
-        if (await attached.handle(request, response, () => { if (stopping) throw new Error("koa is stopping"); })) return;
-        const view = url.searchParams.get("view") ?? undefined;
-        const id = view ?? root().id, target = tree.resolveView(id);
-        if (!target || target.agent.stopping) {
-          respond(response, 404, JSON.stringify({ kind: 'view_gone', view: id, error: 'that view is gone' } satisfies ViewGone));
-          return;
-        }
-        const { agent } = target;
-        const accessScoped = () => access(agent, "alive", url.searchParams.get("sessionId") ?? undefined);
-        if (request.method === 'GET' && url.pathname.startsWith('/path-previews/')) {
-          if (target.type === 'job') { respond(response, 409, '{}'); return; }
-          accessScoped(); await previews.serve(url.pathname.slice('/path-previews/'.length), agent.view.state.sessionId, response, agent); return;
-        }
-        if (target.type !== 'job' && await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
-        if (request.method === 'GET' && url.pathname.startsWith('/images/')) access(agent, 'any', url.searchParams.get('sessionId') ?? undefined);
-        if (target.type !== 'job' && agent.view.feed.handle(request, response)) return;
-        if (request.method === "GET" && url.pathname === "/") {
-          respond(response, 200, served.html, "text/html; charset=utf-8");
-          return;
-        }
-        if (request.method === 'GET' && url.pathname === '/job/log') {
-          access(agent, 'any', url.searchParams.get('sessionId') ?? undefined);
-          if (target.type !== 'job') { respond(response, 409, JSON.stringify({ error: 'no job is open' })); return; }
-          await serveFile(response, target.job.mode.log, basename(target.job.mode.log), 404);
-          return;
-        }
-        respond(response, 404, '{}');
-      } catch (error) { respond(response, 409, JSON.stringify({ error: errorText(error) })); }
-    };
-    const server = createServer((request, response) => { background(handle(request, response)); });
+    const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: files }, 'koa-api': { calls, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
+    const server = createServer((request, response) => {
+      if (rpc(request, response)) return;
+      if (request.method === 'GET' && request.url?.split('?', 1)[0] === '/') respond(response, 200, served.html, 'text/html; charset=utf-8');
+      else respond(response, request.url?.startsWith('/') ? 404 : 400, '{}');
+    });
     const onSignal = () => background(quit('shutdown'));
     const onInterrupt = () => background(quit('user'));
     process.stdout.on("error", onSignal);

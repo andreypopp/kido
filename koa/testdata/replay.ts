@@ -1,3 +1,4 @@
+import { json } from 'node:stream/consumers';
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +8,11 @@ import { webview } from "../../webview/index.ts";
 import { dispatcher, encoded, RpcError } from "../../webview/app/server.ts";
 import { queueFeed, send, type Subscriber } from "../koa-feed.ts";
 import { APP_BUILD, assemblePage, readPage } from "../koa-assemble.ts";
-import { attachments, stepFile } from "../koa-attach.ts";
-import { readBody, respond, serveFile, wrongPostType } from "../koa-http.ts";
+import { attachments } from "../koa-attach.ts";
+import type { Upload } from '../../webview/app/types.ts';
+import { respond } from "../koa-http.ts";
+import { fileBlob } from '../koa-file.ts';
+import { stepFileAt } from '../koa-editor.ts';
 import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
@@ -117,8 +121,8 @@ async function* events(view: string | null, id: string | null, cursor: FeedCurso
 
 const control = async (request: IncomingMessage, response: ServerResponse, path: string) => {
   if (path === "/replay/status" && request.method === "GET") { respond(response, 200, JSON.stringify({ step: index, total: steps.length, mismatches, ...(last === undefined ? {} : { last }), pending: [...held.keys()] })); return; }
-  const bytes = request.method === "POST" ? await readBody(request, 1 << 20) : undefined;
-  if (path === "/replay/next" && bytes) {
+  const post = request.method === 'POST' && request.headers['content-type'] === 'application/json';
+  if (path === "/replay/next" && post) {
     const until = Date.now() + 5000;
     for (;;) {
       const outcome = await serial(async () => {
@@ -133,8 +137,8 @@ const control = async (request: IncomingMessage, response: ServerResponse, path:
       await outcome.wait;
     }
   }
-  if (path === "/replay/release" && bytes) {
-    const value: unknown = JSON.parse(bytes.toString("utf8"));
+  if (path === "/replay/release" && post) {
+    const value: unknown = await json(request);
     const name = isRecord(value) && typeof value.name === "string" ? value.name : undefined;
     const release = name === undefined ? undefined : held.get(name);
     if (!release) { mismatch(response, `no held reply named ${String(name)}`); return; }
@@ -147,17 +151,9 @@ const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay
 
 const handle = async (request: IncomingMessage, response: ServerResponse) => {
   const url = new URL(request.url ?? "/", "http://replay");
-  if (wrongPostType(request)) { respond(response, 415, "{}"); return; }
+
   if (rpc(request, response)) return;
   if (url.pathname.startsWith("/replay/")) { await control(request, response, url.pathname); return; }
-  if (await attached.handle(request, response, () => {})) return;
-  if (await stepFile(request, response, (seq, block) => pathAt(url.searchParams.get('view'), seq, block), dir, dir, () => {})) return;
-  if (request.method === "GET" && url.pathname.startsWith("/images/")) {
-    url.searchParams.delete("sessionId"); url.searchParams.delete('view');
-    const file = files[url.pathname + url.search];
-    if (file) await serveFile(response, file, basename(file), 410); else respond(response, 410, "{}");
-    return;
-  }
   if (request.method === "GET" && url.pathname === "/") { respond(response, 200, page, "text/html; charset=utf-8"); return; }
   respond(response, 404, "{}");
 };
@@ -215,7 +211,23 @@ async function call(fn: string, value: unknown, signal: AbortSignal) {
 }
 
 const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, (value: unknown, signal: AbortSignal) => call(fn, value, signal)]));
-const rpc = dispatcher({ 'koa-api': { calls: replayCalls, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
+const fileCalls = {
+  attach: (upload: Upload, signal: AbortSignal) => attached.add(upload, signal),
+  detach: async ({ id }: { id: string }) => { attached.remove(id); return {}; },
+};
+const rpc = dispatcher({ 'koa-files': {
+  calls: {},
+  streams: {},
+  bytes: {
+    attachment: ({ id }: { id: string }) => attached.file(id),
+    image: (_: unknown, id: string, key: { epoch: string; revision: number }) => {
+      const file = files[`${key.epoch}:${id}:${key.revision}`];
+      if (!file) throw Error('Image is not available');
+      return fileBlob(file, basename(file));
+    },
+    stepFile: ({ view }: { view?: string }, seq: number, index: number) => stepFileAt(pathAt(view ?? null, seq, index), dir, dir),
+  },
+}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });

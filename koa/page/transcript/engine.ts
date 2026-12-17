@@ -12,7 +12,7 @@ import { isUnread, postTopic, readPosts, readable, rootLedger, settleSeen, type 
 import { element, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
 
-import { callSignal } from '../http.ts';
+import { callSignal } from '../call.ts';
 import { calls } from '../../koa-calls.ts';
 import { textRow } from './row-text.ts';
 import type { EditorPlace } from '../attach.ts';

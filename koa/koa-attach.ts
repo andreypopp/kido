@@ -1,110 +1,77 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
-import { mintId, errorText } from './text.ts';
-import { readBody, respond, openFile, FileError, serveFile } from './koa-http.ts';
-import { later } from './koa-timer.ts';
-import { ATTACHMENT_LIMITS, type Attachment, type UploadProgress } from './koa-records.ts';
+import { createWriteStream, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { mintId } from './text.ts';
+import { fileBlob, openFile, FileError } from './koa-file.ts';
+import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
+import type { Upload } from '../webview/app/types.ts';
 import type { PromptOptions } from '@earendil-works/pi-coding-agent';
 
-export const UPLOAD_IDLE_MS = 30000;
-type Entry = { type: 'uploading'; path: string; name: string; size: number; received: number; timer: ReturnType<typeof setTimeout>; request?: IncomingMessage } | { type: 'ready' | 'queued' | 'used'; info: Attachment };
+type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'queued' | 'used'; info: Attachment };
 
-export async function stepFile(request: IncomingMessage, response: ServerResponse, pathAt: (seq: number, index: number) => string | undefined, cwd: string, home: string, access: () => void): Promise<boolean> {
-  const pathname = new URL(request.url ?? '/', 'http://koa').pathname;
-  if (request.method !== 'GET' || !pathname.startsWith('/steps/')) return false;
-  access();
-  const match = /^\/steps\/(\d+)\/(\d+)\/file$/.exec(pathname);
-  const path = match ? pathAt(Number(match[1]), Number(match[2])) : undefined;
-  if (!path) { respond(response, 404, '{}'); return true; }
-  const plain = path.replace(/^@/, ''), expanded = plain === '~' ? home : plain.startsWith('~/') ? join(home, plain.slice(2)) : plain;
-  await serveFile(response, resolve(cwd, expanded), basename(expanded), 404); return true;
-}
-
-export function attachments(dir: string, idleMs = UPLOAD_IDLE_MS) {
-  const entries = new Map<string, Entry>();
-  const data = (entry: Entry) => entry.type === 'uploading' ? { path: entry.path, name: entry.name, size: entry.size } : entry.info;
-  const remove = (id: string) => {
+export function attachments(dir: string) {
+  const entries = new Map<string, Entry>(), lifetime = new AbortController();
+  const data = (entry: Entry) => entry.type === 'uploading' ? entry : entry.info;
+  const discard = (id: string) => {
     const entry = entries.get(id); if (!entry) return;
     entries.delete(id);
-    if (entry.type === 'uploading') { clearTimeout(entry.timer); entry.request?.destroy(); }
-    const file = data(entry);
-    rmSync(dirname(file.path), { recursive: true, force: true });
+    rmSync(dirname(data(entry).path), { recursive: true, force: true });
   };
-  const renew = (id: string, entry: Extract<Entry, { type: 'uploading' }>) => { clearTimeout(entry.timer); entry.timer = later(() => remove(id), idleMs).unref(); };
   const info = (id: string, base: Pick<Attachment, 'name' | 'path'>, file: Awaited<ReturnType<typeof openFile>>): Attachment => {
-    const common = { id, name: base.name, path: base.path, size: file.size };
+    const common = { id, name: base.name, path: base.path, size: file.stat.size };
     return file.image ? { ...common, kind: 'image', ...file.image } : { ...common, kind: 'file' };
   };
   return {
-    async handle(request: IncomingMessage, response: ServerResponse, access: () => void) {
-      const url = new URL(request.url ?? '/', 'http://koa');
-      if (url.pathname !== '/attachments' && !url.pathname.startsWith('/attachments/')) return false;
-      response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-      const reply = (status: number, value: object) => { respond(response, status, JSON.stringify(value)); return true; };
-      access();
+    async add(upload: Upload, request: AbortSignal): Promise<Attachment> {
+      const signal = AbortSignal.any([request, lifetime.signal]);
+      signal.throwIfAborted();
+      if (upload.size > ATTACHMENT_LIMITS.fileBytes) throw new FileError('too_large');
+      const pending = [...entries.values()].filter(entry => entry.type === 'uploading' || entry.type === 'ready');
+      if (pending.length >= ATTACHMENT_LIMITS.files) throw Error('too many');
+      if (pending.reduce((total, item) => total + data(item).size, upload.size) > ATTACHMENT_LIMITS.pendingBytes) throw Error('over ' + ATTACHMENT_LIMITS.pendingBytes / 1048576 + ' MB pending');
+      const id = mintId(), given = upload.name?.replace(/[\/\\\p{Cc}]/gu, '_');
+      const name = !given || given === '.' || given === '..' ? 'attachment' : given;
+      const path = join(dir, id, name);
+      entries.set(id, { type: 'uploading', path, size: upload.size });
       try {
-        if (url.pathname === '/attachments' && request.method === 'POST') {
-          const bytes = await readBody(request, 1 << 20);
-          if (!bytes) return reply(413, { error: 'Request too large' });
-          let value: unknown;
-          try { value = JSON.parse(bytes.toString('utf8')); } catch { return reply(400, { error: 'A JSON body is required' }); }
-          if (!value || typeof value !== 'object') return reply(400, { error: 'An attachment is required' });
-          const id = mintId();
-          if (!('name' in value) || typeof value.name !== 'string' || !('type' in value) || typeof value.type !== 'string' || !('size' in value) || typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0) return reply(400, { error: 'A file name, type and size are required' });
-          if (value.size > ATTACHMENT_LIMITS.fileBytes) throw new FileError('too_large');
-          const name = value.name.replace(/[\/\\\p{Cc}]/gu, '_');
-          const safe = !name || name === '.' || name === '..' ? 'attachment' : name;
-          const entry: Extract<Entry, { type: 'uploading' }> = { path: join(dir, id, safe), type: 'uploading', name: safe, size: value.size, received: 0, timer: later(() => remove(id), idleMs).unref() };
-          const pending = [...entries.values()].filter(entry => entry.type === 'uploading' || entry.type === 'ready');
-          if (pending.length >= ATTACHMENT_LIMITS.files || pending.reduce((total, item) => total + data(item).size, data(entry).size) > ATTACHMENT_LIMITS.pendingBytes) {
-            clearTimeout(entry.timer);
-            return reply(409, { error: pending.length >= ATTACHMENT_LIMITS.files ? 'too many' : 'over ' + ATTACHMENT_LIMITS.pendingBytes / 1048576 + ' MB pending' });
-          }
-          mkdirSync(dirname(entry.path), { recursive: true, mode: 0o700 }); writeFileSync(entry.path, Buffer.alloc(0), { mode: 0o600 });
-          entries.set(id, entry);
-          return reply(200, { id, path: entry.path });
-        }
-        const match = /^\/attachments\/([^/]+)(?:\/(delete|\d+))?$/.exec(url.pathname), id = match?.[1], operation = match?.[2];
-        const entry = id ? entries.get(id) : undefined;
-        if (!id || !entry) return reply(404, {});
-        if (request.method === 'POST' && operation === 'delete') {
-          if (entry.type === 'queued' || entry.type === 'used') return reply(409, { error: 'This attachment was sent' });
-          remove(id); return reply(200, {});
-        }
-        if (request.method === 'POST' && operation !== undefined) {
-          const offset = Number(operation);
-          if (entry.type !== 'uploading' || entry.request || !Number.isSafeInteger(offset) || offset !== entry.received) return reply(409, { error: 'Upload offset does not match' });
-          entry.request = request; renew(id, entry);
-          const aborted = () => { try { remove(id); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } }; request.once('aborted', aborted);
-          let bytes: Buffer | undefined;
-          try { bytes = await readBody(request, ATTACHMENT_LIMITS.chunkBytes); }
-          finally { request.removeListener('aborted', aborted); delete entry.request; }
-          if (request.aborted) return true;
-          if (entries.get(id) !== entry) return reply(409, { error: 'Upload expired' });
-          if (!bytes) return reply(413, { error: 'Chunk over ' + ATTACHMENT_LIMITS.chunkBytes / 1024 + ' KiB' });
-          if (!bytes.length && entry.size > offset) return reply(400, { error: 'A byte body is required' });
-          if (offset + bytes.length > entry.size) return reply(409, { error: 'Upload exceeds its declared size' });
-          writeFileSync(entry.path, bytes, { flag: 'a' }); entry.received += bytes.length; renew(id, entry);
-          if (entry.received < entry.size) return reply(200, { received: entry.received });
-          const file = await openFile(entry.path);
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        await pipeline(async function* ({ signal: reading } = { signal }) {
+          const reader = upload.stream().getReader();
+          const cancel = () => { void reader.cancel().catch(() => {}); };
+          reading.addEventListener('abort', cancel, { once: true });
           try {
-            if (entries.get(id) !== entry) return reply(409, { error: 'Upload expired' });
-            const attachment = info(id, data(entry), file); clearTimeout(entry.timer); entries.set(id, { type: 'ready', info: attachment });
-            const progress: UploadProgress = { received: entry.size, attachment }; return reply(200, progress);
-          } finally { await file.file.close(); }
-        }
-        if (request.method === 'GET' && operation === undefined && entry.type !== 'uploading') {
-          await serveFile(response, entry.info.path, entry.info.name, 404); return true;
-        }
-        return reply(404, {});
-      } catch (error) {
-        if (request.aborted || response.destroyed) return true;
-        if (error instanceof FileError) {
-          return reply(error.status, { error: error.message });
-        }
-        return reply(500, { error: 'Attachment request failed' });
-      }
+            for (;;) {
+              reading.throwIfAborted();
+              const next = await reader.read();
+              if (next.done) break;
+              yield next.value;
+            }
+          } finally {
+            reading.removeEventListener('abort', cancel);
+            cancel(); reader.releaseLock();
+          }
+        }, createWriteStream(path, { mode: 0o600, flags: 'wx' }), { signal });
+        const file = await openFile(path);
+        try {
+          signal.throwIfAborted();
+          if (file.stat.size !== upload.size || !entries.has(id)) throw Error('Upload size does not match');
+          const attachment = info(id, { name, path }, file);
+          entries.set(id, { type: 'ready', info: attachment });
+          request.addEventListener('abort', () => { if (entries.get(id)?.type === 'ready') discard(id); }, { once: true });
+          return attachment;
+        } finally { await file.file.close(); }
+      } catch (error) { discard(id); throw error; }
+    },
+    remove(id: string): void {
+      const entry = entries.get(id);
+      if (!entry) throw Error('Attachment not found');
+      if (entry.type === 'queued' || entry.type === 'used') throw Error('This attachment was sent');
+      discard(id);
+    },
+    file(id: string): Promise<File> {
+      const entry = entries.get(id);
+      if (!entry || entry.type === 'uploading') throw Error('Attachment not found');
+      return fileBlob(entry.info.path, entry.info.name);
     },
     async prepare(ids: readonly string[]) {
       if (ids.length > ATTACHMENT_LIMITS.files || new Set(ids).size !== ids.length) throw Error('too many or duplicate attachments');
@@ -116,7 +83,7 @@ export function attachments(dir: string, idleMs = UPLOAD_IDLE_MS) {
         try {
           const current = info(id, entry.info, file);
           if (current.kind === 'image') {
-            const bytes = Buffer.alloc(file.size); let length = 0;
+            const bytes = Buffer.alloc(file.stat.size); let length = 0;
             while (length < bytes.length) { const { bytesRead } = await file.file.read(bytes, length, bytes.length - length, length); if (!bytesRead) break; length += bytesRead; }
             images.push({ type: 'image', mimeType: current.mimeType, data: bytes.subarray(0, length).toString('base64') });
           } else paths.push(current.path);
@@ -128,7 +95,7 @@ export function attachments(dir: string, idleMs = UPLOAD_IDLE_MS) {
     },
     consume(ids: readonly string[], type: 'queued' | 'used') { for (const id of ids) { const entry = entries.get(id); if (entry && entry.type !== 'uploading' && entry.type !== 'used') entries.set(id, { type, info: entry.info }); } },
     restore(ids: readonly string[]) { for (const id of ids) { const entry = entries.get(id); if (entry?.type === 'queued') entries.set(id, { type: 'ready', info: entry.info }); } },
-    reset() { for (const [id, entry] of entries) if (entry.type === 'queued') remove(id); },
-    close() { for (const entry of entries.values()) if (entry.type === 'uploading') clearTimeout(entry.timer); },
+    reset() { for (const [id, entry] of entries) if (entry.type === 'queued') discard(id); },
+    close() { lifetime.abort(); },
   };
 }

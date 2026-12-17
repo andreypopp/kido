@@ -8,6 +8,7 @@ import { findOnPath, KO_TIMEOUT_MS, runtimeExec } from "./runtime-exec.ts";
 import type { Api } from './koa-program.ts';
 import type { CompletionContext } from "./completion-context.ts";
 import { pathToken } from "./path-token.ts";
+import { fileBlob } from './koa-file.ts';
 import { textual } from './koa-path-preview.ts';
 import { errorText, isRecord } from "./text.ts";
 
@@ -31,6 +32,12 @@ export function editorCommand(agentDir: string, cwd: string, env: NodeJS.Process
 
 export function resolvePath(path: string, cwd: string, home: string): string {
   return path === '~' ? home : path.startsWith('~/') ? resolve(home, path.slice(2)) : resolve(cwd, path);
+}
+
+export function stepFileAt(path: string | undefined, cwd: string, home: string): Promise<File> {
+  if (!path) throw Error('File is not available');
+  const plain = path.replace(/^@/, '');
+  return fileBlob(resolvePath(plain, cwd, home), basename(plain));
 }
 
 export function pathEditorCommand(argv: string[], path: string, line?: number): string[] {
@@ -59,7 +66,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
           let head = Buffer.alloc(0);
           try { if ((await file.stat()).isFile()) { const buffer = Buffer.alloc(8192); const { bytesRead } = await file.read(buffer, 0, buffer.length, 0); head = buffer.subarray(0, bytesRead); } } finally { await file.close(); }
           if (!valid()) return warn('the session changed');
-          if (!textual(head)) return { type: 'preview', url: preview(target, context, basename(token.path)) };
+          if (!textual(head)) return { type: 'preview', token: preview(target, context, basename(token.path)) };
         }
       } catch (error) { return warn(isRecord(error) && error.code === 'ENOENT' ? 'no such file' : errorText(error)); }
       if (!valid()) return warn('the session changed');
@@ -82,7 +89,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
         const output = Buffer.concat(chunks), first = output.indexOf(0), second = output.indexOf(0, first + 1), third = output.indexOf(0, second + 1);
         const editor = output.subarray(0, first).toString('utf8'), path = output.subarray(first + 1, second).toString('utf8');
         if (!editor || !path || third < 0) return warn('the runtime is not up');
-        if (output.subarray(second + 1, third).toString() === 'f' && !textual(output.subarray(third + 1))) return { type: 'preview', url: preview(path, context, basename(token.path)) };
+        if (output.subarray(second + 1, third).toString() === 'f' && !textual(output.subarray(third + 1))) return { type: 'preview', token: preview(path, context, basename(token.path)) };
         const command = editor.split(' ');
         argv = ['sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, cwd, ...pathEditorCommand(command, path, token.line).slice(command.length)];
       } catch { return warn('the runtime is not up'); }

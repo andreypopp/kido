@@ -10,9 +10,11 @@ import { listKey } from '../../webview/ui/list-key.ts';
 import { update } from './annotations.ts';
 import { head } from './answers.ts';
 import { composer } from './composer.ts';
-import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
+import { mountAttachments, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
-import { callSignal, refusal, scoped } from './http.ts';
+import { callSignal, refusal } from './call.ts';
+import { url } from '../../webview/app/client.ts';
+import { jobLog, pathPreview } from '../koa-files.ts';
 import { calls } from '../koa-calls.ts';
 
 import { sessionOf } from '../koa-records.ts';
@@ -30,7 +32,7 @@ import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage
 import { element, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
-import { entries, stepsOf } from './transcript/row-run.ts';
+import { entries, stepsOf, rescopeImages } from './transcript/row-run.ts';
 import { mountWork, workStep } from './work.ts';
 import { liveSource, mergePostBuckets } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
@@ -163,12 +165,12 @@ const transcript = createTranscript({
       const result = await calls.editorPath({ sessionId, view: origin, ...(attachment ? { attachment } : { text: code.textContent ?? '' }) }, callSignal());
       if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
       if (result.type === 'opened') window.ko?.focus?.(result.pane);
-      else if (result.type === 'preview') preview(scoped(result.url, { sessionId, view: origin }), code, 'file', composerFocus);
+      else if (result.type === 'preview') preview(url(pathPreview, { sessionId, view: origin }, result.token), code, 'file', composerFocus);
       else { pathWarnings.set(seq, result.text); transcript.refresh([seq]); }
     } catch (error) { reportError(error); }
   },
   openJob: viewTo,
-  preview: (url, label, kind, name, bytes) => preview(scoped(url, sessionOf(state)), label, kind, composerFocus, name, bytes),
+  preview: (url, label, kind, name, bytes) => preview(url, label, kind, composerFocus, name, bytes),
   previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
@@ -212,11 +214,11 @@ function afterFrame(reading?: TopicId) {
   renderWork();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
 }
-function previewFile(label: HTMLElement, url: string) {
+function previewFile(label: HTMLElement, source: () => string) {
   label.classList.add('preview-file');
   let press: { x: number; y: number } | undefined;
   label.onmousedown = event => { press = undefined; if (event.button === 0 && previewModifiers(event)) { event.preventDefault(); press = { x: event.clientX, y: event.clientY }; } };
-  label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(scoped(url, sessionOf(state)), label, 'file', composerFocus); } };
+  label.onclick = event => { const start = press; press = undefined; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 3) { event.preventDefault(); event.stopPropagation(); preview(source(), label, 'file', composerFocus); } };
 }
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
@@ -300,7 +302,7 @@ const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promp
 type ReplyTarget = { key: string; topic: TopicId };
 let focusedReply: ReplyTarget | undefined;
 const sameReply = (reply?: ReplyTarget) => focusedReply?.key === reply?.key && focusedReply?.topic === reply?.topic;
-const draft = attach(refreshComposer, () => composerBlocked() ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments, (event, focus) => {
+const draft = mountAttachments(refreshComposer, () => composerBlocked() ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments, (event, focus) => {
   const target = event.target;
   if (target instanceof Element) {
     const key = target.closest('.ko-reply')?.parentElement?.dataset.key;
@@ -884,7 +886,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   if (agentsChanged || topicLabelsChanged) transcript.refresh(); else schedule();
   document.body.dataset.sessionId = state.sessionId ?? ''; document.body.dataset.boundView = sessionOf(state).view ?? ''; element('items').hidden = state.life.type === 'switching';
   showJobView();
-  if (viewChanged) rescopeImages();
+  if (scopeChanged) rescopeImages(element('items'));
   renderBar(); refreshComposer(); dialogs(); exited();
   if (viewChanged && record.view.type === 'root') bottomEditor.focus();
   const owner = pendingSubmissions(), result = state.editor, target = owner.editorTarget;
@@ -921,19 +923,11 @@ function leaveView() {
   setAlert('');
   if (previous) writeDraft(draftKey(inputTarget()), activeBinding().editor.text());
 }
-function rescopeImages() {
-  for (const thumb of element('items').querySelectorAll<HTMLButtonElement>('[data-base]')) {
-    const image = thumb.firstElementChild, src = scoped(thumb.getAttribute('data-base') ?? '', sessionOf(state));
-    if (!(image instanceof HTMLImageElement) || image.getAttribute('src') === src) continue;
-    thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
-    while (thumb.children.length > 1) thumb.lastElementChild?.remove();
-    image.hidden = false; image.setAttribute('src', src);
-  }
-}
+
 let jobFoot: Dock['job'];
 const job = createJobPage({
   root: element('jobv'), foot: foot => { jobFoot = foot; commitDock.job(foot); }, node, resync, reportError,
-  log: link => previewFile(link, '/job/log'),
+  log: link => { const source = () => url(jobLog, sessionOf(state)); previewFile(link, source); link.href = source(); },
   earlier: async (id, jobEpoch, before) => { const result = await calls.jobEarlier({ ...sessionOf(state), view: id, id, epoch: jobEpoch, before }, callSignal()); transcript.schedule(); return result; },
   changed: () => transcript.schedule(),
 });

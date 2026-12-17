@@ -1,10 +1,13 @@
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
-import { callSignal, uploadJSON } from './http.ts';
+import { callSignal } from './call.ts';
+import { attach, detach } from '../koa-api.ts';
+import { attachment } from '../koa-files.ts';
+import { onProgress, url } from '../../webview/app/client.ts';
 import { preview } from './preview.ts';
 import { mountChips } from './chips.tsx';
 import type { Attachment } from '../koa-records.ts';
 
-type Chip = { key: number; owner: AttachmentState; controller: AbortController; state: { type: 'pending'; name: string; id?: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
+type Chip = { key: number; owner: AttachmentState; controller: AbortController; state: { type: 'pending'; name: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
 const sizeLabel = (size: number) => size >= 1048576 ? (size / 1048576).toFixed(size >= 10 * 1048576 ? 0 : 1) + ' MB' : size >= 1024 ? Math.ceil(size / 1024) + ' KB' : size + ' B';
 
 export type AttachmentState = { chips: Chip[] };
@@ -17,8 +20,8 @@ const COMMAND_REFUSAL = 'a command takes no attachments';
 
 export type EditorPlace = { type: 'dock' } | { type: 'reply'; key: string };
 
-export function attach(changed: () => void, refusal: () => 'command' | 'editing' | undefined, resolve: (key?: string) => AttachmentState, dropTarget: (event: DragEvent, focus: boolean) => EditorPlace) {
-  let current = resolve();
+export function mountAttachments(changed: () => void, refusal: () => 'command' | 'editing' | undefined, resolve: (key?: string) => AttachmentState, dropTarget: (event: DragEvent, focus: boolean) => EditorPlace) {
+  let current = resolve(), tail: Promise<void> | undefined;
   const mounts = new WeakMap<HTMLElement, { commit: ReturnType<typeof mountChips>; signature: string }>();
   let timer: ReturnType<typeof setTimeout> | undefined, hover: EditorPlace | undefined;
   let transient: { type: 'folder' } | { type: 'command'; owner: AttachmentState } | undefined;
@@ -38,11 +41,11 @@ export function attach(changed: () => void, refusal: () => 'command' | 'editing'
     mount.commit(chips.map(chip => {
       const state = chip.state, file = state.type === 'ready' ? state.file : undefined;
       return {
-        key: chip.key, icon: file?.kind === 'image' ? { image: '/attachments/' + file.id } : 'file' as const,
+        key: chip.key, icon: file?.kind === 'image' ? { image: url(attachment, { id: file.id }) } : 'file' as const,
         name: file?.name ?? (state.type === 'ready' ? '' : state.name),
         detail: state.type === 'refused' ? state.reason : file ? sizeLabel(file.size) : '',
         pending: state.type === 'pending', tone: command || state.type === 'refused' ? 'error' as const : 'rest' as const,
-        open: file ? (target: HTMLElement) => preview('/attachments/' + file.id, target, file.kind, changed, file.name, file.size) : undefined,
+        open: file ? (target: HTMLElement) => preview(url(attachment, { id: file.id }), target, file.kind, changed, file.name, file.size) : undefined,
         remove: () => remove(chip),
       };
     }), text);
@@ -53,12 +56,11 @@ export function attach(changed: () => void, refusal: () => 'command' | 'editing'
   };
   const refuse = (notice: NonNullable<typeof transient>) => { transient = notice; clearTimeout(timer); timer = setTimeout(() => { transient = undefined; changed(); }, 4000); changed(); };
   const notify = () => { if (refusal() === 'command') refuse({ type: 'command', owner: current }); };
-  const deleteFile = (id: string) => { void uploadJSON(`/attachments/${id}/delete`, undefined, callSignal()).catch(() => {}); };
+  const deleteFile = (id: string) => { void detach({ id }, callSignal()).catch(() => {}); };
   const remove = (chip: Chip) => {
     const { chips } = chip.owner, index = chips.indexOf(chip); if (index < 0) return;
     chips.splice(index, 1); chip.controller.abort();
-    const id = chip.state.type === 'ready' ? chip.state.file.id : chip.state.type === 'pending' ? chip.state.id : undefined;
-    if (id) deleteFile(id);
+    if (chip.state.type === 'ready') deleteFile(chip.state.file.id);
     changed();
   };
   const create = (owner: AttachmentState, state: Chip['state']) => {
@@ -71,29 +73,25 @@ export function attach(changed: () => void, refusal: () => 'command' | 'editing'
     if (owner.chips.filter(chip => chip.state.type !== 'refused').length >= ATTACHMENT_LIMITS.files) { create(owner, { type: 'refused', name, reason: 'too many' }); return; }
     if (source.size > ATTACHMENT_LIMITS.fileBytes) { create(owner, { type: 'refused', name, reason: 'over ' + ATTACHMENT_LIMITS.fileBytes / 1048576 + ' MB' }); return; }
     const chip = create(owner, { type: 'pending', name });
-    let signal = callSignal();
-    try {
-      const created = await uploadJSON('/attachments', { name, type: source.type, size: source.size }, signal);
-      if (!chip.owner.chips.includes(chip)) { deleteFile(created.id); return; }
-      chip.state = { type: 'pending', name, id: created.id };
-      let offset = 0;
-      do {
-        const bytes = new Uint8Array(await source.slice(offset, offset + ATTACHMENT_LIMITS.chunkBytes).arrayBuffer());
-        signal = callSignal(chip.controller.signal);
-        const result = await uploadJSON(`/attachments/${created.id}/${offset}`, bytes, signal);
+    const upload = async () => {
+      if (chip.controller.signal.aborted) return;
+      const stall = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const reset = () => { clearTimeout(timer); timer = setTimeout(() => stall.abort(), 30000); };
+      onProgress(source, reset); reset();
+      try {
+        const file = await attach(source, AbortSignal.any([chip.controller.signal, stall.signal]));
+        if (!chip.owner.chips.includes(chip)) { deleteFile(file.id); return; }
+        chip.state = { type: 'ready', file };
+      } catch (error) {
         if (!chip.owner.chips.includes(chip)) return;
-        if (result.received !== offset + bytes.length) throw Error('Upload offset does not match');
-        offset = result.received;
-        if (result.attachment) chip.state = { type: 'ready', file: result.attachment }; else chip.state = { type: 'pending', name, id: created.id };
-        if (result.attachment) changed();
-      } while (offset < source.size);
-      if (chip.state.type !== 'ready') throw Error('Upload did not finish');
-    } catch (error) {
-      if (!chip.owner.chips.includes(chip)) return;
-      const id = chip.state.type === 'pending' ? chip.state.id : undefined;
-      if (id) deleteFile(id);
-      chip.state = { type: 'refused', name, reason: signal.aborted && signal.reason?.name === 'TimeoutError' ? 'upload timed out' : error instanceof Error ? error.message : 'not readable' }; changed();
-    }
+        chip.state = { type: 'refused', name, reason: stall.signal.aborted ? 'upload timed out' : error instanceof Error ? error.message : 'not readable' };
+      } finally { clearTimeout(timer); }
+      changed();
+    };
+    const next = tail ? tail.then(upload) : upload();
+    tail = next;
+    void next.finally(() => { if (tail === next) tail = undefined; });
   };
   const drop = (event: DragEvent) => {
     const transfer = event.dataTransfer;

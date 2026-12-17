@@ -1,70 +1,51 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
-import { createServer, request } from 'node:http';
-import { once } from 'node:events';
-import { mkdtempSync, rmSync, existsSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
+import { test } from 'node:test';
+import { mkdtemp, rm, appendFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { attachments } from './koa-attach.ts';
-import { serveFile } from './koa-http.ts';
-import { connect } from 'node:net';
-import { pollUntil } from './koa-agent-fixture.ts';
+import { fileBlob, openFile, snapshotFile } from './koa-file.ts';
+import { ATTACHMENT_LIMITS } from './koa-records.ts';
 
-test('a file response keeps its validated descriptor and byte boundary', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'koa-file-response-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'file.txt'); writeFileSync(path, 'original');
-  const server = createServer((_request, response) => {
-    response.on('pipe', () => { appendFileSync(path, 'growth'); renameSync(path, path + '.old'); writeFileSync(path, 'replacement'); });
-    void serveFile(response, path, basename(path), 404);
-  });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
-  const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const socket = connect(address.port, '127.0.0.1'), chunks: Buffer[] = [];
-  socket.on('data', chunk => chunks.push(chunk)); socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
-  await once(socket, 'end');
-  const wire = Buffer.concat(chunks).toString(); assert.equal(wire.slice(wire.indexOf('\r\n\r\n') + 4), 'original');
+test('a file blob rejects reads after its file changes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-file-blob-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'file.txt'); await writeFile(path, 'original');
+  const file = await fileBlob(path, 'clicked.txt');
+  assert.equal(file.name, 'clicked.txt');
+  assert.equal(await file.text(), 'original');
+  await appendFile(path, 'growth');
+  await assert.rejects(file.arrayBuffer(), { name: 'NotReadableError' });
 });
 
-async function fixture(t: TestContext, idleMs: number) {
-  const dir = mkdtempSync(join(tmpdir(), 'koa-upload-cleanup-'));
-  const store = attachments(join(dir, 'attachments'), idleMs);
-  const server = createServer((req, res) => { void store.handle(req, res, () => {}); });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(async () => { store.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); });
-  const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const base = `http://127.0.0.1:${address.port}/attachments`;
-  return { base, create: (size: number) => fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'file', type: '', size }) }) };
-}
-
-test('path attachments are refused', async t => {
-  const app = await fixture(t, 60000);
-  assert.equal((await fetch(app.base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '/etc/passwd' }) })).status, 400);
+test('a live log preview keeps its checked size while the job appends', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-log-snapshot-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'job.log'); await writeFile(path, 'original');
+  const source = await openFile(path);
+  await appendFile(path, 'growth');
+  assert.equal(await (await snapshotFile(source, 'job.log')).text(), 'original');
 });
 
-test('an aborted chunk releases its file and reserved bytes', { timeout: 10000 }, async t => {
-  const app = await fixture(t, 60000);
-  const size = 64 * 1024 * 1024;
-  const file = await (await app.create(size)).json();
-  for (let i = 0; i < 3; i++) assert.equal((await app.create(size)).status, 200);
-  assert.equal((await app.create(1)).status, 409);
-  const chunk = request(app.base + '/' + file.id + '/0', { method: 'POST', headers: { 'Content-Length': 4, 'Content-Type': 'application/octet-stream', Expect: '100-continue' } });
-  chunk.on('error', () => {}); chunk.flushHeaders(); await once(chunk, 'continue');
-  await new Promise<void>(resolve => chunk.write(Buffer.from([1]), () => resolve()));
-  chunk.destroy();
-  await pollUntil(async () => (await app.create(size)).status === 200, 1000, 'aborted upload budget recovered');
-  assert.equal(existsSync(file.path), false);
-  assert.equal((await fetch(app.base + '/' + file.id)).status, 404);
+test('aborting a pending upload releases its reserved bytes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-cleanup-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = attachments(dir), stop = new AbortController();
+  const pending = { size: ATTACHMENT_LIMITS.fileBytes, type: '', stream: () => new ReadableStream<Uint8Array>() };
+  const running = Array.from({ length: 4 }, () => store.add(pending, stop.signal));
+  const settled = Promise.allSettled(running);
+  try {
+    await assert.rejects(store.add(new File(['x'], 'extra'), new AbortController().signal), /pending/);
+    assert.equal((await readdir(dir)).length, 4);
+  } finally { stop.abort(); await settled; }
+  assert.deepEqual(await readdir(dir), []);
+  const file = await store.add(new File(['x'], 'extra'), new AbortController().signal);
+  assert.equal(await (await store.file(file.id)).text(), 'x');
 });
 
-test('a stalled upload expires and releases all sixteen slots', { timeout: 10000 }, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const app = await fixture(t, 100);
-  const paths: string[] = [];
-  for (let i = 0; i < 16; i++) { const response = await app.create(0); assert.equal(response.status, 200); paths.push((await response.json()).path); }
-  assert.equal((await app.create(0)).status, 409);
-  t.mock.timers.tick(100);
-  assert.equal(paths.every(path => !existsSync(path)), true);
-  for (let i = 0; i < 16; i++) assert.equal((await app.create(0)).status, 200);
-  assert.equal((await app.create(0)).status, 409);
+test('completed uploads count toward the attachment limit until detached', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-count-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = attachments(dir), signal = new AbortController().signal, input = new File([], 'empty');
+  const files = await Promise.all(Array.from({ length: ATTACHMENT_LIMITS.files }, () => store.add(input, signal)));
+  await assert.rejects(store.add(input, signal), /too many/);
+  const [first] = files; assert.ok(first); store.remove(first.id);
+  await store.add(input, signal);
+  await assert.rejects(store.add(input, signal), /too many/);
 });

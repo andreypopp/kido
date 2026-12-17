@@ -14,7 +14,7 @@ import { A, B, now, session } from '../testdata/scenarios/topics.ts';
 import { fixtureTopic, singleTopicTypedFixture } from '../testdata/single-topic.ts';
 import { trailingRows } from '../testdata/trailing.ts';
 import { isRecord } from '../text.ts';
-import { ATTACHMENT_LIMITS } from '../koa-records.ts';
+
 const fixtureTopicJSON = JSON.stringify(fixtureTopic);
 import { followMonitor } from '../testdata/follow-monitor.ts';
 type CompletionGeometry = { token: {left:number;top:number;bottom:number}; popup: {left:number;top:number;bottom:number;right:number;width:number}; label:number; gap:number; above:boolean };
@@ -502,9 +502,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
     const take = async (name: string) => {
       if (!context.selection || ['light', 'dark'].some(theme => context.selection?.has(`reply-attachments-${name}-${theme}`))) await capture('reply-attachments-' + name);
     };
-    await web.route('**/attachments', route => route.fulfill({ json: { id: 'reply-notes' } }));
-    await web.route('**/attachments/reply-notes/0', route => route.fulfill({ json: { received: 5, attachment: { id: 'reply-notes', name: 'review-notes.md', path: '/tmp/review-notes.md', kind: 'file', size: 5 } } }));
-    await web.route('**/attachments/reply-notes/delete', route => route.fulfill({ json: {} }));
+
     const empty = await height();
     await reply.click();
     near(await height(), empty, 0, 'Reply height does not change on focus without chips');
@@ -2515,7 +2513,7 @@ async function testKoaWebviewQuoteSelection() {
     await context.pageSnapshot('draft-selection-' + theme, 'testKoaWebviewQuoteSelection()', '#prompt', {top: 6, right: 6, bottom: 6, left: 6});
   }
   const thumb = await image(browser, 120, 80, 0x2f6fd6, 0x8b3fc9, 'Attachment');
-  await web.route('**/attachments/quote-image*', route => route.fulfill({ contentType: 'image/png', body: thumb }));
+  await web.route(url => url.pathname.endsWith('/@rpc/koa-files/attachment') && JSON.parse(url.searchParams.get('a') ?? '[]')[0]?.id === 'quote-image', route => route.fulfill({ contentType: 'image/png', body: thumb }));
   const prompts = [
     {id: 'files', text: '', attachments: [{kind: 'file', id: 'notes', name: 'notes.md', path: '/work/notes.md', size: 12}]},
     {id: 'thumbnail', text: '', attachments: [{kind: 'image', id: 'quote-image', name: 'image.png', path: '/work/image.png', size: thumb.length,
@@ -2791,7 +2789,7 @@ async function testKoaWebviewReaderImageRemount() {
         const web = await scrollPage("scroll-follow", "ReaderImageRemount")
         let release = () => {}
         const gate = new Promise<void>(resolve => { release = resolve })
-        await web.route('**/images/reserved-*', async route => {
+        await web.route(url => url.pathname.endsWith('/@rpc/koa-files/image') && JSON.parse(url.searchParams.get('a') ?? '[]')[1]?.startsWith('reserved-'), async route => {
             await gate
             const dimensions = requireValue(route.request().url().match(/reserved-(\d+)-(\d+)/))
             await route.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${dimensions[1]}" height="${dimensions[2]}"><rect width="100%" height="100%" fill="red"/></svg>` })
@@ -2811,7 +2809,7 @@ async function testKoaWebviewReaderImageRemount() {
               const unknown=reservedRow.querySelector('.thumb:last-child').getBoundingClientRect();if(unknown.width!==120||unknown.height!==80)throw Error('Unknown reservation '+unknown.width+'x'+unknown.height);
               const original=reservation(),image=reservedRow.querySelector('img');image.dispatchEvent(new Event('error'));const failed=reservation();if(failed.height!==original.height)throw Error('Failure changed row height');if(image.closest('.thumb').title!=='Image unavailable'||image.closest('.thumb').getAttribute('role')!=='img')throw Error('Failure semantics missing');
               push({type:'reset',epoch:'retry',more:false,items:reservationItems.map(item=>item.kind==='user'?{...item,revision:1,images:item.images.map(image=>({...image,revision:1}))}:item)});
-              await until(()=>document.querySelector('.thumb img')?.getAttribute('src').includes('r=1'));window.reservedRow=document.querySelector('#items>[data-seq="0"]');window.readerAnchor=document.querySelector('#items>[data-seq="1"]');if(reservation().height!==original.height)throw Error('Retry changed row height');
+              await until(()=>document.querySelector('.thumb img')?.src&&JSON.parse(new URL(document.querySelector('.thumb img').src).searchParams.get('a'))[2].revision===1);window.reservedRow=document.querySelector('#items>[data-seq="0"]');window.readerAnchor=document.querySelector('#items>[data-seq="1"]');if(reservation().height!==original.height)throw Error('Retry changed row height');
               window.beforeRemount=reservation();const replacement=reservedRow.cloneNode(true);reservedRow.replaceWith(replacement);window.reservedRow=replacement;window.afterRemount=reservation();return true;
             })()`)
             release()
@@ -3513,14 +3511,28 @@ echo release
                   window.attachFiles={shot:new File([bytes('${shot}')],'Screenshot 2026-11-10 at 09.11.42.png',{type:'image/png'}),diagram:new File([bytes('${diagram}')],'diagram.png',{type:'image/png'}),notes:new File([new Uint8Array(8192)],'notes.md',{type:'text/plain'}),readme:new File([new Uint8Array(3072)],'README.md',{type:'text/plain'}),source:new File([bytes('${sourceBytes}')],'SidebarRow.swift',{type:'text/plain'})};
                   window.dropAttachments=files=>{const transfer=new DataTransfer();files.forEach(file=>transfer.items.add(file));document.querySelector('.cm-content').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));return true};
                   window.clearAttachments=()=>{document.querySelectorAll('.ko-chip-remove').forEach(button=>button.click());window.composer.setText('');return true};
-                  const nativeFetch=window.fetch;window.fetch=async(url,options)=>{
-                    if(window.progressId&&String(url).startsWith('/attachments/'+window.progressId+'/')){
-                      const offset=Number(String(url).split('/').at(-1));
-                      if(offset>=18*1048576)await new Promise((_,reject)=>{window.uploadHeld=true;options.signal.addEventListener('abort',()=>reject(new DOMException('Removed','AbortError')),{once:true})});
-                      return Response.json({received:offset+options.body.byteLength});
+                  const nativeFetch=window.fetch, uploads=new Map();
+                  window.fetch=async (url,options)=>{
+                    const path=new URL(url,location.href).pathname;
+                    if(path==='/@rpc/koa-api/attach'){
+                      const {call,args}=JSON.parse(options.body), build=options.headers['X-App-Build'];
+                      uploads.set(call,{name:args[0].name,build});
+                    }
+                    const part=/^\\/@rpc\\/@upload\\/([^/]+)\\/(0|result|abort)$/.exec(path), entry=part&&uploads.get(part[1]);
+                    if(entry?.name==='kido-demo.mov'&&part[2]==='0'){
+                      window.uploadHeld=true;
+                      return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
                     }
                     const response=await nativeFetch(url,options);
-                    if(url==='/attachments'&&typeof options?.body==='string'){const name=JSON.parse(options.body).name;if(name==='kido-demo.mov'||name==='notes.md'||name==='SidebarRow.swift'){const result=await response.clone().json();if(name==='kido-demo.mov')window.progressId=result.id;else if(name==='notes.md')window.notesPath=result.path;else {window.sourcePath=result.path;window.sourceId=result.id}}}
+                    if(entry&&part[2]==='result'&&response.ok){
+                      const result=await response.clone().json();
+                      if(entry.name==='notes.md')window.notesPath=result.path;
+                      if(entry.name==='SidebarRow.swift'){
+                        window.sourcePath=result.path;
+                        window.sourceUrl='/@rpc/koa-files/attachment?'+new URLSearchParams({a:JSON.stringify([{id:result.id}]),b:entry.build});
+                      }
+                    }
+                    if(part&&(part[2]==='result'||part[2]==='abort'))uploads.delete(part[1]);
                     return response;
                   };
                   window.composer.setText('Attach these to the review');
@@ -3530,7 +3542,7 @@ echo release
                 })()
                 `)
                 await webviewUntil(web, "document.querySelectorAll('.ko-chip').length===3&&document.querySelectorAll('.koa-chip-uploading').length===0")
-                await webviewJS(web, `(()=>{const large=new File([],'archive.tar.gz'),movie=new File([new Uint8Array(${ATTACHMENT_LIMITS.chunkBytes})],'kido-demo.mov');Object.defineProperties(movie,{size:{value:41*1048576},slice:{value:()=>movie}});Object.defineProperty(large,'size',{value:65*1048576});dropAttachments([movie,large]);return true})()`)
+                await webviewJS(web, `(()=>{const large=new File([],'archive.tar.gz'),movie=new File([new Uint8Array(1)],'kido-demo.mov');Object.defineProperty(large,'size',{value:65*1048576});dropAttachments([movie,large]);return true})()`)
                 await webviewUntil(web, "document.querySelectorAll('.ko-chip').length===5&&window.uploadHeld===true&&document.querySelectorAll('.koa-chip-uploading').length===1&&document.querySelectorAll('.ko-chip-icon img').length===1")
                 await webviewUntil(web, "Array.from(document.querySelectorAll('.ko-chip-icon img')).every(image=>image.complete&&image.naturalWidth>0)")
                 await webviewJS(web, "Promise.all(Array.from(document.querySelectorAll('.ko-chip-icon img'),image=>image.decode())).then(()=>true)")
@@ -3579,7 +3591,7 @@ echo release
                 await webviewJS(web, `                (()=>{clearAttachments();dropAttachments([attachFiles.shot,attachFiles.notes,attachFiles.source]);window.composer.setText('Attach these to the review');return true})()
                 `)
                 await webviewUntil(web, "document.querySelectorAll('.ko-chip').length===3&&document.querySelectorAll('.koa-chip-uploading').length===0&&!document.querySelector('#field').inert")
-                const uploaded = await webviewJS(web, `(async()=>window.sourcePath!==${source}&&await (await fetch('/attachments/'+window.sourceId)).text()==='row\\n')()`)
+                const uploaded = await webviewJS(web, `(async()=>window.sourcePath!==${source}&&await (await fetch(window.sourceUrl)).text()==='row\\n')()`)
                 equal(uploaded, true, "A page drop stores a copy with the source bytes")
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, `document.querySelectorAll('.ko-chip').length===0&&document.querySelector('.user .paths')?.textContent.includes('SidebarRow.swift')&&document.querySelector('.user .thumb img')!==null&&${koaWorking}`)
@@ -3648,7 +3660,7 @@ echo release
                 requireGreaterEqual(retries, 1, "The capture retried when the first snapshot showed an empty image card")
                 await advance()
                 await webviewUntil(web, "document.querySelector('.user .t')?.textContent.includes('Compare with the earlier screenshot')")
-                await webviewJS(web, "(()=>{document.querySelector('.thumb img').src='/images/gone';return true})()")
+                await webviewJS(web, "(()=>{document.querySelector('.thumb img').src='/missing-test-image';return true})()")
                 await webviewUntil(web, "document.querySelector('.thumb.gone[role=img]')!==null")
                 await loaded(1)
                 await capture(prefix + "image-gone")

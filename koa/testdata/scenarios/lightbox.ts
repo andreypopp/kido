@@ -11,10 +11,10 @@ export const scenarios: Scenarios = {
       nextResetOf5ItemsFourth(dir),
     ],
     files: {
-      "/images/1.0.0?e=epoch2&r=0": `${dir}/shot.png`,
-      "/images/2.0.0?e=epoch2&r=0": `${dir}/shot.png`,
-      "/images/3.0.0?e=epoch2&r=0": `${dir}/sidebar.png`,
-      "/images/3.0.1?e=epoch2&r=0": `${dir}/diagram.png`,
+      "epoch2:1.0.0:0": `${dir}/shot.png`,
+      "epoch2:2.0.0:0": `${dir}/shot.png`,
+      "epoch2:3.0.0:0": `${dir}/sidebar.png`,
+      "epoch2:3.0.1:0": `${dir}/diagram.png`,
     },
   }),
 };

@@ -3,7 +3,7 @@ import { APP_BUILD } from './koa-assemble.ts';
 import type { FeedCursor } from './koa-records.ts';
 
 export function eventsUrl(base: string, view: string | null = null, instance: string | null = null, cursor: FeedCursor | null = null): string {
-  return base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify([view, instance, cursor]))}&b=${encodeURIComponent(APP_BUILD)}`;
+  return rpcUrl(base, 'koa-events/events', [view, instance, cursor]);
 }
 import { newestTopic, type PageRecord } from './koa-records.ts';
 import type { components } from "../webview/ko-api.d.ts";
@@ -20,6 +20,37 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
+export function bytesUrl(base: string, name: string, ...args: unknown[]): string {
+  return rpcUrl(base, 'koa-files/' + name, args);
+}
+
+function rpcUrl(base: string, endpoint: string, args: unknown[]): string {
+  return base + `@rpc/${endpoint}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(APP_BUILD)}`;
+}
+
+export const rpc = (base: string, name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
+
+export async function uploadOpen(base: string, file: { name: string; type: string; size: number }) {
+  const id = randomUUID();
+  const post = (path: string, body?: string | Blob) => fetch(base + path, { method: 'POST', headers: { 'X-App-Build': APP_BUILD, 'Content-Type': typeof body === 'string' || body === undefined ? 'application/json' : 'application/octet-stream' }, body });
+  const reply = await post('@rpc/koa-api/attach', JSON.stringify({ call: id, args: [file], uploads: [0] }));
+  return { reply, step: (operation: string, bytes?: Blob) => post(`@rpc/@upload/${id}/${operation}`, bytes) };
+}
+
+export async function upload(base: string, file: File): Promise<Response> {
+  const { reply, step } = await uploadOpen(base, { name: file.name, size: file.size, type: file.type });
+  let response = reply, offset = 0;
+  while (response.ok) {
+    const next = await response.json();
+    if (next.done === true) return step('result');
+    assert.equal(next.next, 0);
+    const bytes = file.slice(offset, offset + 512 * 1024);
+    offset += bytes.size;
+    response = await step(offset === file.size ? '0?last=1' : '0', bytes);
+  }
+  return response;
+}
+
 export async function linkFakeKo(dir: string, fake = process.env.KO_FAKE_KO) {
   if (!fake) throw new Error("KO_FAKE_KO is not set; run make -C koa test");
   await stat(fake);
@@ -96,20 +127,16 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
   const mintedTopic = randomUUID();
-  const url = (path: string) => {
-    const latest = stream.records.findLast(record => record.type === 'state'), target = new URL(path, base);
-    target.searchParams.append('sessionId', latest?.sessionId ?? '');
-    return target.href;
-  };
+
   const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
     if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;
     const latest = records.filter(record => record.type === 'state').at(-1);
     if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
     return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
   };
-  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const rpc = (name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
-  const callUnacknowledged = (name: string, body: object = {}) => rpc('koa-api/' + name, {
+  const post = (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  const callUnacknowledged = (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, {
     sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
   });
   const call = async (name: string, body: object = {}) => {
@@ -128,10 +155,10 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
     return {
       status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
-      call: (name: string, body: object = {}) => rpc('koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
+      call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
     };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, callUnacknowledged, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, callUnacknowledged, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
 export async function fresh(app: { base: string }, t: After) {
   const controller = new AbortController();

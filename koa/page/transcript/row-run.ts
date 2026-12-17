@@ -3,7 +3,8 @@ import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../r
 import { pathArg, type Attachment, type Ref, type WireItem } from '../../koa-records.ts';
 import { failedBlock, runParts, sourceKey, type Source } from '../../runs.ts';
 import { sessionOf } from '../../koa-records.ts';
-import { scoped } from '../http.ts';
+import { url } from '../../../webview/app/client.ts';
+import { attachment, image, stepFile } from '../../koa-files.ts';
 import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
@@ -55,6 +56,11 @@ function jobOpen(ctx: Ctx, ref: JobRef) {
   return link;
 }
 
+const imageUpdates = new WeakMap<HTMLButtonElement, () => void>();
+
+export function rescopeImages(root: HTMLElement): void {
+  for (const thumb of root.querySelectorAll<HTMLButtonElement>('.ko-image')) imageUpdates.get(thumb)?.();
+}
 export function thumbnails(ctx: Ctx, refs: readonly (ImageRef | Extract<Attachment, { kind: 'image' }>)[], slots: Map<string, HTMLButtonElement>,
   name?: string) {
   const view = node('div', undefined, 'thumbs');
@@ -65,34 +71,36 @@ export function thumbnails(ctx: Ctx, refs: readonly (ImageRef | Extract<Attachme
       const saved = slots.get(key);
       const thumb = saved ?? node('button', undefined, 'thumb ko-image ko-image-loading');
       if (!saved) { thumb.type = 'button'; thumb.append(node('img')); slots.set(key, thumb); }
-      const image = thumb.firstElementChild;
-      if (!(image instanceof HTMLImageElement)) throw Error('Invalid image slot');
-      const id = encodeURIComponent(ref.id), base = 'kind' in ref ? '/attachments/' + id : '/images/' + id + '?e=' + encodeURIComponent(ctx.host.epoch())
-        + '&r=' + ref.revision;
-      const src = scoped(base, sessionOf(ctx.host.state()));
-      thumb.setAttribute('data-base', base);
-      if (image.getAttribute('src') !== src) {
+      const img = thumb.firstElementChild;
+      if (!(img instanceof HTMLImageElement)) throw Error('Invalid image slot');
+      const source = () => 'kind' in ref ? url(attachment, { id: ref.id })
+        : url(image, sessionOf(ctx.host.state()), ref.id, { epoch: ctx.host.epoch(), revision: ref.revision });
+      const update = () => {
+        const src = source();
+        if (img.getAttribute('src') === src) return;
         thumb.classList.remove('gone',
           'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
         while (thumb.children.length > 1) thumb.lastElementChild?.remove();
         const size = ref.width && ref.height ? ref.width + '×' + ref.height : '';
         thumb.setAttribute('aria-label', 'Preview image' + (size ? ' ' + size : ''));
-        image.alt = ''; image.hidden = false;
-        if (ref.width && ref.height) { image.width = ref.width; image.height = ref.height; image.style.setProperty('--w', ref.width + 'px');
-          image.style.setProperty('--r', String(ref.width / ref.height)); }
-        else { image.removeAttribute('width'); image.removeAttribute('height'); image.style.removeProperty('--w'); image.style.removeProperty('--r'); }
+        img.alt = ''; img.hidden = false;
+        if (ref.width && ref.height) { img.width = ref.width; img.height = ref.height; img.style.setProperty('--w', ref.width + 'px');
+          img.style.setProperty('--r', String(ref.width / ref.height)); }
+        else { img.removeAttribute('width'); img.removeAttribute('height'); img.style.removeProperty('--w'); img.style.removeProperty('--r'); }
         const target = thumb;
-        image.onload = () => { target.classList.remove('ko-image-loading'); };
-        image.onerror = () => {
+        img.onload = () => { target.classList.remove('ko-image-loading'); };
+        img.onerror = () => {
           if (target.classList.contains('gone')) return;
           target.classList.remove('ko-image-loading'); target.classList.add('gone', 'ko-image-gone'); target.setAttribute('role',
             'img'); target.setAttribute('aria-label', 'Image unavailable'); target.title = 'Image unavailable'; target.disabled = true;
-          image.hidden = true; target.append(node('span', 'Image unavailable'));
+          img.hidden = true; target.append(node('span', 'Image unavailable'));
         };
-        image.setAttribute('src', src);
-      }
+        img.setAttribute('src', src);
+      };
+      imageUpdates.set(thumb, update);
+      update();
       const target = thumb;
-      target.onclick = () => { if (!target.disabled) ctx.host.preview(base, target, 'image', name, 'kind' in ref ? ref.size : ref.bytes); };
+      target.onclick = () => { if (!target.disabled) ctx.host.preview(source(), target, 'image', name, 'kind' in ref ? ref.size : ref.bytes); };
       view.append(thumb);
     }
   } };
@@ -225,7 +233,10 @@ function patchStep(ctx: Ctx, marks: StepMarks, entry: Entry, links: string, slot
   marks.current = step;
   if (step.file !== marks.file) {
     marks.file = step.file;
-    if (step.file && step.kind === 'block') ctx.host.previewFile(marks.label, '/steps/' + step.item.seq + '/' + step.index + '/file');
+    if (step.file && step.kind === 'block') {
+      const { item: { seq }, index } = step;
+      ctx.host.previewFile(marks.label, () => url(stepFile, sessionOf(ctx.host.state()), seq, index));
+    }
     else marks.label.onmousedown = marks.label.onclick = null;
   }
   if (marks.name) marks.name.className = 'ko-run-name' + (error ? ' ko-run-error' : '');

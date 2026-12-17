@@ -9,7 +9,7 @@ import { Lexer, Marked } from "marked";
 import remend from "remend";
 
 import { assemblePage, readPage } from "./koa-assemble.ts";
-import { callSignal } from './page/http.ts';
+import { callSignal } from './page/call.ts';
 
 test('page calls preserve the 30 second deadline and the caller can cancel first', t => {
   const deadline = new AbortController(), caller = new AbortController();

@@ -15,7 +15,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   t.after(() => f.restore());
   await writeFile(join(dir, 'review.ts'), 'runtime');
   const context = { type: 'runtime', name: 'dev', cwd: dir } as const;
-  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', () => true, () => '/path-previews/test'));
+  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', () => true, () => 'preview-token'));
   f.setRuntimes({ dev: { cwd: dir, env: { HOME: dir, EDITOR: '/bin/nvim -u NONE' } } });
   const result = await open('~/review.ts:12:3');
   const execs = f.execLog();
@@ -27,7 +27,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   assert.equal(row?.fixed_title, '~/review.ts:12:3');
   assert.equal(execs.filter(({ request: { argv } }) => Array.isArray(argv) && argv.includes('~/review.ts')).length, 1);
   await writeFile(join(dir, 'binary.pdf'), Buffer.from([0, 1, 2]));
-  assert.deepEqual(await open('binary.pdf'), { type: 'preview', url: '/path-previews/test' });
+  assert.deepEqual(await open('binary.pdf'), { type: 'preview', token: 'preview-token' });
   f.setRuntimes({ dev: { cwd: dir, state: { type: 'failed', message: 'offline' } } });
   const failed = await open('~/review.ts');
   assert.deepEqual(failed, { type: 'warning', text: '~/review.ts: the runtime is not up' });

@@ -1,23 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { connect } from 'node:net';
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi } from "./koa-program-fixture.ts";
+import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
 test('startup failures release the view before exiting', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-startup-failure-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await symlink(process.execPath, join(dir, 'node'));
-  for (const args of [[], ['--pi', realPi, '--metrics', '/does-not-exist/metrics']]) {
-    const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), '--browser', ...args], { env: { ...process.env, PATH: dir, ...(args.length ? {} : { KOA_UPLOAD_IDLE_MS: 'bad' }) }, stdio: 'pipe' });
-    const close = once(child, 'close'); t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
-    let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
-    const [code] = await close; assert.equal(code, 1); assert.match(stderr, args.length ? /ENOENT/ : /KOA_UPLOAD_IDLE_MS/);
-  }
+  const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), '--browser', '--pi', realPi, '--metrics', '/does-not-exist/metrics'], { env: { ...process.env, PATH: dir }, stdio: 'pipe' });
+  const close = once(child, 'close'); t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
+  const [code] = await close; assert.equal(code, 1); assert.match(stderr, /ENOENT/);
 });
 
 test('page assets stay with the running program', async t => {
@@ -47,36 +46,73 @@ test('a listener startup failure closes pi', async t => {
   await assert.rejects(readFile(await readFile(marker, 'utf8')), { code: 'ENOENT' });
 });
 
-test("attachments stream chunks into prompts", async t => {
+test('a malformed request target does not stop koa', async t => {
+  const app = await realFixture(t, { replies: [] });
+  const url = new URL(app.base);
+  const socket = connect(Number(url.port), url.hostname);
+  t.after(() => socket.destroy());
+  socket.setTimeout(3000, () => socket.destroy(Error('No response to malformed request')));
+  socket.write(`GET http://[ HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n`);
+  const chunks: Buffer[] = [];
+  socket.on('data', chunk => chunks.push(chunk));
+  await once(socket, 'end');
+  assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1\.1 400 /);
+  assert.equal((await fetch(app.base)).status, 200);
+});
+
+test('RPC uploads refuse oversized files and discard a cancelled reservation', async t => {
+  const app = await realFixture(t, { replies: [] });
+  await t.test('refuses the declared size before reading', async () => {
+    const { reply, step } = await uploadOpen(app.base, { name: 'large', type: '', size: 64 * 1024 * 1024 + 1 });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), { done: true });
+    const result = await step('result');
+    assert.equal(result.status, 500);
+    assert.deepEqual(await result.json(), { message: 'over 64 MB' });
+  });
+  await t.test('discards the file if the result is never claimed', async () => {
+    const probe = await upload(app.base, new File(['x'], 'probe'));
+    assert.equal(probe.status, 200);
+    const { path } = await probe.json();
+    const store = dirname(dirname(path)), before = await readdir(store);
+    const { reply, step } = await uploadOpen(app.base, { name: 'cancelled', type: '', size: 1 });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), { next: 0 });
+    assert.deepEqual(await (await step('0?last=1', new Blob(['x']))).json(), { done: true });
+    assert.equal((await readdir(store)).length, before.length + 1);
+    assert.equal((await step('abort')).status, 204);
+    await pollUntil(async () => (await readdir(store)).length === before.length, 1000, 'cancelled reservation removed');
+    assert.deepEqual(await readdir(store), before);
+  });
+});
+
+test("attachments stream into prompts through RPC", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-attachments-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==", "base64");
   const file = join(dir, "original.txt");
   await writeFile(file, "original");
   const app = await realFixture(t, { replies: [...posted("aaaaaaaa", "ok"), ...posted("aaaaaaaa", "ok")] });
-  const before = app.provider.requests.length;
 
-  assert.equal((await app.post('attachments', { path: '/etc/passwd' })).status, 400);
-  assert.equal(app.provider.requests.length, before);
-  const created = await app.post("attachments", { name: "pixel.png", type: "text/html", size: image.length });
+
+  const link = join(dir, 'link'); await symlink(file, link);
+  for (const path of [file, link]) {
+    const reply = await rpc(app.base, 'koa-api/attach', { path });
+    assert.equal(reply.status, 500);
+    assert.deepEqual(await reply.json(), { message: 'Expected an upload' });
+  }
+
+  const created = await upload(app.base, new File([image], 'pixel.png', { type: 'text/html' }));
   assert.equal(created.status, 200);
-  const uploaded = await created.json();
-  const { id } = uploaded;
-  const chunk = (offset: number, body: Uint8Array<ArrayBuffer>) => fetch(app.url(`attachments/${id}/${offset}`), { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body });
-  assert.equal((await chunk(1, image.subarray(0, 10))).status, 409);
-  assert.deepEqual(await (await chunk(0, image.subarray(0, 10))).json(), { received: 10 });
-  const done = await (await chunk(10, image.subarray(10))).json();
-  assert.deepEqual(done, { received: image.length, attachment: { id, path: uploaded.path, name: "pixel.png", size: image.length, kind: "image", mimeType: "image/png", width: 1, height: 1 } });
-  const downloaded = await fetch(app.url(`attachments/${id}`));
+  const uploaded = await created.json(), { id } = uploaded;
+  assert.deepEqual(uploaded, { id, path: uploaded.path, name: "pixel.png", size: image.length, kind: "image", mimeType: "image/png", width: 1, height: 1 });
+  const downloaded = await fetch(bytesUrl(app.base, 'attachment', { id }));
   assert.equal(downloaded.headers.get("content-type"), "image/png");
-  assert.match(downloaded.headers.get("content-disposition") ?? "", /pixel.png/);
+  assert.match(downloaded.headers.get("content-disposition") ?? "", /filename\*=UTF-8''pixel\.png/);
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), image);
-  assert.equal((await app.post("attachments", { path: file })).status, 400);
-  assert.equal((await app.post("attachments", { name: "large", size: 64 * 1024 * 1024 + 1, type: "" })).status, 413);
-  const copyResponse = await fetch(app.base + "attachments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "copied.txt", type: "text/plain", size: 4 }) });
+  const copyResponse = await upload(app.base, new File(['copy'], 'copied.txt', { type: 'text/plain' }));
   assert.equal(copyResponse.status, 200);
   const copy = await copyResponse.json();
-  assert.equal((await fetch(app.base + `attachments/${copy.id}/0`, { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from("copy")) })).status, 200);
   const compare = app.count();
   assert.equal((await app.call("prompt", { topic: "aaaaaaaa", text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "first prompt");
@@ -90,28 +126,14 @@ test("attachments stream chunks into prompts", async t => {
   assert.equal((await app.call("prompt", { topic: "aaaaaaaa", text: "", mode: "prompt", attachments: [id] })).status, 200);
   await pollUntil(() => app.provider.requests.length >= 3, 5000, "second prompt");
   assert.deepEqual(content(2).filter(part => part.type === "image_url"), content(0).filter(part => part.type === "image_url"));
-  const extra = await (await app.post("attachments", { name: 'extra', type: '', size: 0 })).json();
-  assert.equal((await app.post(`attachments/${extra.id}/delete`)).status, 200);
-  assert.equal((await fetch(app.url(`attachments/${extra.id}`))).status, 404);
+  const extra = await (await upload(app.base, new File([], 'extra'))).json();
+  assert.equal((await app.call('detach', { id: extra.id })).status, 200);
+  assert.equal((await fetch(bytesUrl(app.base, 'attachment', { id: extra.id }))).status, 500);
   assert.equal(await readFile(file, 'utf8'), 'original');
-  const link = join(dir, 'link'); await symlink(file, link);
-  assert.equal((await app.post('attachments', { path: link })).status, 400);
-  const unfinished: string[] = [];
-  for (let i = 0; i < 16; i++) { const response = await app.post('attachments', { name: 'empty', type: '', size: 0 }); assert.equal(response.status, 200); unfinished.push((await response.json()).id); }
-  assert.equal((await app.post('attachments', { name: 'seventeenth', type: '', size: 0 })).status, 409);
-  for (const id of unfinished) await app.post(`attachments/${id}/delete`);
-  const boundary = await (await app.post('attachments', { name: 'boundary', type: '', size: 768 * 1024 + 1 })).json();
-  assert.equal((await fetch(app.url(`attachments/${boundary.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(768 * 1024 + 1) })).status, 413);
-  assert.equal((await fetch(app.url(`attachments/${boundary.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(0) })).status, 400);
-  await app.post(`attachments/${boundary.id}/delete`);
-  const reserved: string[] = [];
-  for (let i = 0; i < 4; i++) { const response = await app.post('attachments', { name: 'reserved', type: '', size: 64 * 1024 * 1024 }); assert.equal(response.status, 200); reserved.push((await response.json()).id); }
-  assert.equal((await app.post('attachments', { name: 'over-budget', type: '', size: 1 })).status, 409);
-  for (const id of reserved) await app.post(`attachments/${id}/delete`);
-  const html = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>globalThis.pwned=true</script></svg>');
-  const unsafe = await (await app.post('attachments', { name: 'evil.svg', type: 'image/svg+xml', size: html.length })).json();
-  assert.equal((await (await fetch(app.url(`attachments/${unsafe.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: html })).json()).attachment.kind, 'file');
-  const download = await fetch(app.url(`attachments/${unsafe.id}`));
+  const html = '<svg xmlns="http://www.w3.org/2000/svg"><script>globalThis.pwned=true</script></svg>';
+  const unsafe = await (await upload(app.base, new File([html], 'evil.svg', { type: 'image/svg+xml' }))).json();
+  assert.equal(unsafe.kind, 'file');
+  const download = await fetch(bytesUrl(app.base, 'attachment', { id: unsafe.id }));
   assert.equal(download.headers.get('content-type'), 'application/octet-stream');
   assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(download.headers.get('content-security-policy'), "sandbox; default-src 'none'");

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+
 import { mkdtemp, writeFile, rm, symlink, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { linkFakeKo } from './koa-program-fixture.ts';
 import { textual, pathPreviews } from './koa-path-preview.ts';
 
-test('symlink previews keep the clicked name and runtime previews stream exact bytes or fail', async t => {
+test('symlink previews keep the clicked name and runtime previews return exact bytes or fail', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-preview-exec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await linkFakeKo(dir);
@@ -18,26 +18,21 @@ test('symlink previews keep the clicked name and runtime previews stream exact b
   const runtimes = join(dir, 'runtimes.json');
   await writeFile(runtimes, JSON.stringify({ dev: { cwd: dir, env: {} } }));
   const script = `
-    import { createServer } from 'node:http';
     import { pathPreviews } from ${JSON.stringify(new URL('./koa-path-preview.ts', import.meta.url).href)};
     import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)};
     const previews = pathPreviews(), owner = {};
     const result = await openPathEditor(process.argv[1], {type:'host',cwd:process.argv[2]}, process.argv[2], 'pane_1', ()=>true, (path,context,name)=>previews.add(path,context,'s',name,owner));
-    const server = createServer((req,res)=>{void previews.serve(req.url.slice('/path-previews/'.length),'s',res,owner)});
-    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    try {
-      const base = 'http://127.0.0.1:'+server.address().port;
-      const host = await fetch(base+result.url);
-      const url = previews.add(process.argv[3],{type:'runtime',name:'dev',cwd:process.argv[2]},'s','target.bin',owner);
-      const runtime = await fetch(base+url);
-      const missing = await fetch(base+previews.add(process.argv[3]+'-missing',{type:'runtime',name:'dev',cwd:process.argv[2]},'s','target.bin-missing',owner));
-      console.log(JSON.stringify({host:Buffer.from(await host.arrayBuffer()).toString('hex'),name:host.headers.get('content-disposition'),runtime:Buffer.from(await runtime.arrayBuffer()).toString('hex'),status:runtime.status,missing:missing.status}));
-    } finally {server.closeAllConnections();server.close();}
+    const host = await previews.file(result.token, 's', owner);
+    const context = {type:'runtime',name:'dev',cwd:process.argv[2]};
+    const token = previews.add(process.argv[3], context, 's', 'target.bin', owner);
+    const runtime = await previews.file(token, 's', owner);
+    const missing = await previews.file(previews.add(process.argv[3]+'-missing', context, 's', 'missing', owner), 's', owner).catch(error=>error.message);
+    console.log(JSON.stringify({host:Buffer.from(await host.arrayBuffer()).toString('hex'),name:host.name,runtime:Buffer.from(await runtime.arrayBuffer()).toString('hex'),missing}));
   `;
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, link, dir, path], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, KO_SOCKET: join(dir, 'socket'), KO_FAKE_RUNTIMES: runtimes, KO_FAKE_EXEC_LOG: log }, timeout: 10000 });
   const result = JSON.parse(stdout);
-  assert.equal(result.host, bytes.toString('hex')); assert.match(result.name, /clicked.pdf/);
-  assert.equal(result.runtime, bytes.toString('hex')); assert.equal(result.status, 200); assert.equal(result.missing, 404);
+  assert.equal(result.host, bytes.toString('hex')); assert.equal(result.name, 'clicked.pdf');
+  assert.equal(result.runtime, bytes.toString('hex')); assert.equal(result.missing, 'Preview is not available');
   const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(calls[0].request.argv, ['sh', '-lc', 'cd -- "$1" && test -f "$2" && cat -- "$2"', 'sh', dir, path]);
 });
@@ -47,33 +42,24 @@ test('textual heads accept empty, UTF-8 and a cut sequence but reject NUL and in
   for (const head of [Buffer.from([0]), Buffer.from([0xff]), Buffer.from([0xe2, 0x20])]) assert.equal(textual(head), false);
 });
 
-test('preview tokens serve host bytes with safe headers and enforce scope and bounds', async t => {
+test('preview tokens enforce session, owner, age and capacity', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-preview-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'sample.pdf'), bytes = Buffer.from([0, 1, 2]);
   await writeFile(path, bytes);
   let now = 0;
-  const owner = {}, other = {};
-  const previews = pathPreviews(() => now), url = previews.add(path, { type: 'host', cwd: dir }, 'session', 'sample.pdf', owner);
-  const server = createServer((request, response) => { const target = new URL(request.url ?? '/', 'http://koa'); void previews.serve(target.pathname.split('/').at(-1) ?? '', target.searchParams.get('session') ?? undefined, response, target.searchParams.has('other') ? other : owner); });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections(); }));
-  const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const base = `http://127.0.0.1:${address.port}`;
-  const result = await fetch(base + url + '?session=session');
-  assert.equal(result.status, 200);
+  const owner = {}, previews = pathPreviews(() => now);
+  const add = () => previews.add(path, { type: 'host', cwd: dir }, 'session', 'sample.pdf', owner);
+  const token = add(), result = await previews.file(token, 'session', owner);
   assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes);
-  assert.equal(result.headers.get('content-type'), 'application/pdf');
-  assert.equal(result.headers.get('content-security-policy'), "sandbox; default-src 'none'");
-  assert.equal(result.headers.get('x-content-type-options'), 'nosniff');
-  assert.equal(result.headers.get('cache-control'), 'no-store');
-  assert.match(result.headers.get('content-disposition') ?? '', /filename\*=UTF-8''sample.pdf/);
-  assert.equal((await fetch(base + url + '?session=other')).status, 403);
-  assert.equal((await fetch(base + url + '?session=session&other=1')).status, 403);
-  assert.equal((await fetch(base + '/path-previews/unknown?session=session')).status, 404);
-  for (let i = 0; i < 8; i++) previews.add(path, { type: 'host', cwd: dir }, 'session', 'sample.pdf', owner);
-  assert.equal((await fetch(base + url + '?session=session')).status, 404);
-  const expiring = previews.add(path, { type: 'host', cwd: dir }, 'session', 'sample.pdf', owner);
+  assert.equal(result.type, 'application/pdf');
+  assert.equal(result.name, 'sample.pdf');
+  await assert.rejects(previews.file(token, 'other', owner), /not available in this session/);
+  await assert.rejects(previews.file(token, 'session', {}), /not available in this session/);
+  await assert.rejects(previews.file('unknown', 'session', owner), /expired/);
+  for (let i = 0; i < 8; i++) add();
+  await assert.rejects(previews.file(token, 'session', owner), /expired/);
+  const expiring = add();
   now = 60000;
-  assert.equal((await fetch(base + expiring + '?session=session')).status, 404);
+  await assert.rejects(previews.file(expiring, 'session', owner), /expired/);
 });

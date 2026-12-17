@@ -62,7 +62,7 @@ export type Host = {
   openJob(id: string): void;
   unqueue(id: string, topic?: TopicId): Promise<boolean>;
   preview(url: string, label: HTMLElement, kind: 'file' | 'image', name?: string, bytes?: number): void;
-  previewFile(label: HTMLElement, url: string): void;
+  previewFile(label: HTMLElement, url: () => string): void;
   reply(view: HTMLElement, row: Extract<Row, { kind: 'reply' }>): void;
   warning(seq: number): string | undefined;
   card(id: string): import('./rows.ts').Done | undefined;
