@@ -83,10 +83,10 @@ export const scenarios: Scenarios = {
         { type: "reset", epoch: "epoch3", items: [], more: false },
         { ...stateIdleSecond(dir), aborted: true, context: { tokens: 84004, window: 200000, percent: 42.002 } },
       ]),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "Attach these to the review", mode: "prompt", attachments: [anything, anything, anything] }) }, reply: { status: 200, json: { disposition: "started" } }, after: ({ attachments }) => [
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "Attach these to the review", mode: "prompt", attachments: [anything, anything, anything] }) }, reply: { status: 200, json: { disposition: "started" } }, after: ({ body, attachments }) => [
           { ...stateIdleSecond(dir), context: { tokens: 84004, window: 200000, percent: 42.002 }, turn: { since: 1794330720000, from: 0 } },
           { ...stateIdleSecond(dir), context: { tokens: 84004, window: 200000, percent: 42.002 }, turn: { since: 1794330720000, from: 0 } },
-          { type: "item", item: { seq: 0, revision: 1, at: 1794330720000, final: true, kind: "user", text: "Attach these to the review", images: [{ id: "0.0", revision: 0, bytes: 2516582, mimeType: "image/png", width: 1440, height: 900 }], attachments: [attachments[0], attachments[1], attachments[2]] } },
+          { type: "item", item: { seq: 0, revision: 1, at: 1794330720000, final: true, kind: "user", text: "Attach these to the review", ...(isRecord(body) && typeof body.sendId === 'string' ? { sendId: body.sendId } : {}), images: [{ id: "0.0", revision: 0, bytes: 2516582, mimeType: "image/png", width: 1440, height: 900 }], attachments: [attachments[0], attachments[1], attachments[2]] } },
           { type: "item", item: { seq: 1, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
           assistantReadSeq1Rev2,
           patchSeq1Rev3,
