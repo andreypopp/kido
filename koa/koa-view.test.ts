@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
+import { captureFeed } from './koa-feed-fixture.ts';
 import { mkdtempSync } from 'node:fs';
 import { test } from 'node:test';
 import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
@@ -93,7 +94,7 @@ test('posts make named topics, restore archives, move alone and set the root sid
     const response = new ServerResponse(request);
     let body = '';
     response.end = (value?: unknown) => { if (typeof value === 'string') body = value; return response; };
-    assert.equal(view.feed.handle(request, response, ''), true);
+    assert.equal(view.feed.handle(request, response), true);
     assert.equal(response.statusCode, 200);
     assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
   }
@@ -220,28 +221,25 @@ test('saved compaction adds one summary without resetting the live transcript', 
   t.after(() => view.close());
   view.refresh();
   const branch = t.mock.method(session.sessionManager, 'getBranch');
-  const req = new IncomingMessage(new Socket()); req.method = 'GET'; req.url = '/events';
-  const res = new ServerResponse(req), records: { type: string; epoch?: string; items?: { seq: number; revision: number }[]; item?: { kind: string; seq: number; revision: number; at: number } }[] = [];
-  res.write = chunk => { records.push(JSON.parse(String(chunk).slice(6))); return true; };
-  assert.equal(view.feed.handle(req, res, ''), true);
-  const initial = records[0];
+  const records = captureFeed<{ type: string; epoch?: string; items?: { seq: number; revision: number }[]; item?: { kind: string; seq: number; revision: number; at: number } }>(view.feed, JSON.parse);
+  const initial = records()[0];
   view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
   entries.push({ type: 'compaction', id: 'compact', parentId: 'user', timestamp: new Date(3).toISOString(), summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' });
   view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' }, aborted: false, willRetry: false });
-  assert.equal(records.filter(record => record.type === 'reset').length, 1);
-  const updates = records.filter(record => record.type === 'item').map(record => record.item);
+  assert.equal(records().filter(record => record.type === 'reset').length, 1);
+  const updates = records().filter(record => record.type === 'item').map(record => record.item);
   assert.deepEqual(updates.map(item => item?.kind), ['command', 'digest']);
   assert.equal(updates[0]?.seq, updates[1]?.seq);
   assert.equal(updates[1]?.revision, (updates[0]?.revision ?? 0) + 1);
   assert.equal(updates[1]?.at, 3);
-  assert.equal(records[0], initial);
+  assert.equal(records()[0], initial);
   assert.ok(!updates.some(item => item?.seq === initial.items?.[0].seq));
   view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
   view.state.bash.push({ id: 'bash', command: 'pwd', excludeFromContext: false, started: 4, phase: 'completed', ended: 5, result: { output: { text: dir, cut: 0 }, exit: 0, cancelled: false, truncated: false } });
   entries.push({ type: 'message', id: 'bash', parentId: 'compact', timestamp: new Date(5).toISOString(), message: { role: 'bashExecution', command: 'pwd', output: dir, exitCode: 0, cancelled: false, truncated: false, timestamp: 5 } });
   view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false });
   assert.deepEqual(view.state.bash, []);
-  assert.equal(records.filter(record => record.type === 'reset').length, 1);
+  assert.equal(records().filter(record => record.type === 'reset').length, 1);
   assert.equal(branch.mock.callCount(), 0);
 });
 
@@ -251,10 +249,8 @@ test('a persisted command appends before the state that removes its live card', 
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
   const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose,status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},changed(){}});
   t.after(()=>view.close());view.refresh();
-  const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
-  const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
-  res.write=chunk=>{records.push(JSON.parse(String(chunk).slice(6)));return true};
-  view.feed.handle(req,res,'');records.length=0;
+  const records = captureFeed<{type:string;items?:{kind:string}[];bash?:unknown[]}>(view.feed, JSON.parse);
+  records().length = 0;
   view.state.bash.push({id:'command',command:'pwd',excludeFromContext:false,started:4,phase:'completed',ended:5,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}});
   const finished = view.state.bash[0];
   view.state.bash[0] = { id: 'command', command: 'pwd', excludeFromContext: false, started: 4, phase: 'running', output: { text: dir, cut: 0 } };
@@ -265,18 +261,18 @@ test('a persisted command appends before the state that removes its live card', 
   assert.deepEqual(view.feed.items(), [], 'the notice waits behind the persisted command');
   view.state.bash[0] = finished;
   view.settleBash();
-  assert.deepEqual(records.map(record=>record.type),['item','item','state']);
+  assert.deepEqual(records().map(record=>record.type),['item','item','state']);
   assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice']);
-  assert.deepEqual(records[2].bash,[]);
+  assert.deepEqual(records()[2].bash,[]);
   view.hooks.onEvent({type:'agent_start'});
   view.state.bash.push({id:'A',command:'pwd',excludeFromContext:false,started:6,phase:'completed',ended:7,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}},{id:'B',command:'make',excludeFromContext:false,started:8,phase:'running',output:{text:'running',cut:0}});
   entries.push({type:'message',id:'A',parentId:'notice',timestamp:new Date(7).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:7}});
-  records.length=0;view.hooks.onEvent({type:'agent_settled',aborted:false});
-  const append=records.findIndex(record=>record.type==='item');
+  records().length=0;view.hooks.onEvent({type:'agent_settled',aborted:false});
+  const append=records().findIndex(record=>record.type==='item');
   assert.ok(append>=0,'settling publishes a completed execution while another command runs');
   assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice','bash']);
   assert.deepEqual(view.state.bash.map(card=>card.id),['B']);
-  assert.deepEqual(records.slice(append).map(record=>record.type),['item','state']);
+  assert.deepEqual(records().slice(append).map(record=>record.type),['item','state']);
 });
 
 test('root status keeps the latest visible message through work, errors and resume', t => {

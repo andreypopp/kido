@@ -11,12 +11,7 @@ export async function* events(view: string | null, instance: string | null, curs
   const queue = queueFeed(signal);
   try {
     eventResolver().events(queue.subscriber, view, instance, cursor);
-    while (!signal.aborted) {
-      const record = queue.take();
-      if (record !== undefined) yield encoded<PageRecord>(record);
-      else if (queue.subscriber.closed) break;
-      else await queue.wait();
-    }
+    for await (const record of queue) yield encoded<PageRecord>(record);
   } finally { queue.close(); }
 }
 

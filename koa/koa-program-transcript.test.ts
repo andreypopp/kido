@@ -5,13 +5,9 @@ import { mkdtemp, readFile, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
-import { Readable } from "node:stream";
-import { IncomingMessage, ServerResponse } from "node:http";
-import { Socket } from "node:net";
-import { ofType, pollUntil, sse } from "./koa-agent-fixture.ts";
+import { ofType } from "./koa-agent-fixture.ts";
 import { APP_BUILD } from "./koa-assemble.ts";
-import type { FeedCursor } from "./koa-records.ts";
-import { follow, queueFeed, responseFeed, send, type Subscriber } from "./koa-feed.ts";
+import { follow, queueFeed, send, type Subscriber } from "./koa-feed.ts";
 import { realFixture, stopChild } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
@@ -20,6 +16,13 @@ test('run reads bind to the named view, session, epoch and revision', async t =>
   const record = await app.until(ofType('item', record => record.item.kind === 'work'));
   assert.equal(record.item.kind, 'work');
   const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
+  const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, after: -1 });
+  assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, after: -1 });
+  const history = await (await fetch(app.url('history'))).json();
+  assert.deepEqual(history.entries, ['Read it']);
+  const rpcHistory = await app.call('koa-events/promptHistory', null, state.sessionId);
+  assert.equal(rpcHistory.status, 200);
+  assert.deepEqual(await rpcHistory.json(), history);
   const ref = { seq: record.item.seq, revision: record.item.revision };
   const request = { epoch: reset.epoch, view: state.view.id, topic: 'all', refs: [ref] };
   assert.doesNotMatch(JSON.stringify(record), /private thought|the words/);
@@ -37,6 +40,22 @@ test('run reads bind to the named view, session, epoch and revision', async t =>
     [{ refs: [ref, ref] }, 400], [{ refs: [{ ...ref, part: 0 }] }, 400], [{ refs: [{ ...ref, through: ref.seq + 1 }] }, 400],
     [{ refs: [{ ...ref, revision: ref.revision + 1 }] }, 409], [{ epoch: 'expired' }, 409], [{ sessionId: 'expired' }, 409], [{ view: 'missing' }, 404],
   ] as const) assert.equal((await app.post('runs', { ...request, type: 'details', ...body })).status, status);
+});
+
+test('the removed metrics transport option is a usage error', async () => {
+  const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), '--metrics-transport', 'rpc'], { env: { ...process.env, PATH: '' } });
+  let error = '';
+  child.stderr.on('data', bytes => { error += bytes; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 1);
+  assert.match(error, /Unknown option '--metrics-transport'/);
+});
+
+test('the removed feed route returns 404', async t => {
+  const app = await realFixture(t, { replies: [] });
+  const response = await fetch(app.base + 'events');
+  await response.body?.cancel();
+  assert.equal(response.status, 404);
 });
 
 test("metrics are opt-in and record frame samples with stream counters", async t => {
@@ -70,86 +89,21 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   assert.deepEqual(JSON.parse((await readFile(file, "utf8")).trim()).samples, samples);
 });
 
-test('SSE and RPC open and resume the same feed', async t => {
-  const dir = await mkdtemp('/tmp/koa-parity-');
+test('wrong RPC stream arities do not open a feed', async t => {
+  const dir = await mkdtemp('/tmp/koa-rpc-');
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const app = await realFixture(t, { replies: [{ text: 'reply' }], args: ['--metrics', join(dir, 'metrics'), '--metrics-transport', 'rpc'] });
-  const state = await app.until(ofType('state', record => record.life.type === 'ready'));
-  const from = app.count();
-  assert.equal((await app.post('prompt', { text: 'prompt', mode: 'prompt', attachments: [] })).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready' && !record.turn), from);
-  const html = await (await fetch(app.base)).text();
-  assert.match(html, /<meta name="koa-feed" content="rpc">/);
-  const instance = /<meta name="koa-instance" content="([^"]+)"/.exec(html)?.[1];
-  assert.ok(instance);
-  const rpc = (view: string | null, id: string, cursor: FeedCursor | null) =>
-    `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify([view, id, cursor]))}&b=${APP_BUILD}`;
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  async function readInitial(path: string) {
-    const response = await fetch(app.base + path, { signal: controller.signal });
-    assert.equal(response.status, 200);
-    const stream = sse(Readable.from(response.body ?? []));
-    await stream.until(ofType('flush'));
-    return stream.state.records.map(record => {
-      if (record.type !== 'flush') return record;
-      const { t: _stamp, bytes: _total, ...flush } = record;
-      return flush;
-    });
-  }
-  const cold = await readInitial(`events?koa=${instance}`);
-  assert.deepEqual(await readInitial(rpc(null, instance, null)), cold);
-  const reset = cold.find(record => record.type === 'reset');
-  assert.ok(reset);
-  const cursor = { epoch: reset.epoch, after: -1 };
-  const resumed = await readInitial(`events?koa=${instance}&epoch=${cursor.epoch}&after=${cursor.after}`);
-  assert.ok(resumed.some(record => record.type === 'resume'));
-  assert.deepEqual(await readInitial(rpc(null, instance, cursor)), resumed);
-  for (const [view, id, expected] of [['missing', instance, { type: 'view_gone', view: 'missing', parent: state.view.id }], [null, 'stale', { type: 'reload' }]] as const) {
-    const path = `events?koa=${id}${view ? `&view=${view}` : ''}`;
-    for (const request of [path, rpc(view, id, null)]) {
-      const body = await (await fetch(app.base + request)).text();
-      assert.deepEqual(JSON.parse(body.split('\n')[0].slice(6)), expected);
-    }
-  }
-  const legacy = await (await fetch(app.url('history'))).json();
-  const result = await fetch(app.base + '@rpc/koa-events/promptHistory', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify([null, state.sessionId]),
-  });
-  assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), legacy);
-  controller.abort();
-  async function counters() {
-    assert.equal((await app.post('metrics', { samples: [], observations: [] })).status, 200);
-    return JSON.parse((await readFile(join(dir, 'metrics'), 'utf8')).trim().split('\n').at(-1) ?? '{}');
-  }
-  await pollUntil(async () => (await counters()).subscribers === 1, 5000, 'RPC and SSE parity connections closed');
-  const before = await counters();
+  const file = join(dir, 'metrics');
+  const app = await realFixture(t, { replies: [], args: ['--metrics', file] });
+  await app.until(ofType('flush'));
   for (const parameters of [[null, null], [null, null, null, null]]) {
-    const response = await fetch(app.base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify(parameters))}&b=${APP_BUILD}`, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(app.base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify(parameters))}&b=${encodeURIComponent(APP_BUILD)}`, { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /^event: fail\ndata: {"message":"RPC events require a signal/);
-    const after = await counters();
-    assert.equal(after.opens, before.opens);
-    assert.equal(after.subscribers, 1);
+    assert.equal((await app.post('metrics', { samples: [], observations: [] })).status, 200);
+    const counters = JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1) ?? '{}');
+    assert.equal(counters.opens, 1);
+    assert.equal(counters.subscribers, 1);
   }
-});
-
-test('both feed subscribers count the same bytes for the same records', () => {
-  const response = new ServerResponse(new IncomingMessage(new Socket()));
-  const chunks: string[] = [];
-  response.write = (chunk: string) => { chunks.push(chunk); return true; };
-  const records = ['{"type":"reset","items":[]}', '{"text":"café"}'];
-  const sse = { bytes: 0, highWater: 0, caps: 0 }, rpc = { bytes: 0, highWater: 0, caps: 0 };
-  send(responseFeed(response), records, 'reset', sse);
-  const controller = new AbortController();
-  const queue = queueFeed(controller.signal);
-  send(queue.subscriber, records, 'reset', rpc);
-  queue.close();
-  response.end();
-  assert.equal(sse.bytes, Buffer.byteLength(chunks.join('')));
-  assert.ok(sse.bytes > 0);
-  assert.equal(rpc.bytes, sse.bytes);
 });
 
 test('a consumed reset no longer increases the cap of a stalled queue', () => {

@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import { posted, realFixture, type Real } from "./koa-program-fixture.ts";
+import { eventsUrl, posted, realFixture, type Real } from "./koa-program-fixture.ts";
 
 test("page koa routes its root and title without terminal controls, and takes an idle close", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
@@ -40,7 +40,7 @@ test("page root close is refused for a pane and asks once for a running user com
   assert.ok(dialog);
   await app.feed({ id: "duplicate-close", kind: "close", text: "" });
   await pollUntil(async () => (await app.acks()).some(ack => ack.id === "duplicate-close"), 5000, "duplicate close ack");
-  const response = await fetch(app.base + "events");
+  const response = await fetch(eventsUrl(app.base));
   const reader = response.body?.getReader();
   assert.ok(reader);
   const first = await reader.read();

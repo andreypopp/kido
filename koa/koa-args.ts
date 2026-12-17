@@ -16,7 +16,7 @@ const options = {
   'system-prompt': { type: 'string' }, 'append-system-prompt': { type: 'string', multiple: true },
   approve: { type: 'boolean', short: 'a' }, 'no-approve': { type: 'boolean' }, offline: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' }, browser: { type: 'boolean' }, pi: { type: 'string' },
-  metrics: { type: 'string' }, 'metrics-mode': { type: 'string' }, 'metrics-transport': { type: 'string' }, runtime: { type: 'string' },
+  metrics: { type: 'string' }, 'metrics-mode': { type: 'string' }, runtime: { type: 'string' },
 } as const satisfies NonNullable<ParseArgsConfig['options']>;
 
 export function parseKoaArgs(args: string[]) {
@@ -28,7 +28,7 @@ export function parseKoaArgs(args: string[]) {
 export function restartArgs(parsed: ReturnType<typeof parseKoaArgs>, sessionFile: string | undefined, includeOwn = false): string[] {
   const args: string[] = [];
   for (const [name, value] of Object.entries(parsed.values)) {
-    if (!includeOwn && ['help', 'browser', 'pi', 'metrics', 'metrics-mode', 'metrics-transport'].includes(name)) continue;
+    if (!includeOwn && ['help', 'browser', 'pi', 'metrics', 'metrics-mode'].includes(name)) continue;
     if (sessionFile && ['session', 'session-id', 'fork', 'continue', 'resume', 'no-session', 'provider', 'model', 'thinking'].includes(name)) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item === true) args.push(`--${name}`);

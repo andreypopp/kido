@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { APP_BUILD } from './koa-assemble.ts';
+import type { FeedCursor } from './koa-records.ts';
+
+export function eventsUrl(base: string, view: string | null = null, instance: string | null = null, cursor: FeedCursor | null = null): string {
+  return base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify([view, instance, cursor]))}&b=${encodeURIComponent(APP_BUILD)}`;
+}
 import { newestTopic, type PageRecord } from './koa-records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
@@ -86,7 +92,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, ...(page ? [] : ["--browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(base + "events", { signal: controller.signal });
+  const response = await fetch(eventsUrl(base), { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
   const mintedTopic = randomUUID();
@@ -105,10 +111,11 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
   };
   const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...withTopic(path, body, stream.records) }) });
-  const subscribe = async (view: string, query = "") => {
+  const call = (name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
+  const subscribe = async (view: string, cursor: FeedCursor | null = null) => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
-    const named = await fetch(base + "events?view=" + encodeURIComponent(view) + query, { signal: viewer.signal });
+    const named = await fetch(eventsUrl(base, view, null, cursor), { signal: viewer.signal });
     const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
     const scoped = (path: string) => fixtureUrl(path, opened.state.records, view);
@@ -121,12 +128,12 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
     };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
 export async function fresh(app: { base: string }, t: After) {
   const controller = new AbortController();
   t.after(() => controller.abort());
-  return sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? []));
+  return sse(Readable.from((await fetch(eventsUrl(app.base), { signal: controller.signal })).body ?? []));
 }
 
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };

@@ -59,7 +59,7 @@ test('root streams share read times across reports, restore and tree navigation'
   const restored = snapshot.items.find(item => item.kind === 'assistant' && item.post?.call === second.post?.call);
   assert.ok(restored);
   assert.deepEqual(app.records()[app.records().indexOf(snapshot) - 1], { type: 'unread', epoch: snapshot.epoch, topics: [{ topic: A, at: first.at, count: 1, first: restored.seq }] });
-  const catchup = await app.subscribe(lastOf(app.records(), 'state').view.id, `&epoch=${snapshot.epoch}&after=${restored.seq - 1}`);
+  const catchup = await app.subscribe(lastOf(app.records(), 'state').view.id, { epoch: snapshot.epoch, after: restored.seq - 1 });
   await catchup.until(isPost);
   assert.equal(catchup.records()[1]?.type, 'unread');
   const back = app.count();

@@ -7,10 +7,10 @@ import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { sse, ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
+
+import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
-import { postTool, realFixture } from "./koa-program-fixture.ts";
+import { fresh, postTool, realFixture } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -371,9 +371,9 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   assert.equal((await send(app, "/restart")).status, 200);
   await pollUntil(() => urls().length === 2, 15000, "the new koa incarnation");
   const base = urls()[1] ?? "";
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const page = sse(Readable.from((await fetch(base + "events", { signal: controller.signal })).body ?? []));
+
+
+  const page = await fresh({ base }, t);
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
   await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));

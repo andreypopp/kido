@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, cp, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
-import { postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
+import { eventsUrl, postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text === text);
@@ -24,7 +24,7 @@ const instanceOf = (html: string) => html.match(/name="koa-instance" content="([
 async function pageStream(t: TestContext, app: App, instance: string) {
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(app.base + "events?koa=" + instance, { signal: controller.signal });
+  const response = await fetch(eventsUrl(app.base, null, instance), { signal: controller.signal });
   assert.ok(response.body);
   return sse(Readable.from(response.body));
 }

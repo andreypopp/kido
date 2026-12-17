@@ -488,19 +488,16 @@ it.
 
 ### Requests and delivery
 
-koa uses finite HTTP requests and an `EventSource` stream, not a
-WebSocket. `koa/page/http.ts` defines the page's route types;
+koa uses finite HTTP requests and one stream, not a WebSocket. The
+feed is `events` of `koa/koa-events.ts`, an `@kido/app` stream,
+which the runtime carries on an `EventSource`
+(design-node-app.md, "The wire"). `koa/page/http.ts` defines the
+page's route types;
 `koa/koa.ts`, `koa/koa-attach.ts` and `koa/koa-transcript.ts` own the
 handlers. The records are in `koa/koa-records.ts`. Page records do
 not import pi types: pi's declarations would introduce Node globals
 into the DOM-only type check. Compile-time checks at the host boundary
 compare the shared pi value sets and statistics.
-
-The feed also has a second transport, for measurement only: under
-`--metrics-transport rpc` the page reads it through `events` of
-`koa/koa-events.ts`, an `@kido/app` stream, with the same
-subscribers, records and cap (design-node-app.md, "koa's measured
-slice").
 
 POST bodies must have the required non-simple content type. This
 rejects cross-origin form submissions even if a browser omits Origin.

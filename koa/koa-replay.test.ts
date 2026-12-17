@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { serveChild } from "./koa-program-fixture.ts";
+import { eventsUrl, serveChild } from "./koa-program-fixture.ts";
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
 import { singleTopicScenario, singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
@@ -35,7 +35,7 @@ async function start(t: TestContext, name: string, module = 'selftest') {
   const events = async (view?: string) => {
     const controller = new AbortController();
     t.after(() => controller.abort());
-    const response = await fetch(base + 'events' + (view === undefined ? '' : '?view=' + encodeURIComponent(view)), { signal: controller.signal });
+    const response = await fetch(eventsUrl(base, view), { signal: controller.signal });
     assert.equal(response.status, 200);
     assert.ok(response.body);
     return { ...sse(Readable.from(response.body)), abort: () => controller.abort() };
@@ -60,8 +60,9 @@ test('replay consumes a named subscription in order and sends its updates only t
   const initial = await root.until(ofType('state'));
   const reviewer = initial.agents.find(agent => agent.name === 'reviewer');
   assert.ok(reviewer?.target.type === 'view');
-  const unexpected = await app.json('events?view=wrong');
-  assert.equal(unexpected.status, 409);
+  const unexpected = await fetch(eventsUrl(app.base, 'wrong'));
+  assert.equal(unexpected.status, 200);
+  assert.match(await unexpected.text(), /^event: fail\ndata: {"message":"expected events\(.+?\), got events\(wrong\)"}/);
   assert.equal((await app.status()).body.step, 0);
   const child = await app.events(reviewer.target.id);
   assert.equal((await child.until(ofType('state'))).view.id, reviewer.target.id);

@@ -1,6 +1,5 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { send, follow, expire, closeFeeds, feedOpen, responseFeed, queryCursor, type Subscriber } from "./koa-feed.ts";
+import { send, follow, expire, closeFeeds, type Subscriber } from "./koa-feed.ts";
 import { LOG_CHUNK, readLog } from "./koa-job-log.ts";
 import type { FeedCursor, LogChunk, PageRecord } from "./koa-records.ts";
 import { mintId } from "./text.ts";
@@ -29,7 +28,7 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     const cursor = cursors.get(response);
     if (!cursor || cursor.busy) return;
     cursor.busy = true;
-    const owned = (): boolean => cursors.get(response) === cursor && !lifetime.signal.aborted && subscribers.has(response) && feedOpen(response);
+    const owned = (): boolean => cursors.get(response) === cursor && !lifetime.signal.aborted && subscribers.has(response) && !response.closed;
     try {
       while (owned() && cursor.sent < source.logged()) {
         const start = cursor.sent, base = tailStart();
@@ -74,14 +73,6 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     subscribed: (): boolean => subscribers.size > 0,
     expire: (parent: string): void => expire(subscribers, parent),
     output(): void { for (const response of subscribers) void pump(response); },
-    handle(request: IncomingMessage, response: ServerResponse, view: string): boolean {
-      const url = new URL(request.url ?? "/", "http://koa");
-      if (request.method !== "GET" || url.pathname !== "/events") return false;
-      const subscriber = responseFeed(response);
-      response.flushHeaders();
-      open(subscriber, view, url.searchParams.has("koa"), queryCursor(url.searchParams, 0));
-      return true;
-    },
     async earlier(requestEpoch: string, before: number, signal: AbortSignal): Promise<LogChunk | undefined> {
       if (requestEpoch !== epoch || !Number.isSafeInteger(before) || before < 0 || before > source.logged()) return undefined;
       await flushed();

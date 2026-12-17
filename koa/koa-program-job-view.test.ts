@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { selfPane, pollUntil, gatedCommand, ofType, sse } from "./koa-agent-fixture.ts";
-import { realFixture } from "./koa-program-fixture.ts";
+import { eventsUrl, realFixture } from "./koa-program-fixture.ts";
 
 type Reset = { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string };
 type Append = { type: "job-append"; view: string; epoch: string; start: number; data: string };
@@ -69,7 +69,7 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
   assert.equal((await job.post("job/earlier", { id: f.id, epoch: "stale", before: 5 })).status, 409);
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(f.app.base + `events?view=${encodeURIComponent(f.id)}&epoch=${encodeURIComponent(reset.epoch)}&after=0`, { signal: controller.signal });
+  const response = await fetch(eventsUrl(f.app.base, f.id, null, { epoch: reset.epoch, after: 0 }), { signal: controller.signal });
   assert.ok(response.body);
   const resumed = sse(Readable.from(response.body));
   await pollUntil(() => resumed.state.records.filter(isAppend).reduce((end, record) => record.start === end ? end + Buffer.from(record.data, "base64").length : end, 0) === reset.end, 5000, "every byte arrives in order");
@@ -148,11 +148,11 @@ test("a job feed ends with the last subscriber and a new subscription has a new 
   const two = await f.app.subscribe(f.id);
   await pollUntil(() => received(two.records()) === "hello\n", 5000, "the output arrives");
   one.close();
-  const resumed = await f.app.subscribe(f.id, `&epoch=${epoch}&after=6`);
+  const resumed = await f.app.subscribe(f.id, { epoch, after: 6 });
   await resumed.until(ofType("state"));
   assert.deepEqual(resumed.records().filter(isReset), [], "the first disconnect keeps the feed");
   two.close(); resumed.close();
   await pollUntil(async () => (await two.post('job/earlier', { id: f.id, epoch, before: 6 })).status === 409, 5000, 'koa to retire the feed');
-  const fresh = await f.app.subscribe(f.id, `&epoch=${epoch}&after=6`);
+  const fresh = await f.app.subscribe(f.id, { epoch, after: 6 });
   assert.notEqual((await fresh.until(isReset)).epoch, epoch);
 });

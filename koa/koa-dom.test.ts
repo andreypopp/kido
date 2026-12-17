@@ -8,9 +8,10 @@ import { Socket } from 'node:net';
 import { marked } from './page/session-match.ts';
 import { listKey } from '../webview/ui/list-key.ts';
 import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
+import { captureFeed } from "./koa-feed-fixture.ts";
 import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
-import type { PageRecord, WireItem } from './koa-records.ts';
+import type { FeedCursor, PageRecord, WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRequire, stripTypeScriptTypes } from "node:module";
@@ -996,8 +997,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
-  const eventSources: { url: string; closed: boolean; onmessage?: (event: { data: string }) => void; onerror?: () => void }[] = [];
-  Object.assign(context, { eventSources, EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; eventSources.push(this); } close() { this.closed = true; } } });
+  const feeds: { view: string | null; cursor: FeedCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
+  Object.assign(context, { feeds });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1083,7 +1084,14 @@ function fixtureRecord(record) {
 }
 if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;transcript.scope(currentScope())}
 const applyRecord=apply;apply=(record,...args)=>{record=fixtureRecord(record);if(record.type==='reset'&&state.view.type==='root')topicHost.accept(record);applyRecord(record,...args);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
-function sourceFor(stream) { return eventSources.findLast(source => !source.closed && new URLSearchParams(source.url.split('?')[1]).get('view') === (stream.view ?? null)); }
+function events(view, instance, cursor, signal) {
+  const source = (view === null ? rootStream : childStream).source;
+  if (!source) throw Error('A feed must have a source');
+  feeds.push({ view, instance, cursor, source, get closed() { return signal.aborted; } });
+  return (async function* () {
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  })();
+}
 function openView(record) { if (!rootStream.source) connect(); viewTo(record.view.id); receive(childStream, record); }
 function viewRecord(record) { receive(childStream ?? rootStream, record); }
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
@@ -1091,7 +1099,7 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
   const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
     + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
-  return { eventSources, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
+  return { feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
 
@@ -1103,7 +1111,7 @@ test('the native selection hook switches root topics locally and subscribes only
     window.__koSelect('topic/bbbbbbbb');const picked=activeTopic();
     window.__koSelect('');const cleared=topics.shown().type;
     window.__koSelect('topic/bbbbbbbb/a/child');
-    JSON.stringify({picked,cleared,requests,views:eventSources.map(source=>new URLSearchParams(source.url.split('?')[1]).get('view'))})`);
+    JSON.stringify({picked,cleared,requests,views:feeds.map(source=>source.view)})`);
   assert.deepEqual(JSON.parse(String(result)), {
     picked: B, cleared: 'all', requests: [], views: ['agent'],
   });
@@ -1152,12 +1160,12 @@ test('the last early native pick wins over a saved child and runs once', async (
   const evaluate = app.repl();
   evaluate(`window.__koSelect('');window.__koSelect('topic/bbbbbbbb/a/child');
     const [root, reset]=records;
-    connect(); const source=sourceFor(rootStream);
-    source.onmessage({data:JSON.stringify({...root,life:{type:'starting'}})});
-    if(eventSources.length!==1)throw Error('Opening before ready');
-    source.onmessage({data:JSON.stringify(root)});source.onmessage({data:JSON.stringify(reset)});
-    source.onmessage({data:JSON.stringify(root)});`);
-  assert.deepEqual(app.eventSources.map(source => new URL(source.url, 'http://ko').searchParams.get('view')), [null, 'agent']);
+    connect(); const source=rootStream.source;
+    source.take({...root,life:{type:'starting'}});
+    if(feeds.length!==1)throw Error('Opening before ready');
+    source.take(root);source.take(reset);
+    source.take(root);`);
+  assert.deepEqual(app.feeds.map(source => source.view), [null, 'agent']);
   assert.equal(evaluate('activeTopic()'), A);
 });
 
@@ -1177,7 +1185,7 @@ test('picking the shown record cancels an uncommitted child', async () => {
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`apply(records[0]);apply(records[1]);window.__koSelect('topic/bbbbbbbb');
     window.__koSelect('topic/bbbbbbbb/a/child');window.__koSelect('topic/bbbbbbbb');`);
-  assert.deepEqual(app.eventSources.map(source => source.closed), [true]);
+  assert.deepEqual(app.feeds.map(source => source.closed), [true]);
   assert.equal(evaluate('switching'), undefined);
   assert.equal(evaluate('activeTopic()'), B);
 });
@@ -1190,8 +1198,8 @@ for (const saved of [true, false] as const) test(`record restoration opens a liv
   evaluate(`const [root, reset]=records;apply({...root,sessionFile:'/saved'});apply(reset);
     const {topics,merged,...common}=root;
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}};
-    sourceFor(childStream).onmessage({data:JSON.stringify(child)});
-    sourceFor(childStream).onmessage({data:JSON.stringify({type:'reset',epoch:'child',items:[],more:false})});
+    childStream.source.take(child);
+    childStream.source.take({type:'reset',epoch:'child',items:[],more:false});
     flushLocation();`);
   assert.equal(evaluate('state.view.id'), 'agent');
   assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb/a/child');
@@ -1205,7 +1213,7 @@ test('an unknown saved record starts on All', async () => {
   Object.assign(app.context, { records: addressedTopicRecords() });
   const evaluate = app.repl();
   evaluate(`apply({...records[0],sessionFile:'/saved'});flushLocation()`);
-  assert.equal(app.eventSources.length, 0);
+  assert.equal(app.feeds.length, 0);
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.equal(new URLSearchParams(app.context.location.search).get('record'), '');
 });
@@ -1304,7 +1312,7 @@ test('a child opens its own stream; root stays live and return is local', async 
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`const [root,reset]=records;connect();
-    const deliver=(stream,record)=>sourceFor(stream).onmessage({data:JSON.stringify(record)});
+    const deliver=(stream,record)=>stream.source.take(record);
     deliver(rootStream,root);deliver(rootStream,reset);viewTo('agent');
     const {topics,merged,...common}=root;
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
@@ -1322,7 +1330,7 @@ test('a child opens its own stream; root stays live and return is local', async 
   assert.equal(evaluate('transcript.store.items.has(100)'), false);
   evaluate('returnToRoot()');
   assert.equal(evaluate('transcript.store.items.get(100)?.revision'), 1);
-  assert.deepEqual(app.eventSources.map(source => source.closed), [false, true]);
+  assert.deepEqual(app.feeds.map(source => source.closed), [false, true]);
 });
 
 test('unrelated chrome cannot reopen a displayed child during a switch', async () => {
@@ -1331,9 +1339,9 @@ test('unrelated chrome cannot reopen a displayed child during a switch', async (
   evaluate(`const [root,reset]=records;apply(root);apply(reset);
     openView({...root,sessionId:'a',view:{type:'subagent',id:'a',path:root.view.path}});viewRecord({...reset,epoch:'a'});
     viewTo('b');viewRecord({...root,sessionId:'b',view:{type:'subagent',id:'b',path:root.view.path}});`);
-  const before = app.eventSources.length;
+  const before = app.feeds.length;
   app.captures.get('click')?.({ composedPath: () => [app.context.document.body], preventDefault() {}, stopImmediatePropagation() {} });
-  assert.equal(app.eventSources.length, before);
+  assert.equal(app.feeds.length, before);
   assert.equal(evaluate('switching.stream.view'), 'b');
 });
 
@@ -1341,13 +1349,13 @@ test('a superseded or ended child cannot change the next view', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`apply(records[0]);apply(records[1]);connect();viewTo('a');`);
-  const first = app.eventSources[1], late = first.onmessage, error = first.onerror;
+  const first = app.feeds[1], late = first.source.take, error = first.source.end;
   evaluate("viewTo('b')");
-  late?.({ data: JSON.stringify({ type: 'reset', epoch: 'a', items: [] }) }); error?.();
+  assert.equal(late?.({ type: 'reset', epoch: 'a', items: [] }), false); error?.();
   assert.equal(first.closed, true);
   assert.equal(evaluate('switching.stream.view'), 'b');
-  app.eventSources[2].onmessage?.({ data: JSON.stringify({ type: 'view_gone', view: 'b', parent: 'root' }) });
-  assert.deepEqual(app.eventSources.map(source => source.closed), [false, true, true]);
+  app.feeds[2].source.take({ type: 'view_gone', view: 'b', parent: 'root' });
+  assert.deepEqual(app.feeds.map(source => source.closed), [false, true, true]);
   assert.equal(evaluate('switching'), undefined);
   assert.equal(evaluate('state.view.type'), 'root');
 });
@@ -1440,28 +1448,28 @@ test('each stream reconnects with its own cursor and a pending child reconnects 
   const retries: (() => void)[] = [], timeout = app.context.setTimeout;
   app.context.setTimeout = (callback, delay) => { if (delay === 200) { retries.push(callback); return; } return timeout(callback, delay); };
   evaluate(`const [root,reset]=records, {topics,merged,...common}=root;
-    const deliver=(stream,record)=>sourceFor(stream).onmessage({data:JSON.stringify(record)});
+    const deliver=(stream,record)=>stream.source.take(record);
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
     Object.assign(window,{deliver,child});connect();deliver(rootStream,root);deliver(rootStream,reset);
-    viewTo('agent');deliver(childStream,child);sourceFor(childStream).onerror();`);
+    viewTo('agent');deliver(childStream,child);childStream.source.end();`);
   retries.shift()?.();
-  const params = (index: number) => new URL(app.eventSources[index].url, 'http://ko').searchParams;
-  assert.equal(params(2).get('epoch'), null);
+  const source = (index: number) => app.feeds[index];
+  assert.equal(source(2).cursor, null);
   evaluate(`const {deliver,child}=window;deliver(childStream,child);
     deliver(childStream,{type:'reset',epoch:'agent-epoch',more:false,items:[{...records[1].items[0],seq:0,final:false}]});
-    sourceFor(rootStream).onerror();sourceFor(childStream).onopen();sourceFor(childStream).onerror();`);
+    rootStream.source.end();childStream.source.end();`);
   retries.shift()?.(); retries.shift()?.();
-  assert.deepEqual([params(3).get('view'), params(3).get('epoch'), params(3).get('after')], [null, 'topics', '7']);
-  assert.deepEqual([params(4).get('view'), params(4).get('epoch'), params(4).get('after')], ['agent', 'agent-epoch', '-1']);
+  assert.deepEqual([source(3).view, source(3).cursor?.epoch, source(3).cursor?.after], [null, 'topics', 7]);
+  assert.deepEqual([source(4).view, source(4).cursor?.epoch, source(4).cursor?.after], ['agent', 'agent-epoch', -1]);
   evaluate(`window.deliver(childStream,{type:'resume',epoch:'agent-epoch',after:-1})`);
   assert.equal(evaluate('childStream.catchingUp'), false);
   evaluate(`const {child,deliver}=window;viewTo('job');
     const job= {name:'tail',command:'true',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/log'};
     deliver(childStream,{...child,view:{id:'job',type:'job',record:'job-record',path:[...child.view.path,{id:'job',name:'tail',type:'job'}],job}});
     deliver(childStream,{type:'job-reset',view:'job',epoch:'bytes',start:100,end:104,data:'b2sKWA=='});
-    sourceFor(childStream).onerror();`);
+    childStream.source.end();`);
   retries.shift()?.();
-  assert.deepEqual([params(6).get('view'), params(6).get('epoch'), params(6).get('after')], ['job', 'bytes', '104']);
+  assert.deepEqual([source(6).view, source(6).cursor?.epoch, source(6).cursor?.after], ['job', 'bytes', 104]);
 });
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
@@ -1875,10 +1883,10 @@ test('quota history keeps the complete leading run like the live feed', async t 
     const response = new ServerResponse(req), chunks: string[] = [];
     response.write = (chunk: string) => { chunks.push(chunk); return true; };
     response.end = (chunk?: unknown) => { if (typeof chunk === 'string') chunks.push(chunk); return response; };
-    assert.equal(view.handle(req, response, ''), true);
+    assert.equal(view.handle(req, response), true);
     return chunks;
   };
-  const feed = request('/events');
+  const feed = captureFeed(view, String);
   const tool = (id: string) => ({ type: 'toolCall' as const, id, name: 'read', arguments: { path: id } });
   const reply = { role: 'assistant' as const, api: 'openai-completions' as const, provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
   view.message({ role: 'user', content: 'Start', timestamp: 1 }, 'end');
@@ -1887,10 +1895,10 @@ test('quota history keeps the complete leading run like the live feed', async t 
   view.message({ ...reply, stopReason: 'stop', content: [tool('cutoff'), { type: 'text', text: 'Cutoff prose' }], timestamp: 3 }, 'end');
   view.toolDone('cutoff', [{ type: 'text', text: 'done' }], false, 3, undefined, undefined, {});
   for (let index = 0; index < 99; index++) view.message({ role: 'user', content: 'Later ' + index, timestamp: 4 + index }, 'end');
-  request('/events');
+  captureFeed(view, String);
   const live = (await page()).repl(), historyPage = await page(), loaded = historyPage.repl();
 
-  for (const line of feed) live(`apply(${line.slice(6, -2)});`);
+  for (const line of feed()) live(`apply(${line});`);
   const newest = JSON.parse(request('/items?before=100000').join(''));
   loaded(`apply(${JSON.stringify({ type: 'reset', ...newest })});renderDirty();`);
   const snapshot = "renderDirty();JSON.stringify(orderOf().map(seq=>({seq,item:transcript.store.items.get(seq),rows:transcript.view.messages.get(seq)})))";
@@ -2220,10 +2228,12 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   assert.deepEqual(Array.from(result), ['Reloading…', true]);
   const connect = await connectSource('page/page.ts');
   const error = { textContent: 'Reloading…' };
-  let source: EventSource | undefined;
-  class EventSource { onerror?: () => void; onopen?: () => void; constructor() { source = this; } close() {} }
-  runInNewContext(connect + ';connect()', { switching: undefined, reloading: true, koaInstance: 'i1', EventSource, state: { view: { type: 'root' } }, transcript: {}, URLSearchParams, clearTimeout, epoch: '', element: () => error, schedule() {}, setTimeout() {}, window: { addEventListener() {} } });
-  source?.onopen?.(); source?.onerror?.();
+  const received: object[] = [];
+  let retries = 0;
+  runInNewContext(connect + ';connect()', { switching: undefined, metrics: undefined, probe: undefined, reloading: true, koaInstance: 'i1', AbortController, sessionOf: () => ({}), setAlert(text: string) { error.textContent = text; }, async *events() { yield { type: 'resume' }; }, apply(record: object) { received.push(record); }, state: { view: { type: 'root' } }, transcript: {}, URLSearchParams, clearTimeout, epoch: '', element: () => error, schedule() {}, setTimeout() { retries++; }, window: { addEventListener() {} } });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(received, [{ type: 'resume' }]);
+  assert.equal(retries, 1);
   assert.equal(error.textContent, 'Reloading…');
 });
 
@@ -2231,7 +2241,7 @@ test('a reload record reloads the page', async () => {
   const f = await page();
   const reloads: number[] = [];
   Object.assign(f.context, { location: { reload: () => reloads.push(1) } });
-  f.run("connect();sourceFor(rootStream).onmessage({data:JSON.stringify({type:'reload'})})");
+  f.run("connect();rootStream.source.take({type:'reload'})");
   assert.deepEqual(reloads, [1]);
 });
 
@@ -2661,9 +2671,9 @@ test("composer completion handler sends the selected mode", async () => {
   assert.partialDeepStrictEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: fixtureTopic } }]);
 });
 
-async function connectSource(name: string, rpc = false) {
+async function connectSource(name: string) {
   const source = stripTypeScriptTypes(await readFile(new URL(name, import.meta.url), "utf8"));
-  return `const rpcFeed = ${rpc};\n` + source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
+  return source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
 }
 
 test("starting and switching show a placeholder over an inert field and no status cell", async () => {
@@ -2925,96 +2935,74 @@ test("closing a picker or a dialog returns focus to the composer", async () => {
   assert.equal(app.context.document.activeElement, app.prompt());
 });
 
-test("the transcript page hands each SSE record to apply at intake and reconnects with the applied cursor", async () => {
-  for (const name of ["page/page.ts"]) {
-    const connect = await connectSource(name);
-    const sources: EventSource[] = [];
-    class EventSource {
-      onopen?: () => void; onerror?: () => void; onmessage?: (event: { data: string }) => void;
-      closed = false;
-      readonly url: string;
-      constructor(url: string) { this.url = url; sources.push(this); }
-      close() { this.closed = true; }
+test("the transcript page hands each feed record to apply at intake and reconnects with the applied cursor", async () => {
+  const connect = await connectSource("page/page.ts");
+  type Record = { type: string; epoch?: string; after?: number };
+  const sources: { view: string | null; instance: string | null; cursor: FeedCursor | null; signal: AbortSignal; input: PromiseWithResolvers<Record | undefined> }[] = [];
+  async function* events(view: string | null, instance: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+    const feed = { view, instance, cursor, signal, input: Promise.withResolvers<Record | undefined>() };
+    sources.push(feed);
+    while (!signal.aborted) {
+      const record = await feed.input.promise;
+      if (!record) return;
+      feed.input = Promise.withResolvers<Record | undefined>();
+      yield record;
     }
-    const received: object[] = [];
-    const retries: (() => void)[] = [];
-    const retry = () => { const callback = retries.shift(); assert.ok(callback); callback(); };
-    let teardown: () => void = () => {};
-    let restore: (event: { persisted: boolean }) => void = () => {};
-    const error = { textContent: '' };
-    const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, EventSource, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
-      if (record.type === "bad") throw Error("Apply failed");
-      received.push(record);
-      if (record.epoch) context.transcript.root.store.epoch = record.epoch;
-      if (record.after !== undefined) context.transcript.root.store.after = record.after;
-    }, setAlert(text: string) { error.textContent = text; }, element: () => error, schedule() {}, setTimeout(callback: () => void) { retries.push(callback); }, clearTimeout() {} };
-    runInNewContext(connect + ";connect()", context);
-    sources[0].onopen?.();
-    sources[0].onmessage?.({ data: '{"type":"reset","epoch":"new","after":3}' });
-    assert.equal(received.length, 1, name);
-    sources[0].onerror?.();
-    assert.equal(sources[0].closed, true);
-    retry();
-    assert.equal(sources[1].url, '/events?koa=i1&epoch=new&after=3');
-    teardown();
-    assert.equal(sources[1].closed, true);
-    restore({ persisted: false });
-    assert.equal(sources.length, 2);
-    restore({ persisted: true });
-    assert.equal(sources.length, 3);
-    assert.equal(sources[2].url, '/events?koa=i1&epoch=new&after=3');
-    restore({ persisted: true });
-    assert.equal(sources.length, 3);
-    sources[2].onmessage?.({ data: '{"type":"bad"}' });
-    assert.equal(sources[2].closed, true);
-    assert.equal(error.textContent, "This page cannot show koa's state: Apply failed. Reload the pane.");
-    assert.equal(sources[2].onmessage, null);
-    assert.equal(sources[2].onerror, null);
-    assert.equal(sources[2].onopen, null);
-    assert.equal(retries.length, 0);
-    teardown();
-    restore({ persisted: true });
-    assert.equal(sources.length, 3);
-    assert.equal(error.textContent, "This page cannot show koa's state: Apply failed. Reload the pane.");
   }
-});
-
-test('the RPC feed reconnects with the cursor applied before pagehide', async () => {
-  const connect = await connectSource('page/page.ts', true);
-  const store = { epoch: '', after: -1 }, opened = Promise.withResolvers<void>();
-  const calls: unknown[][] = [], signals: AbortSignal[] = [];
-  const listeners = new Map<string, (event?: { persisted: boolean }) => void>();
-  runInNewContext(connect + ';connect()', {
-    AbortController, switching: undefined, metrics: undefined, probe: undefined,
-    koaInstance: 'i1', state: { view: { type: 'root' } }, transcript: { root: { store } },
-    sessionOf: () => ({}), console, reloading: false, schedule() {}, setAlert() {}, clearTimeout() {},
-    window: { addEventListener(name: string, fn: (event?: { persisted: boolean }) => void) { listeners.set(name, fn); } },
-    apply(record: { epoch: string; after: number }) { Object.assign(store, record); opened.resolve(); },
-    async *events(view: unknown, instance: unknown, cursor: unknown, signal: AbortSignal) {
-      calls.push([view, instance, cursor]); signals.push(signal);
-      if (calls.length === 1) yield { type: 'reset', epoch: 'new', after: 3 };
-      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-    },
-  });
-  await opened.promise;
-  listeners.get('pagehide')?.();
-  assert.equal(signals[0].aborted, true);
-  listeners.get('pageshow')?.({ persisted: true });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[null, 'i1', null], [null, 'i1', { epoch: 'new', after: 3 }]]);
-  listeners.get('pagehide')?.();
-  assert.equal(signals[1].aborted, true);
+  const received: object[] = [];
+  const retries: (() => void)[] = [];
+  const retry = () => { const callback = retries.shift(); assert.ok(callback); callback(); };
+  let teardown: () => void = () => {};
+  let restore: (event: { persisted: boolean }) => void = () => {};
+  const error = { textContent: '' };
+  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
+    if (record.type === "bad") throw Error("Apply failed");
+    received.push(record);
+    if (record.epoch) context.transcript.root.store.epoch = record.epoch;
+    if (record.after !== undefined) context.transcript.root.store.after = record.after;
+  }, setAlert(text: string) { error.textContent = text; }, element: () => error, schedule() {}, setTimeout(callback: () => void) { retries.push(callback); }, clearTimeout() {} };
+  runInNewContext(connect + ";connect()", context);
+  sources[0].input.resolve({ type: 'reset', epoch: 'new', after: 3 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(received.length, 1);
+  sources[0].input.resolve(undefined);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(sources[0].signal.aborted, true);
+  retry();
+  assert.deepEqual({ ...sources[1].cursor }, { epoch: 'new', after: 3 });
+  teardown();
+  assert.equal(sources[1].signal.aborted, true);
+  restore({ persisted: false });
+  assert.equal(sources.length, 2);
+  restore({ persisted: true });
+  assert.deepEqual(sources.map(({ view, instance, cursor }) => [view, instance, cursor && { ...cursor }]), [
+    [null, 'i1', null], [null, 'i1', { epoch: 'new', after: 3 }], [null, 'i1', { epoch: 'new', after: 3 }],
+  ]);
+  restore({ persisted: true });
+  assert.equal(sources.length, 3);
+  sources[1].input.resolve({ type: 'reset', epoch: 'late', after: 4 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(received.length, 1, 'a late record must not be applied');
+  assert.equal(retries.length, 0, 'a late record must not schedule a reconnect');
+  sources[2].input.resolve({ type: 'bad' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(sources[2].signal.aborted, true);
+  assert.equal(error.textContent, "This page cannot show koa's state: Apply failed. Reload the pane.");
+  assert.equal(retries.length, 0);
+  teardown();
+  restore({ persisted: true });
+  assert.equal(sources.length, 3);
+  assert.equal(error.textContent, "This page cannot show koa's state: Apply failed. Reload the pane.");
 });
 
 test("stream metrics use the selected mode in a Kido page", async () => {
   const connect = await connectSource("page/page.ts");
   for (const mode of ["applied", "frame"]) {
     const waiting: (() => void)[] = [], metrics = { mode, bytes: 0, pending: [], samples: [], frames: new Set(), timer: undefined, waiting };
-    class EventSource {
-      onmessage?: (event: { data: string }) => void;
-      constructor() { queueMicrotask(() => this.onmessage?.({ data: '{"type":"flush","id":7,"t":1000,"bytes":1234}' })); }
-    }
-    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, koaInstance: "i1", EventSource, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {} });
-    await Promise.resolve();
+    const sampled = Promise.withResolvers<void>();
+    async function* events() { yield { type: 'flush', id: 7, t: 1000, bytes: 1234 }; sampled.resolve(); }
+    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, koaInstance: "i1", AbortController, events, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
+    await sampled.promise;
     assert.equal(metrics.waiting.length, mode === "frame" ? 1 : 0);
     for (const waiter of metrics.waiting.splice(0)) waiter();
     assert.deepEqual(JSON.parse(JSON.stringify(metrics.samples)), [{ t: 1000, [mode]: 1012, bytes: 1234, clockError: 0, stages: { id: 7, received: 1012, visibility: "visible" } }]);
@@ -3269,7 +3257,7 @@ async function revealPage(clientHeight = 100) {
     scrollHeight: { get: () => (hooks.read?.('scrollHeight', box), layout.flush(), total()), set: (value: number) => { layout.flush(); height = value; layout.flush(); } },
     clientHeight: { get: () => (hooks.read?.('clientHeight', box), client), set: (value: number) => { client = value; layout.flush(); } },
   });
-  const sources = app.eventSources;
+  const sources = app.feeds;
   let seen = '';
   const step = (ms: number) => {
     clock += ms;
@@ -3296,7 +3284,7 @@ async function revealPage(clientHeight = 100) {
   };
   const patch = (revision: number, suffix: string, final = false) => evaluate(`apply({type:'patch',seq:0,baseRevision:${revision - 1},revision:${revision},final:${final},stop:'',error:'',blocks:[{index:0,suffix:${JSON.stringify(suffix)}}]})`);
   const put = (text: string) => evaluate(`put({seq:0,revision:0,kind:'assistant',final:false,blocks:[{type:'text',text:${JSON.stringify(text)}}]})`);
-  const deliver = (record: object, index?: number) => { if (!sources.length) evaluate('connect()'); (index === undefined ? sources.findLast(source => !source.closed) : sources[index])?.onmessage?.({ data: JSON.stringify(record) }); };
+  const deliver = (record: object, index?: number) => { if (!sources.length) evaluate('connect()'); (index === undefined ? sources.findLast(source => !source.closed) : sources[index])?.source.take(record); };
   step(0); step(0);
   return { app, evaluate, html, bars, pres, queued, timers, step, patch, put, layout, deliver, hooks };
 }
@@ -4130,7 +4118,7 @@ test('editor results apply once to the opener and the owning draft after a view 
     editor.setText('Root draft');openEditor();`);
   evaluate(`const root=records[0];viewTo('agent');const {topics,merged,...common}=root;
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
-    const deliver=(stream,record)=>sourceFor(stream).onmessage({data:JSON.stringify(record)});
+    const deliver=(stream,record)=>stream.source.take(record);
     Object.assign(window,{child,deliver});deliver(childStream,child);deliver(childStream,{type:'reset',epoch:'child',more:false,items:[]});
     editor.setText('Child draft');`);
   await evaluate('openEditor()');
@@ -4954,7 +4942,7 @@ test('the retained root restores the same measured rows and reader position with
   page.reader(page.bottom() - 150); page.settle(3);
   const top = page.top();
   page.evaluate(`window.held=rowsOf(28)[0];window.measure=transcript.heights.get(window.held.dataset.key);window.item=transcript.store.items.get(28)`);
-  page.evaluate(`connect();viewTo('a');const root=widgetRoot;sourceFor(childStream).onmessage({data:JSON.stringify({...state,type:'state',sessionId:'child',view:{id:'a',type:'subagent',path:[...root.view.path,{id:'a',name:'child',type:'agent'}]}})});sourceFor(childStream).onmessage({data:JSON.stringify({type:'reset',epoch:'child',items:[],more:false})})`);page.settle(3);
+  page.evaluate(`connect();viewTo('a');const root=widgetRoot;childStream.source.take({...state,type:'state',sessionId:'child',view:{id:'a',type:'subagent',path:[...root.view.path,{id:'a',name:'child',type:'agent'}]}});childStream.source.take({type:'reset',epoch:'child',items:[],more:false})`);page.settle(3);
   let requests = 0;
   page.app.context.fetch = async () => { requests++; return { ok: false, json: async () => ({}) }; };
   page.deliver({ type: 'item', item: { ...page.text(0), revision: 1 } }, 0);
@@ -5333,7 +5321,7 @@ test('a name link opens the view of its agent, and a pane link still focuses the
   app.context.window.ko = { focus: (pane: string) => { focused.push(pane); } };
   for (const target of [link.view, link.pane]) app.listeners.get('click')?.({ target, preventDefault() {} });
   assert.deepEqual(JSON.parse(app.run('JSON.stringify(window.calls)')), []);
-  assert.equal(new URL(app.eventSources[0].url, 'http://ko').searchParams.get('view'), 'v1');
+  assert.equal(app.feeds[0].view, 'v1');
   assert.deepEqual(focused, ['p3']);
   assert.equal(link.twin.className, 'ko-mention');
   assert.equal(link.twin.getAttribute('data-view'), 'v1');

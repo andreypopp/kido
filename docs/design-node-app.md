@@ -26,9 +26,8 @@ The rules of the boundary:
   crosses as
   `JSON.stringify` gives it: a `Date` arrives as a string.
 
-koa uses the runtime for one path today, its feed stream under
-`--metrics-transport rpc` ("koa's measured slice"). The port of koa
-and of kodiff is plans/node-app.md.
+koa uses the runtime for its feed stream ("koa's measured slice");
+the port of the rest of koa and of kodiff is plans/node-app.md.
 
 ## The pieces
 
@@ -473,24 +472,23 @@ page swap loses the uploads in flight.
 
 ## koa's measured slice
 
-koa serves its feed stream through the runtime beside `/events`, to
-measure the transport before any port. `koa/koa-events.ts` is a
-server module with the feed stream `events` and one call,
-`promptHistory`; `koa/koa-events-resolver.ts` binds them to koa's
-program. Both transports share the feed's subscribers
-(`koa/koa-feed.ts`) and its cap. koa's page bundle holds both
-transports, and `--metrics-transport rpc` (with `--metrics`) selects
-the RPC feed; koa's page type check goes through `koapp check`.
+koa's feed stream is the runtime's: `koa/koa-events.ts` is a server
+module with the feed stream `events` and one call, `promptHistory`;
+`koa/koa-events-resolver.ts` binds them to koa's program. The
+stream drains the subscriber's queue of the feed (`koa/koa-feed.ts`)
+with its cap. koa's page type check goes through `koapp check`.
 koa is not bundled, so `koa/koa.ts` writes the registry of its one
 server module by hand. `events` requires the dispatcher's signal in
 its last parameter and refuses a call without it, so a wrong number
 of arguments cannot leave a subscriber behind.
 
-`make -C koa measure` (`koa/scripts/measure-feed.ts`) runs the
-measure in headless WebKit with `--metrics` and alternates the two
-transports: a streamed answer, a cold open of a long session, a
+The transport was measured against koa's earlier `/events` stream
+before it replaced it. `make -C koa measure`
+(`koa/scripts/measure-feed.ts`) runs the measure in headless WebKit
+with `--metrics`: a streamed answer, a cold open of a long session, a
 resume with a cursor, a switch to a subagent's view and back, and a
-burst of patches through the real broadcast path. The pass rule of the slice was the median
+burst of patches through the real broadcast path
+(`KOA_MEASURE_CASE=E`). The pass rule of the slice was the median
 and the 95th percentile of received, applied and frame within 5% or
 1 ms of the present transport. The result on a loaded host:
 

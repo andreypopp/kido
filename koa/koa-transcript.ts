@@ -14,7 +14,7 @@ import { pathArg, type Annotation } from "./koa-records.ts";
 import { isRelation, isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
 import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor } from "./koa-records.ts";
-import { send, follow, expire, closeFeeds, feedOpen, responseFeed, queryCursor, broadcastRecord, type Subscriber } from "./koa-feed.ts";
+import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import type { JobPlace, AgentRef, AgentOutcome, JobRef, JobEnd, Inbound, AgentDetails, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -771,7 +771,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!Number.isSafeInteger(cursor.after) || cursor.after < -1) { body(subscriber, [], "end"); return; }
       body(subscriber, catchUp(cursor.after), "reset");
     } else { if (counters) counters.resets++; body(subscriber, reset(), "reset"); }
-    if (!feedOpen(subscriber)) return;
+    if (subscriber.closed) return;
     follow(subscribers, subscriber, view, document);
     if (counters) body(subscriber, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), "live");
   };
@@ -784,7 +784,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     return { entries };
   };
-  const handle = (request: IncomingMessage, req: ServerResponse, view: string): boolean => {
+  const handle = (request: IncomingMessage, req: ServerResponse): boolean => {
     const url = new URL(request.url ?? "/", "http://ko");
     if (request.method === "GET" && url.pathname.startsWith("/images/")) {
       const image = images.get(url.pathname.slice(8));
@@ -798,8 +798,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       const topic = parseRootSelection(url.searchParams.get('topic'));
       if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
       else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
-    } else if (request.method === "GET" && url.pathname === "/events") {
-      open(responseFeed(req), view, url.searchParams.has("koa"), queryCursor(url.searchParams, -1));
     } else return false;
     return true;
   };

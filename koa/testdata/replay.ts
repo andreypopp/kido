@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { webview } from "../../webview/index.ts";
-import { assemblePage, readPage } from "../koa-assemble.ts";
+import { dispatcher, encoded } from "../../webview/app/server.ts";
+import { queueFeed, send, type Subscriber } from "../koa-feed.ts";
+import { APP_BUILD, assemblePage, readPage } from "../koa-assemble.ts";
 import { attachments, stepFile } from "../koa-attach.ts";
 import { readBody, respond, serveFile, wrongPostType } from "../koa-http.ts";
-import { pathArg, type Attachment, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
+import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
@@ -46,7 +48,7 @@ let tail: Promise<unknown> = Promise.resolve();
 const serial = <T>(run: () => Promise<T>): Promise<T> => { const result = tail.then(run); tail = result.catch(() => {}); return result; };
 const changed = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); waiting.add(() => { clearTimeout(timer); resolve(); }); });
 const held = new Map<string, () => void>();
-const subscribers = new Map<ServerResponse, string | null>();
+const subscribers = new Map<Subscriber, string | null>();
 const views = new Map<string | null, { rows: Map<number, WireItem>; queued: QueuedPrompt[] }>();
 const topicHost = createTopicHost();
 
@@ -71,8 +73,8 @@ const push = (records: PageRecord[], target: string | null = null) => {
         rows.set(record.seq, { ...item, blocks });
       }
     }
-    const line = `data: ${JSON.stringify(record)}\n\n`;
-    for (const [response, view] of subscribers) if (view === target) response.write(line);
+    const json = JSON.stringify(record);
+    for (const [subscriber, view] of subscribers) if (view === target) send(subscriber, json, "live");
   }
 };
 const pathAt = (view: string | null, seq: number, block: number) => {
@@ -85,25 +87,33 @@ const mismatch = (response: ServerResponse, text: string) => { mismatches++; las
 
 push(open);
 
-const events = (url: URL, response: ServerResponse) => {
-  if (url.searchParams.has("koa") && url.searchParams.get("koa") !== instance) { respond(response, 200, `data: ${JSON.stringify({ type: "reload" } satisfies PageRecord)}\n\n`, "text/event-stream"); return; }
-  const view = url.searchParams.get('view');
-  if (view !== null) {
-    const step = steps[index];
-    if (step?.on !== 'events' || step.view !== view) { mismatch(response, `expected ${step ? describe(step) : 'no subscription'}, got /events?view=${view}`); return; }
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.flushHeaders();
-    response.once('close', () => subscribers.delete(response)); subscribers.set(response, view);
-    index++; push(step.records, view); advanced(); return;
-  }
-  response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  if (url.searchParams.get('epoch')) response.write(':\n\n');
-  else for (const record of open) {
-    const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
-    response.write(`data: ${JSON.stringify(current)}\n\n`);
-  }
-  response.once("close", () => subscribers.delete(response));
-  subscribers.set(response, view);
-};
+async function* events(view: string | null, id: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+  if (id !== null && id !== instance) { yield { type: 'reload' } satisfies PageRecord; return; }
+  const queue = queueFeed(signal);
+  try {
+    await serial(async () => {
+      if (signal.aborted) return;
+      if (view !== null) {
+        const step = steps[index];
+        if (step?.on !== 'events' || step.view !== view) {
+          mismatches++; last = `expected ${step ? describe(step) : 'no subscription'}, got events(${view})`;
+          throw new Error(last);
+        }
+        subscribers.set(queue.subscriber, view);
+        index++; push(step.records, view); advanced();
+      } else {
+        subscribers.set(queue.subscriber, null);
+        if (!cursor?.epoch) for (const record of open) {
+          const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
+          send(queue.subscriber, JSON.stringify(current), 'reset');
+        }
+      }
+    });
+    for await (const record of queue) yield encoded<PageRecord>(record);
+  } finally { subscribers.delete(queue.subscriber); queue.close(); }
+}
+
+const rpc = dispatcher({ 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
 
 const control = async (request: IncomingMessage, response: ServerResponse, path: string) => {
   if (path === "/replay/status" && request.method === "GET") { respond(response, 200, JSON.stringify({ step: index, total: steps.length, mismatches, ...(last === undefined ? {} : { last }), pending: [...held.keys()] })); return; }
@@ -133,12 +143,12 @@ const control = async (request: IncomingMessage, response: ServerResponse, path:
   respond(response, 404, "{}");
 };
 
-const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : step.on === 'events' ? `/events?view=${step.view}` : `${step.on.method} ${step.on.path}`;
+const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : step.on === 'events' ? `events(${step.view})` : `${step.on.method} ${step.on.path}`;
 
 const handle = async (request: IncomingMessage, response: ServerResponse) => {
   const url = new URL(request.url ?? "/", "http://replay");
   if (wrongPostType(request)) { respond(response, 415, "{}"); return; }
-  if (request.method === "GET" && url.pathname === "/events") { await serial(async () => events(url, response)); return; }
+  if (rpc(request, response)) return;
   if (url.pathname.startsWith("/replay/")) { await control(request, response, url.pathname); return; }
   if (await attached.handle(request, response, () => {})) return;
   if (await stepFile(request, response, (seq, block) => pathAt(url.searchParams.get('view'), seq, block), dir, dir, () => {})) return;

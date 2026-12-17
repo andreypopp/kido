@@ -599,7 +599,7 @@ export function sse(input: NodeJS.ReadableStream, state: { text: string; records
     let end: number;
     while ((end = partial.indexOf("\n\n")) >= 0) {
       const line = partial.slice(0, end); partial = partial.slice(end + 2);
-      if (line === ":") continue;
+      if (line === "event: end\ndata:") continue;
       assert.match(line, /^data: [^\r\n]*$/);
       state.records.push(JSON.parse(line.slice(6)));
     }

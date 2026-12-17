@@ -4,11 +4,11 @@ import { writeFile, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { Readable } from "node:stream";
+
 import { execFileSync } from "node:child_process";
-import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
+import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
-import { realFixture } from "./koa-program-fixture.ts";
+import { fresh, realFixture } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, sendId?: string) => app.post("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
@@ -123,14 +123,14 @@ test("streamed reasoning, text and fragmented tool arguments reach the transcrip
 
 test("a bang command streams once, is replayed once and stays out of the provider", async t => {
   const app = await realFixture(t, { replies: [] });
-  const events = new AbortController();
-  t.after(() => events.abort());
+
+
   const sendId = crypto.randomUUID();
   assert.deepEqual(await (await send(app, "!echo bang-output", sendId)).json(), { disposition: 'handled', row: true, action: { type: 'none' } });
   const complete = await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.output.text === "bang-output\n")));
   assert.equal(complete.bash.find(item => item.phase === "completed")?.sendId, sendId);
-  const fresh = sse(Readable.from((await fetch(app.base + "events", { signal: events.signal })).body ?? []));
-  const replay = await fresh.until(ofType("reset"));
+  const reopened = await fresh(app, t);
+  const replay = await reopened.until(ofType("reset"));
   assert.equal(JSON.stringify(replay.items).split("bang-output\\n").length, 2);
   assert.equal(app.provider.requests.length, 0);
   let cursor = app.count();
@@ -139,9 +139,9 @@ test("a bang command streams once, is replayed once and stays out of the provide
   cursor = app.count();
   assert.equal((await app.post("abort", { target: "command" })).status, 200);
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)), cursor);
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const afterCancel = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset", record => record.items.some(item => item.kind === "bash" && item.result.cancelled)));
+
+
+  const afterCancel = await (await fresh(app, t)).until(ofType("reset", record => record.items.some(item => item.kind === "bash" && item.result.cancelled)));
   const stored = afterCancel.items.find(item => item.kind === "bash" && item.result.cancelled);
   assert.ok(stored && stored.kind === "bash");
   assert.equal(stored.result.cancelled, true);
@@ -181,10 +181,10 @@ test("restart keeps the session, the model and the thinking level", async t => {
   await send(app, "/restart");
   const urls = () => [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].flatMap(match => match[1] ?? []);
   await pollUntil(() => urls().length === 2, 10000, "the new koa incarnation");
-  const events = new AbortController();
-  t.after(() => events.abort());
-  const fresh = sse(Readable.from((await fetch(urls()[1] + "events", { signal: events.signal })).body ?? []));
-  const after = await fresh.until(ofType("state", record => record.life?.type === "ready"));
+
+
+  const reopened = await fresh({ base: urls()[1] }, t);
+  const after = await reopened.until(ofType("state", record => record.life?.type === "ready"));
   assert.equal(after.sessionId, before?.sessionId);
   assert.equal(after.thinking, "high");
   assert.equal(after.model?.id, before?.model?.id);
@@ -216,9 +216,9 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   cursor = app.count();
   assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.aborted === true && !record.turn), cursor);
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const replay = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset"));
+
+
+  const replay = await (await fresh(app, t)).until(ofType("reset"));
   const last = replay.items.findLast(item => item.kind === 'work');
   assert.ok(last && last.role === 'terminal');
   assert.equal(last.summary?.aborted, true);

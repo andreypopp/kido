@@ -264,10 +264,9 @@ The layers for a topic rule:
 ## Measurement
 
 `koa --metrics PATH` writes the page's rendering metrics
-(`koa/page/metrics.ts`); `--metrics-mode` selects the measure, and
-`--metrics-transport rpc` serves the feed through `@kido/app`.
-`make -C koa measure` compares the two feed transports in headless
-WebKit and writes its report to `build/koa-measure/`
-(design-node-app.md, "koa's measured slice"). It takes about ten
+(`koa/page/metrics.ts`); `--metrics-mode` selects the measure.
+`make -C koa measure` measures the feed in headless WebKit and
+writes its report to `build/koa-measure/`; `KOA_MEASURE_CASE=E`
+runs only the burst (design-node-app.md, "koa's measured slice"). It takes about ten
 minutes; run it through `async_bash`, and only for a change of the
 feed's transport.

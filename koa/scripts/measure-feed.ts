@@ -8,10 +8,8 @@ import type { MetricsSample, Observation } from '../koa-records.ts';
 
 const cases = ['A', 'B', 'C', 'D'] as const;
 const modes = ['applied', 'frame'] as const;
-const transports = ['sse', 'rpc'] as const;
 type Case = typeof cases[number];
 type Mode = typeof modes[number];
-type Transport = typeof transports[number];
 type Counters = Record<'bytes' | 'highWater' | 'resets' | 'cursors' | 'caps', number>;
 type Line = { samples: MetricsSample[]; observations: Observation[]; view?: string; flushes: number; subscribers: number } & Counters;
 type Run = Line[];
@@ -24,12 +22,12 @@ const repeats = 20, trials = 6;
 const ready = "!document.querySelector('#field').inert && !document.querySelector('#scroll').inert";
 const read = async (path: string): Promise<Run> => (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 
-async function run(browser: Browser, file: string, scenario: Case, mode: Mode, transport: Transport) {
+async function run(browser: Browser, file: string, scenario: Case, mode: Mode) {
   const hooks: (() => unknown)[] = [];
   try {
     const app = await realFixture({ after: hook => { hooks.push(hook); } }, {
       replies: scenario === 'D' ? child : scenario === 'B' ? [] : streaming,
-      args: ['--metrics', file, '--metrics-mode', mode, ...transport === 'rpc' ? ['--metrics-transport', 'rpc'] : []],
+      args: ['--metrics', file, '--metrics-mode', mode],
       ...(scenario === 'D' && { panes: [selfPane()] }),
       ...(scenario === 'B' && { setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 2000, 'saved')] }),
     });
@@ -99,7 +97,7 @@ async function run(browser: Browser, file: string, scenario: Case, mode: Mode, t
         await waitFeed(undefined, latestFlush(), 'the page applied the settled turn', line => before === undefined || line.cursors === before + 1);
       }
     }
-    const calls = scenario === 'A' ? await page.evaluate<number[]>(`window.koaMetrics.timeHistory(${JSON.stringify(transport)})`) : [];
+    const calls = scenario === 'A' ? await page.evaluate<number[]>(`window.koaMetrics.timeHistory()`) : [];
     if (scenario === 'A') assert.equal(calls.length, 200);
     await page.evaluate(`(async () => {
       await window.koaMetrics.flush();
@@ -143,14 +141,11 @@ const stats = (values: number[]) => {
   return n ? { median: (sorted[Math.floor((n - 1) / 2)] + sorted[Math.floor(n / 2)]) / 2, p95: sorted[Math.ceil(n * .95) - 1] } : undefined;
 };
 const fields = ['median', 'p95'] as const;
-type Stats = NonNullable<ReturnType<typeof stats>>;
-const within = (a: Stats, b: Stats) => fields.every(field => b[field] - a[field] <= Math.max(Math.abs(a[field]) * .05, 1));
 const fmt = (n: number) => Number(n.toFixed(2)).toString();
 function split(values: number[][]) {
   const odd = stats(values.filter((_, i) => i % 2 === 0).flat());
   const even = stats(values.filter((_, i) => i % 2 === 1).flat());
-  if (!odd || !even) return { delta: '—', stable: false };
-  return { delta: fields.map(field => fmt(even[field] - odd[field])).join('/'), stable: within(odd, even) && within(even, odd) };
+  return odd && even ? fields.map(field => fmt(even[field] - odd[field])).join('/') : '—';
 }
 function summary(values: number[][]) {
   const pooled = stats(values.flat());
@@ -194,7 +189,7 @@ async function burstProgram(dir: string) {
         do {
           if (performance.now() - started > 10000) throw new Error('burst writer did not drain');
           await new Promise(resolve => setImmediate(resolve));
-        } while ([...subscribers].some(subscriber => subscriber.type === 'queue' ? subscriber.bytes > (last ? 0 : 65536) : last ? subscriber.response.writableLength !== 0 : subscriber.response.writableNeedDrain));
+        } while ([...subscribers].some(subscriber => subscriber.bytes > (last ? 0 : 65536)));
       }
       return { busy, total: performance.now() - started, bytes: counters.bytes - bytes, caps: counters.caps };
     },
@@ -217,11 +212,11 @@ function receive(stream, record) {
 
 type Burst = { page: number; server: number; wall: number; bytes: number; caps: number };
 
-async function burstRun(browser: Browser, program: string, transport: Transport, file: string): Promise<Burst> {
+async function burstRun(browser: Browser, program: string, file: string): Promise<Burst> {
   const hooks: (() => unknown)[] = [];
   try {
     const app = await realFixture({ after: hook => { hooks.push(hook); } }, {
-      program, replies: [], args: ['--metrics', file, '--metrics-mode', 'applied', ...transport === 'rpc' ? ['--metrics-transport', 'rpc'] : []],
+      program, replies: [], args: ['--metrics', file, '--metrics-mode', 'applied'],
     });
     const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     hooks.push(() => page.close());
@@ -260,20 +255,19 @@ async function burst(out: string) {
   try {
     const program = await burstProgram(dir);
     const browser = await webkit.launch({ headless: true });
-    const runs: Record<Transport, Burst[]> = { sse: [], rpc: [] };
+    const runs: Burst[] = [];
     try {
-      for (let i = 1; i <= trials; i++) for (const transport of transports) {
-        console.log(`RUN E-applied-${transport}-${i}`);
-        runs[transport].push(await burstRun(browser, program, transport, join(out, `E-applied-${transport}-${i}.jsonl`)));
+      for (let i = 1; i <= trials; i++) {
+        console.log(`RUN E-applied-${i}`);
+        runs.push(await burstRun(browser, program, join(out, `E-applied-${i}.jsonl`)));
       }
     } finally { await browser.close(); }
-    const table = ['E: 20,000 patches; median [min–max]; A/A = even median − odd median', 'metric | SSE | RPC | SSE A/A | RPC A/A | RPC − SSE median'];
+    const table = ['E: 20,000 patches; median [min–max]; A/A = even median − odd median', 'metric | RPC | RPC A/A'];
     const row = (metric: keyof Burst, label: string, scale = 1) => {
-      const values = transports.map(transport => runs[transport].map(run => run[metric] * scale));
-      const medians = values.map(rows => stats(rows)!.median);
-      const summaries = values.map((rows, i) => `${fmt(medians[i])} [${fmt(Math.min(...rows))}–${fmt(Math.max(...rows))}]`);
-      const deltas = values.map(rows => fmt(stats(rows.filter((_, i) => i % 2 !== 0))!.median - stats(rows.filter((_, i) => i % 2 === 0))!.median));
-      table.push([label, ...summaries, ...deltas, fmt(medians[1] - medians[0])].join(' | '));
+      const values = runs.map(run => run[metric] * scale);
+      const median = stats(values)!.median;
+      const delta = stats(values.filter((_, i) => i % 2 !== 0))!.median - stats(values.filter((_, i) => i % 2 === 0))!.median;
+      table.push(`${label} | ${fmt(median)} [${fmt(Math.min(...values))}–${fmt(Math.max(...values))}] | ${fmt(delta)}`);
     };
     for (const [metric, label] of [['page', 'page applied'], ['server', 'server enqueue/write'], ['wall', 'server wall including drain']] as const) {
       row(metric, `${label} ms`);
@@ -285,7 +279,7 @@ async function burst(out: string) {
     const report = table.join('\n') + '\n';
     await writeFile(join(out, 'report-burst.txt'), report);
     process.stdout.write(report);
-    if (transports.some(transport => runs[transport].some(run => run.caps !== 0))) process.exitCode = 1;
+    if (runs.some(run => run.caps !== 0)) process.exitCode = 1;
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -300,48 +294,39 @@ else await measure(out);
 async function measure(out: string) {
 const started = performance.now();
 const browser = await webkit.launch({ headless: true });
-const table = ['case mode metric | SSE median/p95 [run median range/p95 range] | RPC median/p95 [run median range/p95 range] | SSE A/A Δmedian/Δp95 (even − odd) | RPC A/A Δmedian/Δp95 (even − odd) | check'];
-let failed = false, inconclusive = false;
+const table = ['case mode metric | RPC median/p95 [run median range/p95 range] | RPC A/A Δmedian/Δp95 (even − odd) | check'];
+let failed = false;
 try {
   for (const scenario of cases) for (const mode of modes) {
-    const results: Record<Transport, Measurement[]> = { sse: [], rpc: [] };
-    for (let trial = 1; trial <= trials; trial++) for (const transport of transports) {
-      const label = `${scenario}-${mode}-${transport}-${trial}`;
+    const results: Measurement[] = [];
+    for (let trial = 1; trial <= trials; trial++) {
+      const label = `${scenario}-${mode}-${trial}`;
       console.log(`RUN ${label}`);
       try {
-        results[transport].push(await run(browser, join(out, `${label}.jsonl`), scenario, mode, transport));
+        results.push(await run(browser, join(out, `${label}.jsonl`), scenario, mode));
       } catch (error) {
         table.push(`${label} | ERROR | ${String(error).split('\n')[0]} | FAIL`);
         console.error(error);
         failed = true;
-        results[transport].push({ lines: [], calls: [] });
+        results.push({ lines: [], calls: [] });
       }
     }
-    await writeFile(join(out, `${scenario}-${mode}-calls.json`), JSON.stringify({ sse: results.sse.map(run => run.calls), rpc: results.rpc.map(run => run.calls) }));
+    await writeFile(join(out, `${scenario}-${mode}-calls.json`), JSON.stringify(results.map(run => run.calls)));
     const timings: Metric[] = mode === 'frame' ? ['received', 'frame'] : ['applied'];
     const metrics: Metric[] = [...timings, 'duration', 'gap', ...counters, ...scenario === 'A' ? ['call' as const] : []];
-    const sse = results.sse.map(observations), rpc = results.rpc.map(observations);
+    const rows = results.map(observations);
     for (const metric of metrics) {
-      const before = sse.map(row => row[metric]), after = rpc.map(row => row[metric]);
-      const a = split(before), b = split(after);
-      let verdict = '—';
-      if (timings.includes(metric)) {
-        const baseline = stats(before.flat()), candidate = stats(after.flat());
-        verdict = !baseline || !candidate || [...before, ...after].some(row => !row.length) ? 'FAIL'
-          : !a.stable || !b.stable ? 'INCONCLUSIVE'
-          : within(baseline, candidate) ? 'PASS' : 'FAIL';
-      } else if (metric === 'caps') {
-        verdict = [...before, ...after].every(row => row[0] === 0) ? 'PASS' : 'FAIL';
-      }
+      const values = rows.map(row => row[metric]);
+      const verdict = timings.includes(metric) ? (values.every(row => row.length) ? 'PASS' : 'FAIL')
+        : metric === 'caps' ? (values.every(row => row[0] === 0) ? 'PASS' : 'FAIL') : '—';
       failed ||= verdict === 'FAIL';
-      inconclusive ||= verdict === 'INCONCLUSIVE';
-      table.push(`${scenario} ${mode} ${metric} | ${summary(before)} | ${summary(after)} | ${a.delta} | ${b.delta} | ${verdict}`);
+      table.push(`${scenario} ${mode} ${metric} | ${summary(values)} | ${split(values)} | ${verdict}`);
     }
   }
 } finally {
   await browser.close();
 }
-const verdict = failed ? 'FAIL' : inconclusive ? 'INCONCLUSIVE' : 'PASS';
+const verdict = failed ? 'FAIL' : 'PASS';
 table.push(`Duration: ${fmt((performance.now() - started) / 1000)} s`, verdict);
 const report = table.join('\n') + '\n';
 await writeFile(join(out, 'report.txt'), report);
