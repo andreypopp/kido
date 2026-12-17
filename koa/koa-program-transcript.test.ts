@@ -141,7 +141,7 @@ test('the program feed sends a burst of notices in order', async t => {
     }` },
   });
   await app.until(ofType('state', record => record.life.type === 'ready'));
-  assert.equal((await app.post('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await app.call('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
   await app.until(ofType('item', ({ item }) => item.kind === 'notify' && item.text.text === messages.at(-1)));
   assert.deepEqual(app.records().flatMap(record => record.type === 'item' && record.item.kind === 'notify' && record.item.text.text.startsWith('burst ') ? [record.item.text.text] : []), messages);
 });
