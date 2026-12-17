@@ -82,7 +82,7 @@ import PaneGeometry
         owner.sidebar.tabs.move = probe
         let activate = owner.sidebar.list.activateDestination
         owner.sidebar.list.activateDestination = { [weak self] destination, focus in
-            if case .pane(let target) = destination.selection { self?.sent.append((.jump(target), { _ in })) }
+            if case .pane(let target, _) = destination.selection { self?.sent.append((.jump(target), { _ in })) }
             activate(destination, focus)
         }
         let queue = pending

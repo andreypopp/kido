@@ -3027,71 +3027,47 @@ click on the pane row does and shows the record in the app's own
 client of that pane; it sends no message to the program.
 
 The shown record is client state of the app, not of the program:
-another client of the same koa
-pane, such as a phone, shows its own view. `Connection` holds one
-value for each server instance and pane (`ShownRecord` in
-`SidebarFeed/Rows.swift`: the root, a record id, or no record), so
-every window of one place highlights the same record. No entry means
-that the app does not know the view yet, and the sidebar draws it as
-the root. While the pane is the focused pane and its value names one
-of its records, that record row is the focused row and the pane row
-is not; otherwise the pane row is, as for every pane, and the path to
-the marked record shows ([Folded children](#folded-children)). The
-pane stays the focused pane: the tab and the title do not change.
-While the value is not the root and the pane's `inbox` is open, a
-click or Return on the pane row shows the root again.
+another client of the same koa pane, such as a phone, shows its own
+view. The page is the one source of it. A window marks a pane from the
+last report of the webview that this window keeps for the pane, shown
+or hidden ("Hidden pages"), and from nothing else
+(`WindowOwner.shownRecords`; `ShownRecord` in `SidebarFeed/Rows.swift`:
+the root, a record id, or no record). Two windows of one place hold
+two pages, so each marks its own; a shared mark could disagree with
+one of them. A pane without a report (no webview in this window, a
+document that has not finished loading) is drawn as the root. While
+the pane is the focused pane and its report names one of its records,
+that record row is the focused row and the pane row is not; otherwise
+the pane row is, as for every pane, and the path to the marked record
+shows ([Folded children](#folded-children)). The pane stays the
+focused pane: the tab and the title do not change. While the report
+is not the root and the pane's `inbox` is open, a click or Return on
+the pane row shows the root again.
 
-The value has two writers: an activation, and a page that switches
-its own view. A page reports the record of its view in its location
-(`record=`, docs/design-koa.md, "Views"): absent is no record, the
-empty id is the root. `WebviewPaneView` reads it after the document
-has finished loading and on each later change of its URL; a location
-without `record=` at the load is not yet a report. After a write,
-each window calls the page's hook `window.__koSelect` in its webview
-of that pane, except the webview whose report made the write. A pick
-is done when the hook call completes, not when a later location names
-it: two fast picks that end on the shown record change no location,
-and an echo that never comes must not swallow the page's next own
-switch. While a hook call of the webview has not completed, its
-location changes update the last seen record and write nothing, so
-an older location does not undo a newer pick. When the last call
-completes and the hook returned the shown record, that record is the
-last report, also for the document's first report: a location that
-differs from it is the page's own switch during the call and is a
-write. After that, each change of the location's record is a write.
-A pick that koa refuses or holds returns nothing and blocks nothing
-after its call completes; a held pick at a load keeps the rule of the
-first report below. A snapshot update never calls the hook: a second
-call for a pick in flight would switch again.
+A page reports the record of its view in its location (`record=`,
+docs/design-koa.md, "Views"): absent is no record, the empty id is
+the root. `WebviewPaneView` reads it when the document has finished
+loading and on each later change of its URL; every read is a report,
+including the first. A commit of a new document, a close and a
+termination of the web content process clear the report; the
+termination also loads the page again. A retained hidden webview
+keeps its report, because its page stays live.
 
-When a document has finished loading and the pane has a value, the
-app sends the value through the hook even when the URL names the same
-record, because the URL at the load is not the view that the page
-restores; the page applies it in place of its restore, and the
-document's first report does not change the value. So an activation
-with no mounted page applies when the page loads. With no value, the
-document's first report becomes the value, so a restored page keeps
-its own view.
-
-`Connection` checks every write and every directory model against one
-model, its own, so the value never names a record that does not
-exist; no timer moves it. A write of a
-record that the pane does not list yet waits beside the value, which
-does not change: a page can show a new topic or child before ko's
-status reaches the directory. The directory model that lists it
-applies it, and a later write replaces the wait. While a pick
-waits, the document's first report is not a write: the pick waits
-for its record,
-and a cold page reports its restore before the directory catches up. At each directory
-model, the entry of a gone pane is removed. When the value's record
-left the pane's records, `Connection` takes the first live report of
-the pane's mounted webviews, or removes the entry (the root), and only
-then notifies the windows, once. A page that still reports the gone
-record (its `view_gone` has not arrived) does not write it back. A
-window whose snapshot is older than the connection's model can draw
-one frame of an older highlight; no hook follows from it. A pick that
-koa refuses while its record stays listed keeps its highlight until
-the page's next own switch.
+An activation is a command, not a mark: it calls the page's hook
+`window.__koSelect` in the webview of the window that presents the
+pane after the activation's routing (in All Sessions, the window that
+already shows the session, not the window that was clicked), and the
+mark moves only when the page reports the switch. The hook returns
+nothing. The place also remembers the last view that was picked or
+reported for each server instance and pane (`Connection.wanted`); an
+entry of a gone pane goes at the next directory model. A document
+that finishes loading (a place switch, a released hidden page, koa's
+`/restart` or `/reload`, a reconnect, the Reload menu) gets that
+view through the hook, because the URL at the load is not always the
+view that the page restores. The app reads the remembered view before
+the document's first report, which replaces it, then reports the URL
+and sends the view that it read. A page that
+cannot apply it keeps its own view, and the mark shows that view.
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the

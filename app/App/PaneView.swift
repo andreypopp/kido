@@ -91,7 +91,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     nonisolated private let callbackContext: CallbackContext
     nonisolated var host: Host { callbackContext.host }
     var onURL: (String) -> Void = { _ in }
-    var reportRecord: (ShownRecord?, Bool) -> ShownRecord? = { _, _ in nil }
+    var recordReported: (ShownRecord?) -> Void = { _ in }
+    var wantedRecord: () -> ShownRecord? = { nil }
     var onSelect: () -> Void = {}
     var onCellChange: () -> Void = {}
     var onFontChange: (Float) -> Void = { _ in }

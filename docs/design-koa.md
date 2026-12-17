@@ -698,8 +698,13 @@ location at once; a write that keeps the record (a settled position)
 waits 500 ms, so a fast series of positions writes once. The app
 reads the record from the location, and a delayed write could skip a
 switch that returns to the URL's record before it, or name a view
-that a later pick has replaced. Nothing is written while a restore is
-pending, including the root's view of a child restore. A restore reads `record=` once: when the first ready root
+that a later pick has replaced. `record=` follows the shown view in
+every state, so an old record never outlives a session switch: while
+the root is not ready, the location keeps its other parameters and
+drops `record=` (no view); a ready root without a session file still
+writes the record of its view. Nothing is written
+while a restore is pending, including the root's view of a child
+restore. A restore reads `record=` once: when the first ready root
 state lists that subagent or job among its children, the page opens
 its view, with the root's saved topic kept for the return; else it
 shows the root. The location is the one source of the view to
@@ -3337,11 +3342,10 @@ The selection hook `window.__koSelect(id)` takes a status record id
 (a topic, a subagent or a job, or the empty id for all topics) and
 runs the page's own switch to that view, as a link in the page does;
 the id of the shown record and an id that names no live view change
-nothing. It returns the record of the shown view when the location
-already names it, and nothing while the call is held or pending, so
-the app knows the view at the end of the call. The page reports the
-record of its shown view in its location (`record=`, "Views"), so
-the app reads what the page shows from the URL that it observes.
+nothing. It returns nothing: the hook is a command, and the page is
+the one writer of its view. The page reports the record of its shown
+view in its location (`record=`, "Views"), so the app reads what the
+page shows from the URL that it observes.
 The empty id and a topic's record switch the root's topic in the
 page, also from a child's view; a subagent's or a job's record opens
 its view's stream. No hook call sends a request that changes a view.
@@ -3355,7 +3359,7 @@ with the restored topic kept for a return. A held or later id that
 the ready root state does not list yet stays pending for that
 session: the app's status can list a record before the page's state
 does. The first later root state of the session that lists it
-applies it. A newer hook call, the user's own switch in the page and
+applies it, also while a child's view is shown. A newer hook call, the user's own switch in the page and
 a switch to another session cancel it; no timer does, because a
 record id is not reused, so an id that never appears never applies.
 

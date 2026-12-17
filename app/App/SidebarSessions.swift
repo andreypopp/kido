@@ -3,7 +3,7 @@ import KoModel
 import SidebarFeed
 
 struct SessionDestination: Equatable {
-    enum Selection: Equatable { case session, pane(Snapshot.Position) }
+    enum Selection: Equatable { case session, pane(Snapshot.Position, record: ShownRecord? = nil) }
     let target: SessionMenuRow.Target
     let selection: Selection
 }

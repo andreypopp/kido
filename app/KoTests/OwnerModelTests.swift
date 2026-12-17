@@ -102,61 +102,8 @@ import XCTest
         owner.sidebar.list.press(try XCTUnwrap(row()).id)
         wait("the record's pane is focused") { owner.testModel?.selection.pane == pick.pane.pane }
         let instance = try XCTUnwrap(owner.snapshot?.serverInstance)
-        XCTAssertEqual(owner.connection.shownRecords(in: instance)[pick.pane.pane], .record("agents/a-b"))
-        owner.sidebar.list.press(.pane(pick.pane.session, pick.pane.pane))
-        XCTAssertEqual(owner.connection.shownRecords(in: instance)[pick.pane.pane], .root)
+        XCTAssertEqual(owner.connection.wanted(instance: instance, pane: pick.pane.pane), .record("agents/a-b"))
         XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "")
-    }
-
-    func testDirectoryRecordRemovalAndAwaitedReport() throws {
-        let (owner, _) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selectable":true}"#)
-        let connection = owner.connection
-        let record = ShownRecord.record("agents/a-b")
-        wait("the directory lists the record") {
-            connection.model?.panes.contains { $0.status?.programStatus.records.contains { $0.id == "agents/a-b" } == true } == true
-        }
-        let live = try XCTUnwrap(connection.model)
-        let index = try XCTUnwrap(live.panes.firstIndex { $0.status?.programStatus.records.contains { $0.id == "agents/a-b" } == true })
-        let key = Connection.PaneKey(instance: .init(live.instance), pane: live.panes[index].id)
-        var changes: [ShownRecord?] = []
-        connection.shownChanged = { _, value in changes.append(value) }
-        connection.show(record, instance: key.instance, pane: key.pane)
-
-        var removed = live
-        removed.panes[index].status?.programStatus.records.removeAll { $0.id == "agents/a-b" }
-        connection.testDirectoryModel = removed
-        XCTAssertNil(connection.shownRecords(in: key.instance)[key.pane])
-        _ = connection.report(record, first: false, instance: key.instance, pane: key.pane)
-        XCTAssertEqual(changes, [record, nil])
-        connection.testDirectoryModel = live
-        XCTAssertEqual(connection.shownRecords(in: key.instance)[key.pane], record)
-        XCTAssertEqual(changes, [record, nil, record])
-
-        connection.testDirectoryModel = removed
-        _ = connection.report(record, first: false, instance: key.instance, pane: key.pane)
-        connection.show(.root, instance: key.instance, pane: key.pane)
-        connection.testDirectoryModel = live
-        XCTAssertEqual(connection.shownRecords(in: key.instance)[key.pane], .root)
-        XCTAssertEqual(changes, [record, nil, record, nil, .root])
-    }
-
-    func testFirstRootReportDoesNotReplaceAnAwaitedTopicPick() throws {
-        let id = "topic/00000001-bbbbbbbb"
-        let (owner, _) = try recordOwner(#"{"type":"set","id":"topic/00000001-bbbbbbbb","state":"idle","selectable":true}"#)
-        let connection = owner.connection
-        wait("the directory lists the topic") {
-            connection.model?.panes.contains { $0.status?.programStatus.records.contains { $0.id == id } == true } == true
-        }
-        let live = try XCTUnwrap(connection.model)
-        let index = try XCTUnwrap(live.panes.firstIndex { $0.status?.programStatus.records.contains { $0.id == id } == true })
-        let instance = ServerInstance(live.instance), pane = live.panes[index].id
-        var behind = live
-        behind.panes[index].status?.programStatus.records.removeAll { $0.id == id }
-        connection.testDirectoryModel = behind
-        connection.show(.record(id), instance: instance, pane: pane)
-        _ = connection.report(.root, first: true, instance: instance, pane: pane)
-        connection.testDirectoryModel = live
-        XCTAssertEqual(connection.shownRecords(in: instance)[pane], .record(id))
     }
 
     func testRecordLocationDistinguishesRootRecordAndUnnamed() throws {

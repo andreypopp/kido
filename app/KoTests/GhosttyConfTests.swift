@@ -495,8 +495,10 @@ import XCTest
         owner.window.layoutIfNeeded()
         list.layoutSubtreeIfNeeded()
         var navigations = 0, selections = 0, intents = 0
-        list.activateDestination = { _, _ in navigations += 1 }
-        list.showRecord = { _, _, _ in selections += 1 }
+        list.activateDestination = { destination, _ in
+            navigations += 1
+            if case .pane(_, .some) = destination.selection { selections += 1 }
+        }
         list.onIntent = { intents += 1 }
         let selected = table.selectedRow
         let responder = owner.window.firstResponder

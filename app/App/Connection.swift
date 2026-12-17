@@ -131,48 +131,14 @@ import SidebarFeed
         let pane: PaneID
     }
 
-    private struct Shown {
-        var value: ShownRecord?
-        var awaited: String?
-    }
-    private var shownRecords: [PaneKey: Shown] = [:]
-    var shownChanged: (PaneKey, ShownRecord?) -> Void = { _, _ in }
-    var mountedReports: (PaneKey) -> [ShownRecord] = { _ in [] }
+    private var wanted: [PaneKey: ShownRecord] = [:]
 
-    func show(_ record: ShownRecord, instance: ServerInstance, pane: PaneID) {
-        let key = PaneKey(instance: instance, pane: pane)
-        guard model?.instance == instance.description, let pane = model?.pane(pane) else { return }
-        let before = shownRecords[key]?.value
-        if case .record(let id) = record, !live(record, in: pane) {
-            shownRecords[key] = Shown(value: before, awaited: id)
-            return
-        }
-        shownRecords[key] = Shown(value: record)
-        if before != record { shownChanged(key, record) }
+    func want(_ record: ShownRecord, instance: ServerInstance, pane: PaneID) {
+        wanted[PaneKey(instance: instance, pane: pane)] = record
     }
 
-    func report(_ record: ShownRecord?, first: Bool, instance: ServerInstance, pane: PaneID) -> ShownRecord? {
-        let key = PaneKey(instance: instance, pane: pane)
-        if first, let value = shownRecords[key]?.value, model?.instance == instance.description {
-            return record == nil ? value : nil
-        }
-        if first, shownRecords[key]?.awaited != nil { return nil }
-        if let record { show(record, instance: instance, pane: pane) }
-        return nil
-    }
-
-    private func live(_ record: ShownRecord, in pane: KoSchema.PaneJson) -> Bool {
-        if case .record(let id) = record {
-            return pane.status?.programStatus.records.contains { $0.id == id } == true
-        }
-        return true
-    }
-
-    func shownRecords(in instance: ServerInstance) -> [PaneID: ShownRecord] {
-        Dictionary(uniqueKeysWithValues: shownRecords.compactMap { key, shown in
-            guard key.instance == instance, let record = shown.value else { return nil }
-            return (key.pane, record)
-        })
+    func wanted(instance: ServerInstance, pane: PaneID) -> ShownRecord? {
+        wanted[PaneKey(instance: instance, pane: pane)]
     }
 
     struct CloseIntent {
@@ -386,21 +352,11 @@ import SidebarFeed
         let previous = self.model
         let becameGroup = isHostAttempt
         presentation = .listed(model)
-        if !closeIntents.isEmpty || !shownRecords.isEmpty {
-            let panes = Dictionary(uniqueKeysWithValues: model.panes.map { ($0.id, $0) })
-            closeIntents = closeIntents.filter { key, _ in key.instance.description == model.instance && panes[key.pane] != nil }
-            for (key, before) in shownRecords {
-                var next = before
-                if key.instance.description == model.instance, let pane = panes[key.pane] {
-                    if let id = next.awaited, live(.record(id), in: pane) {
-                        next = Shown(value: .record(id))
-                    } else if let value = next.value, !live(value, in: pane) {
-                        next.value = mountedReports(key).first { live($0, in: pane) }
-                    }
-                } else { next = Shown() }
-                shownRecords[key] = next.value == nil && next.awaited == nil ? nil : next
-                if before.value != next.value { shownChanged(key, next.value) }
-            }
+        if !closeIntents.isEmpty || !wanted.isEmpty {
+            let panes = Set(model.panes.map(\.id))
+            func contains(_ key: PaneKey) -> Bool { key.instance.description == model.instance && panes.contains(key.pane) }
+            closeIntents = closeIntents.filter { contains($0.key) }
+            wanted = wanted.filter { contains($0.key) }
         }
         if previous?.instance != model.instance || sessionEditor == nil, let directory { sessionEditor = LayoutEditor(perform: { try directory.edit($0) }) }
         sessionEditor?.layoutChanged(revision: model.layout.revision)

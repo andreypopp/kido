@@ -49,7 +49,7 @@ declare global {
     koaFocused?: boolean;
     __koFind?: (query: string, backwards: boolean) => Promise<{ index: number; count: number; loading: boolean } | { cancelled: true } | null>;
     __koFindCancel?: () => void;
-    __koSelect?: (id: string) => string | undefined;
+    __koSelect?: (id: string) => void;
     __koQuoteSelection?: () => { record: string; quote?: string } | undefined;
     __koComposer?: (state: { type: 'focus' | 'quote' } | { type: 'prompt' | 'prompt_quote'; record: string }) => void;
     koaMetrics?: { flush(): Promise<void>; readonly after: number; readonly count: number; readonly items: WireItem[] };
@@ -285,10 +285,7 @@ if (window.ko) {
     selectRecord(id);
     if (widgetRoot?.sessionId && !listed(id, widgetRoot)) {
       nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
-      return;
     }
-    const shown = shownRecord();
-    if (new URLSearchParams(location.search).get('record') === shown) return shown;
   };
 }
 function rescope() {
@@ -815,29 +812,27 @@ function flushLocation() {
   if (restoringChild || wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
   try { history.replaceState(history.state, '', '/' + wantedSearch); } catch {}
 }
-function shownRecord(): string | undefined {
-  const view = state.view;
-  switch (view.type) {
-    case 'root': return topics.shown().type === 'all' ? '' : shownTopicRow()?.record;
-    case 'job': return view.record;
-    case 'subagent': return widgetRoot?.children?.find(child => child.view === view.id)?.id;
-  }
-}
 function writeLocation(live = false) {
   const view = state.view;
   let params: URLSearchParams;
-  if (view.type === 'root') {
-    if (!state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
+  if (view.type === 'root' && state.sessionFile && state.sessionId && state.life.type === 'ready') {
     const selection = topics.shown();
     let anchor: Anchor | undefined;
     if (live) anchor = transcript.scroll.mode.kind === 'reader' ? transcript.anchor() : undefined;
     else anchor = transcript.memory().positions.find(saved => saved.scope.view === view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
     params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
   } else params = new URLSearchParams(wantedSearch ?? location.search);
-  if (restoringChild) { wantedSearch = '?' + params; return; }
-  const record = shownRecord();
-  if (record === undefined) params.delete('record'); else params.set('record', record);
-  wantedSearch = '?' + params;
+  if (!restoringChild) {
+    let record: string | undefined;
+    switch (view.type) {
+      case 'root': if (state.life.type === 'ready') record = topics.shown().type === 'all' ? '' : shownTopicRow()?.record; break;
+      case 'job': record = view.record; break;
+      case 'subagent': record = widgetRoot?.children?.find(child => child.view === view.id)?.id; break;
+    }
+    if (record === undefined) params.delete('record'); else params.set('record', record);
+  }
+  wantedSearch = params.size ? '?' + params : '';
+  if (restoringChild) return;
   if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
   else if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
@@ -884,9 +879,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   let nativePick: string | undefined, restoreChild: string | undefined;
   if (root?.life.type === 'ready' && root.sessionId && nativeSelection.type !== 'ready') {
     const pick = nativeSelection.id;
-    if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
-    else if (pick !== undefined && !listed(pick, root)) nativeSelection = { type: 'pending', id: pick, session: root.sessionId };
-    else { nativePick = pick; nativeSelection = { type: 'ready' }; }
+    nativePick = takeNativePick(root);
     const id = pick ?? query.get('record');
     restoreChild = root.children?.find(child => child.id === id)?.view;
     if (restoreChild) restoringChild = true;
@@ -1164,6 +1157,13 @@ function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): R
 function listed(id: string, root: RootState) {
   return id === '' || root.topics.some(row => row.record === id) || !!root.children?.some(child => child.id === id);
 }
+function takeNativePick(root: RootState): string | undefined {
+  if (root.life.type !== 'ready' || !root.sessionId || nativeSelection.type === 'ready') return;
+  const { id } = nativeSelection;
+  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
+  else if (id !== undefined && !listed(id, root)) nativeSelection = { type: 'pending', id, session: root.sessionId };
+  else { nativeSelection = { type: 'ready' }; return id; }
+}
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
   if (selection) showTopic(selection.type === 'all' ? 'all' : selection.topic);
@@ -1264,6 +1264,8 @@ function hiddenRoot(record: RootRecord) {
       if (coverage) for (const [from, to] of root.aliases) if (previous?.aliases.get(from) !== to) reopenHistory(coverage, to);
     }
     invalidateTopics();
+    const pick = nativeSelection.type === 'pending' ? takeNativePick(root) : undefined;
+    if (pick !== undefined) selectRecord(pick);
     if (state.view.type === 'subagent') writeLocation();
     return;
   }

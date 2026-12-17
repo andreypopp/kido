@@ -108,7 +108,6 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var sessionAction: (SessionMenuRow.Target, SessionAction) -> Void = { _, _ in }
     var sessionMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
     var shown: (SessionMenuRow.Target) -> [PaneID: ShownRecord] = { _ in [:] }
-    var showRecord: (SessionMenuRow.Target, PaneID, ShownRecord) -> Void = { _, _, _ in }
     var closeRecord: (SessionMenuRow.Target, PaneID, String) -> Void = { _, _, _ in }
     var closePane: (SessionMenuRow.Target, SidebarRow, Bool) -> Void = { _, _, _ in }
     var releaseFocus: () -> Void = {}
@@ -438,8 +437,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             return
         }
         guard let (target, row) = pane(index), let position = row.clickTarget else { return }
-        if let record = row.recordActivation { showRecord(target, position.pane, record) }
-        activateDestination(.init(target: target, selection: .pane(position)), focus)
+        activateDestination(.init(target: target, selection: .pane(position, record: row.recordActivation)), focus)
     }
     func shownRecordsChanged() { render() }
     func isClosing(_ target: SessionMenuRow.Target, _ id: SidebarRow.ID) -> Bool { states[target]?.closing[id] != nil }

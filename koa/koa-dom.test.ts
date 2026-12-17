@@ -1111,11 +1111,22 @@ test('the native selection hook switches root topics locally and subscribes only
   });
 });
 
+test('a root that is not ready drops the record and a ready root without a session file writes root', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`apply({...records[0], sessionFile:undefined}); window.__koSelect('topic/bbbbbbbb');`);
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
+  evaluate("apply({...records[0], sessionFile:undefined, life:{type:'switching'}})");
+  assert.equal(app.context.location.href, 'http://koa/');
+  evaluate("apply({...records[0], sessionFile:undefined}); showTopic('all')");
+  assert.equal(app.context.location.searchParams.get('record'), '');
+});
+
 test('record changes write the location immediately but anchor changes wait', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
-  assert.equal(evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); flushLocation();
-    window.__koSelect('topic/bbbbbbbb');`), 'topic/bbbbbbbb');
+  evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); flushLocation();
+    window.__koSelect('topic/bbbbbbbb');`);
   assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb', 'the native pick reaches the URL before the timer');
   evaluate("showTopic('all')");
   assert.equal(app.context.location.searchParams.get('record'), '');
@@ -1161,6 +1172,24 @@ test('an early native topic pick survives a ready state that does not list it ye
     apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
     apply(ready); flushLocation()`);
   assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb');
+});
+
+test('a pending native topic pick applies when the hidden root lists it', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const [root, reset] = records, {topics, merged, ...common} = root;
+    connect(); const source = rootStream.source;
+    const deliver = (stream, record) => stream.onmessage({data:JSON.stringify(record)});
+    deliver(source, {...root, topics:topics.filter(row => row.id !== 'aaaaaaaa')});
+    deliver(source, reset);
+    window.__koSelect('topic/bbbbbbbb/a/child');
+    const child = {...common, sessionId:'child', view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}};
+    deliver(childStream.source, child);
+    deliver(childStream.source, {type:'reset',epoch:'child',items:[],more:false});
+    window.__koSelect('topic/aaaaaaaa');`);
+  assert.equal(evaluate('state.view.id'), 'agent');
+  evaluate("rootStream.source.onmessage({data:JSON.stringify(records[0])})");
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/aaaaaaaa');
 });
 
 test('the user\'s own topic switch cancels a pending native pick', async () => {
