@@ -15,7 +15,7 @@ them. A Rust/oxc `ko app` branch was dropped in favour of this plan.
   module imports runs on the server (user).
 - An export of a `"use server"` module is a function that returns a
   promise. Arguments and results are JSON values (user). The one
-  other argument is a single `FormData`, which carries bytes (user).
+  other argument type is `Upload`, which carries bytes (user).
 - The browser imports no `node:` module. Server code has all of Node
   and npm (user).
 - Enforcement is static only: the build's syntactic checks and a type
@@ -194,16 +194,15 @@ start order names a server main (`koapp build --main FILE`), which
 calls `serve` itself, as `main` of `koa/koa.ts` calls `webview` now:
 
 ```ts
-serve(options?: { target?: "pane" | "browser"; handler?: (request: IncomingMessage, response: ServerResponse) => boolean | Promise<boolean> }): Promise<Webview>
+serve(options?: { target?: "pane" | "browser" }): Promise<Webview>
 ```
 
 `serve` makes the `node:http` server, gives it to `webview()` and
 returns the SDK's `Webview`, so the surface, `status`, `end` and
-`close` stay the SDK's. It answers `/@rpc/...`, then asks `handler`,
-then serves the document for a GET of `/` with any query, else 404.
-`handler` is the raw path for what the RPC does not carry: the
-images and file previews of "koa on this runtime", until open
-question 2 is decided.
+`close` stay the SDK's. It answers `/@rpc/...` and serves the
+document for a GET of `/` with any query, else 404. It has no raw
+handler: calls, streams, uploads and byte calls carry everything
+that koa serves.
 
 ## The build
 
@@ -312,14 +311,15 @@ that:
   fail through their function properties.
 - `Call<F>`: each parameter satisfies `Json`, the last may be an
   `AbortSignal`, no parameter before a signal is optional, and the
-  result is `Promise<Json | void>`. The other accepted parameter
-  list is `[FormData]` or `[FormData, AbortSignal]`, where the type
-  is exactly `FormData` (assignable in both directions, so no union,
-  no optional and no subtype); `FormData` in any other position, or
-  inside a JSON value, fails `Json` through its methods. The build's
-  pass over the exports reads the same fact from the checker, to
-  make the form stub. `Stream<F>`: the same parameters
-  and an `AsyncGenerator` of `Json`.
+  result is `Promise<Json | void>`, or exactly `Promise<Blob>` or
+  `Promise<File>` for a byte call, whose parameters are then JSON
+  only. The one other accepted
+  parameter type is exactly `Upload` of `@kido/app` (assignable in
+  both directions, so no union and no optional), at any position.
+  An `Upload` inside a JSON value fails `Json` through its method,
+  and so does every other value that is not JSON. The build's pass
+  over the exports reads the positions of the `Upload` parameters
+  from the checker and writes them into the stub.
 
 **When it runs.** `koapp check` runs it, with incremental state.
 `koapp build` runs it and fails on an error, so no installed app
@@ -332,6 +332,106 @@ The checks say nothing about a value that lies about its type (a
 cast, an `any` from a library). The wire then carries what
 `JSON.stringify` gives: a `Date` arrives as a string. This is the
 accepted cost of no runtime validation.
+
+## The API
+
+A server module, `notes.ts`, and a page that uses it. The page
+imports the functions and calls them; nothing else is written.
+
+**A call.** An `async function`. One POST; the arguments and the
+result are each encoded as JSON once.
+
+```ts
+"use server";
+import { readFile } from "node:fs/promises";
+export async function read(path: string): Promise<{ text: string }> {
+  return { text: await readFile(path, "utf8") };
+}
+```
+
+```ts
+import { read } from "./notes.ts";
+const { text } = await read("/tmp/a.md");
+```
+
+**A stream.** An `async function*`. One request that stays open, of
+the document's budget of 4; each `yield` is one event, encoded as
+JSON once. The server pulls the next value only when the response
+takes writes.
+
+```ts
+export async function* watch(path: string): AsyncGenerator<{ text: string }> {
+  for await (const _ of fsWatch(path)) yield await read(path);
+}
+```
+
+```ts
+for await (const { text } of watch("/tmp/a.md")) show(text);
+```
+
+**An upload.** A parameter of type `Upload` takes a `Blob` or a
+`File` from the page. The bytes go in chunks of 768 KiB, each as raw
+bytes with no JSON and no base64 of the runtime's: 2 requests and
+one for each chunk, one after the other. The page copies one chunk
+at a time (`Blob.slice`); the server holds one chunk. No total
+limit.
+
+```ts
+import type { Upload } from "@kido/app";
+export async function attach(name: string, file: Upload): Promise<{ bytes: number }> {
+  await pipeline(file.stream(), createWriteStream(join(dir, name)));
+  return { bytes: file.size };
+}
+```
+
+```ts
+await attach(file.name, file);
+```
+
+**A byte call.** A function that returns `Promise<Blob>`. One GET,
+with the JSON arguments in the URL; the response is the bytes, with
+the blob's type and size, and no JSON. `fn.url(...)` gives the URL
+for an element, so the bytes go from the disk to WebKit's loader
+and the page's script holds no copy. `await fn(...)` gives a `Blob`,
+which the page then holds whole.
+
+```ts
+import { openAsBlob } from "node:fs";
+export async function image(id: string): Promise<Blob> {
+  return openAsBlob(pathOf(id), { type: "image/png" });
+}
+```
+
+```ts
+img.src = image.url(id);
+const blob = await image(id);
+```
+
+**Cancel.** A function that declares an `AbortSignal` as its last
+parameter can be cancelled, in any of the four forms; a `break` out
+of a stream's loop also cancels. The page passes its signal, and
+the server function gets the server's own signal in that
+parameter, aborted when the request closes. No request is added.
+
+```ts
+export async function search(query: string, signal?: AbortSignal): Promise<string[]> {
+  return grep(query, { signal });
+}
+```
+
+```ts
+const stop = new AbortController();
+const found = search("todo", stop.signal);
+stop.abort();
+```
+
+**What ko adds to each.** Every request is one proxy request of
+"Transport": one fetch slot in Kido.app, one connection or QUIC
+stream of the client, and one Unix connection to the program. On
+the serve stream every body, in both directions, is base64 in JSON
+messages of at most 64 KiB (`Data` in
+`ko_wire/src/protocol/webview.rs`). That cost is ko's, equal for
+koa's requests today, and no choice of this API changes it.
 
 ## The RPC wire
 
@@ -346,24 +446,91 @@ JSON, or 204 for no result. The server runs `fn(...args, signal)`.
 The identity header is required: a call without it is refused, so
 no request that a cross-origin form can make is a call.
 
-**A call with a form.** A function whose one parameter is `FormData`
-gets a form stub. The argument crosses as `multipart/form-data`, not
-JSON; the result is JSON as for every call. The stub cannot give the
-`FormData` to `fetch`: in Kido.app a `Blob` or `FormData` body
-reaches the scheme handler with no body at all (docs/design-app.md,
-"Webview panes", pinned by `WebviewPaneTests`). So the stub encodes
-it first (`new Response(form)` gives the bytes and the content type
-with its boundary) and posts the bytes with that type. The server
-parses them with the web `Request` of Node (`formData()`) and calls
-`fn(form, signal)`; a `File` in the form arrives as a `File`.
+**A call with an upload** (user). A server function takes bytes as
+an `Upload` argument, at any position; its other arguments stay
+JSON, and its result is JSON. A form is `(fields, file: Upload)`;
+there is no `FormData` case.
 
-The encoded form, files and boundaries together, is at most
-`MAX_BODY`, 1 MiB; the client refuses a larger one before it sends,
-with the transport case of `RpcError`. The runtime does not split a
-form. A larger upload is the app's sequence of calls, as koa's is
-now: one call for each slice of the file (`File.slice`, koa's 768
-KiB of `ATTACHMENT_LIMITS`) with its id and offset as fields, so the
-progress, the resume and the cancel between chunks stay the app's.
+```ts
+export type Upload = { readonly name?: string; readonly type: string; readonly size: number; stream(): ReadableStream<Uint8Array> };
+```
+
+A `Blob` has these members and a `File` also has the name, so the
+page passes a `Blob` or a `File` to the imported function with no
+second type for the browser: the mapping is structural. The server
+reads `upload.stream()`, which Node iterates with `for await`. So
+`Upload` itself has no iterator; with one, a `Blob` would not be
+an `Upload`.
+
+The runtime moves the bytes in chunks of 768 KiB (`UPLOAD_CHUNK` in
+the runtime; koa's present size, under `MAX_BODY` with room for
+nothing else, because a chunk's body is only bytes). The requests
+of one call, all under a call id that the client mints:
+
+1. **Open.** `POST /@rpc/MODULE/EXPORT` with the JSON arguments,
+   where each `Upload` position holds `{ name?, type, size }`. The
+   server keeps the call and answers at once.
+2. **Chunks.** `POST /@rpc/@upload/CALL/POSITION`, `Content-Type:
+   application/octet-stream`, with one slice of the blob
+   (`Blob.slice`, then bytes: a `Blob` body does not reach Kido.app's
+   scheme handler) and a flag on the last one. An empty upload sends
+   one empty last chunk. The function starts when the first chunk
+   of any upload arrives. The server answers a chunk only when the
+   function's stream has taken it (the `ReadableStream` has no queue
+   of its own), and the browser sends the next chunk of that upload
+   after the answer. That is the back-pressure: the server holds at
+   most one chunk for each upload, and a function that does not read
+   stops the browser. Each upload of a call has its own sequence,
+   one chunk in flight, so a function can read two uploads in any
+   order.
+3. **Result.** `POST /@rpc/@upload/CALL/result` waits for the
+   function and answers as a plain call does. A function that ends
+   before it read everything answers the chunk in flight with
+   "ended"; the stub stops and asks for the result.
+
+The runtime has no total size limit; the app sets its own (koa:
+`ATTACHMENT_LIMITS`). The server does not check that the bytes equal
+`size`; a short or long upload ends the stream with an error.
+
+Cancel: the caller's signal aborts the request in flight and posts
+`/@rpc/@upload/CALL/abort`. A chunk or result request that closes,
+an abort, or 30 s with no request of the call (a page that went)
+fails the stream and aborts the function's signal. An upload call
+uses one fetch slot for each upload that it sends, beside the
+budget of streams.
+
+If ko's proxy later streams request bodies, the same `Upload` API
+uses one request in place of the chunks, with no change for an app.
+
+**A byte call.** `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD`, the
+stream's URL form with the same 8 KiB limit; `fn.url(...args)`
+returns it, and `await fn(...args)` fetches it and gives
+`response.blob()`. The arguments are JSON only: no `Upload`.
+
+- The server answers with the blob's `type` as `Content-Type`, its
+  `size` as `Content-Length`, and the bytes from `blob.stream()`,
+  with the response's back-pressure. A blob of `fs.openAsBlob` reads
+  its file as the stream is read, so a large file uses no memory of
+  its size.
+- A `File` result gives its name as `Content-Disposition`. Every
+  byte response has `nosniff` and the sandbox CSP that `fileHeaders`
+  in `koa/koa-http.ts` sets now, because the bytes can be a document
+  that the user did not write.
+- A single `Range` is answered with 206 from `blob.slice`, which
+  costs nothing for a file blob. Whether Kido.app's scheme handler
+  gives WebKit a 206 that a `<video>` accepts is not checked; the
+  unit that adds a video checks it in `WebviewPaneTests`.
+- An element needs the URL: the proxy's CSP has `img-src 'self'
+  data:` (`ko_wire/src/http.rs`), so a `blob:` URL does not load,
+  and `window.ko.preview` takes only a URL of the pane's origin.
+- A byte call is a GET that an element can repeat, so the function
+  must be a read with no effect. The types cannot check that. A GET
+  carries no identity header: the build identity is in the URL, and
+  a byte call is the one RPC path that another origin's element can
+  request. It gives that origin no bytes back, but it is one more
+  reason for "no effect".
+- An error before the first byte is the JSON error with its status;
+  an element shows its broken state.
 
 **A stream.** `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD` through
 `EventSource`; `ARGS` is the JSON array, percent-encoded. The client
@@ -429,15 +596,17 @@ its edge does.
   binding (`sessionOf`) stays an argument. The access and scope
   table of `koa/koa.ts` becomes a wrapper that each function calls;
   a failed check throws.
-- **Uploads and drops.** The upload's create and delete are JSON
-  calls. The chunk route becomes a form call: the id, the offset and
-  one 768 KiB slice as a `File` field, with the present reply
-  (`UploadProgress`).
-- **Files.** `/images/`, `/path-previews/` and the step files answer
-  bytes to an `<img>` or to `window.ko.preview`, which take a URL.
-  They stay HTTP routes on `handler` until open question 2 is
-  decided; with `Blob` results they become functions, and koa's raw
-  handler goes.
+- **Uploads and drops.** The upload's create, chunk route and
+  progress become one function with an `Upload` argument, which
+  writes the stream to the attachment store; the page's chunk loop
+  (`koa/page/attach.ts`) goes. Progress in the page comes from the
+  stub's chunk answers (a progress callback of the client runtime).
+  Delete stays a JSON call. The limits of `ATTACHMENT_LIMITS` stay
+  koa's, but for `chunkBytes`, which the runtime owns.
+- **Files.** `/images/`, `/path-previews/` and the step files become
+  byte calls that return `openAsBlob` of the file, after the access
+  checks that the routes make now; the page's `<img>` and
+  `window.ko.preview` take `fn.url(...)`. koa's raw handler goes.
 - **The editor.** `/editor/open`, `/editor/path` and `/editor/ack`
   are calls. The result still arrives as state on the feed, with the
   `opener` token. The float pane is the server half's work with `ko
@@ -506,8 +675,12 @@ The rewrite of koa is a later plan, written after the slice passes.
 
 - Plain HTTP is the transport, with a budget of 4 open streams for
   each document (user). `MAX_IN_FLIGHT` does not move in this plan.
-- Bytes cross the RPC as a `FormData` argument (user): "A call with
-  a form".
+- Bytes cross the RPC as an `Upload` argument, in chunks with
+  back-pressure and no total limit (user): "A call with an upload".
+  The streamed proxy body in ko is not part of this plan.
+- A function that returns `Promise<Blob>` is a byte call with
+  `fn.url` (user's delegation): "A byte call". `serve` has no raw
+  handler.
 - The build reads the exports through the TypeScript API (user),
   not through a second parser.
 - `Command::Webview` replaces `Command::Page` when koa and kodiff
@@ -527,28 +700,3 @@ The rewrite of koa is a later plan, written after the slice passes.
    the login PATH finds the app and Node as it finds koa now; decide
    it in the plan of the move, with the `Koa` case and the `Config`
    case of plans/webview-panes.md.
-2. **A `Blob` result.** A function that returns `Promise<Blob>`
-   would answer the blob as the raw response body, with the blob's
-   type as `Content-Type`, and not JSON; the stub returns
-   `response.blob()`. Recommendation: yes, with three rules.
-   - Such a function is also reachable by GET, and its stub has
-     `fn.url(...args)`, which gives `/@rpc/MODULE/EXPORT?a=ARGS&b=BUILD`.
-     An image needs it: the proxy's CSP has `img-src 'self' data:`
-     (`ko_wire/src/http.rs`), so a `blob:` URL does not load, and
-     `window.ko.preview` takes only a URL of the pane's origin. So
-     the function must be a read with no effect; the type cannot
-     check that.
-   - The server streams the blob and holds no copy: a file is
-     `fs.openAsBlob`, and koa's previews are up to 64 MiB. A `File`
-     result gives its name as `Content-Disposition`. Every blob
-     response has `nosniff` and the sandbox CSP of `fileHeaders` in
-     `koa/koa-http.ts`, because the bytes can be a document that the
-     user did not write.
-   - The check: the result type is exactly `Promise<Blob>` or
-     `Promise<File>`, and the parameters are JSON only, so that they
-     fit the URL.
-
-   With the form call this covers koa's chunk upload, images,
-   previews and step files, so `handler` has no user in koa. It
-   stays in `serve` only if another app needs it; else the unit
-   that ports the files removes it.
