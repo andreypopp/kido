@@ -254,8 +254,8 @@ One build makes both bundles, with the esbuild version that koa pins.
 
 A module that both graphs import (records, pure functions) is in both
 bundles, as `koa/koa-records.ts` is today. A module with state that
-both import is a fault that the build cannot see; the type check's
-two projects (below) refuse it only when it uses Node or the DOM.
+both import is a fault that the build cannot see; the type check
+(below) refuses it only when it uses Node or the DOM.
 
 **Dev.** `koapp dev ENTRY` builds into a build directory and runs the
 server bundle with source maps and a watch of both graphs.
@@ -292,9 +292,19 @@ that:
   project is composite, has Node's types and emits declarations
   only. The browser project has the DOM library, `types: []` and a
   reference to the server project, so an import of a server module
-  resolves to its declaration file. A signature that names a Node
-  type then fails in the browser project, and so does a Node global
-  in browser code.
+  resolves to its declaration file. A Node global in browser code
+  fails there. A Node type in a signature fails in the server
+  project: it is not JSON. The browser project does not check
+  declaration files (`skipLibCheck`), because the runtime's own
+  server declarations name `node:http`.
+- A module that both graphs import is a root of both projects, and
+  tsc then gives the browser project the server project's
+  declaration of it, so a Node global in such a module would pass.
+  The build therefore checks the shared modules a third time,
+  through the TypeScript API: one program with the browser's
+  options and no reference, whose roots are the shared modules, and
+  only the diagnostics of those files count. DOM use in a shared
+  module fails in the server project.
 - The build also writes one check file into the server project, with
   one line for each export:
 
@@ -306,8 +316,10 @@ that:
 - `Json<T>` is a recursive conditional type: a primitive passes;
   `any`, `unknown`, `bigint`, `symbol` and a function do not; an
   array or tuple maps its elements; an object maps its properties,
-  so an interface passes with no index signature; an optional
-  property may be `undefined`. `Date`, `Map` and a class with methods
+  so an interface passes with no index signature; a property may
+  be `undefined`, optional or not, because `JSON.stringify` omits
+  it and the reader gets `undefined` again; an array element may
+  not, because it arrives as `null`. `Date`, `Map` and a class with methods
   fail through their function properties.
 - `Call<F>`: each parameter satisfies `Json`, the last may be an
   `AbortSignal`, no parameter before a signal is optional, and the
@@ -376,9 +388,9 @@ for await (const { text } of watch("/tmp/a.md")) show(text);
 **An upload.** A parameter of type `Upload` takes a `Blob` or a
 `File` from the page. The bytes go in chunks of 768 KiB, each as raw
 bytes with no JSON and no base64 of the runtime's: 2 requests and
-one for each chunk, one after the other. The page copies one chunk
-at a time (`Blob.slice`); the server holds one chunk. No total
-limit.
+one for each chunk, one after the other, so one fetch slot for the
+call. The server asks for each chunk when the function reads; the
+page copies one chunk at a time (`Blob.slice`). No total limit.
 
 ```ts
 import type { Upload } from "@kido/app";
@@ -473,35 +485,41 @@ of one call, all under a call id that the client mints:
 
 1. **Open.** `POST /@rpc/MODULE/EXPORT` with the JSON arguments,
    where each `Upload` position holds `{ name?, type, size }`. The
-   server keeps the call and answers at once.
+   function starts at once. The server answers when it knows what
+   the function wants: `{ next: POSITION }` when the function reads
+   an upload that has no chunk, or `{ done: true }` when the
+   function has ended.
 2. **Chunks.** `POST /@rpc/@upload/CALL/POSITION`, `Content-Type:
-   application/octet-stream`, with one slice of the blob
-   (`Blob.slice`, then bytes: a `Blob` body does not reach Kido.app's
-   scheme handler) and a flag on the last one. An empty upload sends
-   one empty last chunk. The function starts when the first chunk
-   of any upload arrives. The server answers a chunk only when the
-   function's stream has taken it (the `ReadableStream` has no queue
-   of its own), and the browser sends the next chunk of that upload
-   after the answer. That is the back-pressure: the server holds at
-   most one chunk for each upload, and a function that does not read
-   stops the browser. Each upload of a call has its own sequence,
-   one chunk in flight, so a function can read two uploads in any
-   order.
+   application/octet-stream`, with the next slice of the blob that
+   the last answer named (`Blob.slice`, then bytes: a `Blob` body
+   does not reach Kido.app's scheme handler) and a flag on the last
+   one. An empty upload sends one empty last chunk. The server gives
+   the chunk to the waiting reader (the `ReadableStream` has no
+   queue of its own) and answers as the open does: `{ next }` for
+   the next read of any upload, or `{ done: true }` when the
+   function has ended or every upload has its last chunk. A chunk
+   for a position that no reader waits on is refused.
 3. **Result.** `POST /@rpc/@upload/CALL/result` waits for the
-   function and answers as a plain call does. A function that ends
-   before it read everything answers the chunk in flight with
-   "ended"; the stub stops and asks for the result.
+   function and answers as a plain call does.
+
+The server asks and the browser sends: that is the back-pressure. A
+function that does not read gets no bytes, the server holds at most
+the one chunk that a reader took, and a function reads its uploads
+in any order. One call has one request in flight, whatever the
+number of its uploads, so it uses one fetch slot beside the budget
+of streams. A sequence for each upload, each with a chunk in
+flight, was rejected: with the page's 6 slots, a function that
+first reads an upload whose chunk waits for a slot never gets it,
+because the held chunks are answered only when they are read.
 
 The runtime has no total size limit; the app sets its own (koa:
-`ATTACHMENT_LIMITS`). The server does not check that the bytes equal
-`size`; a short or long upload ends the stream with an error.
+`ATTACHMENT_LIMITS`). A byte count that differs from `size` at the
+last chunk ends the stream with an error.
 
 Cancel: the caller's signal aborts the request in flight and posts
-`/@rpc/@upload/CALL/abort`. A chunk or result request that closes,
-an abort, or 30 s with no request of the call (a page that went)
-fails the stream and aborts the function's signal. An upload call
-uses one fetch slot for each upload that it sends, beside the
-budget of streams.
+`/@rpc/@upload/CALL/abort`. A request of the call that closes before
+its answer, an abort, or 30 s with no request of the call (a page
+that went) fails the streams and aborts the function's signal.
 
 If ko's proxy later streams request bodies, the same `Upload` API
 uses one request in place of the chunks, with no change for an app.

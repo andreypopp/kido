@@ -1,5 +1,8 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { basename } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export type Module = {
   calls: Record<string, (...args: never[]) => Promise<unknown>>;
@@ -57,11 +60,12 @@ function args(body: string): unknown[] | undefined {
   }
 }
 
-export function dispatcher(modules: Record<string, Module>, build: string): (request: IncomingMessage, response: ServerResponse) => boolean {
+export function dispatcher(modules: Record<string, Module>, build: string, idleMs = 30_000): (request: IncomingMessage, response: ServerResponse) => boolean {
+  const uploads = new Map<string, UploadCall>();
   return (request, response) => {
     const target = request.url;
     if (!target?.startsWith("/@rpc/")) return false;
-    void dispatch(request, response, target, modules, build).catch((error: unknown) => {
+    void dispatch(request, response, target, modules, build, uploads, idleMs).catch((error: unknown) => {
       if (response.destroyed) return;
       if (response.headersSent) response.destroy();
       else json(response, 500, errorBody(error));
@@ -70,8 +74,10 @@ export function dispatcher(modules: Record<string, Module>, build: string): (req
   };
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string) {
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number) {
   const url = new URL(target, "http://localhost");
+  const uploadPath = /^\/@rpc\/@upload\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  if (uploadPath) return runUploadRequest(request, response, uploadPath[1]!, uploadPath[2]!, url, build, uploads);
   let parts: string[];
   try { parts = url.pathname.slice("/@rpc/".length).split("/").map(decodeURIComponent); }
   catch { response.writeHead(400).end(); return; }
@@ -80,19 +86,19 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   const exports = Object.hasOwn(modules, module) ? modules[module] : undefined;
   const call = exports && Object.hasOwn(exports.calls, name) ? exports.calls[name] : undefined;
   const stream = exports && Object.hasOwn(exports.streams, name) ? exports.streams[name] : undefined;
-  if (!call && !stream) { response.writeHead(404).end(); return; }
+  const bytes = exports && Object.hasOwn(exports.bytes, name) ? exports.bytes[name] : undefined;
+  if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
   const abort = new AbortController();
   response.once("close", () => abort.abort());
-  if (request.method === "POST" && call) return runCall(request, response, call, build, abort.signal);
-  if (request.method !== "GET" || !stream) { response.writeHead(405).end(); return; }
+  if (request.method === "POST" && call) return runCall(request, response, call, build, abort.signal, uploads, idleMs);
+  if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
   if (Buffer.byteLength(target) > 8192) { response.writeHead(414).end(); return; }
-  return runStream(response, url, stream, build, abort.signal);
+  if (bytes) return runBytes(request, response, url, bytes, build, abort.signal);
+  return runStream(response, url, stream!, build, abort.signal);
 }
 
-async function runCall(request: IncomingMessage, response: ServerResponse, call: Module["calls"][string], build: string, signal: AbortSignal) {
-  const id = request.headers["x-app-build"];
-  if (!id) { response.writeHead(400).end(); return; }
-  if (id !== build) { json(response, 409, { reload: true }); return; }
+async function runCall(request: IncomingMessage, response: ServerResponse, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number) {
+  if (!checkBuild(request, response, build)) return;
   let body = "";
   let bytes = 0;
   request.setEncoding("utf8");
@@ -101,11 +107,263 @@ async function runCall(request: IncomingMessage, response: ServerResponse, call:
     if (bytes > 1024 * 1024) { response.writeHead(413).end(); return; }
     body += chunk;
   }
-  const parameters = args(body);
+  let parameters: unknown;
+  try { parameters = JSON.parse(body); }
+  catch { response.writeHead(400).end(); return; }
+  if (signal.aborted) return;
+  if (!Array.isArray(parameters)) return runUploadOpen(response, parameters, call, uploads, idleMs);
+  writeResult(response, await call(...[...parameters, signal] as never[]));
+}
+
+function checkBuild(request: IncomingMessage, response: ServerResponse, build: string): boolean {
+  const id = request.headers["x-app-build"];
+  if (!id) response.writeHead(400).end();
+  else if (id !== build) json(response, 409, { reload: true });
+  else return true;
+  return false;
+}
+
+function writeResult(response: ServerResponse, value: unknown) {
+  if (value === undefined) response.writeHead(204).end();
+  else json(response, 200, value);
+}
+
+type UploadPart = {
+  state: { type: "idle" } | { type: "reading"; controller: ReadableStreamDefaultController<Uint8Array> } | { type: "closed" };
+  remaining: number;
+  close(error?: Error): void;
+};
+
+type UploadCall = {
+  abort(reason: Error): void;
+  accept(response: ServerResponse, operation: string): boolean;
+  chunk(request: IncomingMessage, response: ServerResponse, position: number, last: boolean): Promise<void>;
+  result(response: ServerResponse): Promise<void>;
+};
+
+function runUploadOpen(response: ServerResponse, body: unknown, fn: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number) {
+  if (!body || typeof body !== "object" || !("call" in body) || !("args" in body) || !("uploads" in body)
+    || typeof body.call !== "string" || !/^[\da-f-]{36}$/i.test(body.call) || uploads.has(body.call)
+    || !Array.isArray(body.args) || !Array.isArray(body.uploads) || !body.uploads.length) {
+    response.writeHead(400).end(); return;
+  }
+  const id = body.call;
+  const parameters: unknown[] = body.args;
+  const parts: (UploadPart | undefined)[] = new Array(parameters.length);
+  let changed = Promise.withResolvers<void>();
+  for (const index of body.uploads) {
+    const metadata = parameters[index] as Omit<Upload, "stream"> | undefined;
+    if (!Number.isInteger(index) || index < 0 || index >= parameters.length || parts[index]
+      || !metadata || typeof metadata.type !== "string" || (metadata.name !== undefined && typeof metadata.name !== "string")
+      || !Number.isSafeInteger(metadata.size) || metadata.size < 0) {
+      response.writeHead(400).end(); return;
+    }
+    let streamController: ReadableStreamDefaultController<Uint8Array>;
+    const part: UploadPart = {
+      state: { type: "idle" }, remaining: metadata.size,
+      close(error) {
+        if (part.state.type === "closed") return;
+        part.state = { type: "closed" };
+        if (error) streamController.error(error);
+        else streamController.close();
+        changed.resolve();
+      },
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) { streamController = controller; },
+      pull(controller) { part.state = { type: "reading", controller }; changed.resolve(); },
+      cancel() { part.close(new Error("Upload reader cancelled")); },
+    }, { highWaterMark: 0 });
+    parameters[index] = { name: metadata.name, type: metadata.type, size: metadata.size, stream: () => stream } satisfies Upload;
+    parts[index] = part;
+  }
+  const controller = new AbortController();
+  type Result = { type: "value"; value: unknown } | { type: "error"; error: unknown } | { type: "gone" };
+  const finished = Promise.withResolvers<Result>();
+  let result: Result | undefined;
+  let state: { type: "busy" } | { type: "idle"; expected: string; timer: ReturnType<typeof setTimeout> } | { type: "gone" } = { type: "busy" };
+  function drop() {
+    if (state.type === "idle") clearTimeout(state.timer);
+    state = { type: "gone" };
+    if (uploads.get(id) === entry) uploads.delete(id);
+  }
+  function own(response: ServerResponse) {
+    response.once("close", () => {
+      if (!response.writableFinished) entry.abort(new Error("Upload connection closed"));
+    });
+  }
+  function settle(outcome: Result, reason: Error) {
+    result = outcome;
+    finished.resolve(outcome);
+    for (const part of parts) part?.close(reason);
+    changed.resolve();
+  }
+  async function answer(response: ServerResponse) {
+    while (!response.destroyed && state.type !== "gone") {
+      const next = parts.findIndex(part => part?.state.type === "reading");
+      const done = result !== undefined || !parts.some(part => part && part.state.type !== "closed");
+      if (done || next >= 0) {
+        response.once("finish", () => {
+          if (state.type === "gone") return;
+          const timer = setTimeout(() => entry.abort(new Error("Upload expired")), idleMs);
+          timer.unref();
+          state = { type: "idle", expected: done ? "result" : String(next), timer };
+        });
+        json(response, 200, done ? { done: true } : { next });
+        return;
+      }
+      await changed.promise;
+      changed = Promise.withResolvers<void>();
+    }
+    if (!response.destroyed) response.writeHead(410).end();
+  }
+  const entry: UploadCall = {
+    abort(reason) {
+      if (state.type === "gone") return;
+      drop();
+      settle({ type: "gone" }, reason);
+      controller.abort(reason);
+    },
+    accept(response, operation) {
+      if (state.type !== "idle" || state.expected !== operation) {
+        entry.abort(new Error("Unexpected upload request"));
+        response.writeHead(409).end();
+        return false;
+      }
+      clearTimeout(state.timer);
+      state = { type: "busy" };
+      own(response);
+      return true;
+    },
+    async chunk(request, response, position, last) {
+      const part = parts[position];
+      const refuse = (status: number, reason: string) => {
+        entry.abort(new Error(reason));
+        if (!response.destroyed) response.writeHead(status).end();
+      };
+      if (result !== undefined || part?.state.type === "closed") return answer(response);
+      if (part?.state.type !== "reading") { refuse(409, "Upload position has no waiting reader"); return; }
+      const limit = 1024 * 1024;
+      const length = request.headers["content-length"] === undefined ? undefined : Number(request.headers["content-length"]);
+      if (length !== undefined && length > limit) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
+      if (length !== undefined && (length > part.remaining || (last && length !== part.remaining))) {
+        refuse(410, "Upload size does not match"); return;
+      }
+      const buffer = length === undefined ? undefined : Buffer.alloc(length);
+      const fragments: Buffer[] = [];
+      let size = 0;
+      try {
+        for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+          if (result !== undefined || part.state.type !== "reading") break;
+          const end = size + chunk.length;
+          if (end > limit) { refuse(413, "Upload chunk exceeds 1 MiB"); return; }
+          if (end > part.remaining) { refuse(410, "Upload size does not match"); return; }
+          if (buffer) chunk.copy(buffer, size);
+          else fragments.push(chunk);
+          size = end;
+        }
+      } catch {
+        refuse(410, "Upload connection closed"); return;
+      }
+      if (result === undefined && part.state.type === "reading") {
+        if (last && size !== part.remaining) { refuse(410, "Upload size does not match"); return; }
+        const { controller: reader } = part.state;
+        part.remaining -= size;
+        part.state = { type: "idle" };
+        reader.enqueue(buffer ?? Buffer.concat(fragments, size));
+        if (last) part.close();
+      }
+      await Promise.resolve();
+      return answer(response);
+    },
+    async result(response) {
+      const outcome = await finished.promise;
+      if (response.destroyed) return;
+      response.once("finish", drop);
+      if (outcome.type === "gone") response.writeHead(410).end();
+      else if (outcome.type === "error") json(response, 500, errorBody(outcome.error));
+      else writeResult(response, outcome.value);
+    },
+  };
+  uploads.set(id, entry);
+  own(response);
+  let started = false;
+  async function runUploadStart() {
+    if (started) return;
+    started = true;
+    const end = new Error("Upload call ended");
+    try {
+      const value = await fn(...[...parameters, controller.signal] as never[]);
+      if (result === undefined) settle({ type: "value", value }, end);
+    } catch (error) {
+      if (result === undefined) settle({ type: "error", error }, end);
+    }
+  }
+  void runUploadStart();
+  return answer(response);
+}
+
+async function runUploadRequest(request: IncomingMessage, response: ServerResponse, id: string, operation: string, url: URL, build: string, uploads: Map<string, UploadCall>) {
+  if (request.method !== "POST") { response.writeHead(405).end(); return; }
+  if (!checkBuild(request, response, build)) return;
+  const entry = uploads.get(id);
+  if (operation === "abort") {
+    entry?.abort(new Error("Upload cancelled")); response.writeHead(204).end(); return;
+  }
+  if (!entry) { response.writeHead(410).end(); return; }
+  if (!entry.accept(response, operation)) return;
+  if (operation === "result") return entry.result(response);
+  return entry.chunk(request, response, Number(operation), url.searchParams.get("last") === "1");
+}
+
+async function runBytes(request: IncomingMessage, response: ServerResponse, url: URL, fn: Module["bytes"][string], build: string, signal: AbortSignal) {
+  if (url.searchParams.get("b") !== build) { json(response, 409, { reload: true }); return; }
+  const parameters = args(url.searchParams.get("a") ?? "");
   if (!parameters) { response.writeHead(400).end(); return; }
-  const result = await call(...[...parameters, signal] as never[]);
-  if (result === undefined) response.writeHead(204).end();
-  else json(response, 200, result);
+  const blob = await fn(...[...parameters, signal] as never[]);
+  if (signal.aborted) return;
+  const headers: Record<string, string | number> = {
+    "Content-Type": blob.type || "application/octet-stream",
+    "Content-Length": blob.size,
+    "Accept-Ranges": "bytes",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+    "Cache-Control": "no-store",
+  };
+  if (blob instanceof File) {
+    const name = basename(blob.name);
+    headers["Content-Disposition"] = `inline; filename="${name.replace(/[^\x20-\x21\x23-\x5b\x5d-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  }
+  let body = blob;
+  const range = /^bytes=(\d*)-(\d*)$/i.exec(request.headers.range ?? "");
+  if (range && (range[1] || range[2])) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, blob.size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(blob.size, Number(range[2]) + 1) : blob.size;
+    if (start >= end) { response.writeHead(416, { "Content-Range": `bytes */${blob.size}` }).end(); return; }
+    headers["Content-Range"] = `bytes ${start}-${end - 1}/${blob.size}`;
+    body = blob.slice(start, end);
+    headers["Content-Length"] = body.size;
+  }
+  const reader = body.stream().getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const first = await reader.read();
+    if (signal.aborted) return;
+    response.writeHead(body === blob ? 200 : 206, headers);
+    if (first.done) { response.end(); return; }
+    await pipeline(Readable.from((async function* () {
+      yield first.value;
+      while (!signal.aborted) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        yield chunk.value;
+      }
+    })(), { objectMode: false }), response);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 async function runStream(response: ServerResponse, url: URL, stream: Module["streams"][string], build: string, signal: AbortSignal) {

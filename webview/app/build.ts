@@ -8,19 +8,40 @@ import type * as Sync from "typescript/unstable/sync";
 export type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
 export type ServerExport = { module: string; name: string; path: string; kind: Kind };
 
+const uploadOwners = ["./server.ts", "./types.ts"].map(file => fileURLToPath(new URL(file, import.meta.url)));
+
 function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclaration, checker: Sync.Checker, typescript: typeof Sync): Kind {
   const type = checker.getTypeOfSymbol(exported);
   const signature = type && checker.getSignaturesOfType(type, typescript.SignatureKind.Call)[0];
-  const result = signature && checker.getReturnTypeOfSignature(signature)?.getSymbol()?.name;
-  if (result !== (decl.asteriskToken ? "AsyncGenerator" : "Promise")) {
+  const result = signature && checker.getReturnTypeOfSignature(signature);
+  if (!result || result.getSymbol()?.name !== (decl.asteriskToken ? "AsyncGenerator" : "Promise")) {
     throw new Error(`${path}: ${exported.name} has an invalid return type`);
   }
-  return decl.asteriskToken ? { type: "stream" } : { type: "call", uploads: [] };
+  const inner = !decl.asteriskToken && result.isTypeReference() ? checker.getTypeArguments(result)[0]?.getSymbol() : undefined;
+  const bytes = (inner?.name === "Blob" || inner?.name === "File") && inner.declarations.some(declaration =>
+    /\/(?:@typescript\/typescript-[^/]+\/lib\/lib\.(?:dom|webworker)|@types\/node\/buffer)\.d\.ts$/.test(declaration.resolve()?.getSourceFile().fileName ?? ""));
+  const isUpload = (type: Sync.Type | undefined) => {
+    const alias = type?.getAliasSymbol();
+    return alias?.name === "Upload" && alias.declarations.some(declaration => uploadOwners.includes(declaration.resolve()?.getSourceFile().fileName ?? ""));
+  };
+  const uploads: number[] = [];
+  const parameters = decl.parameters.filter(({ name }) => !("text" in name && name.text === "this"));
+  parameters.forEach((parameter, index) => {
+    const type = checker.getTypeAtLocation(parameter);
+    const upload = isUpload(type);
+    if ((type?.isUnionType() && type.getTypes().some(isUpload)) || (upload && (parameter.questionToken || parameter.initializer || parameter.dotDotDotToken || bytes || decl.asteriskToken))) {
+      throw new Error(`${path}: ${exported.name} must use Upload as a required call parameter`);
+    }
+    if (upload) uploads.push(index);
+  });
+  if (decl.asteriskToken) return { type: "stream" };
+  return bytes ? { type: "bytes" } : { type: "call", uploads };
 }
 
 function stubLine(e: ServerExport, names: { call: string; stream: string; upload: string; bytes: string }): string {
-  if (e.kind.type === "bytes") throw new Error(`${e.path}: ${e.name} has an unsupported export kind`);
-  return `export const ${e.name} = ${names[e.kind.type]}(${JSON.stringify(e.module)}, ${JSON.stringify(e.name)});`;
+  const args = `${JSON.stringify(e.module)}, ${JSON.stringify(e.name)}`;
+  if (e.kind.type === "call" && e.kind.uploads.length) return `export const ${e.name} = ${names.upload}(${args}, ${JSON.stringify(e.kind.uploads)});`;
+  return `export const ${e.name} = ${names[e.kind.type]}(${args});`;
 }
 
 export function appPlugin({ root, build, typescript, tsconfig, found }: {
@@ -74,11 +95,12 @@ export function appPlugin({ root, build, typescript, tsconfig, found }: {
         const id = relative(root, path).replace(/\.tsx?$/, "");
         const exports = symbol ? checker.getExportsOfModule(symbol) : [];
         const names = new Set(exports.map(symbol => symbol.name));
-        let call = '$call', stream = '$stream';
-        while (names.has(call)) call += '$';
-        while (names.has(stream)) stream += '$';
-        const contents = [`import { call as ${call}, stream as ${stream} } from ${JSON.stringify(client)};`];
-        const locals = { call, stream, upload: "$upload", bytes: "$bytes" };
+        const locals = { call: "$call", stream: "$stream", upload: "$upload", bytes: "$bytes" };
+        const bindings = (Object.keys(locals) as (keyof typeof locals)[]).map(kind => {
+          while (names.has(locals[kind])) locals[kind] += "$";
+          return `${kind} as ${locals[kind]}`;
+        });
+        const contents = [`import { ${bindings.join(", ")} } from ${JSON.stringify(client)};`];
         for (const exported of exports) {
           if (!(exported.flags & (typescript.SymbolFlags.Value | typescript.SymbolFlags.Alias))) continue;
           const [handle, extra] = exported.declarations;
