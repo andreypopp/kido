@@ -5,7 +5,7 @@ import type { realFixture } from '../koa-program-fixture.ts';
 
 export const A = 'aaaaaaaa', B = 'bbbbbbbb';
 export type App = Awaited<ReturnType<typeof realFixture>>;
-export const send = (app: App, text: string, topic = A) => app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
+export const send = (app: App, text: string, topic = A) => app.call('prompt', { topic, text, mode: 'prompt', attachments: [] });
 export function state(app: App) {
   const value = app.records().filter(ofType('state')).at(-1); assert.ok(value); return value;
 }

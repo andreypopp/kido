@@ -10,7 +10,9 @@ import { parser, GFM, Subscript, Superscript, Emoji } from '@lezer/markdown';
 import { bashCommand } from '../prompt.ts';
 import { completion } from './complete.ts';
 import { promptHistory } from './history.ts';
-import { scoped } from './http.ts';
+import { callSignal } from './http.ts';
+import { calls } from '../koa-calls.ts';
+
 import type { PromptMode } from '../koa-records.ts';
 
 export const composerLanguage = new Language(markdownLanguage.data, parser.configure([GFM, Subscript, Superscript, Emoji, {
@@ -34,13 +36,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   const completions = completion(() => handlers.send('prompt'), mode, () => !plain);
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
-  const prompts = promptHistory(async () => {
-    const response = await fetch(scoped('/history', { sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined }));
-    if (!response.ok) throw Error('Could not load prompt history');
-    const value: unknown = await response.json();
-    if (typeof value !== 'object' || value === null || !('entries' in value) || !Array.isArray(value.entries) || !value.entries.every(entry => typeof entry === 'string')) throw Error('Invalid prompt history');
-    return value.entries;
-  });
+  const prompts = promptHistory(async () => (await calls.history({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined }, callSignal())).entries);
   let recalling = false;
   const navigate = (direction: -1 | 1): boolean => {
     const selection = view.state.selection.main;

@@ -11,7 +11,9 @@ import { anchorAt, following, place, reduce, remember, scrollInitial, type Ancho
 import { isUnread, postTopic, readPosts, readable, rootLedger, settleSeen, type Ledger, type RootLedger, type Unread } from './unread.ts';
 import { element, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
-import { fetchJSON } from '../http.ts';
+
+import { callSignal } from '../http.ts';
+import { calls } from '../../koa-calls.ts';
 import { textRow } from './row-text.ts';
 import type { EditorPlace } from '../attach.ts';
 import { runRow } from './row-run.ts';
@@ -127,8 +129,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const labels = () => { const state = env.state(); return JSON.stringify([state.home, state.cwd, 'topics' in state ? state.topics.map(topic =>
       [topic.id, topic.name, topic.archived]) : [], 'merged' in state ? state.merged : []]); };
     const context = data.type === 'details' ? undefined : labels();
-    const response = await fetchJSON('/runs', { ...data, epoch, view: scope.view, sessionId: scope.sessionId,
-      ...(scope.type === 'root' ? { topic: scope.selection.type === 'all' ? 'all' : scope.selection.topic } : {}) });
+    const response = await calls.runs({ ...data, epoch, view: scope.view, sessionId: scope.sessionId,
+      ...(scope.type === 'root' ? { topic: scope.selection.type === 'all' ? 'all' : scope.selection.topic } : {}) }, callSignal());
     if (response.epoch !== epoch || response.type !== data.type || binding() !== address
       || context !== undefined && (scopeKey(scope) !== scopeKey(bound) || context !== labels())
       || data.refs.some(ref => store.items.get(ref.seq)?.revision !== ref.revision)) throw Error('The transcript changed');

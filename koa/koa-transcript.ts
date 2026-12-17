@@ -784,20 +784,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     return { entries };
   };
+  const page = (before: number, selection?: string) => {
+    flush();
+    const topic = parseRootSelection(selection);
+    if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)) throw new Error('The history scope is invalid');
+    return { epoch, ...window(before, topic) };
+  };
   const handle = (request: IncomingMessage, req: ServerResponse): boolean => {
     const url = new URL(request.url ?? "/", "http://ko");
     if (request.method === "GET" && url.pathname.startsWith("/images/")) {
       const image = images.get(url.pathname.slice(8));
       if (!image) { respond(req, 404, "{}"); return true; }
       void serveFile(req, image.path, image.ref.id + "." + (imageExtensions[image.ref.mimeType] ?? "bin"), 410);
-    } else if (request.method === 'GET' && url.pathname === '/history') {
-      respond(req, 200, JSON.stringify(historyEntries()));
-    } else if (request.method === "GET" && url.pathname === "/items") {
-      flush();
-      const before = Number(url.searchParams.get("before"));
-      const topic = parseRootSelection(url.searchParams.get('topic'));
-      if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
-      else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
     } else return false;
     return true;
   };
@@ -880,5 +878,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    open, historyEntries, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    open, historyEntries, page, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

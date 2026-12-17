@@ -3,17 +3,17 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Socket } from 'node:net';
 import { marked } from './page/session-match.ts';
 import { listKey } from '../webview/ui/list-key.ts';
 import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
 import { captureFeed } from "./koa-feed-fixture.ts";
 import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
-import type { FeedCursor, PageRecord, WireItem } from './koa-records.ts';
+import { sessionOf, type FeedCursor, type PageRecord, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { calls } from './koa-calls.ts';
+import { RpcError } from '../webview/app/client.ts';
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -113,7 +113,7 @@ test('an editor replaces only its draft through a merge or drop', async () => {
     Object.assign(app.context, { records: idleTopicRecords(), editedTopic, merge });
     let opener: string | undefined;
     app.context.fetch = async (path?: string, init?: { body: string }) => {
-      if (path === '/editor/open') opener = JSON.parse(init?.body ?? '').opener;
+      if (path === '/editorOpen') opener = JSON.parse(init?.body ?? '').opener;
       return { ok: true, json: async () => ({ pane: 'editor' }) };
     };
     evaluate(`for (const record of records) apply(record);editor.setText('All draft');
@@ -222,7 +222,7 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
   assert.equal(evaluate("transcript.rowEl('s'+mintedSendId)===window.localRow"), true);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting').mode"), mode === 'prompt' ? 'steer' : 'follow-up');
   app.context.fetch = async (path?: string, init?: { body?: string }) => {
-    assert.equal(path, '/queue/clear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
+    assert.equal(path, '/queueClear'); assert.equal(JSON.parse(init?.body ?? '{}').topic, topic);
     evaluate("apply({...state,topics:state.topics.filter(row=>row.id!==mintedTopic),queue:{steering:[],followUp:[]}});renderDirty()");
     return { ok: true, json: async () => queue };
   };
@@ -235,7 +235,7 @@ test('a minted topic draft follows an alias in its first state', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for (const record of records) apply(record);renderDirty();
-    fetchJSON=async()=>({disposition:'started'});bottomEditor.setText('new prompt')`);
+    callApi=async()=>({disposition:'started'});bottomEditor.setText('new prompt')`);
   await evaluate('send(activeBinding())');
   evaluate(`renderDirty();const minted=activeTopic(), target=state.topics[0].id;
     bottomEditor.setText('draft for the merged topic');
@@ -305,7 +305,7 @@ for (const working of [false, true]) test(`an unknown slash prompt from all topi
     assert.equal(path, '/prompt');
     const body = JSON.parse(init?.body ?? '{}');
     bodies.push(body);
-    if (!body.topic) return { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+    if (!body.topic) return { ok: false, status: 500, json: async () => ({ message: 'A topic is required', data: { kind: 'topic_required' } }) };
     return { ok: true, json: async () => ({ disposition: working ? 'queued' : 'started' }) };
   };
   evaluate("for(const record of records)apply(record);if(working)state={...state,turn:{since:1,from:3}};editor.setText('/x')");
@@ -423,7 +423,7 @@ test('a send while working lands without reading other topics', async () => {
   app.context.fetch = async (_path?: string, init?: { body?: string }) => {
     minted = JSON.parse(init?.body ?? '{}').topic;
     return minted ? { ok: true, json: async () => ({ disposition: 'queued' }) }
-      : { ok: false, status: 400, json: async () => ({ kind: 'topic_required', error: 'A topic is required' }) };
+      : { ok: false, status: 500, json: async () => ({ message: 'A topic is required', data: { kind: 'topic_required' } }) };
   };
   evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
@@ -477,7 +477,10 @@ test('unit3 same-topic field focus preserves a pending attachment upload', async
   let release: ((response: {ok:boolean;json:()=>Promise<object>}) => void) | undefined;
   const deleted: string[] = [];
   app.context.fetch = async (path?: string, options?: {signal?: AbortSignal}) => {
-    if(path==='/attachments')return new Promise(resolve=>{release=resolve});
+    if(path==='/attachments')return new Promise((resolve, reject)=>{
+      release=resolve;
+      options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+    });
     if(path==='/attachments/late/delete') { deleted.push(path); return {ok:true,json:async()=>({})}; }
     assert.equal(path,'/attachments/upload/0'); assert.equal(options?.signal?.aborted,false);
     return {ok:true,json:async()=>({received:1,attachment:{id:'upload',name:'a.txt',path:'/tmp/a',kind:'file',size:1}})};
@@ -613,7 +616,7 @@ test('all topics files a waiting row at the end and removes it by id', async () 
   evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{id:'beta',text:'Beta queued',topic:'bbbbbbbb',attachments:[]}],followUp:[]}});renderDirty()");
   assert.equal(evaluate("transcript.view.rows.slice(-4).map(row=>row.key).join()"), 'pending:sbeta,sbeta,pending:fbeta,end');
   evaluate("transcript.mounted.get('sbeta').view.el.querySelector('.waiting-remove').onclick()");
-  assert.deepEqual(requests.at(-1), ['/queue/remove', { sessionId: session, id: 'beta', topic: B }]);
+  assert.deepEqual(requests.at(-1), ['/queueRemove', { sessionId: session, id: 'beta', topic: B }]);
 });
 for (const stateFirst of [true, false]) test(`a dropped shown topic shows all topics with its text in the neutral composer (state ${stateFirst ? 'first' : 'last'})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -621,7 +624,7 @@ for (const stateFirst of [true, false]) test(`a dropped shown topic shows all to
   Object.assign(app.context, { records: idleTopicRecords(), prompt });
   const reply = Promise.withResolvers<{ ok: boolean; json(): Promise<object> }>();
   app.context.fetch = async (path?: string) => {
-    assert.equal(path, '/queue/clear');
+    assert.equal(path, '/queueClear');
     return reply.promise;
   };
   evaluate(`for(const record of records)apply(record);apply({...state,queue:{steering:[prompt],followUp:[]}});
@@ -642,7 +645,7 @@ test('a waiting remove control stays disabled across a queue update', async () =
   Object.assign(app.context, { records: idleTopicRecords() });
   let release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
   app.context.fetch = async (path?: string) => {
-    assert.equal(path, '/queue/remove');
+    assert.equal(path, '/queueRemove');
     return new Promise(resolve => { release = resolve; });
   };
   evaluate("for(const record of records)apply(record);applyState({...state,queue:{steering:[{id:'one',text:'Original',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
@@ -797,7 +800,7 @@ for (const reason of ['archived', 'reply outside the window']) test(`a question 
   Object.assign(app.context, { requests });
 
   evaluate(`
-    fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
+    callApi=async(path,body)=>{requests.push([path,body]);return {}};
     element('scroll').clientHeight=80;
     Object.defineProperty(element('scroll'),'scrollHeight',{get:()=>80+(parseFloat(element('items').style.height)||0)});
     transcript.input({type:'toggle',anchor:anchorAt(transcript.view,transcript.layout,transcript.last.top-transcript.last.origin)});transcript.frame();
@@ -844,7 +847,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   const file = { id: 'note', name: 'notes.md', path: '/tmp/uploads/my notes.md', kind: 'file', size: 12 };
   app.context.fetch = async (path = '', options?: { body?: string }) => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
-    return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', topic: fixtureTopic, attachments: [file] }], followUp: [] } : { disposition: 'started' } };
+    return { ok: true, json: async () => path === '/queueClear' ? { steering: [{ text: 'Review', topic: fixtureTopic, attachments: [file] }], followUp: [] } : { disposition: 'started' } };
   };
   evaluate('apply({...state,type:"state",view:{type:"root",id:"root",path:[]},sessionId:"s",life:{type:"ready"},queue:{steering:[{id:"review",text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}});refreshComposer()');
   evaluate("renderDirty()");
@@ -864,7 +867,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   evaluate('state={...state,pathEditor:true};put({...transcript.store.items.get(0),revision:1})');
   assert.equal(evaluate(path + ".classList.contains('ko-path-open')"), true);
   await evaluate(`(async()=>{const code=${path};code.closest=()=>rowOf(0);const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
-  assert.deepEqual(requests.at(-1), { path: '/editor/path', body: { sessionId: 's', view: 'root', attachment: { seq: 0, index: 0 } } });
+  assert.deepEqual(requests.at(-1), { path: '/editorPath', body: { sessionId: 's', view: 'root', attachment: { seq: 0, index: 0 } } });
 });
 
 const pageSources = new Map<string, string>();
@@ -998,7 +1001,13 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const feeds: { view: string | null; cursor: FeedCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
-  Object.assign(context, { feeds });
+  const fetchCall = async (path: string, body: object, signal?: AbortSignal) => {
+    const response = await Reflect.apply(context.fetch, context, [path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }]);
+    const result = await response.json();
+    if (!response.ok) throw new RpcError(result.message ?? result.error ?? 'Request failed', { type: 'server', data: result.data });
+    return result;
+  };
+  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, fetchCall, items: (body: object, signal: AbortSignal) => fetchCall('/items', body, signal) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1010,7 +1019,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const httpSource = pageSource('page/http.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const previewSource = pageSource('page/preview.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(previewSource + '\n({preview,previewKey,closeLightbox})', context));
-  Object.assign(context, { ...runInNewContext(httpSource + '\n({fetchJSON,scoped,sessionOf})', context), ...runInNewContext(attachSource + '\n({attach,attachmentState,attachmentFiles,attachmentBusy,isAttachmentFiles})', context) });
+  Object.assign(context, { ...runInNewContext(httpSource + '\n({callSignal,refusal,scoped,uploadJSON})', context), ...runInNewContext(attachSource + '\n({attach,attachmentState,attachmentFiles,attachmentBusy,isAttachmentFiles})', context) });
   const jobSource = ['page/job-output.ts', 'page/job.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
   Object.assign(context, runInNewContext(jobSource + '\n({createJobPage})', { ...context, atob, TextDecoder, Uint8Array }));
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -1028,7 +1037,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
       get before() { return read(key()).covered; }, set before(value) { coverage.byKey.set(key(), {...read(key()),covered:value}); },
       get more() { return read(key()).more; }, set more(value) { coverage.byKey.set(key(), {...read(key()),more:value}); },
     }, get more()`);
-    Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory,itemsURL})', context));
+    Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory,itemsRequest})', context));
   }
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots,phase})', context));
@@ -1068,7 +1077,15 @@ function run(steps, open = true) { const key = 'run:' + steps[0].key; const sour
 const editor=bottomEditor;
 const topicHost=createTopicHost();
 const stateRecord=applyState;applyState=(record,...args)=>{if(record.view.type==='root')topicHost.accept({...record,type:'state'});stateRecord(record,...args)};
-const requestJSON=fetchJSON;fetchJSON=(path,body,...args)=>{const reply=topicHost.request(path,body);if(!reply)return requestJSON(path,body,...args);if(reply.status!==200)return Promise.reject({status:reply.status});for(const record of reply.records)apply(record);return Promise.resolve({})};
+let callApi = (path, body, signal) => {
+  const reply=topicHost.request(path,body);
+  if(!reply)return fetchCall(path,body,signal);
+  if(reply.status!==200)return Promise.reject(new RpcError('pi session changed',{type:'server',data:{kind:'stale'}}));
+  for(const record of reply.records)apply(record);
+  return Promise.resolve({});
+};
+
+const calls = Object.fromEntries(callNames.map(name => [name, (body, signal) => callApi('/'+name, body, signal)]));
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
 function fixtureMemory(record) {
   if (record.type!=='state' || record.view.type!=='root' || !record.view.id || record.topics?.length!==1 || record.topics[0].id!==fixtureTopic) return;
@@ -1107,7 +1124,7 @@ test('the native selection hook switches root topics locally and subscribes only
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   const result = evaluate(`stateRecord(records[0]);const requests=[];
-    fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
+    callApi=async(path,body)=>{requests.push([path,body]);return {}};
     window.__koSelect('topic/bbbbbbbb');const picked=activeTopic();
     window.__koSelect('');const cleared=topics.shown().type;
     window.__koSelect('topic/bbbbbbbb/a/child');
@@ -1122,7 +1139,7 @@ test('the held native topic pick wins over the saved selection at the first read
   const evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   const result = evaluate(`const ready=records[0];const requests=[];
-    fetchJSON=async(path,body)=>{if(path==='/view')requests.push(body);return {}};
+    callApi=async(path,body)=>{if(path==='/view')requests.push(body);return {}};
     window.__koSelect('topic/aaaaaaaa');window.__koSelect('topic/bbbbbbbb');
     const early=requests.splice(0);
     stateRecord({...ready,life:{type:'starting'}});
@@ -1232,13 +1249,13 @@ test('query restoration selects the shown topic and retains an unloaded message 
   const app = await page(null, 'raw');
   const anchor = { key: 't100.0', seq: 100, offset: -23 };
   app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: JSON.stringify(anchor) }).toString();
-  const requests: string[] = [];
-  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 200, ...(item.kind === 'work' && { through: item.through + 200 }) })) } : record), fetch: (path: string) => { requests.push(path); return new Promise(() => {}); } });
+  const requests: { before?: number; topic?: string }[] = [];
+  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 200, ...(item.kind === 'work' && { through: item.through + 200 }) })) } : record), fetch: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(() => {}); } });
   evaluate('const root=records.find(record=>record.type==="state");apply({...root,sessionFile:"/saved",life:{type:"starting"},topics:[]});for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved"} : record);renderDirty()');
   assert.equal(evaluate('activeTopic()'), B);
   assert.equal(evaluate("JSON.stringify(transcript.memory().positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='topic'&&saved.scope.selection.topic===activeTopic())?.anchor)"), JSON.stringify(anchor), 'the shown topic keeps the unloaded anchor');
   assert.equal(evaluate("transcript.scroll.mode.kind"), 'landing');
-  assert.ok(requests.some(path => path.includes('before=') && path.includes('topic=' + B)), 'the landing loads the history of its anchor: ' + JSON.stringify(requests));
+  assert.ok(requests.some(request => request.before !== undefined && request.topic === B), 'the landing loads the history of its anchor: ' + JSON.stringify(requests));
 });
 
 test('history topic selection takes precedence over query restoration', async () => {
@@ -1258,7 +1275,7 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.equal(evaluate('editor.text()'),'Alpha draft');
   const calls: unknown[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{ok:true,json:async()=>({})}}});
   evaluate('window.topicsShown.onName("aaaaaaaa","Renamed");window.topicsShown.onArchive("bbbbbbbb",true);window.topicsShown.onMerge("bbbbbbbb","aaaaaaaa")');
-  assert.deepEqual(calls,[['/topics/name',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topics/merge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
+  assert.deepEqual(calls,[['/topicsName',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topicsArchive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topicsMerge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
 test('wide topic titles are plain text and fresh topics have only a narrow title', async () => {
@@ -1386,7 +1403,7 @@ test('removing a queued prompt while parked clears its root request', async () =
   Object.assign(app.context, { records: idleTopicRecords() });
   let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
   app.context.fetch = async (path?: string) => {
-    assert.equal(path, '/queue/remove');
+    assert.equal(path, '/queueRemove');
     requests++;
     return new Promise(resolve => { release = resolve; });
   };
@@ -1409,7 +1426,7 @@ test('removing a local queued prompt before its queue report clears it while par
   let requests = 0, release: ((response: { ok: boolean; json(): Promise<object> }) => void) | undefined;
   app.context.fetch = async (path?: string) => {
     if (path === '/prompt') return { ok: true, json: async () => ({ disposition: 'queued' }) };
-    assert.equal(path, '/queue/remove');
+    assert.equal(path, '/queueRemove');
     requests++;
     return new Promise(resolve => { release = resolve; });
   };
@@ -1640,8 +1657,8 @@ test('reset rows are authoritative before a rollback state replaces aliases', as
 });
 test('incoming history and live rows resolve the current merged aliases', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open, fetch: async (path: string) => {
-    const url = new URL(path, 'http://koa'); assert.deepEqual(url.pathname, '/items'); assert.deepEqual(url.searchParams.get('topic'), B); assert.deepEqual(url.searchParams.get('before'), '10');
+  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open, fetch: async (path: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, B); assert.deepEqual(body.before, 10);
     return { ok: true, json: async () => ({ epoch: 'topics', from: 7, more: false, items: [{ kind: 'user', seq: 7, revision: 0, at: 1, final: true, topic: A, text: 'Historical Alpha', images: [], attachments: [] }] }) };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record);apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});
@@ -1657,7 +1674,7 @@ for (const fails of [false, true]) test(`a pending send stays owned through a me
   evaluate('rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record);renderDirty();editor.setText("Beta pending")');
   const requests: string[] = []; let release: ((response: object) => void) | undefined;
   Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
-    if (path.startsWith('/items?')) { assert.deepEqual(new URL(path, 'http://koa').searchParams.get('topic'), 'cccccccc'); return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) }; }
+    if (path === '/items') { assert.deepEqual(JSON.parse(options?.body ?? '{}').topic, 'cccccccc'); return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) }; }
     assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); requests.push(body.topic);
     if (requests.length === 1) return new Promise(resolve => { release = resolve; });
     return { ok: true, json: async () => ({ disposition: 'queued' }) };
@@ -1723,7 +1740,7 @@ test('an editor restoration names its hidden topic and does not change the shown
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');writeDraft(draftKey({type:'topic',topic:'aaaaaaaa'}),'Alpha draft')`);
   let acknowledgements = 0;
-  Object.assign(app.context, { fetch: async (path: string) => { assert.deepEqual(path, '/editor/ack'); acknowledgements++; return { ok: true, json: async () => ({}) }; } });
+  Object.assign(app.context, { fetch: async (path: string) => { assert.deepEqual(path, '/editorAck'); acknowledgements++; return { ok: true, json: async () => ({}) }; } });
   evaluate(`apply({...state,editor:{id:'restore-alpha',topic:'aaaaaaaa',text:'Failed Alpha',attachments:[]}})`);
   assert.deepEqual(evaluate('editor.text()'), 'Beta draft'); assert.deepEqual(evaluate('activeTopic()'), B);
   assert.deepEqual(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft\n\nFailed Alpha'); assert.deepEqual(acknowledgements, 1);
@@ -1747,8 +1764,8 @@ test('a stored unknown topic draft joins the new draft on the first root state',
 test('an empty shown projection requests its older topic history before layout', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); const requests: string[] = [];
-  Object.assign(app.context, { fetch: async (path: string) => {
-    const url = new URL(path, 'http://koa'); assert.deepEqual(url.pathname, '/items'); assert.deepEqual(url.searchParams.get('topic'), 'cccccccc'); assert.deepEqual(url.searchParams.get('before'), '20'); requests.push(path);
+  Object.assign(app.context, { fetch: async (path: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, 'cccccccc'); assert.deepEqual(body.before, 20); requests.push(path);
     return { ok: true, json: async () => ({ epoch: 'topics', from: 1, more: false, items: [{ kind: 'user', seq: 1, revision: 1, at: 0, final: true, topic: 'cccccccc', text: 'Earlier Gamma', images: [], attachments: [] }] }) };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20,...(item.kind==='work'&&{through:item.through+20})}))}:record)`);
@@ -1761,9 +1778,9 @@ for (const parked of [false, true]) test(`late bash ownership reopens ${parked ?
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic }]] }, 'raw'), evaluate = app.repl();
   const requests: string[] = [];
   const item = { kind: 'bash', seq: 1, revision: 1, at: 1, final: true, topic, command: 'true', excludeFromContext: false, result: { output: { text: '', cut: 0 }, exit: 0, cancelled: false, truncated: false } };
-  Object.assign(app.context, { rootRecords: idleTopicRecords(), fetch: async (path: string) => {
-    const url = new URL(path, 'http://koa');
-    assert.deepEqual([url.pathname, url.searchParams.get('topic'), url.searchParams.get('before')], ['/items', topic, '20']);
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), fetch: async (path: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? '{}');
+    assert.deepEqual([path, body.topic, body.before], ['/items', topic, 20]);
     requests.push(path);
     return { ok: true, json: async () => ({ epoch: 'topics', from: requests.length === 1 ? 20 : 1, more: false, items: requests.length === 1 ? [] : [item] }) };
   } });
@@ -1791,7 +1808,7 @@ test('an upload in progress finishes in the merged draft', async () => {
   const done = new Promise<void>((resolve, reject) => { finish = resolve; timer = setTimeout(() => reject(Error('The merged upload did not finish')), 5000); });
   Object.defineProperty(app.context.window, 'chipsShown', { configurable: true, set(values: { name: string; pending: boolean }[]) { if (values.some(value => value.name === 'note.txt' && !value.pending)) finish?.(); } });
   Object.assign(app.context, { fetch: async (path: string, options?: { body?: unknown; signal?: AbortSignal }) => {
-    if (path.startsWith('/items?')) return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) };
+    if (path === '/items') return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) };
     if (path === '/attachments') { assert.deepEqual(JSON.parse(String(options?.body)), { name: 'note.txt', type: 'text/plain', size: 1 }); return new Promise(resolve => { release = resolve; }); }
     assert.deepEqual(path, '/attachments/upload/0'); assert.ok(options && ArrayBuffer.isView(options.body)); assert.deepEqual(options.body.byteLength, 1); assert.deepEqual(options.signal?.aborted, false);
     return { ok: true, json: async () => ({ received: 1, attachment: { id: 'upload', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', mimeType: 'text/plain', size: 1 } }) };
@@ -1847,7 +1864,7 @@ test('a successful merged send removes only its submitted draft text', async () 
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record);editor.setText('Beta sent');writeDraft(draftKey({type:'topic',topic:'cccccccc'}),'Gamma earlier')`);
   let release: ((response: object) => void) | undefined;
-  Object.assign(app.context, { fetch: async (path: string) => path.startsWith('/items?') ? { ok: true, json: async () => ({ epoch:'topics',from:0,more:false,items:[] }) } : new Promise(resolve => { assert.equal(path,'/prompt');release=resolve; }) });
+  Object.assign(app.context, { fetch: async (path: string) => path === '/items' ? { ok: true, json: async () => ({ epoch:'topics',from:0,more:false,items:[] }) } : new Promise(resolve => { assert.equal(path,'/prompt');release=resolve; }) });
   const sent = evaluate('send(activeBinding())'); evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']]})`);
   assert.ok(release); release({ok:true,json:async()=>({disposition:'queued'})}); await sent;
   assert.deepEqual(evaluate('editor.text()'), 'Gamma earlier');
@@ -1859,7 +1876,7 @@ test('stored live notice coverage waits for the matching initial snapshot epoch'
 });
 test('a live notice outside a reload snapshot is not recovered by topic history', async () => {
   const app=await page({scroll:{positions:[]},drafts:[],topics: [[session, { type: 'topic', topic: A }]],since:[[A,'topics',0]]},'raw'),evaluate=app.repl();
-  Object.assign(app.context,{rootRecords:idleTopicRecords(),fetch:async(path:string)=>{const url=new URL(path,'http://koa');assert.equal(url.pathname,'/items');assert.equal(url.searchParams.get('before'),'1');return{ok:true,json:async()=>({epoch:'topics',from:1,more:false,items:[]})}}});
+  Object.assign(app.context,{rootRecords:idleTopicRecords(),fetch:async(path:string, init?: { body?: string })=>{const body=JSON.parse(init?.body ?? '{}');assert.equal(path,'/items');assert.equal(body.before,1);return{ok:true,json:async()=>({epoch:'topics',from:1,more:false,items:[]})}}});
   evaluate(`rendered=()=>Promise.resolve();apply(rootRecords[0]);editor.setText('Unsent Alpha');apply({type:'reset',epoch:'topics',more:true,items:[{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]})`);await evaluate('transcriptHistory.earlier()');evaluate('renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify([...transcript.view.items.keys()])'))),[1]);assert.deepEqual(evaluate('activeTopic()'),A);assert.deepEqual(evaluate('editor.text()'),'Unsent Alpha');
 });
@@ -1878,14 +1895,6 @@ test('quota history keeps the complete leading run like the live feed', async t 
   const dir = mkdtempSync(join(tmpdir(), 'koa-run-window-'));
   const view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
   t.after(() => { view.close(); rmSync(dir, { recursive: true, force: true }); });
-  const request = (path: string) => {
-    const req = new IncomingMessage(new Socket()); req.method = 'GET'; req.url = path;
-    const response = new ServerResponse(req), chunks: string[] = [];
-    response.write = (chunk: string) => { chunks.push(chunk); return true; };
-    response.end = (chunk?: unknown) => { if (typeof chunk === 'string') chunks.push(chunk); return response; };
-    assert.equal(view.handle(req, response), true);
-    return chunks;
-  };
   const feed = captureFeed(view, String);
   const tool = (id: string) => ({ type: 'toolCall' as const, id, name: 'read', arguments: { path: id } });
   const reply = { role: 'assistant' as const, api: 'openai-completions' as const, provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -1899,7 +1908,7 @@ test('quota history keeps the complete leading run like the live feed', async t 
   const live = (await page()).repl(), historyPage = await page(), loaded = historyPage.repl();
 
   for (const line of feed()) live(`apply(${line});`);
-  const newest = JSON.parse(request('/items?before=100000').join(''));
+  const newest = view.page(100000);
   loaded(`apply(${JSON.stringify({ type: 'reset', ...newest })});renderDirty();`);
   const snapshot = "renderDirty();JSON.stringify(orderOf().map(seq=>({seq,item:transcript.store.items.get(seq),rows:transcript.view.messages.get(seq)})))";
   assert.equal(String(loaded(snapshot)), String(live(snapshot)), 'quota page must keep the earlier run owner');
@@ -2126,7 +2135,7 @@ test('Escape cancels a command before taking back and aborting a concurrent turn
   escape(); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/abort']);
   cancelling(); escape(); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/abort', '/abort', '/queue/clear']);
+  assert.deepEqual(requests, ['/abort', '/abort', '/queueClear']);
 });
 
 test('prompt history restores the draft selection and exits after an edit', async () => {
@@ -2153,7 +2162,7 @@ test('/copy starts a promised clipboard write in the submit handler and keeps it
     const run = app.repl();
     const pending = run(`
       state={...state,life:{type:'ready'}};editor.setText('/copy');
-      let answer;fetchJSON=()=>new Promise(resolve=>{answer=resolve});
+      let answer;callApi=()=>new Promise(resolve=>{answer=resolve});
       const sent=send(activeBinding());
       ({sent,reply:()=>answer({disposition:'handled',action:{type:'copy',text:'**raw** tail'}})});
     `);
@@ -2173,7 +2182,7 @@ test('/copy warns when the clipboard refuses a write', async () => {
   Object.assign(app.context, { Error, Blob, ClipboardItem: class {}, navigator: { clipboard: { write: () => Promise.reject(new Error('denied')) } } });
   const result = await app.run(`
     state={...state,life:{type:'ready'}};editor.setText('/copy');
-    fetchJSON=async()=>({disposition:'handled',action:{type:'copy',text:'raw'}});
+    callApi=async()=>({disposition:'handled',action:{type:'copy',text:'raw'}});
     send(activeBinding()).then(()=>window.dockShown.alert);
   `);
   assert.equal(result, 'Copy failed: denied');
@@ -2185,7 +2194,7 @@ test('/copy keeps an empty response warning local and does not clear the clipboa
   Object.assign(app.context, { Blob, ClipboardItem: class { data: { 'text/plain': Promise<Blob> }; constructor(data: { 'text/plain': Promise<Blob> }) { this.data = data; } }, navigator: { clipboard: { write: async (items: { data: { 'text/plain': Promise<Blob> } }[]) => { await items[0].data['text/plain']; writes++; } } } });
   const result = await app.run(`
     state={...state,life:{type:'ready'}};editor.setText('/copy');
-    fetchJSON=async()=>({disposition:'handled',action:{type:'warning',text:'No assistant response to copy.'}});
+    callApi=async()=>({disposition:'handled',action:{type:'warning',text:'No assistant response to copy.'}});
     send(activeBinding()).then(()=>window.dockShown.alert);
   `);
   assert.equal(writes, 0);
@@ -2212,7 +2221,7 @@ test('built-in results keep attachments and open the requested picker', async ()
     state={...state,life:{type:'ready'},levels:['low','high']};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
     editor.setText('/thinking');
-    fetchJSON=async()=>({disposition:'handled',action:{type:'picker',kind:'thinking',search:''}});
+    callApi=async()=>({disposition:'handled',action:{type:'picker',kind:'thinking',search:''}});
     send(activeBinding()).then(()=>[draft.count,editor.text(),element('picker').hidden]);
   `);
   assert.deepEqual(Array.from(result), [1, '', false]);
@@ -2222,10 +2231,14 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   const f = await page();
   const result = await f.run(`
     state={...state,life:{type:'ready'}};
-    editor.setText('/reload');fetchJSON=async()=>({disposition:'handled',action:{type:'reload'}});
-    send(activeBinding()).then(()=>[window.dockShown.alert,element('field').inert]);
+    const order=[];
+    editor.setText('/restart');callApi=async(path,body)=>{
+      order.push([path,body.token??null]);
+      return path==='/prompt'?{disposition:'handled',action:{type:'reload'},token:'restart-receipt'}:{};
+    };
+    send(activeBinding()).then(()=>[window.dockShown.alert,element('field').inert,JSON.stringify(order)]);
   `);
-  assert.deepEqual(Array.from(result), ['Reloading…', true]);
+  assert.deepEqual(Array.from(result), ['Reloading…', true, '[["/prompt",null],["/leave","restart-receipt"]]']);
   const connect = await connectSource('page/page.ts');
   const error = { textContent: 'Reloading…' };
   const received: object[] = [];
@@ -2250,12 +2263,12 @@ test('take-back shortcut shares one in-flight request and never aborts', async (
   const result = await f.run(`
     state={...state,life:{type:'ready'}}; editor.setText('draft');
     const paths=[];let release;
-    fetchJSON=path=>{paths.push(path);return new Promise(resolve=>{release=resolve})};
+    callApi=path=>{paths.push(path);return new Promise(resolve=>{release=resolve})};
     const requestOne=takeBack(),requestTwo=takeBack();
     release({steering:[{text:'steer',topic:fixtureTopic,attachments:[]}],followUp:[{text:'later',topic:fixtureTopic,attachments:[]}]});
     Promise.all([requestOne,requestTwo]).then(()=>[paths.join(','),editor.text()]);
   `);
-  assert.deepEqual(Array.from(result), ['/queue/clear', 'draft\n\nsteer\n\nlater']);
+  assert.deepEqual(Array.from(result), ['/queueClear', 'draft\n\nsteer\n\nlater']);
 });
 
 test('an extension-handled prompt retains its attachments with a none action', async () => {
@@ -2263,7 +2276,7 @@ test('an extension-handled prompt retains its attachments with a none action', a
   const result = await f.run(`
     state={...state,life:{type:'ready'}};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
-    editor.setText('/custom');fetchJSON=async()=>({disposition:'handled',action:{type:'none'}});
+    editor.setText('/custom');callApi=async()=>({disposition:'handled',action:{type:'none'}});
     send(activeBinding()).then(()=>[draft.count,editor.text(),window.dockShown.alert]);
   `);
   assert.deepEqual(Array.from(result), [1, '', '']);
@@ -2274,7 +2287,7 @@ for (const frameFirst of [true, false]) test(`a handled ordinary prompt clears a
   evaluate(`state={...state,life:{type:'ready'}};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
     editor.setText('consumed prompt');
-    fetchJSON=()=>new Promise(resolve=>{window.answer=resolve});window.sent=send(activeBinding())`);
+    callApi=()=>new Promise(resolve=>{window.answer=resolve});window.sent=send(activeBinding())`);
   if (frameFirst) evaluate('renderDirty()');
   await evaluate(`window.answer({disposition:'handled',row:false,action:{type:'none'}});window.sent`);
   evaluate('renderDirty()');
@@ -2287,8 +2300,8 @@ test('Return during compaction keeps the draft and attachments without a request
   const result = await f.run(`
     state={...state,life:{type:'ready'},turn:{since:0,from:0},compaction:'running'};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
-    editor.setText('keep this draft'); let calls=0;fetchJSON=async()=>{calls++;return {}};
-    refreshComposer();send(activeBinding()).then(()=>[calls,editor.text(),draft.count]);
+    editor.setText('keep this draft'); let requests=0;callApi=async()=>{requests++;return {}};
+    refreshComposer();send(activeBinding()).then(()=>[requests,editor.text(),draft.count]);
   `);
   assert.deepEqual(Array.from(result), [0, 'keep this draft', 1]);
   assert.equal(f.prompt()?.placeholder, 'Message koa…');
@@ -2298,10 +2311,10 @@ test('Escape aborts compaction after the slash command has returned', async () =
   const f = await page();
   const result = await f.run(`
     state={...state,life:{type:'ready'}};editor.setText('/compact');const requests=[];
-    fetchJSON=async path=>{requests.push(path);return path==='/prompt'?{disposition:'handled',action:{type:'none'}}:path==='/queue/clear'?{steering:[],followUp:[]}:{}};
+    callApi=async path=>{requests.push(path);return path==='/prompt'?{disposition:'handled',action:{type:'none'}}:path==='/queueClear'?{steering:[],followUp:[]}:{}};
     send(activeBinding()).then(async()=>{state={...state,turn:{since:0,from:0},compaction:'running'};await stop();return requests.join(',')});
   `);
-  assert.equal(result, '/prompt,/abort,/queue/clear');
+  assert.equal(result, '/prompt,/abort,/queueClear');
 });
 
 test('cancelled compaction is a muted notice', async () => {
@@ -2326,7 +2339,7 @@ test('command results show session facts without a fold', async () => {
 
 test('the foot picker owns keys over Sessions', async () => {
   const app = await page(), run = app.repl();
-  await run("state={...state,life:{type:'ready'}};fetchJSON=async()=>({rows:[]});openSessions()");
+  await run("state={...state,life:{type:'ready'}};callApi=async()=>({rows:[]});openSessions()");
   run("pickerModel={kind:'thinking',choices:[],current:[],anchor:{left:0,top:0,bottom:0},search:''}");
   let stopped = false;
   app.captures.get('keydown')?.({ key: 'Escape', preventDefault() { stopped = true; }, stopImmediatePropagation() {} });
@@ -2336,7 +2349,7 @@ test('the foot picker owns keys over Sessions', async () => {
 
 test('typing from the page body filters Sessions without sending or scrolling', async () => {
   const app = await page(), run = app.repl();
-  await run("state={...state,life:{type:'ready'}};fetchJSON=async()=>({rows:[]});openSessions()");
+  await run("state={...state,life:{type:'ready'}};callApi=async()=>({rows:[]});openSessions()");
   run("document.activeElement=document.body;globalThis.before=JSON.stringify(transcript.scroll)");
   app.listeners.get('keydown')?.({ key: 's', target: app.context.document.body, preventDefault() {} });
   assert.equal(app.text(), 's');
@@ -2345,7 +2358,7 @@ test('typing from the page body filters Sessions without sending or scrolling', 
 
 test('session search clears before it closes and Return opens the marked session', async () => {
   const app = await page(), run = app.repl();
-  await run("state={...state,life:{type:'ready'},sessionId:'old'};fetchJSON=async()=>({rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'hello',modified:1,messageCount:2}]});openSessions()");
+  await run("state={...state,life:{type:'ready'},sessionId:'old'};callApi=async()=>({rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'hello',modified:1,messageCount:2}]});openSessions()");
   assert.equal(app.context.document.activeElement, app.prompt());
   run("editor.setText('hello')");
   app.captures.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
@@ -2377,7 +2390,7 @@ test('session search matches letters in order, keeps newest first, and restores 
     apply({...state,type:'state',view:{id:'root',type:'root',path:[]},life:{type:'ready'},sessionId:'old',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1}]});
     editor.setText('keep my draft');
     const calls=[];
-    fetchJSON=async(path,body)=>{calls.push([path,body]);return path==='/sessions/list'?{rows:[
+    callApi=async(path,body)=>{calls.push([path,body]);return path==='/sessionsList'?{rows:[
       {id:'old',path:'/old',cwd:'/work',name:'Current',firstMessage:'today',modified:5,messageCount:3},
       {id:'three',path:'/three',cwd:'/side',firstMessage:'directory',modified:4,messageCount:1},
       {id:'two',path:'/two',cwd:'/work',firstMessage:'side note',modified:3,messageCount:1},
@@ -2408,14 +2421,14 @@ test('session search matches letters in order, keeps newest first, and restores 
   assert.equal(result.sameRows, true);
   assert.equal(result.unchanged, true);
   assert.equal(result.text, '');assert.equal(result.returned,'keep my draft');
-  assert.equal(result.calls[0][0], '/sessions/list');
-  assert.equal(result.calls[1][0], '/sessions/switch');
+  assert.equal(result.calls[0][0], '/sessionsList');
+  assert.equal(result.calls[1][0], '/sessionsSwitch');
 });
 
 test('resume consumes only command text and confirms before opening the picker', async () => {
   const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
+  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessionsList' ? { rows: [] } : {} }; };
   evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
@@ -2424,7 +2437,7 @@ test('resume consumes only command text and confirms before opening the picker',
   assert.equal(app.elements.get('field')?.inert, true);
   void evaluate("window.questionActions.answer('switch',{confirmed:true})");
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/prompt', '/sessions/list']);
+  assert.deepEqual(requests, ['/prompt', '/sessionsList']);
   assert.equal(evaluate('draft.files[0].id'), 'draft');
 });
 
@@ -2437,7 +2450,7 @@ test('session confirmation opens the picker without page-owned aborts', async ()
     assert.deepEqual(requests, []);
     void evaluate("window.questionActions.answer('switch',{confirmed:true})");
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.deepEqual(requests, ['/sessions/list']);
+    assert.deepEqual(requests, ['/sessionsList']);
   }
 });
 
@@ -2446,7 +2459,7 @@ test('session scope loading has no stale choices and cached scopes do not rescan
   const result = await app.run(`(async()=>{
     state={...state,life:{type:'ready'},sessionId:'old'};
     const calls=[];let release;
-    fetchJSON=async(path,body)=>{calls.push(path);if(calls.length===1)return {rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'keep one',modified:2,messageCount:1},{id:'two',path:'/two',cwd:'/work',firstMessage:'keep two',modified:1,messageCount:1}]};return new Promise(resolve=>{release=resolve})};
+    callApi=async(path,body)=>{calls.push(path);if(calls.length===1)return {rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'keep one',modified:2,messageCount:1},{id:'two',path:'/two',cwd:'/work',firstMessage:'keep two',modified:1,messageCount:1}]};return new Promise(resolve=>{release=resolve})};
     await openSessions();
     const loading=openSessions('all');editor.setText('keep');
     sessionKeys({key:'Enter',preventDefault(){},stopImmediatePropagation(){}});
@@ -2456,7 +2469,7 @@ test('session scope loading has no stale choices and cached scopes do not rescan
   })()`);
   assert.equal(result.hidden, true);
   assert.equal(result.rows, 2);
-  assert.deepEqual(Array.from(result.calls), ['/sessions/list', '/sessions/list']);
+  assert.deepEqual(Array.from(result.calls), ['/sessionsList', '/sessionsList']);
 });
 
 test('a confirmed switch remains owned by the host after Escape', async () => {
@@ -2472,7 +2485,7 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
   const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ['/sessions/new']); assert.equal(saved.closed(), true);
+  assert.deepEqual(calls, ['/sessionsNew']); assert.equal(saved.closed(), true);
   assert.equal(signal?.aborted, false);
 });
 
@@ -2854,11 +2867,11 @@ test('C-g from the transcript opens the editor but not from a dialog', async () 
   const key = () => app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, target: app.context.document.activeElement, preventDefault() { prevented++; } });
   key();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/editor/open']);
+  assert.deepEqual(requests, ['/editorOpen']);
   assert.equal(prevented, 1);
   app.run("state.dialogs=[{id:'q',method:'input',title:'Question'}];dialogs()");
   key();
-  assert.deepEqual(requests, ['/editor/open']);
+  assert.deepEqual(requests, ['/editorOpen']);
   assert.equal(prevented, 1);
 });
 
@@ -2955,7 +2968,7 @@ test("the transcript page hands each feed record to apply at intake and reconnec
   let teardown: () => void = () => {};
   let restore: (event: { persisted: boolean }) => void = () => {};
   const error = { textContent: '' };
-  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
+  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
     if (record.type === "bad") throw Error("Apply failed");
     received.push(record);
     if (record.epoch) context.transcript.root.store.epoch = record.epoch;
@@ -3108,7 +3121,7 @@ test("ended thinking is not active while assistant text streams", async () => {
 test("model picker matches provider and id", async () => {
   const app = await page();
   const selected: object[] = [];
-  app.context.fetch = async (_path?: string, options?: {body?: string}) => { if (options?.body) selected.push(JSON.parse(options.body)); return {ok:true,json:async()=>({models:[{id:'same',provider:'one'},{id:'same',provider:'two'}]})}; };
+  app.context.fetch = async (path?: string, options?: {body?: string}) => { if (path === '/model' && options?.body) selected.push(JSON.parse(options.body)); return {ok:true,json:async()=>({models:[{id:'same',provider:'one'},{id:'same',provider:'two'}]})}; };
   const result = await app.run("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'}};picker('model').then(()=>{const model=window.pickerShown;window.pickerChoose(model.choices[model.current[0]]);return JSON.stringify(model.current)})");
   assert.equal(result, '[1]');
   assert.deepEqual(selected, [{provider:'two',modelId:'same'}]);
@@ -3179,7 +3192,7 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
 
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
-  app.context.fetch = async () => ({ ok: false, json: async () => ({ error: 'refused', unsent: { steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }) });
+  app.context.fetch = async () => ({ ok: false, json: async () => ({ message: 'refused', data: { kind: 'unsent', steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }) });
   app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{id:'one',text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('one')");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
@@ -3190,7 +3203,7 @@ test("unchanged state acknowledges an editor once", async () => {
   const app = await page(), requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return {ok:true,json:async()=>({})}; };
   app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},editor:{id:'one',text:'draft'}};apply(record);record.life={type:'ready'};apply(record);apply({...record})");
-  assert.deepEqual(requests, ['/editor/ack']);
+  assert.deepEqual(requests, ['/editorAck']);
 });
 
 test("the failure card names a fresh start only without a saved session", async () => {
@@ -3383,7 +3396,8 @@ test("buffered patches drain against the snapshot by revision", async () => {
 test("a history reply from before an epoch reset is dropped and does not block the next request", async () => {
   const app = await page();
   const releases: ((value: { ok: boolean; json: () => Promise<object> }) => void)[] = [];
-  app.context.fetch = () => new Promise(resolve => { releases.push(resolve); });
+  const signals: (AbortSignal | undefined)[] = [];
+  app.context.fetch = (_path?: string, init?: { signal?: AbortSignal }) => new Promise(resolve => { releases.push(resolve); signals.push(init?.signal); });
   Object.assign(app.context, {
     release: (index: number, epoch: string, seq: number) => releases[index]({ ok: true, json: async () => ({ epoch, more: false, items: [{ seq, revision: 0, kind: "assistant", final: true, blocks: [] }] }) }),
     count: () => releases.length,
@@ -3400,6 +3414,7 @@ test("a history reply from before an epoch reset is dropped and does not block t
     const third=transcriptHistory.earlier();release(2,'f',6);await third;
     return {started,stale,wrong,added:[count(),transcript.store.items.has(6)]};
   })()`);
+  assert.deepEqual(signals.map(signal => signal?.aborted), [true, false, false]);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { started: 2, stale: [false, 2], wrong: [false, true], added: [3, true] });
 });
 
@@ -3958,7 +3973,7 @@ test('browser lightbox Escape closes before abort and keeps the draft', async ()
   let prevented = false;
   app.listeners.get('keydown')?.({ key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() {} });
   assert.equal(prevented, true); assert.equal(app.context.document.querySelector('.lightbox'), null); assert.equal(app.text(), 'draft');
-  assert.deepEqual(requests.filter(path => ['/abort', '/queue/clear', '/clear_queue'].includes(path)), []);
+  assert.deepEqual(requests.filter(path => ['/abort', '/queueClear', '/clear_queue'].includes(path)), []);
   assert.equal(app.context.document.activeElement, app.prompt());
 });
 
@@ -4059,7 +4074,7 @@ test('Control-C stops a turn or bash command outside the job view and keeps an i
       app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.equal(prevented, true);
-      assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/abort', '/queue/clear']);
+      assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/abort', '/queueClear']);
       app.run("state={...state,turn:undefined,bash:[]}");
       for (let press = 0; press < 2; press++) {
         prevented = false;
@@ -4086,7 +4101,7 @@ test('C-g sends the draft to the editor route and focuses the float, and a refus
   const body = requests[0].body;
   assert.ok(body && typeof body === 'object' && 'opener' in body && typeof body.opener === 'string');
   assert.match(body.opener, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(requests[0], { path: '/editor/open', body: { sessionId: 's1', text: 'draft', opener: body.opener } });
+  assert.deepEqual(requests[0], { path: '/editorOpen', body: { sessionId: 's1', text: 'draft', opener: body.opener } });
   assert.deepEqual(focused, ['pane_10']);
   refuse = true;
   app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, preventDefault() {} });
@@ -4097,8 +4112,8 @@ test('C-g sends the draft to the editor route and focuses the float, and a refus
 test('a repeat before the edit state keeps the successful opener on refusal', async () => {
   const app = await page(), evaluate = app.repl(), openers: string[] = [];
   app.context.fetch = async (path?: string, init?: { body: string }) => {
-    if (path === '/editor/open') openers.push(JSON.parse(init?.body ?? '').opener);
-    return { ok: openers.length !== 2 || path !== '/editor/open', json: async () => ({ pane: 'pane_10', error: 'Busy' }) };
+    if (path === '/editorOpen') openers.push(JSON.parse(init?.body ?? '').opener);
+    return { ok: openers.length !== 2 || path !== '/editorOpen', json: async () => ({ pane: 'pane_10', error: 'Busy' }) };
   };
   evaluate(`state={...state,sessionId:'s',life:{type:'ready'}};editor.setText('Draft')`);
   const press = () => app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, preventDefault() {} });
@@ -4114,7 +4129,7 @@ test('editor results apply once to the opener and the owning draft after a view 
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   await evaluate(`const [root,reset]=records;apply(root);apply(reset);window.calls=[];
-    fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {pane:'pane_10'}};
+    callApi=async(path,body)=>{window.calls.push([path,body]);return {pane:'pane_10'}};
     editor.setText('Root draft');openEditor();`);
   evaluate(`const root=records[0];viewTo('agent');const {topics,merged,...common}=root;
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
@@ -4129,7 +4144,7 @@ test('editor results apply once to the opener and the owning draft after a view 
     deliver(childStream,{...child,editor:{id:'pi',text:'From pi'}});const pi=editor.text();
     deliver(childStream,childResult);deliver(childStream,childResult);const editedChild=editor.text();
     hiddenRoot({...records[0],editor:{id:'root-result',text:'Edited root',opener:rootToken}});const hidden=editor.text();
-    returnToRoot();JSON.stringify({different:rootToken!==childToken,foreign,pi,editedChild,hidden,root:editor.text(),acks:calls.filter(([path])=>path==='/editor/ack').map(([,body])=>body)});`);
+    returnToRoot();JSON.stringify({different:rootToken!==childToken,foreign,pi,editedChild,hidden,root:editor.text(),acks:calls.filter(([path])=>path==='/editorAck').map(([,body])=>body)});`);
   assert.deepEqual(JSON.parse(String(values)), { different: true, foreign: 'Child draft', pi: 'From pi', editedChild: 'Edited child', hidden: 'Edited child', root: 'Edited root',
     acks: [{ sessionId: 'child', view: 'agent', id: 'pi' }, { sessionId: 'child', view: 'agent', id: 'child-result' }, { sessionId: session, id: 'root-result' }] });
 });
@@ -4648,7 +4663,7 @@ test('a completed command lands and holds its row through the feed handoff', asy
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate(`fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'handled',row:true,action:{type:'none'}}};
+  page.evaluate(`callApi=async(_path,body)=>{window.sent=body;return {disposition:'handled',row:true,action:{type:'none'}}};
     state={...state,life:{type:'ready'}};editor.setText('! pwd')`);
   await page.evaluate('send(activeBinding())');
   page.evaluate(`window.card={sendId:window.sent.sendId,id:'done',phase:'completed',command:'pwd',excludeFromContext:false,started:1,ended:99,
@@ -4896,12 +4911,12 @@ test('a reload restores an unloaded reader anchor after reset arrives before sta
   page.reader(250); page.settle(3);
   const anchor = page.offset(2);
   page.evaluate("transcript.scope({view:'',sessionId:undefined,type:'view'});state={...state,sessionId:undefined,view:{id:'',path:[]}};");
-  const requests: string[] = [], held: ((value: unknown) => void)[] = [];
-  Object.assign(page.app.context, { fetch: (path: string) => { requests.push(path); return new Promise(resolve => held.push(resolve)); } });
+  const requests: { sessionId?: string }[] = [], held: ((value: unknown) => void)[] = [];
+  Object.assign(page.app.context, { fetch: (_path: string, init?: { body?: string }) => { requests.push(JSON.parse(init?.body ?? '{}')); return new Promise(resolve => held.push(resolve)); } });
   page.open([page.text(20)], true);
   page.go('r'); page.settle(3);
   assert.ok(requests.length > 0);
-  assert.ok(requests.every(path => path.includes('sessionId=s')), JSON.stringify(requests));
+  assert.ok(requests.every(request => request.sessionId === 's'), JSON.stringify(requests));
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'landing');
   assert.equal(page.evaluate("element('transcript').style.visibility"), 'hidden');
   for (const release of held) release({ ok: true, json: async () => ({ epoch: 'a', from: 2, more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) }) });
@@ -5006,7 +5021,7 @@ test('a patch that changes nothing visible does not scroll a reader who is near 
 
 const views = `const root={id:'r',name:'ko'},a={id:'a',name:'reviewer'},b={id:'b',name:'checker'};
   element('transcript').getBoundingClientRect=()=>({left:130,width:720});
-  const calls=[];fetchJSON=async(path,body)=>{calls.push([path,body]);return {};};
+  const calls=[];callApi=async(path,body)=>{calls.push([path,body]);return {};};
   const show=(...path)=>{const head={...state,type:'state',sessionId:path.at(-1).id,...(path.length===1?{topics:[],merged:[]}:{}),view:{id:path.at(-1).id,path,type:path.length===1?'root':'subagent'},life:{type:'ready'}};
     if(path.length===1){if(childStream)returnToRoot();else receive(rootStream,head)}else openView(head);
     viewRecord({type:'reset',epoch:'view',items:[],more:false});for(let frame=0;frame<4;frame++)tick();};
@@ -5188,7 +5203,7 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length }, (_, seq) => page.text(seq))); page.settle();
   if (length > 1) page.reader(0);
-  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('mine');state={...state,life:{type:'ready'}}");
+  page.evaluate("callApi=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('mine');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())'); page.step(0);
   assert.equal(page.evaluate("transcript.scroll.mode.anchor?.key"), page.evaluate("'s'+window.sent.sendId"));
   assert.equal(page.evaluate("transcript.rowEl('s'+window.sent.sendId)?.getBoundingClientRect().top"), 14);
@@ -5210,7 +5225,7 @@ for (const length of [1, 20]) test(`an idle submit lands at the lead in a chat o
 test('identical idle sends land the latest local send and answers keep its anchor', async () => {
   const page = await flowPage();
   page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate("window.ids=[];fetchJSON=async(_path,body)=>{window.ids.push(body.sendId);return {disposition:'started'}};state={...state,life:{type:'ready'}}");
+  page.evaluate("window.ids=[];callApi=async(_path,body)=>{window.ids.push(body.sendId);return {disposition:'started'}};state={...state,life:{type:'ready'}}");
   for (let i = 0; i < 2; i++) { page.evaluate("editor.setText('mine')"); await page.evaluate('send(activeBinding())'); }
   page.deliver({ type: 'item', item: { ...page.own(10), sendId: page.evaluate('window.ids[0]') } }); page.settle();
   assert.equal(page.evaluate('transcript.scroll.mode.anchor?.key'), page.evaluate("'s'+window.ids[1]"));
@@ -5222,7 +5237,7 @@ test('each working send lands its own grey row, and delivery keeps the second an
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'queued'}};state={...state,life:{type:'ready'},turn:{since:1,from:9}}");
+  page.evaluate("callApi=async(_path,body)=>{window.sent=body;return {disposition:'queued'}};state={...state,life:{type:'ready'},turn:{since:1,from:9}}");
   const lead = () => page.evaluate("transcript.mounted.get('s'+window.sent.sendId).view.el.getBoundingClientRect().top");
   page.evaluate("editor.setText('first')"); await page.evaluate('send(activeBinding())'); page.settle();
   assert.equal(lead(), 14);
@@ -5247,7 +5262,7 @@ test('each working send lands its own grey row, and delivery keeps the second an
 test('a reload restores its selection with no request', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};const initial=records.find(record=>record.type==='state');stateRecord(initial);stateRecord(initial);renderDirty()`);
+  evaluate(`window.calls=[];callApi=async(path,body)=>{window.calls.push([path,body]);return {}};const initial=records.find(record=>record.type==='state');stateRecord(initial);stateRecord(initial);renderDirty()`);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), []);
   assert.notEqual(evaluate("element('transcript').style.visibility"), 'hidden');
   assert.equal(evaluate('activeTopic()'), A);
@@ -5272,7 +5287,7 @@ test('a query restores its topic and anchor at the first ready state', async () 
   const app = await page(null, 'raw'), anchor = { key: 'u100', seq: 100, offset: -23 };
   app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: JSON.stringify(anchor) }).toString();
   const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords(), restoredAnchor: anchor });
-  evaluate(`window.calls=[];fetchJSON=async(path)=>{window.calls.push(path);return {}};const initial=records.find(record=>record.type==='state');stateRecord({...initial,sessionFile:'/saved'})`);
+  evaluate(`window.calls=[];callApi=async(path)=>{window.calls.push(path);return {}};const initial=records.find(record=>record.type==='state');stateRecord({...initial,sessionFile:'/saved'})`);
   assert.equal(evaluate("window.calls.includes('/view')"), false);
   assert.notEqual(evaluate("element('transcript').style.visibility"), 'hidden');
   assert.equal(evaluate('activeTopic()'), B);
@@ -5281,7 +5296,7 @@ test('a query restores its topic and anchor at the first ready state', async () 
 
 test('a failed seen report retries on the next frame', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
-  evaluate(`window.attempts=0;fetchJSON=async()=>{if(++window.attempts===1)throw Error('offline');return {}};
+  evaluate(`window.attempts=0;callApi=async()=>{if(++window.attempts===1)throw Error('offline');return {}};
     window.current=rootLedger('root','r');window.current.pending.set('aaaaaaaa',10);Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});afterFrame()`);
   await new Promise<void>(resolve => setImmediate(resolve));
   evaluate('afterFrame()');
@@ -5291,7 +5306,7 @@ test('a failed seen report retries on the next frame', async () => {
 test('seen reports serialize one request and coalesce the newest time', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   evaluate(`window.calls=[];let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
-    fetchJSON=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;return {}};
+    callApi=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;return {}};
     window.current=rootLedger('root','r');Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});
     for(const at of [1,2,3]){window.current.pending.set('aaaaaaaa',at);afterFrame()}`);
   assert.equal(evaluate('window.calls.length'), 1);
@@ -5302,7 +5317,7 @@ test('seen reports serialize one request and coalesce the newest time', async ()
 
 test('a topic click sends no request and shows the topic at once', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
-  evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};
+  evaluate(`window.calls=[];callApi=async(path,body)=>{window.calls.push([path,body]);return {}};
     state={...state,sessionId:'r',life:{type:'ready'},topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0},{id:'bbbbbbbb',colour:1,archived:false,at:1}],merged:[],view:{...state.view,type:'root'}};
     stateRecord(state);showTopic('aaaaaaaa');showTopic('bbbbbbbb');`);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), []);
@@ -5329,10 +5344,10 @@ test('a name link opens the view of its agent, and a pane link still focuses the
 
 test('reads of a view carry the session that they were made for', async () => {
   const app = await page();
-  const urls: string[] = [];
-  app.context.fetch = async (url?: string) => { urls.push(url ?? ""); return { ok: true, json: async () => ({}) }; };
+  const requests: unknown[] = [];
+  app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push([path, JSON.parse(options?.body ?? '{}')]); return { ok: true, json: async () => ({ models: [] }) }; };
   await app.run("state={...state,life:{type:'ready'},sessionId:'s9'};picker('model')");
-  assert.deepEqual(urls, ['/models?sessionId=s9']);
+  assert.deepEqual(requests, [['/models', { sessionId: 's9' }]]);
 });
 
 async function jobPage() {
@@ -5348,7 +5363,7 @@ async function jobPage() {
   const held: ((chunk: object) => void)[] = [], failed: (() => void)[] = [];
   Object.assign(page.app.context, { fetch: (path: string, init: { body: string }) => {
     requests.push({ path, body: init.body });
-    if (path === '/job/earlier') return new Promise(resolve => { held.push(chunk => resolve({ ok: true, json: async () => chunk })); failed.push(() => resolve({ ok: false, status: 404, json: async () => ({ error: 'gone' }) })); });
+    if (path === '/jobEarlier') return new Promise(resolve => { held.push(chunk => resolve({ ok: true, json: async () => chunk })); failed.push(() => resolve({ ok: false, status: 404, json: async () => ({ error: 'gone' }) })); });
     return Promise.resolve({ ok: true, json: async () => ({}) });
   } });
   const b64 = (text: string) => Buffer.from(text).toString('base64');
@@ -5467,7 +5482,7 @@ test('a job reader keeps their line when earlier output prepends, and a followed
 test('a job restore whose older request fails ends in the fallback after one request', async () => {
   const f = await jobPage();
   let earlier = 0;
-  Object.assign(f.app.context, { fetch: async (path: string) => { if (path === '/job/earlier') { earlier++; return { ok: false, status: 500, json: async () => ({ error: 'broken' }) }; } return { ok: true, json: async () => ({}) }; } });
+  Object.assign(f.app.context, { fetch: async (path: string) => { if (path === '/jobEarlier') { earlier++; return { ok: false, status: 500, json: async () => ({ error: 'broken' }) }; } return { ok: true, json: async () => ({}) }; } });
   f.evaluate("transcript.scroll.saved.set('j1:agent',{scope:{view:'j1',sessionId:'s',type:'view'},anchor:{key:'j50',seq:50,offset:0},epoch:'ej1'})");
   f.open('j1');
   f.reset('j1', 'cut\nlive\n', 100);
@@ -5911,8 +5926,8 @@ test('a run or job group is mounted whole or not at all, and a folded fence stay
 test('history allows a retry after HTTP failure but hides the row after no progress', async () => {
   const page = await windowPage(), requests: number[] = [];
   page.go('r');
-  Object.assign(page.app.context, { fetch: async (path: string) => {
-    const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
+  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+    const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
     return { ok: requests.length !== 1, json: async () => ({ epoch: 'a', from: before, more: true, items: [] }) };
   } });
   page.open(page.rows(20, 100), true); page.settle(8);
@@ -5935,8 +5950,8 @@ test('a short reset fills the viewport from older pages and stops at the end or 
   for (const outcome of ['filled', 'end', 'failed', 'throws', 'already filled']) {
     const page = await windowPage(), requests: number[] = [];
     page.go('r'); page.evaluate("element('scroll').clientHeight=1000");
-    Object.assign(page.app.context, { fetch: async (path: string) => {
-      const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
+    Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+      const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
       if (outcome === 'throws') throw Error('offline');
       return { ok: outcome !== 'failed', json: async () => ({ type: 'reset', epoch: 'a', from: outcome === 'filled' ? 0 : before - 1, more: outcome !== 'end', items: page.rows(outcome === 'filled' ? 0 : before - 1, before) }) };
     } });
@@ -5963,8 +5978,8 @@ test('a reset followed by its initial state still fills short history', async ()
 test('a short reset continues through multiple older pages', async () => {
   const page = await windowPage(), requests: number[] = [];
   page.go('r'); page.evaluate("element('scroll').clientHeight=1000");
-  Object.assign(page.app.context, { fetch: async (path: string) => {
-    const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
+  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+    const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before);
     return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: before - 1, more: before > 19, items: page.rows(before - 1, before) }) };
   } });
   page.open(page.rows(20, 21), true);
@@ -5975,8 +5990,8 @@ test('a short reset continues through multiple older pages', async () => {
 test('returning to an absent anchor loads older pages until it is loaded, mounts it and restores the offset', async () => {
   const page = await windowPage();
   const requests: number[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string) => {
-    const before = Number(path.match(/before=(\d+)/)?.[1]), from = Math.max(0, before - 60);
+  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => {
+    const before = Number(JSON.parse(init?.body ?? '{}').before), from = Math.max(0, before - 60);
     requests.push(before);
     return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.rows(from, before) }) };
   } });
@@ -6253,7 +6268,7 @@ test('a collapsed thinking step counts and renders its markdown when current', a
 test('while history remains the answer is loading, and the count grows as older pages arrive', async () => {
   const page = await findPage();
   const requests: number[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string) => { const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before); const from = Math.max(0, before - 20); return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }) }; } });
+  Object.assign(page.app.context, { fetch: async (_path: string, init?: { body?: string }) => { const before = Number(JSON.parse(init?.body ?? '{}').before); requests.push(before); const from = Math.max(0, before - 20); return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }) }; } });
   page.open(page.history({}, 100).slice(60), true);
   page.settle(8);
   const first = await page.answer('zyx');
@@ -6541,7 +6556,7 @@ test('stop keeps its original topic through a same-view topic switch', async () 
 
 test('failed take-back restores undelivered prompts into their own topic drafts', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords(), fetch: async () => ({ ok: false, json: async () => ({ error: 'resend failed', unsent: { steering: [{ topic: A, text: 'Alpha draft', attachments: [] }, { topic: B, text: 'Beta draft', attachments: [] }], followUp: [] } }) }) });
+  Object.assign(app.context, { records: idleTopicRecords(), fetch: async () => ({ ok: false, json: async () => ({ message: 'resend failed', data: { kind: 'unsent', steering: [{ topic: A, text: 'Alpha draft', attachments: [] }, { topic: B, text: 'Beta draft', attachments: [] }], followUp: [] } }) }) });
   evaluate('for(const record of records)apply(record)');
   await Promise.resolve(evaluate('takeBack()')).catch(() => {});
   assert.equal(evaluate('editor.text()'), 'Alpha draft');
@@ -6557,7 +6572,7 @@ test('topic drag targets only user rows in another topic with epoch and sequence
   const calls: unknown[] = [];
   Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { calls.push([path, JSON.parse(options.body)]); return { ok: true, json: async () => ({}) }; } });
   evaluate(`window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:rowOf(0),preventDefault(){}})`);
-  assert.deepEqual(calls, [['/topics/turn', { sessionId: session, epoch: 'topics', seq: 0, topic: B }]]);
+  assert.deepEqual(calls, [['/topicsTurn', { sessionId: session, epoch: 'topics', seq: 0, topic: B }]]);
   evaluate(`window.topicsShown.onDrag('aaaaaaaa');element('items').ondrop({target:rowOf(0),preventDefault(){throw Error('same topic')}});put({kind:'agent',seq:8,revision:0,at:1,final:true,direction:'in',from:{name:'parent'},text:{text:'Report',cut:0},inbound:{form:'report',relation:'child'}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:openStep('8:item'),preventDefault(){throw Error('agent row')}})`);
   assert.equal(calls.length, 1);
 });
@@ -6589,9 +6604,9 @@ for (const topic of [A,B]) test(`command precedence and queue take-back use the 
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0},bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
   const requests: { path: string; topic?: string; target?: string }[] = [];
-  Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return { ok:true,json:async()=>path==='/queue/clear'?{steering:[],followUp:[]}:{} }; } });
+  Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return { ok:true,json:async()=>path==='/queueClear'?{steering:[],followUp:[]}:{} }; } });
   await evaluate('stop()');
-  assert.deepEqual(requests.map(({path,target,topic})=>({path,...(target?{target}:{}),...(topic?{topic}:{})})), topic===B ? [{path:'/abort',target:'command'}] : [{path:'/abort',target:'turn'},{path:'/queue/clear',topic:A}]);
+  assert.deepEqual(requests.map(({path,target,topic})=>({path,...(target?{target}:{}),...(topic?{topic}:{})})), topic===B ? [{path:'/abort',target:'command'}] : [{path:'/abort',target:'turn'},{path:'/queueClear',topic:A}]);
 });
 
 for (const topic of [A,B]) test(`session-wide provider errors remain red in chat ${topic}`, async () => {
@@ -6617,11 +6632,11 @@ test('a stop finishing take-back after a view change does not touch the new view
   const result=JSON.parse(await app.run(`(async()=>{${views}
     show(root,a);apply({...state,type:'state',turn:{since:0,from:0},view:{...state.view,type:'subagent'}});
     let release,entered;const held=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
-    fetchJSON=async(path,body)=>{calls.push([path,body]);if(path==='/queue/clear'){entered();await held}return {steering:[],followUp:[]}};
+    callApi=async(path,body)=>{calls.push([path,body]);if(path==='/queueClear'){entered();await held}return {steering:[],followUp:[]}};
     const stopping=stop();await started;show(root);editor.setText('New view draft');release();await stopping;
     return JSON.stringify({calls:calls.map(call=>call[0]),draft:editor.text()});
   })()`));
-  assert.deepEqual(result,{calls:['/abort','/queue/clear'],draft:'New view draft'});
+  assert.deepEqual(result,{calls:['/abort','/queueClear'],draft:'New view draft'});
 });
 
 for (const post of [false, true]) for (const focused of [true, false]) test(`a short topic acknowledges visible unread rows only while focused (${focused}, post ${post})`, async () => {
@@ -6673,10 +6688,10 @@ test('a server unread reply outside the window lands with a line and survives re
   const snapshot = records.find(record => record.type === 'reset'); assert.ok(snapshot);
   const epoch = snapshot.epoch;
   async function open(saved: unknown) {
-    const app = await page(saved, 'raw'), evaluate = app.repl(), requests: string[] = [];
+    const app = await page(saved, 'raw'), evaluate = app.repl(), requests: { before?: number; topic?: string }[] = [];
     app.context.document.hasFocus = () => false;
-    Object.assign(app.context, { records, fetch: async (path: string) => {
-      requests.push(path);
+    Object.assign(app.context, { records, fetch: async (_path: string, init?: { body?: string }) => {
+      requests.push(JSON.parse(init?.body ?? '{}'));
       return { ok: true, json: async () => ({ epoch, from: 1, more: false, items: [unreadPost(B, 1)] }) };
     } });
     evaluate("element('scroll').clientHeight=120;for(const record of records){apply(record);if(record.type==='state')renderDirty()}renderDirty()");
@@ -6688,7 +6703,7 @@ test('a server unread reply outside the window lands with a line and survives re
     assert.equal(evaluate('transcript.scroll.mode.kind'), 'reader', landing());
     assert.equal(evaluate('transcript.scroll.mode.anchor.seq'), 1, landing());
     assert.equal(evaluate('shownTop(1)>=0&&shownTop(1)<=transcript.last.lead'), true, landing());
-    assert.ok(requests.some(path => path.includes('before=20') && path.includes('topic=' + B)), requests.join());
+    assert.ok(requests.some(request => request.before === 20 && request.topic === B), requests.join());
     assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='unread')?.seq"), 1, String(evaluate("JSON.stringify({seqs:[...transcript.store.items.keys()],line:transcript.ledger.line,mode:transcript.scroll.mode})")));
     assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
     assert.equal(evaluate("'ledger' in transcript.memory()"), false);
@@ -6705,7 +6720,7 @@ test('reading the newest visible reply on All topics reports only that topic', a
   ] : [record]);
   Object.assign(p.app.context, { records });
   p.focus(false);
-  p.evaluate("window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};for(const record of records)apply(record)");
+  p.evaluate("window.calls=[];callApi=async(path,body)=>{window.calls.push([path,body]);return {}};for(const record of records)apply(record)");
   p.settle();
   p.evaluate("element('scroll').clientHeight=dockHeight+100"); p.settle();
   p.reader(Number(p.evaluate('shownTop(2)')) + p.top());
@@ -6738,7 +6753,7 @@ test('query restoration does not report reads from the topics it hides', async (
   app.context.location.search = new URLSearchParams({ session: '/saved', topic: B }).toString();
   const evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), post: unreadPost(A, 8) });
-  evaluate(`window.koaFocused=true;window.requests=[];fetchJSON=async(path,body)=>{window.requests.push([path,body]);return {}};
+  evaluate(`window.koaFocused=true;window.requests=[];callApi=async(path,body)=>{window.requests.push([path,body]);return {}};
     for(const record of records)apply(record.type==='state'?{...record,sessionFile:'/saved'}:record);apply({type:'item',item:post});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic:'aaaaaaaa',at:0,count:1,first:8}]});
     transcript.input({type:'latest'});renderDirty();renderDirty()`);
   assert.equal(evaluate('activeTopic()'), B);
@@ -6749,7 +6764,7 @@ test('query restoration does not report reads from the topics it hides', async (
 test('a read confirmed by the host does not mask unread posts after a merge', async () => {
   const p = await flowPage(); p.monitor.enabled = false;
   Object.assign(p.app.context, { records: idleTopicRecords() });
-  p.evaluate("for(const record of records)apply(record);showTopic('bbbbbbbb');window.reports=[];fetchJSON=async(path,body)=>{if(path==='/seen')window.reports.push(body);return {}}");
+  p.evaluate("for(const record of records)apply(record);showTopic('bbbbbbbb');window.reports=[];callApi=async(path,body)=>{if(path==='/seen')window.reports.push(body);return {}}");
   p.add(unreadPost(B, 20)); p.settle();
   p.evaluate("apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:20}]});transcript.input({type:'latest'});renderDirty()");
   await p.settled();
@@ -6777,7 +6792,7 @@ test('a move replaces a line that no longer marks a shown post', async () => {
 test('a send leaves a waiting line for an unread reply in another topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), reply: unreadPost(B, 8) });
-  evaluate("for(const record of records)apply(record);renderDirty();focusReply(0);fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};inline.setText('A new question')");
+  evaluate("for(const record of records)apply(record);renderDirty();focusReply(0);callApi=async(_path,body)=>{window.sent=body;return {disposition:'started'}};inline.setText('A new question')");
   await evaluate('send(activeBinding())');
   assert.equal(evaluate('window.sent.topic'), A);
   evaluate("window.koaFocused=false;apply({type:'item',item:reply});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
@@ -6841,7 +6856,7 @@ test('a reply that arrives in the frame that leaves the end is unread', async ()
   page.evaluate("element('scroll').clientHeight=400");
   page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
   page.focus(true);
-  page.evaluate("fetchJSON=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('go');state={...state,life:{type:'ready'}}");
+  page.evaluate("callApi=async(_path,body)=>{window.sent=body;return {disposition:'started'}};editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())');
   page.deliver({ type: 'item', item: { ...page.own(20), sendId: page.evaluate('window.sent.sendId') } }); page.settle();
   page.evaluate(`transcript.input({type:'input',direction:'up'});element('scroll').scrollTop=0;element('scroll').onscroll();apply({type:'item',item:${JSON.stringify(page.text(21))}});renderDirty()`);

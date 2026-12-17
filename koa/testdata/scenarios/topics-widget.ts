@@ -18,15 +18,15 @@ const widget: Scenarios[string] = dir => {
     return { files: {}, open: [state, { type: 'reset', epoch: 'widget', items, more: false }], steps: [
       next([{ type: 'item', item: { ...base, seq: 6, at: base.at + 1, kind: 'assistant', topic: ids[1], post: { call: 'docs-next' }, blocks: [{ type: 'text', text: 'Check the documentation update from another client.' }], stop: 'stop', error: '' } },
         { type: 'unread', epoch: 'widget', topics: [{ topic: ids[1], at: base.at, count: 1, first: 6 }] }]),
-      expect({ on: { method: 'POST', path: '/prompt', body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+      expect({ on: { fn: 'prompt', body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
         sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [], sendId: value.sendId,
       }) }, before: ({ body }) => [{ ...state, dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5],
         sendId: isRecord(body) && typeof body.sendId === 'string' ? body.sendId : undefined, text: "Can the sidebar show a job's log in a float?",
-        images: [], attachments: [] } }], reply: { status: 200, json: { disposition: 'started' } } }),
+        images: [], attachments: [] } }], reply: { json: { disposition: 'started' } } }),
       next([{ ...state, dialogs: [{ method: 'confirm', id: 'stop-question', title: 'Stop decision', message: 'Keep the stop rule?' }] }, { type: 'item', item: { ...base, seq: 8, kind: 'summary', source: 'compaction', text: 'The stop path, the docs and the release notes.\n\nThe full summary retains the lifetime and protocol constraints.' } }, { type: 'item', item: { ...base, seq: 9, kind: 'notify', level: 'error', text: { text: 'The provider answered 529 (overloaded). Try again.', cut: 0 } } }]),
       next([waiting]),
-      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { status: 200, json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
-      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
+      expect({ on: { fn: 'topicsName', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
+      expect({ on: { fn: 'topicsName', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { error: { message: 'Rejected rename' } } }),
     ] };
   };
 export const oldReleaseRecord = 'old-release-record';

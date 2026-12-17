@@ -19,7 +19,7 @@ for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) 
   assert.equal((await send(app, 'A question')).status, 200);
   if (outcome === 'aborts') {
     await pollUntil(() => app.provider.requests.length === 1, 5000, 'model request');
-    assert.equal((await app.post('abort', { target: 'turn' })).status, 200);
+    assert.equal((await app.call('abort', { target: 'turn' })).status, 200);
     app.provider.release('abort');
   }
   const nudged = outcome === 'recovers' || outcome === 'still silent';

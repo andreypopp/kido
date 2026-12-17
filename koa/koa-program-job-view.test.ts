@@ -22,7 +22,7 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
   await writeFile(output, before);
   const tools = [{ name: "async_bash", args: { topic: 'Work', command: `cat '${output}'; ${gatedCommand(gate, "", "bye\n", 1)}`, name: "one" } }];
   const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools }, { text: "started" }], env: { KO_RUNTIME: "", ...env } });
-  await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });
+  await app.call("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   const statuses = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records);
   await pollUntil(async () => (await statuses()).some(r => r.id.includes("/j/")), 10000, "the job record");
   const record = (await statuses()).find(r => r.id.includes("/j/"))?.id ?? "";
@@ -48,8 +48,8 @@ test("subscribing to a job record sends its state, then its tail, with no float"
   await pollUntil(() => received(job.records()) === "hello\n", 5000, "the output arrives");
   assert.equal((await f.app.apiCalls()).some(call => call.method === "PUT" && call.path === "/layout"), false);
   assert.equal(JSON.stringify(f.app.records()).includes('"type":"focus"'), false);
-  assert.equal((await job.post('abort', { target: 'turn' })).status, 409);
-  assert.equal((await job.post('prompt', { text: 'hi', mode: 'prompt', attachments: [] })).status, 409);
+  assert.equal((await job.call('abort', { target: 'turn' })).status, 500);
+  assert.equal((await job.call('prompt', { text: 'hi', mode: 'prompt', attachments: [] })).status, 500);
   assert.ok(f.app.records().filter(ofType('state')).every(record => record.view.type === 'root'));
 });
 
@@ -62,11 +62,11 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
   assert.equal(reset.end, 200001);
   probe.close();
   assert.equal(reset.end - reset.start, 65536);
-  const earlier = await job.post("job/earlier", { id: f.id, epoch: reset.epoch, before: reset.start });
+  const earlier = await job.call("jobEarlier", { id: f.id, epoch: reset.epoch, before: reset.start });
   assert.equal(earlier.status, 200);
   const chunk: { start: number; end: number; data: string } = await earlier.json();
   assert.deepEqual([chunk.start, chunk.end], [0, reset.start]);
-  assert.equal((await job.post("job/earlier", { id: f.id, epoch: "stale", before: 5 })).status, 409);
+  assert.equal((await job.call("jobEarlier", { id: f.id, epoch: "stale", before: 5 })).status, 500);
   const controller = new AbortController();
   t.after(() => controller.abort());
   const response = await fetch(eventsUrl(f.app.base, f.id, null, { epoch: reset.epoch, after: 0 }), { signal: controller.signal });
@@ -111,7 +111,7 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
   const job = await f.app.subscribe(f.id);
   await job.until(isReset);
   const cursor = f.app.count();
-  if (action === 'job/stop') assert.equal((await job.post('job/stop', { id: f.id })).status, 200);
+  if (action === 'job/stop') assert.equal((await job.call('jobStop', { id: f.id })).status, 200);
   else await f.close(f.record);
   const back = await f.app.until(ofType('state', record => record.view.type === 'root' && !record.jobs.includes(f.id)), cursor);
   assert.equal(back.view.id, root);
@@ -141,7 +141,7 @@ test("a job feed ends with the last subscriber and a new subscription has a new 
   await pollUntil(() => received(sole.records()) === "hello\n", 5000, "the output arrives");
   await sole.until(ofType("state"));
   sole.close();
-  await pollUntil(async () => (await sole.post("job/earlier", { id: f.id, epoch: oldEpoch, before: 6 })).status === 409, 5000, "koa to retire the feed");
+  await pollUntil(async () => (await sole.call("jobEarlier", { id: f.id, epoch: oldEpoch, before: 6 })).status === 500, 5000, "koa to retire the feed");
   const one = await f.app.subscribe(f.id);
   const epoch = (await one.until(isReset)).epoch;
   assert.notEqual(epoch, oldEpoch);
@@ -152,7 +152,7 @@ test("a job feed ends with the last subscriber and a new subscription has a new 
   await resumed.until(ofType("state"));
   assert.deepEqual(resumed.records().filter(isReset), [], "the first disconnect keeps the feed");
   two.close(); resumed.close();
-  await pollUntil(async () => (await two.post('job/earlier', { id: f.id, epoch, before: 6 })).status === 409, 5000, 'koa to retire the feed');
+  await pollUntil(async () => (await two.call('jobEarlier', { id: f.id, epoch, before: 6 })).status === 500, 5000, 'koa to retire the feed');
   const fresh = await f.app.subscribe(f.id, { epoch, after: 6 });
   assert.notEqual((await fresh.until(isReset)).epoch, epoch);
 });

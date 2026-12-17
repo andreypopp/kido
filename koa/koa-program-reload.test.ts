@@ -8,7 +8,7 @@ import { eventsUrl, postTool, realFixture, writeSession } from "./koa-program-fi
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text === text);
-const reload = (app: App) => app.post("prompt", { text: "/reload", mode: "prompt", attachments: [] });
+const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
 const urls = (app: App) => (app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\//g) ?? []).length;
 
 async function install(t: TestContext) {
@@ -36,7 +36,7 @@ for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page
     program: join(dir, "koa/koa.ts"), ...(mode === "no-session" ? { args: ["--no-session"] } : { setup: saved }),
   });
   if (mode === "job" || mode === "turn") {
-    await app.post("prompt", { text: "start", mode: "prompt", attachments: [] });
+    await app.call("prompt", { text: "start", mode: "prompt", attachments: [] });
     await pollUntil(() => app.provider.requests.length >= (mode === "job" ? 2 : 1), 10000, "the model request");
     if (mode === "job") {
       await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
@@ -96,11 +96,11 @@ test("/restart runs koa on PATH even while a job runs", async t => {
     replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
     program: join(dir, "koa/koa.ts"), setup: saved, env: { PATH: `${bin}:${process.env.PATH}` },
   });
-  await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });
+  await app.call("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the tool result request");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
   await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
-  await app.post("prompt", { text: "/restart", mode: "prompt", attachments: [] });
+  assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
   assert.match(await readFile(argsFile, "utf8"), /--session=.+/);
 });
@@ -110,7 +110,7 @@ test("/restart without koa on PATH keeps serving", async t => {
   t.after(() => rm(bin, { recursive: true, force: true }));
   await symlink(process.execPath, join(bin, "node"));
   const app = await realFixture(t, { replies: [], setup: saved, env: { PATH: bin } });
-  const response = await app.post("prompt", { text: "/restart", mode: "prompt", attachments: [] });
+  const response = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.deepEqual((await response.json()).action, { type: "none" });
   await app.until(ofType("item", record => record.item.kind === "notify" && record.item.level === "error" && record.item.text.text === "/restart: koa was not found on PATH"));
   assert.equal(urls(app), 1);

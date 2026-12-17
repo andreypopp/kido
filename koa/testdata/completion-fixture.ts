@@ -8,6 +8,7 @@ import { acceptCompletion, autocompletion, closeCompletion, completionStatus, mo
 import { syntaxTree } from '@codemirror/language';
 import { markdown } from '@codemirror/lang-markdown';
 import { fileToken, slashToken } from '../token.ts';
+import { callSignal } from '../page/http.ts';
 import { bashCommand } from '../prompt.ts';
 
 export class Fake {
@@ -52,7 +53,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
     document: { createElement: (tag: string) => Object.assign(new Fake(), { nodeName: tag.toUpperCase() }), createTextNode: (text: string) => Object.assign(new Fake(), { nodeName: '#text', textContent: text }), body, querySelector: () => undefined, timeline: { currentTime: 0 } },
     matchMedia: () => ({ matches: false }), window: { innerHeight: 100 }, console, AbortController, Date,
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args), clearTimeout: (id?: Parameters<typeof clearTimeout>[0]) => clearTimeout(id),
-    fetch: () => new Promise(resolve => replies.push(value => resolve({ ok: true, json: async () => value }))),
+    callSignal, calls: { complete: () => new Promise(resolve => replies.push(resolve)) },
   };
   const fixture = runInNewContext(await read('page/working.ts') + await read('page/complete.ts') + `
     const mode = StateField.define({ create: state => bashCommand(state.doc.toString()), update: (value, transaction) => transaction.docChanged ? bashCommand(transaction.newDoc.toString()) : value });

@@ -1,10 +1,11 @@
+import type { SeenTime } from './koa-records.ts';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { messageTopicEntry, resolveTopic, type Topics } from './koa-topics.ts';
 import { isRecord } from './text.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 
 export const SEEN = 'koa.seen';
-export type SeenTime = { topic: TopicId; at: number };
+
 export type SeenEdit = { type: 'floor'; at: number } | { type: 'topics'; times: SeenTime[] };
 type PostTime = { call: string; at: number };
 type Seen = { floor?: number; times: Map<TopicId, number>; latest: PostTime[] };

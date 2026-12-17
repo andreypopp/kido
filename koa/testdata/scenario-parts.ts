@@ -17,7 +17,7 @@ export const stateIdleFourth = (dir: string): RootState & { type: "state" } => (
 
 export const assistantVerifiedEveryStageSeq1Rev0: WireItem = { seq: 1, revision: 0, at: 1794330720000, final: true, kind: "assistant", blocks: [{ type: "text", text: "Verified: every stage passes. The snapshots that changed are the twelve of SidebarTests." }], stop: "stop", error: "" };
 
-export const modelsStep: Step = expect({ on: { method: "GET", path: "/models" }, reply: { status: 200, json: { models: [{ id: "claude-opus-5-5", provider: "anthropic" }, { id: "claude-sonnet-5-5", provider: "anthropic" }, { id: "gpt-6.1-sol", provider: "openai-codex" }, { id: "gpt-6-astra", provider: "openai-codex" }, { id: "claude-fable-5-1", provider: "claude-bridge" }] } } });
+export const modelsStep: Step = expect({ on: { fn: "models" }, reply: { json: { models: [{ id: "claude-opus-5-5", provider: "anthropic" }, { id: "claude-sonnet-5-5", provider: "anthropic" }, { id: "gpt-6.1-sol", provider: "openai-codex" }, { id: "gpt-6-astra", provider: "openai-codex" }, { id: "claude-fable-5-1", provider: "claude-bridge" }] } } });
 
 export const userExplainHowThe: PageRecord = { type: "item", item: { seq: 0, revision: 1, at: 1794177120000, final: true, kind: "user", text: "Explain how the sweep decides what to remove, with a table", images: [], attachments: [] } };
 

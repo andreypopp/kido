@@ -5,7 +5,7 @@ import { basename, join, resolve } from "node:path";
 import type { NotifyLevel } from "./koa-records.ts";
 import { createFloat, placeFloat, type FloatEnd } from "./koa-float.ts";
 import { findOnPath, KO_TIMEOUT_MS, runtimeExec } from "./runtime-exec.ts";
-import type { Routes } from "./page/http.ts";
+import type { Api } from './koa-program.ts';
 import type { CompletionContext } from "./completion-context.ts";
 import { pathToken } from "./path-token.ts";
 import { textual } from './koa-path-preview.ts';
@@ -39,7 +39,7 @@ export function pathEditorCommand(argv: string[], path: string, line?: number): 
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Routes['/editor/path']['response']> {
+export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Awaited<ReturnType<Api['editorPath']>>> {
   const text = typeof input === 'string' ? input : input.path;
   const warn = (reason: string) => ({ type: 'warning' as const, text: `${text}: ${reason}` });
   const token: ReturnType<typeof pathToken> = typeof input === 'string' ? pathToken(input) : input;

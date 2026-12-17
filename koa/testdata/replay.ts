@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { webview } from "../../webview/index.ts";
-import { dispatcher, encoded } from "../../webview/app/server.ts";
+import { dispatcher, encoded, RpcError } from "../../webview/app/server.ts";
 import { queueFeed, send, type Subscriber } from "../koa-feed.ts";
 import { APP_BUILD, assemblePage, readPage } from "../koa-assemble.ts";
 import { attachments, stepFile } from "../koa-attach.ts";
@@ -12,6 +12,7 @@ import { readBody, respond, serveFile, wrongPostType } from "../koa-http.ts";
 import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
+import { calls } from "../koa-calls.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
 import { createTopicHost } from './topic-host.ts';
 import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
@@ -113,7 +114,6 @@ async function* events(view: string | null, id: string | null, cursor: FeedCurso
   } finally { subscribers.delete(queue.subscriber); queue.close(); }
 }
 
-const rpc = dispatcher({ 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
 
 const control = async (request: IncomingMessage, response: ServerResponse, path: string) => {
   if (path === "/replay/status" && request.method === "GET") { respond(response, 200, JSON.stringify({ step: index, total: steps.length, mismatches, ...(last === undefined ? {} : { last }), pending: [...held.keys()] })); return; }
@@ -143,7 +143,7 @@ const control = async (request: IncomingMessage, response: ServerResponse, path:
   respond(response, 404, "{}");
 };
 
-const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : step.on === 'events' ? `events(${step.view})` : `${step.on.method} ${step.on.path}`;
+const describe = (step: (typeof steps)[number]) => step.on === "next" ? "/replay/next" : step.on === 'events' ? `events(${step.view})` : step.on.fn;
 
 const handle = async (request: IncomingMessage, response: ServerResponse) => {
   const url = new URL(request.url ?? "/", "http://replay");
@@ -159,45 +159,63 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/") { respond(response, 200, page, "text/html; charset=utf-8"); return; }
-  let value: unknown = Object.fromEntries(url.searchParams);
-  if (request.method === "POST") {
-    const bytes = await readBody(request, 1 << 20);
-    if (!bytes) { respond(response, 413, "{}"); return; }
-    try { value = JSON.parse(bytes.toString("utf8")); } catch { respond(response, 400, JSON.stringify({ error: "A JSON body is required" })); return; }
-  }
-  await serial(async () => {
-    if (request.method === 'POST') {
-      const topic = topicHost.request(url.pathname, value);
-      if (topic) { respond(response, topic.status, '{}'); push(topic.records); return; }
+  respond(response, 404, "{}");
+};
+
+async function call(fn: string, value: unknown, signal: AbortSignal) {
+  const result = await serial(async () => {
+    const topic = topicHost.request('/' + fn, value);
+    if (topic) {
+      if (topic.status === 409) throw new RpcError('pi session changed', { kind: 'stale' });
+      if (topic.status !== 200) throw new Error('Invalid seen times');
+      push(topic.records);
+      return { result: Promise.resolve({}) };
     }
-    const step = steps[index], actual = `${request.method} ${url.pathname}`;
-    if (!step || step.on === "next" || step.on === 'events' || step.on.method !== request.method || step.on.path !== url.pathname || step.on.body && !step.on.body(value)) { mismatch(response, `expected ${step ? describe(step) : "no request"}, got ${actual} ${JSON.stringify(value)}`); return; }
+    const step = steps[index];
+    if (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn || step.on.body && !step.on.body(value)) {
+      const text = `expected ${step ? describe(step) : "no request"}, got ${fn} ${JSON.stringify(value)}`;
+      mismatches++; last = text; throw new Error(text);
+    }
     const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
     const queued = views.get(target)?.queued ?? [];
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
     let uploads: Attachment[] = [];
-    if (step.on.path === "/prompt") {
-      try { uploads = (await attached.prepare(ids)).files; } catch (error) { mismatch(response, `${actual}: ${errorText(error)}`); return; }
-    } else if (step.on.path === "/queue/clear") uploads = queued.flatMap(row => row.attachments);
-    else if (step.on.path === "/queue/remove" && isRecord(value)) uploads = queued.find(row => row.id === value.id)?.attachments ?? [];
+    if (fn === "prompt") uploads = (await attached.prepare(ids)).files;
+    else if (fn === "queueClear") uploads = queued.flatMap(row => row.attachments);
+    else if (fn === "queueRemove" && isRecord(value)) uploads = queued.find(row => row.id === value.id)?.attachments ?? [];
     const input: Input = { body: value, attachments: uploads };
     push(resolve(step.before, input), target);
+    const response = Promise.withResolvers<unknown>();
+    const name = step.reply.hold;
     const send = () => {
-      const ok = step.reply.status === 200;
-      const json = typeof step.reply.json === "function" ? step.reply.json(input) : step.reply.json;
-      if (ok && step.on.path === "/prompt" && "disposition" in json && json.disposition !== "handled") {
-        attached.consume(ids, json.disposition === "queued" ? "queued" : "used");
-      } else if (ok && (step.on.path === "/queue/clear" || step.on.path === "/queue/remove")) attached.restore(uploads.map(file => file.id));
-      if (!response.destroyed) respond(response, step.reply.status, JSON.stringify(json));
+      if (name !== undefined) held.delete(name);
+      const reply = step.reply;
+      if ('error' in reply) {
+        const { message, data } = typeof reply.error === "function" ? reply.error(input) : reply.error;
+        response.reject(new RpcError(message, data));
+      } else {
+        const json = typeof reply.json === "function" ? reply.json(input) : reply.json;
+        const disposition = 'disposition' in json ? json.disposition : undefined;
+        if (fn === "prompt" && (disposition === "started" || disposition === "queued")) attached.consume(ids, disposition === "queued" ? "queued" : "used");
+        else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads.map(file => file.id));
+        response.resolve(json);
+      }
       push(resolve(step.after, input), target);
     };
-    const name = step.reply.hold;
     if (name === undefined) send();
-    else held.set(name, () => { held.delete(name); send(); });
+    else {
+      held.set(name, send);
+      signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+    }
     index++;
     advanced();
+    return { result: response.promise };
   });
-};
+  return result.result;
+}
+
+const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, (value: unknown, signal: AbortSignal) => call(fn, value, signal)]));
+const rpc = dispatcher({ 'koa-api': { calls: replayCalls, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });

@@ -1,4 +1,4 @@
-import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit, type SeenTime } from './koa-seen.ts';
+import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit } from './koa-seen.ts';
 import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { newTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import { later } from "./koa-timer.ts";
 import { errorText, replaceControlCharacters } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { wasQueued, type Agent, type Dialogs } from "./koa-agents.ts";
-import type { Life, AbortTarget, State, StateData, Dialog, CommandResult } from "./koa-records.ts";
+import type { SeenTime, Life, AbortTarget, State, StateData, Dialog, CommandResult } from "./koa-records.ts";
 
 const FLUSH_MS = 50;
 

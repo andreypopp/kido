@@ -11,7 +11,7 @@ import { userParts } from "./koa-fake-provider.ts";
 import { fresh, realFixture } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
-const send = (app: App, text: string, sendId?: string) => app.post("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
+const send = (app: App, text: string, sendId?: string) => app.call("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes(text));
 const compaction = (state: string) => ofType("item", record => record.item.kind === "command" && record.item.result.type === "compaction" && record.item.result.state.type === state);
 const idle = () => ofType("state", record => record.compaction === "idle" && !record.turn);
@@ -33,14 +33,14 @@ test("root slash commands need no topic but prompts and bash do", async t => {
     replies: [],
     extensions: { 'probe.ts': `export default function(pi) { pi.registerCommand('probe', { handler: async (args, ctx) => ctx.ui.notify(args, 'info') }); }` },
   });
-  const post = (text: string) => app.post('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
+  const post = (text: string) => app.call('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
   const response = await post('/resume');
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(await response.json(), { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } });
   for (const text of ['Hello', '!echo hello', '/x']) {
     const refused = await post(text);
-    assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { kind: 'topic_required', error: 'A topic is required' });
+    assert.equal(refused.status, 500);
+    assert.deepEqual(await refused.json(), { message: 'A topic is required', data: { kind: 'topic_required' } });
   }
   const extension = await post('/probe topicless');
   assert.equal(extension.status, 200, await extension.clone().text());
@@ -54,7 +54,7 @@ test("root slash commands need no topic but prompts and bash do", async t => {
     if (text === '/model' || text === '/thinking') assert.equal(result.row, false);
   }
   assert.deepEqual(app.provider.requests, []);
-  assert.deepEqual((await (await fetch(app.url("history"))).json()).entries, []);
+  assert.deepEqual((await (await app.call('history')).json()).entries, []);
 });
 
 test("model, thinking, statistics, copy and export use real pi", async t => {
@@ -77,7 +77,7 @@ test("model, thinking, statistics, copy and export use real pi", async t => {
   assert.equal((await (await send(app, "/export")).json()).row, true);
   const exported = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "export"));
   assert.match(await (await fetch(app.url("steps/" + exported.item.seq + "/0/file"))).text(), /<html/i);
-  assert.equal((await send(app, "/quit")).status, 200);
+  assert.equal((await send(app, '/quit')).status, 200);
   assert.equal((await app.close)[0], 0);
 });
 
@@ -87,7 +87,7 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
   assert.equal((await (await send(app, "/compact")).json()).row, true);
   await app.until(ofType("state", record => record.compaction === "running"), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "held compaction request");
-  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
+  assert.equal((await app.call("abort", { target: "turn" })).status, 200);
   await app.until(compaction("cancelled"), cursor);
   await app.until(idle(), cursor);
   for (const state of ["failed", "done"]) {
@@ -137,7 +137,7 @@ test("a bang command streams once, is replayed once and stays out of the provide
   await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))), cursor);
   cursor = app.count();
-  assert.equal((await app.post("abort", { target: "command" })).status, 200);
+  assert.equal((await app.call("abort", { target: "command" })).status, 200);
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)), cursor);
 
 
@@ -160,7 +160,7 @@ test("a bang command streams once, is replayed once and stays out of the provide
 test("/reload reloads the extensions of the running agent in place", async t => {
   const source = (description: string) => `export default function (pi) { pi.registerCommand('probe', { description: '${description}', handler: async () => {} }); }\n`;
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") } });
-  const detail = async () => (await (await app.post("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
+  const detail = async () => (await (await app.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
   assert.equal(await detail(), "first");
   await writeFile(join(app.dir, "probe.ts"), source("second"));
   const cursor = app.count();
@@ -178,7 +178,7 @@ test("restart keeps the session, the model and the thinking level", async t => {
   await app.until(ofType("state", record => record.thinking === "high"));
   const before = app.records().filter(record => record.type === "state").at(-1);
   await mkdir(join(app.dir, "keep"), { recursive: true });
-  await send(app, "/restart");
+  assert.equal((await send(app, '/restart')).status, 200);
   const urls = () => [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].flatMap(match => match[1] ?? []);
   await pollUntil(() => urls().length === 2, 10000, "the new koa incarnation");
 
@@ -208,13 +208,13 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));
   let cursor = app.count();
-  assert.equal((await app.post("prompt", { text: "second", mode: "steer", attachments: [] })).status, 200);
+  assert.equal((await app.call("prompt", { text: "second", mode: "steer", attachments: [] })).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 1), cursor);
   cursor = app.count();
-  assert.equal((await app.post("queue/clear")).status, 200);
+  assert.equal((await app.call("queueClear")).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 0), cursor);
   cursor = app.count();
-  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
+  assert.equal((await app.call("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.aborted === true && !record.turn), cursor);
 
 
@@ -223,7 +223,7 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   assert.ok(last && last.role === 'terminal');
   assert.equal(last.summary?.aborted, true);
   assert.equal(last.summary?.failed, false);
-  const response = await app.post('runs', { type: 'details', topic: 'all', epoch: replay.epoch, refs: [{ seq: last.seq, revision: last.revision }] });
+  const response = await app.call('runs', { type: 'details', topic: 'all', epoch: replay.epoch, refs: [{ seq: last.seq, revision: last.revision }] });
   assert.equal(response.status, 200);
   const { groups } = await response.json();
   const item = groups[0].items.at(-1);

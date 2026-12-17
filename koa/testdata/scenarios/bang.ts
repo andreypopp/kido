@@ -53,9 +53,9 @@ const stateWithBash = (dir: string): PageRecord => ({ ...stateIdleThird(dir), ba
 
 const stateWithBashSecond = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "1", command: "make verify STAGES=unit", excludeFromContext: false, phase: "running", started: 1794177129000, output: { text: "running 212 tests\ntest model::place_stays_on_host ... ok\ntest model::runtime_name ... ok\n......................", cut: 0 } }] });
 
-const abortStep = (dir: string): Step => (expect({ on: { method: "POST", path: "/abort", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
+const abortStep = (dir: string): Step => (expect({ on: { fn: "abort", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
     { ...stateIdleThird(dir), bash: [{ id: "1", command: "make verify STAGES=unit", excludeFromContext: false, phase: "cancelling", started: 1794177129000, output: { text: "running 212 tests\ntest model::place_stays_on_host ... ok\ntest model::runtime_name ... ok\n......................", cut: 0 } }] },
-  ], reply: { status: 200, json: {} }, after: [
+  ], reply: { json: {} }, after: [
     { ...stateIdleThird(dir), bash: [{ id: "1", command: "make verify STAGES=unit", excludeFromContext: false, phase: "completed", started: 1794177129000, ended: 1794177129000, result: { output: { text: "running 212 tests\ntest model::place_stays_on_host ... ok\ntest model::runtime_name ... ok\n......................", cut: 0 }, cancelled: true, truncated: false } }] },
     stateIdleThird(dir),
     { type: "reset", epoch: "epoch9", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Verify the sidebar unit", images: [], attachments: [] }, { seq: 1, revision: 0, at: 1794177129000, final: true, kind: "bash", command: "make verify STAGES=unit", excludeFromContext: false, result: { output: { text: "running 212 tests\ntest model::place_stays_on_host ... ok\ntest model::runtime_name ... ok\n......................", cut: 0 }, cancelled: true, truncated: false } }], more: false },
@@ -73,9 +73,9 @@ const stateWithBashAndWorking = (dir: string): PageRecord => ({ ...stateIdleThir
 
 const stateWithBashAndWorkingSecond = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "running", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0 } });
 
-const abortStepSecond = (dir: string): Step => (expect({ on: { method: "POST", path: "/abort", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
+const abortStepSecond = (dir: string): Step => (expect({ on: { fn: "abort", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
     { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "cancelling", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0 } },
-  ], reply: { status: 200, json: {} }, after: [
+  ], reply: { json: {} }, after: [
     { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], turn: { since: 1794177120000, from: 0 } },
   ] }));
 
@@ -106,17 +106,17 @@ export const scenarios: Scenarios = {
       nextResetOf2ItemsFifth(dir),
       nextResetOf2ItemsSixth(dir),
       nextResetOf1ItemsSecond(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, before: [
+      expect({ on: { fn: "prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, before: [
           stateWithBash(dir),
-        ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
+        ], reply: { json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           stateWithBashSecond(dir),
         ] }),
       abortStep(dir),
       nextResetOf1ItemsThird(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!git status --short", mode: "prompt", attachments: [] }) }, before: [
+      expect({ on: { fn: "prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000001", text: "!git status --short", mode: "prompt", attachments: [] }) }, before: [
           { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
           assistantTheSweepNeedsSeq1Rev2,
-        ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
+        ], reply: { json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           stateWithBashAndWorking(dir),
           stateWithBashAndWorkingSecond(dir),
         ] }),

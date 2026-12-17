@@ -44,10 +44,10 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
   }
   await js(web, "(()=>{window.bandQueue=['first','second'];window.bandTopic=bandState.queue.steering[0]?.topic;window.bandPublish=()=>bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:undefined,queue:{steering:bandQueue.map(text=>({id:text,text,attachments:[],...(bandTopic?{topic:bandTopic}:{})})),followUp:[]}})}));bandPublish();return true})()");
   let requests = 0;
-  await web.route('**/queue/remove', async route => {
+  await web.route('**/@rpc/koa-api/queueRemove', async route => {
     requests++;
-    if (requests === 3) { await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Try the removal again' }) }); return; }
-    const { id } = route.request().postDataJSON();
+    if (requests === 3) { await route.fulfill({ status: 500, json: { message: 'Try the removal again' } }); return; }
+    const { id } = route.request().postDataJSON()[0];
     await js(web, `(()=>{window.bandQueue=bandQueue.filter(text=>text!==${JSON.stringify(id)});bandPublish();return true})()`);
     await route.fulfill({ contentType: 'application/json', body: '{}' });
   });

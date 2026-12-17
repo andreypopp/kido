@@ -319,7 +319,13 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
           && [...document.querySelectorAll('.ko-topic-group')].every(title=>getComputedStyle(title,'::after').opacity===(title.closest('.ko-topic-stuck')?'1':'0'));
       })()`);
       if (rule) await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(rule.selector)}),'::after').opacity===${JSON.stringify(rule.opacity)}`);
-      if (name === 'sent') await context.until(web, `Array.from(document.querySelectorAll('#topics .ko-topics:hover .ko-topic:not(.ko-topic-all)')).at(-1)?.matches('.ko-topic-current[data-topic-colour="3"]')`);
+      if (name === 'sent') {
+        try { await context.until(web, `Array.from(document.querySelectorAll('#topics .ko-topics:hover .ko-topic:not(.ko-topic-all)')).at(-1)?.matches('.ko-topic-current[data-topic-colour="3"]')`); }
+        catch (error) {
+          context.log('Sent topic order', await js(web, "[!!document.querySelector('#topics .ko-topics:hover'),[...document.querySelectorAll('#topics .ko-topic')].map(row=>[row.dataset.topicColour,row.classList.contains('ko-topic-current')])]"));
+          throw error;
+        }
+      }
       await context.pageSnapshot(name + '-' + theme, context.fixture === 'StickyTopics' ? 'testKoaStickyTopics()' : 'testKoaAllTopics()');
     }
   };
@@ -597,7 +603,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   equal(unread.height, 0, 'The new-messages line has no height');
   near(unread.middle, (unread.above + unread.below) / 2, 1, 'The new-messages line is drawn in the middle of the gap');
   await web.route('**/prompt', async route => {
-    const request = JSON.parse(route.request().postData() ?? '{}');
+    const request = route.request().postDataJSON()[0];
     require(typeof request.topic === 'string' && typeof request.sendId === 'string');
     equal(request.sessionId, 'topics-session', 'The send belongs to the shown session');
     await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},sendId:${JSON.stringify(request.sendId)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
@@ -605,6 +611,7 @@ if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
   });
   await web.locator('#prompt .cm-content').hover();
   await web.locator('#topics .ko-topic-all').hover();
+  await context.until(web, "!!document.querySelector('#topics .ko-topics:hover')");
   await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
   await web.locator('#prompt .cm-content').press('Enter');
   await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
@@ -845,7 +852,7 @@ if (context.fixture === 'ProvisionalTopic') {
   const rects = (list: typeof wide) => list.locator('.ko-topic').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().toJSON()));
   let topic: string | undefined;
   await web.route('**/prompt', async route => {
-    topic = route.request().postDataJSON().topic;
+    topic = route.request().postDataJSON()[0].topic;
     await route.fulfill({ json: { disposition: 'queued' } });
   });
   await wide.locator('.ko-topic-all.ko-topic-current').waitFor();
@@ -896,7 +903,7 @@ if (context.fixture === 'TopicsWidget') {
     for (const name of ['drag-merge', 'drag-move']) {
       if (!context.selection.has(name)) continue;
       const requests: string[] = [];
-      const route = name === 'drag-merge' ? '/topics/merge' : '/topics/turn';
+      const route = name === 'drag-merge' ? '/@rpc/koa-api/topicsMerge' : '/@rpc/koa-api/topicsTurn';
       await web.route('**' + route, async request => { requests.push(request.request().postData() ?? ''); await request.fulfill({ json: {} }); });
       await js(web,"(()=>{window.dragEvents=[];for(const type of ['pointerdown','mousedown','focusin','dragstart','pointerup','click'])document.addEventListener(type,event=>window.dragEvents.push([type,event.target.className,document.activeElement?.className]),true);window.dragStarts=0;document.querySelector('#topics').addEventListener('dragstart',()=>window.dragStarts++,{once:true});return true})()");
       await ready(web);
@@ -954,8 +961,8 @@ if (context.fixture === 'TopicsWidget') {
     await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
   }
   equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
-  await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
-  await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
+  await web.route('**/@rpc/koa-api/sessionsList', async route => { await route.fulfill({ json: { rows: [] } }); });
+  await web.route('**/prompt', async route => { equal(route.request().postDataJSON()[0].text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
   await js(web, "window.composer.setText('/resume')"); await web.locator('#prompt .cm-content').press('Enter');
   await context.until(web, "!document.querySelector('#sessions').hidden||document.querySelector('#dialogs')?.textContent.includes('Switch session?')");
   if (await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).count()) await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).click();
@@ -964,7 +971,7 @@ if (context.fixture === 'TopicsWidget') {
   equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect(),list=document.querySelector('#sessions').getBoundingClientRect(),height=parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'));return Math.abs(dock.bottom-innerHeight)<1&&Math.abs(height-dock.height)<1&&Math.abs(list.bottom-dock.top)<1})()"), true, 'Sessions puts the empty-topic dock at the bottom and measures the list above it '+JSON.stringify(await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect(),s=document.querySelector('#sessions').getBoundingClientRect();return {dock:d.toJSON(),list:s.toJSON(),height:getComputedStyle(document.body).getPropertyValue('--dock-h'),viewport:innerHeight}})()")));
   await web.keyboard.press('Escape'); await context.until(web, "document.querySelector('#sessions').hidden&&document.querySelector('#dock').dataset.selection==='all'"); await ready(web);
   equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'Closing Sessions keeps the all-topics composer at the bottom');
-  await web.unroute('**/sessions/list'); await web.unroute('**/prompt');
+  await web.unroute('**/@rpc/koa-api/sessionsList'); await web.unroute('**/prompt');
   await show('5');await js(web,`window.composer.setText("Can the sidebar show a job's log in a float?")`);await web.locator('#prompt .cm-content').press('Enter');await context.until(web,"document.querySelector('#items').textContent.includes('sidebar show')");await capture('unnamed');
   await web.locator('#topics .ko-topic[data-topic-colour="5"] .ko-topic-name').dblclick();await context.until(web,"!!document.querySelector('#topics input')");await capture('rename');await web.locator('#topics input').press('Escape');
   equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Rename Escape returns focus to the composer');
@@ -1541,7 +1548,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await advance()
         await webviewUntil(web, `${koaIdle}`)
         const submitValue = JSON.stringify("/new")
-        await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,view:document.body.dataset.boundView,text:${submitValue},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.status)`)
+        await webviewJS(web, `koaCall('prompt',{sessionId:document.body.dataset.sessionId,view:document.body.dataset.boundView,text:${submitValue},mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.status)`)
         await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-warning)')?.textContent.includes(\"/new: only in @ko's view\")")
         await capture(prefix + "warning")
         await click(".assistant a.ko-mention")
@@ -1704,7 +1711,7 @@ async function testKoaSendSlide() {
       : `view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
         ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}})`;
     const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:${start}+i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
-    if (large) await web.route('**/items?before=1000&topic=all&sessionId=s1', route =>
+    if (large) await web.route('**/@rpc/koa-api/items', route =>
       route.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } }), { times: 1 });
     await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:${large},items:${history}})`);
     await webviewUntil(web, `document.querySelector('#items').textContent.includes('History ${kind} ${far ? '' : count - 1}')&&` +
@@ -1720,7 +1727,7 @@ async function testKoaSendSlide() {
     }
     let sentState = state;
     await web.route('**/prompt', async route => {
-      const { topic, sendId } = route.request().postDataJSON();
+      const { topic, sendId } = route.request().postDataJSON()[0];
       await webviewUntil(web, '!!window.firstSendPaint');
       if (kind === 'handled') await webviewUntil(web, 'window.releaseHandled===true');
       if (kind === 'slash' || kind === 'handled') { await route.fulfill({ json: { disposition: 'handled', action: { type: 'none' } } }); return; }
@@ -1767,7 +1774,7 @@ async function testKoaSendSlide() {
         const fetchPrompt=window.fetch;
         window.fetch=async(url,options)=>{
           const response=await fetchPrompt(url,options);
-          if(url==='/prompt'){
+          if(url==='/@rpc/koa-api/prompt'){
             window.fetch=fetchPrompt;
             const json=response.json.bind(response);
             response.json=async()=>{const body=await json();setTimeout(()=>{window.promptAnswered=true},0);return body};
@@ -2012,13 +2019,13 @@ async function testKoaWebviewPending() {
     lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);
     return row&&Math.abs(row.getBoundingClientRect().top-s.getBoundingClientRect().top-lead)<=1})()`;
   const submit = async (text: string, field = '#prompt .cm-content', group = false) => {
-    const request = web.waitForRequest(req => new URL(req.url()).pathname === '/prompt');
+    const request = web.waitForRequest(req => new URL(req.url()).pathname === '/@rpc/koa-api/prompt');
     const check = await watchSentPaint(web, `[...document.querySelectorAll('#items>.waiting')]
       .find(row=>!oldKeys.has(row.dataset.key))${group ? '?.previousElementSibling' : ''}`);
     const editor = web.locator(field);
     await editor.fill(text);
     await editor.press('Enter');
-    const id: unknown = (await request).postDataJSON().sendId;
+    const id: unknown = (await request).postDataJSON()[0].sendId;
     if (typeof id !== 'string') throw Error('Missing local send id');
     await check();
     await webviewUntil(web, atLead((group ? 'pending:s' : 's') + id));
@@ -2664,13 +2671,13 @@ async function testKoaWebviewPaintRestore() {
     const historyGate=Promise.withResolvers();window.releaseHistory=historyGate.resolve;
     window.restoreRequests=[];
     window.fetch=async(path,options)=>{const {pathname}=new URL(path,location.href);window.restoreRequests.push(pathname);
-      if(pathname==='/items')await historyGate.promise;return originalFetch(path,options)};
+      if(pathname==='/@rpc/koa-api/items')await historyGate.promise;return originalFetch(path,options)};
     function sample(){const items=document.querySelector('#items'),s=document.querySelector('#scroll'),target=document.querySelector('#items>[data-key="u6"]');
       if(items?.querySelector('[data-seq]')&&getComputedStyle(items).visibility!=='hidden')restoreFrames.push([document.querySelector('#transcript').dataset.topicColour,
         target?target.getBoundingClientRect().top-s.getBoundingClientRect().top:null]);frame=requestAnimationFrame(sample)}
     window.stopRestoreFrames=()=>{cancelAnimationFrame(frame);return restoreFrames};frame=requestAnimationFrame(sample)`;
   const web = await context.start(browser, 'scroll-follow', 'PaintRestore', replayRoot(), { width: 1080, height: 620 }, [paneFocus, setup]);
-  await webviewUntil(web, 'restoreRequests.includes("/items")');
+  await webviewUntil(web, 'restoreRequests.includes("/@rpc/koa-api/items")');
   await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
   equal(await webviewJS(web, 'restoreRequests.includes("/view")'), false, 'The topic restores without a view request');
   equal(await webviewJS(web, 'JSON.stringify(restoreFrames)'), '[]', 'No message paints before its anchor loads');
@@ -2830,7 +2837,7 @@ async function testKoaWebviewRhythm() {
     }
 async function koaBangCompletion(web: Page, width: number, pairedWidths: boolean, capture: (name: string) => Promise<void>) {
             const prefix = width < 750 ? "narrow-" : ""
-            await webviewJS(web, "(()=>{window.tabFetch=window.fetch;window.tabRequests=0;window.tabResolve=null;window.tabKind='list';window.fetch=(url,options)=>{if(url!='/complete')return tabFetch(url,options);tabRequests++;const q=JSON.parse(options.body),from=q.text.lastIndexOf(' ')+1;let result={type:'shell',from,to:q.text.length,common:'verify',more:0,options:['verify','verify-app','verify-linux','verify-rs','verify-ts'].map(label=>({label,insert:label+' ',cursor:label.length+1}))};if(tabKind==='none')result.options=[];if(tabKind==='cap'){result.common='/usr/bin/';result.more=184;result.options=['2to3-','AssetCacheLocatorUtil','AssetCacheManagerUtil','AssetCacheTetheratorUtil','DeRez','GetFileInfo','IOAccelMemory','IOMPSCompiler','ResMerger','Rez','SafeEjectGPU','SetFile','SplitForks'].map(label=>({label,insert:'/usr/bin/'+label+' ',cursor:10+label.length}))}return tabKind==='pending'?new Promise(resolve=>{window.tabResolve=()=>resolve({ok:true,json:async()=>result})}):Promise.resolve({ok:true,json:async()=>result})};window.tabKey=key=>document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key,code:key==='Tab'?'Tab':key,bubbles:true,cancelable:true}));window.composer.setText('!make ver');tabKey('Tab');return true})()")
+            await webviewJS(web, "(()=>{window.tabFetch=window.fetch;window.tabRequests=0;window.tabResolve=null;window.tabKind='list';window.fetch=(url,options)=>{if(url!='/@rpc/koa-api/complete')return tabFetch(url,options);tabRequests++;const q=JSON.parse(options.body)[0],from=q.text.lastIndexOf(' ')+1;let result={type:'shell',from,to:q.text.length,common:'verify',more:0,options:['verify','verify-app','verify-linux','verify-rs','verify-ts'].map(label=>({label,insert:label+' ',cursor:label.length+1}))};if(tabKind==='none')result.options=[];if(tabKind==='cap'){result.common='/usr/bin/';result.more=184;result.options=['2to3-','AssetCacheLocatorUtil','AssetCacheManagerUtil','AssetCacheTetheratorUtil','DeRez','GetFileInfo','IOAccelMemory','IOMPSCompiler','ResMerger','Rez','SafeEjectGPU','SetFile','SplitForks'].map(label=>({label,insert:'/usr/bin/'+label+' ',cursor:10+label.length}))}return tabKind==='pending'?new Promise(resolve=>{window.tabResolve=()=>resolve({ok:true,status:200,json:async()=>result})}):Promise.resolve({ok:true,status:200,json:async()=>result})};window.tabKey=key=>document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key,code:key==='Tab'?'Tab':key,bubbles:true,cancelable:true}));window.composer.setText('!make ver');tabKey('Tab');return true})()")
             await webviewUntil(web, "document.querySelector('.koa-complete.sh')!==null&&window.composer.text()==='!make verify'")
             const geometry = await webviewJS<CompletionGeometry>(web, completionAtToken);
             near(geometry.label, geometry.token.left, 1, 'Shell completion text starts at the token: ' + JSON.stringify(geometry));
@@ -3079,20 +3086,20 @@ echo release
                 await advance()
                 await webviewUntil(web, "document.querySelectorAll('.cmdrun').length===0")
                 await resize(217)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.json())")
+                await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')&&!document.querySelector('.cmdrun .live')")
                 await capture(prefix + "bang-running")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
+                await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'command'}).then(r=>r.json())")
                 await webviewUntil(web, "![...document.querySelectorAll('.koa-work-name')].some(name=>name.textContent==='!')")
                 await advance()
                 await webviewUntil(web, `${koaWorking}`)
                 await webviewJS(web, "(()=>{window.composer.setText('!git status --short');return true})()")
                 await capture(prefix + "bang-typing")
                 await webviewJS(web, `(()=>{Date.now=()=>${stamp + 14000};return true})()`)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>{window.composer.setText('');return r.json()})")
+                await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>{window.composer.setText('');return r.json()})")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('git status --short')")
                 await capture(prefix + "bang-busy")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
+                await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'command'}).then(r=>r.json())")
                 await advance()
                 await webviewUntil(web, "document.querySelector('.cmdrun .ex')?.textContent==='cancelled'")
                 await resize(327)
@@ -3162,7 +3169,7 @@ echo release
                 const prefix = width < 600 ? "narrow-commands-" : "commands-"
                 async function submit(text: string) {
                     const value = JSON.stringify(text)
-                    await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:${fixtureTopicJSON},text:${value},mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
+                    await webviewJS(web, `koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:${fixtureTopicJSON},text:${value},mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.message);return body})`)
                 }
                 await submit("/export " + join(home, "export.html"))
                 await webviewUntil(web, "document.querySelectorAll('.nrow').length===1")
@@ -3189,7 +3196,7 @@ echo release
                 await advance()
                 await submit("/compact")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('Compacting')")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'turn'})}).then(r=>r.json())")
+                await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'turn'}).then(r=>r.json())")
                 await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compaction cancelled'))")
                 await capture(prefix + "compact-cancelled")
                 await advance()
@@ -3278,18 +3285,18 @@ echo release
                 await webviewUntil(web, "document.querySelector('#sessions .ko-empty')?.textContent.includes('no sessions')")
                 await capture(prefix + "empty")
                 await web.keyboard.press('Escape')
-                await webviewJS(web, `(()=>{void fetch('/sessions/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,path:${JSON.stringify(home + "/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl")}})});return true})()`)
+                await webviewJS(web, `(()=>{void koaCall('sessionsSwitch',{sessionId:document.body.dataset.sessionId,path:${JSON.stringify(home + "/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl")}});return true})()`)
                 await webviewUntil(web, "document.querySelector('#scroll').inert")
                 equal(await webviewJS(web, "document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&document.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')"), true, 'A held session switch keeps the old session visible and uncommitted')
                 await release("session-switch")
                 await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
                 await capture(prefix + "after")
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()})}).then(r=>r.json())")
+                await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')")
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#dialogs .koa-question-detail')?.textContent==='a command is running; it will be cancelled.'")
                 await capture(prefix + "confirm-bash")
-                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())})()")
+                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'command'}).then(r=>r.json())})()")
                 await webviewUntil(web, `document.querySelectorAll('.cmdrun').length===0&&${koaIdle}`)
                 await advance()
                 await webviewUntil(web, `${koaWorking}&&!document.querySelector('#presentation')`)
@@ -3297,7 +3304,7 @@ echo release
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "!!document.querySelector('#dialogs .koa-question')&&document.querySelector('#dialogs .koa-question-head>:first-child')?.textContent==='Switch session?'&&document.querySelector('#dialogs .koa-question-detail')?.textContent==='koa is working on a turn; it will be aborted.'")
                 await capture(prefix + "confirm")
-                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'turn'})}).then(r=>r.json())})()")
+                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'turn'}).then(r=>r.json())})()")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('aborted')")
                 await webviewJS(web, "(()=>{window.composer.setText('/new');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, `${koaIdle}&&window.composer.text()===''&&document.querySelector('#items').textContent.includes('new session')&&!document.querySelector('#items').textContent.includes('Done:')`)
@@ -3366,7 +3373,7 @@ echo release
                 await webviewJS(web, "(()=>{window.composer.setText('!make checks');return true})()")
                 await webviewUntil(web, "document.querySelector('#field').classList.contains('ko-draft-code')")
                 await widths("run")
-                await webviewJS(web, "(()=>{const nativeFetch=window.fetch;window.fetch=(url,options)=>url==='/complete'?new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})):nativeFetch(url,options);window.composer.setText('!git checkout kido-');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',keyCode:9,bubbles:true,cancelable:true}));return true})()")
+                await webviewJS(web, "(()=>{const nativeFetch=window.fetch;window.fetch=(url,options)=>url==='/@rpc/koa-api/complete'?new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})):nativeFetch(url,options);window.composer.setText('!git checkout kido-');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',keyCode:9,bubbles:true,cancelable:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#prompt .ko-dots')!==null")
                 await widths("completing")
                 await webviewJS(web, `(()=>{window.composer.setText('');Date.now=()=>${stamp + 754000};return true})()`)
@@ -3701,7 +3708,7 @@ echo release
               window.composer.setText('> - > x');results.listVisible=input.textContent;
               key('ArrowLeft');key('Backspace');results.innerQuote=window.composer.text();
               window.composer.setText('> - > x');key('Home');key('Backspace');results.outerQuote=window.composer.text();
-              const native=window.fetch;let requests=0;window.fetch=async(path,options)=>{if(!String(path).startsWith('/history'))return native(path,options);requests++;return new Response(JSON.stringify({entries:['prior']}))};
+              const native=window.fetch;let requests=0;window.fetch=async(path,options)=>{if(path!=='/@rpc/koa-api/history')return native(path,options);requests++;return new Response(JSON.stringify({entries:['prior']}))};
               window.composer.setText('> > draft');key('ArrowUp');results.historyFirstRequests=requests;key('ArrowUp');results.historyRequests=requests;window.fetch=native;
               return JSON.stringify(results);
             })()`)
@@ -3711,7 +3718,7 @@ echo release
             const gapHeight = await webviewJS(web, "document.querySelector('#prompt .cm-empty').getBoundingClientRect().height")
             equal(gapHeight, 4, 'An empty composer line is 4px')
             const literal = 'Literal\n\n> > quoted';
-            await webviewJS(web, `(()=>{window.sentComposerText=null;const native=window.fetch;window.fetch=async(path,options)=>{if(path!=='/prompt')return native(path,options);window.fetch=native;window.sentComposerText=JSON.parse(options.body).text;return new Response(JSON.stringify({disposition:'handled',action:{type:'none'}}),{headers:{'Content-Type':'application/json'}})};window.composer.setText(${JSON.stringify(literal)});window.composer.focus();document.querySelector('#prompt .cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));return true})()`)
+            await webviewJS(web, `(()=>{window.sentComposerText=null;const native=window.fetch;window.fetch=async(path,options)=>{if(path!=='/@rpc/koa-api/prompt')return native(path,options);window.fetch=native;window.sentComposerText=JSON.parse(options.body)[0].text;return new Response(JSON.stringify({disposition:'handled',action:{type:'none'}}),{headers:{'Content-Type':'application/json'}})};window.composer.setText(${JSON.stringify(literal)});window.composer.focus();document.querySelector('#prompt .cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));return true})()`)
             await webviewUntil(web, 'window.sentComposerText!==null&&window.composer.empty()')
             equal(await webviewJS(web, 'window.sentComposerText'), literal, 'Send keeps the exact composer document')
             await webviewJS(web, "(()=>{window.composer.setText('# Plan\\n- **Strong** and *emphasis* with ~~old~~\\n- Read `inline` and [link](https://kido.tools)');return true})()")
@@ -3727,8 +3734,8 @@ echo release
         }
         if (scenario == "completion") {
 
-                await webviewJS(web, "(()=>{window.completePrompts=[];window.lastComplete=null;const nativeFetch=window.fetch;window.fetch=async(path,options)=>{if(path==='/prompt')completePrompts.push(JSON.parse(options.body));const response=await nativeFetch(path,options);if(path==='/complete'){lastComplete={query:JSON.parse(options.body),result:await response.clone().json()};document.body.dataset.complete=String(Number(document.body.dataset.complete||0)+1)}return response};return true})()")
-                const warmed = await webviewJS(web, "(async()=>{const deadline=performance.now()+5000;while(performance.now()<deadline){const result=await(await fetch('/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:'@si',pos:3})})).json();if(result.options.filter(o=>o.kind==='agent').length===3)return true}throw Error('agent completion deadline')})()")
+                await webviewJS(web, "(()=>{window.completePrompts=[];window.lastComplete=null;const nativeFetch=window.fetch;window.fetch=async(path,options)=>{if(path==='/@rpc/koa-api/prompt')completePrompts.push(JSON.parse(options.body)[0]);const response=await nativeFetch(path,options);if(path==='/@rpc/koa-api/complete'){lastComplete={query:JSON.parse(options.body)[0],result:await response.clone().json()};document.body.dataset.complete=String(Number(document.body.dataset.complete||0)+1)}return response};return true})()")
+                const warmed = await webviewJS(web, "(async()=>{const deadline=performance.now()+5000;while(performance.now()<deadline){const result=await(await koaCall('complete',{sessionId:document.body.dataset.sessionId,text:'@si',pos:3})).json();if(result.options.filter(o=>o.kind==='agent').length===3)return true}throw Error('agent completion deadline')})()")
                 equal(warmed, true)
                 const prefix = width < 750 ? "narrow-complete-" : "complete-"
                 async function show(before: string, token: string, after = "", empty = false, aligned = true) {
@@ -3829,7 +3836,7 @@ echo release
                 await key("Escape")
                 await show("", "/re")
                 await key("Escape")
-                await webviewJS(web, "(()=>{const fetchNow=window.fetch;window.completionWaiting=false;window.fetch=async(...args)=>{const response=await fetchNow(...args);if(args[0]==='/complete'){completionWaiting=true;await new Promise(resolve=>window.releaseCompletion=resolve)}return response};window.composer.setText('/r');document.execCommand('insertText',false,'e');return true})()")
+                await webviewJS(web, "(()=>{const fetchNow=window.fetch;window.completionWaiting=false;window.fetch=async(...args)=>{const response=await fetchNow(...args);if(args[0]==='/@rpc/koa-api/complete'){completionWaiting=true;await new Promise(resolve=>window.releaseCompletion=resolve)}return response};window.composer.setText('/r');document.execCommand('insertText',false,'e');return true})()")
                 await webviewUntil(web, "completionWaiting")
                 await key("Escape")
                 const cancelled = await webviewJS(web, "(async()=>{releaseCompletion();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);return !document.querySelector('.koa-complete')&&window.composer.text()==='/re'})()")

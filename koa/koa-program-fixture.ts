@@ -96,39 +96,42 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
   const mintedTopic = randomUUID();
-  const fixtureUrl = (path: string, records: readonly PageRecord[], view?: string) => {
-    const latest = records.filter(record => record.type === 'state').at(-1), url = new URL(path, base);
-    if (view) url.searchParams.append('view', view);
-    url.searchParams.append('sessionId', latest?.sessionId ?? '');
-    if (url.pathname === '/items' && !url.searchParams.has('topic') && ((!latest && !url.searchParams.has('view')) || latest?.view.type === 'root' && 'topics' in latest && (!url.searchParams.has('view') || url.searchParams.get('view') === latest.view.id))) url.searchParams.set('topic', latest && 'topics' in latest ? newestTopic(latest.topics) ?? mintedTopic : mintedTopic);
-    return url.href;
+  const url = (path: string) => {
+    const latest = stream.records.findLast(record => record.type === 'state'), target = new URL(path, base);
+    target.searchParams.append('sessionId', latest?.sessionId ?? '');
+    return target.href;
   };
-  const url = (path: string) => fixtureUrl(path, stream.records);
   const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
-    if (Array.isArray(body) || 'topic' in body || !['prompt', 'queue/clear', 'queue/remove'].includes(path.replace(/^\//, ''))) return body;
+    if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;
     const latest = records.filter(record => record.type === 'state').at(-1);
     if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
     return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
   };
-  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...withTopic(path, body, stream.records) }) });
-  const call = (name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
+  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const rpc = (name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
+  const callUnacknowledged = (name: string, body: object = {}) => rpc('koa-api/' + name, {
+    sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
+  });
+  const call = async (name: string, body: object = {}) => {
+    const reply = await callUnacknowledged(name, body);
+    if (reply.ok && (name === 'quit' || name === 'prompt' || name === 'dialog')) {
+      const { token } = await reply.clone().json();
+      if (token) assert.equal((await callUnacknowledged('leave', { token })).status, 200);
+    }
+    return reply;
+  };
   const subscribe = async (view: string, cursor: FeedCursor | null = null) => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
     const named = await fetch(eventsUrl(base, view, null, cursor), { signal: viewer.signal });
     const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-    const scoped = (path: string) => fixtureUrl(path, opened.state.records, view);
     return {
       status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
-      get: async (path: string) => {
-        if (named.ok && new URL(path, base).pathname === '/items' && !opened.state.records.some(record => record.type === 'state')) await opened.until(ofType('state'));
-        return fetch(scoped(path));
-      },
-      post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
+      call: (name: string, body: object = {}) => rpc('koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
     };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, callUnacknowledged, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
 export async function fresh(app: { base: string }, t: After) {
   const controller = new AbortController();

@@ -4,8 +4,11 @@ import { autocompletion, acceptCompletion, closeCompletion, completionStatus, cu
 import { Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, type Command } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { fileToken, slashToken } from '../token.ts';
+
+import { callSignal } from './http.ts';
+import { calls } from '../koa-calls.ts';
 import { dots } from './working.ts';
-import type { CompletionOption, CompletionResult, ShellCompletion, CompletionQuery } from '../koa-records.ts';
+import type { CompletionOption, CompletionResult, ShellCompletion } from '../koa-records.ts';
 
 type Feedback = 'idle' | 'pending' | 'none';
 class Pending extends WidgetType {
@@ -37,8 +40,8 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
   const active = (command: Command): Command => view => completionStatus(view.state) === 'active' && command(view);
   let editor: EditorView | undefined;
   const query = async (text: string, pos: number, signal: AbortSignal): Promise<CompletionResult | undefined> => {
-    const response = await fetch('/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined, ...({ text, pos } satisfies CompletionQuery) }), signal });
-    return response.ok ? response.json() : undefined;
+    return calls.complete({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined, text, pos }, callSignal(signal));
+
   };
   let shell: { type: 'idle' } | { type: 'pending'; controller: AbortController } | { type: 'none' } | { type: 'list'; result: ShellCompletion; to: number } = { type: 'idle' };
   let pendingTimer: ReturnType<typeof setTimeout> | undefined, noneTimer: ReturnType<typeof setTimeout> | undefined, promptRequest: AbortController | undefined;

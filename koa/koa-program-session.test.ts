@@ -7,7 +7,7 @@ import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { fresh, posted, realFixture, writeSession } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
-const send = (app: App, text: string, mode = "prompt") => app.post("prompt", { text, mode, attachments: [] });
+const send = (app: App, text: string, mode = "prompt") => app.call("prompt", { text, mode, attachments: [] });
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes(text));
 const state = (app: App) => {
   const found = app.records().filter(ofType("state")).at(-1);
@@ -22,16 +22,16 @@ test("a cancelled switch leaves the old session; a switch and a new session refr
     setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
   });
   const before = state(app);
-  const rows = await (await app.post("sessions/list", { scope: "current" })).json();
+  const rows = await (await app.call("sessionsList", { scope: "current" })).json();
   assert.equal(rows.rows.length, 1);
-  assert.deepEqual(await (await app.post("sessions/switch", { path: rows.rows[0].path })).json(), { cancelled: true });
+  assert.deepEqual(await (await app.call("sessionsSwitch", { path: rows.rows[0].path })).json(), { cancelled: true });
   assert.equal(state(app).sessionId, before.sessionId);
   assert.equal(state(app).life.type, "ready");
   const stale = before.sessionId;
-  assert.equal((await app.post("sessions/new")).status, 200);
+  assert.equal((await app.call("sessionsNew")).status, 200);
   await app.until(note("new session"));
   assert.notEqual(state(app).sessionId, stale);
-  assert.equal((await app.post("prompt", { sessionId: stale, text: "late", mode: "prompt", attachments: [] })).status, 409);
+  assert.equal((await app.call("prompt", { sessionId: stale, text: "late", mode: "prompt", attachments: [] })).status, 500);
   await send(app, "/name");
   await app.until(note("Session name: koa"));
   await send(app, "/name  renamed ");
@@ -48,18 +48,18 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
   for (const [text, mode] of [["steer one", "steer"], ["steer two", "steer"], ["later", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
   const originalQueue = await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
   let cursor = app.count();
-  assert.equal((await app.post("queue/remove", { id: originalQueue.queue.steering[0].id })).status, 200);
+  assert.equal((await app.call("queueRemove", { id: originalQueue.queue.steering[0].id })).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 1 && record.queue.steering[0].text === "steer two" && record.queue.followUp[0]?.text === "later"), cursor);
   cursor = app.count();
-  const cleared = await (await app.post("queue/clear")).json();
+  const cleared = await (await app.call("queueClear")).json();
   assert.deepEqual([cleared.steering.map((entry: { text: string }) => entry.text), cleared.followUp.map((entry: { text: string }) => entry.text)], [["steer two"], ["later"]]);
   await app.until(ofType("state", record => record.queue.steering.length === 0 && record.queue.followUp.length === 0), cursor);
-  assert.equal((await app.post("queue/remove", { id: originalQueue.queue.steering[0].id })).status, 409);
+  assert.equal((await app.call("queueRemove", { id: originalQueue.queue.steering[0].id })).status, 500);
   cursor = app.count();
   for (const [text, mode] of [["dup @ghost", "steer"], ["dup @ghost", "steer"], ["gone @phantom", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
   const queued = await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1), cursor);
   cursor = app.count();
-  assert.equal((await app.post("queue/remove", { id: queued.queue.followUp[0].id })).status, 200);
+  assert.equal((await app.call("queueRemove", { id: queued.queue.followUp[0].id })).status, 200);
   await app.until(ofType("state", record => record.queue.followUp.length === 0 && record.queue.steering.length === 2), cursor);
   cursor = app.count();
   app.provider.release("turn");
@@ -94,7 +94,7 @@ test("reply annotations reach events live and on a rebuild", async t => {
   const live = await view.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
   await view.until(ofType('state', record => !record.turn), cursor);
   const before = view.records().length;
-  assert.equal((await view.post('prompt', { text: '/back', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await view.call('prompt', { text: '/back', mode: 'prompt', attachments: [] })).status, 200);
   const rebuilt = await view.until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')), before);
   const annotations = rebuilt.items.filter(item => item.kind === 'annotations');
   assert.equal(annotations.length, 1);
@@ -114,11 +114,11 @@ test("an extension command runs while a turn is busy and a template expands befo
       await writeFile(join(agent, "skills", "zzskill", "SKILL.md"), "---\nname: zzskill\ndescription: a skill\n---\nSkill body\n");
     },
   });
-  const options: { label: string; source: string }[] = (await (await app.post("complete", { text: "/zz", pos: 3 })).json()).options;
+  const options: { label: string; source: string }[] = (await (await app.call("complete", { text: "/zz", pos: 3 })).json()).options;
   assert.deepEqual(options.map(option => [option.label, option.source]).sort(), [["/skill:zzskill", "skill"], ["/zzcmd", "extension"], ["/zztemplate", "prompt"]].sort());
-  const labels: string[] = (await (await app.post("complete", { text: "/", pos: 1 })).json()).options.map((option: { label: string }) => option.label);
+  const labels: string[] = (await (await app.call("complete", { text: "/", pos: 1 })).json()).options.map((option: { label: string }) => option.label);
   assert.equal(labels.filter(label => label === "/model").length, 1);
-  await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] });
+  await app.call("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] });
   await app.until(ofType("state", record => !!record.turn));
   assert.equal((await send(app, "/zzcmd")).status, 200);
   await app.until(note("pong"));
@@ -149,7 +149,7 @@ test("project trust: the startup context has no UI; an untrusted project does no
     const lines = (await readFile(`/tmp/koa-trust-${process.pid}-${decision}.log`, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
     assert.deepEqual(lines.find(line => line.event === "trust"), { event: "trust", mode: "rpc", hasUI: false });
     assert.equal(lines.find(line => line.event === "start")?.hasUI, true);
-    const labels: string[] = (await (await app.post("complete", { text: "/local", pos: 6 })).json()).options.map((option: { label: string }) => option.label);
+    const labels: string[] = (await (await app.call("complete", { text: "/local", pos: 6 })).json()).options.map((option: { label: string }) => option.label);
     assert.equal(labels.includes("/localcmd"), decision === "yes");
   }
 });
@@ -161,7 +161,7 @@ test("a turn that an extension starts at session_start survives /new", async t =
   });
   await app.until(note("hello startup"));
   const previous = state(app).sessionId, cursor = app.count();
-  await app.post("sessions/new");
+  await app.call("sessionsNew");
   await app.until(note("hello startup"), cursor);
   await app.until(ofType("state", record => record.life.type === "ready" && record.sessionId !== previous && record.statuses.probe === "ready"), cursor);
   await app.until(ofType("state", record => !!record.turn && record.life.type === "ready"), cursor);
@@ -170,7 +170,7 @@ test("a turn that an extension starts at session_start survives /new", async t =
   const sealed = await app.until(ofType("item", record => record.item.kind === "work" && record.item.role === "terminal"), cursor);
   const current = state(app), reset = app.records().filter(ofType("reset")).at(-1); assert.ok(reset);
   const { seq, revision } = sealed.item;
-  const details = await app.post("runs", { type: "details", topic: "all", view: current.view.id, epoch: reset.epoch, refs: [{ seq, revision }] });
+  const details = await app.call("runs", { type: "details", topic: "all", view: current.view.id, epoch: reset.epoch, refs: [{ seq, revision }] });
   assert.equal(details.status, 200);
   assert.match(JSON.stringify(await details.json()), /started reply/);
   await app.until(ofType("state", record => !record.turn), cursor);
@@ -197,9 +197,9 @@ test("a held switch shows the switching phase, then the old session answers read
     setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
   });
   const before = state(app).sessionId;
-  const rows = (await (await app.post("sessions/list", { scope: "current" })).json()).rows;
+  const rows = (await (await app.call("sessionsList", { scope: "current" })).json()).rows;
   const cursor = app.count();
-  const switched = app.post("sessions/switch", { path: rows[0].path });
+  const switched = app.call("sessionsSwitch", { path: rows[0].path });
   await app.until(ofType("state", record => record.life.type === "switching"), cursor);
   assert.equal(state(app).sessionId, before);
   await writeFile(gate, "");
@@ -237,17 +237,17 @@ test("an extension dialog expires at its timeout, and only a valid answer closes
   void send(app, "/pick");
   const select = (await app.until(ofType("state", record => record.dialogs.length === 1), cursor)).dialogs[0];
   assert.ok(select);
-  const answer = async (body: object) => app.post("dialog", { id: select.id, ...body });
-  assert.equal((await app.post("dialog", { id: "missing", value: "a" })).status, 409);
-  assert.equal((await answer({ value: "zzz" })).status, 409);
-  assert.equal((await answer({ confirmed: true })).status, 409);
+  const answer = async (body: object) => app.call("dialog", { id: select.id, ...body });
+  assert.equal((await app.call("dialog", { id: "missing", value: "a" })).status, 500);
+  assert.equal((await answer({ value: "zzz" })).status, 500);
+  assert.equal((await answer({ confirmed: true })).status, 500);
   assert.deepEqual(state(app).dialogs.map(dialog => dialog.id), [select.id]);
   assert.equal((await answer({ value: "b" })).status, 200);
   await app.until(note("picked:b"));
   const confirm = (await app.until(ofType("state", record => record.dialogs.some(dialog => dialog.method === "confirm")), cursor)).dialogs[0];
   assert.ok(confirm);
-  assert.equal((await app.post("dialog", { id: confirm.id, value: "yes" })).status, 409);
-  assert.equal((await app.post("dialog", { id: confirm.id, confirmed: false })).status, 200);
+  assert.equal((await app.call("dialog", { id: confirm.id, value: "yes" })).status, 500);
+  assert.equal((await app.call("dialog", { id: confirm.id, confirmed: false })).status, 200);
   await app.until(note("confirmed:false"));
 });
 

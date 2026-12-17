@@ -1,6 +1,6 @@
 "use server";
 
-import { eventResolver } from "./koa-events-resolver.ts";
+import { program } from "./koa-program.ts";
 import { queueFeed } from "./koa-feed.ts";
 import { encoded } from "../webview/app/server.ts";
 import type { FeedCursor, PageRecord } from "./koa-records.ts";
@@ -10,11 +10,7 @@ export async function* events(view: string | null, instance: string | null, curs
   if (signal.aborted) return;
   const queue = queueFeed(signal);
   try {
-    eventResolver().events(queue.subscriber, view, instance, cursor);
+    program().events(queue.subscriber, view, instance, cursor);
     for await (const record of queue) yield encoded<PageRecord>(record);
   } finally { queue.close(); }
-}
-
-export async function promptHistory(view: string | null, sessionId: string | null): Promise<{ entries: string[] }> {
-  return eventResolver().history(view, sessionId);
 }

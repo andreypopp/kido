@@ -250,7 +250,14 @@ path.
 Shutdown cancels dialogs and disposes runtimes deepest first before
 other teardown. The host-disposal wait is bounded so a stuck extension
 cannot keep koa alive. Each resource registers cleanup when created.
-The reply to a page quit is allowed to finish before shutdown.
+A page's quit, `/restart` and confirmed close do not stop koa from
+their reply: the reply carries a token, and koa holds one pending
+stop. The page reads the reply, then calls `leave` with the token,
+which runs the stop; a call with another token does nothing, and
+without one a timer of one second runs it. So koa stops only after
+the page that asked has its reply, or when no page answers. The
+runtime's call signal cannot show this: it ends when the reply's
+bytes leave koa, not when the page has read them.
 Signals to koa's own helper groups go through `signalChild` in
 `koa/koa-child.ts`; job signals have their separate owner below.
 In a page pane the end of stdin (the SDK's `end`) runs the same
@@ -488,13 +495,24 @@ it.
 
 ### Requests and delivery
 
-koa uses finite HTTP requests and one stream, not a WebSocket. The
-feed is `events` of `koa/koa-events.ts`, an `@kido/app` stream,
-which the runtime carries on an `EventSource`
-(design-node-app.md, "The wire"). `koa/page/http.ts` defines the
-page's route types;
-`koa/koa.ts`, `koa/koa-attach.ts` and `koa/koa-transcript.ts` own the
-handlers. The records are in `koa/koa-records.ts`. Page records do
+koa uses the calls and one stream of `@kido/app`, not a WebSocket
+(design-node-app.md, "The wire"). The feed is `events` of
+`koa/koa-events.ts`. The page's requests are the server functions of
+`koa/koa-api.ts`, one line for each, which names its scope (root,
+agent or job) and its access; `koa/koa-program.ts` binds them to the
+program in `koa/koa.ts`, which resolves the view, refuses an agent
+action on a job view and applies the access before the body runs.
+Each function takes the call's signal, and the page joins its own
+with a deadline of 30 s. A refusal that the page reads is an
+`RpcError` whose data is a `Refusal` (`koa/koa-records.ts`); any
+other failure is only its message. The types guarantee a request's
+shape, so koa checks only values: ids, ranges, limits and the
+session and state rules. A server module imports no pi type and no
+type that names one (`ResolvedView` stays in `koa/koa.ts`): `koapp
+check` follows the type imports of a server module into the page's
+check. The uploads and the file reads are koa's own HTTP routes
+(`koa/page/http.ts`, `koa/koa-attach.ts`). The records are in
+`koa/koa-records.ts`. Page records do
 not import pi types: pi's declarations would introduce Node globals
 into the DOM-only type check. Compile-time checks at the host boundary
 compare the shared pi value sets and statistics.
@@ -572,7 +590,7 @@ reported last decides it.
 The composer, abort, queue, dialogs, pickers, user shell commands and
 session-local commands act on the agent that the request names. The
 page binds each request to the view and the session of the state
-that it shows when it sends (`sessionOf` in `koa/page/http.ts`), so a
+that it shows when it sends (`sessionOf` in `koa/koa-records.ts`), so a
 later switch does not redirect it. Process and root
 session commands remain root-only. A job view refuses agent actions;
 Escape does not abort the job owner's turn.
@@ -689,7 +707,7 @@ feed closes with its last stream, so the next stream gets a new
 epoch.
 
 The external draft editor is one for the pane (the float is one
-pane). Its owner is the agent that `/editor/open` names, and the
+pane). Its owner is the agent that `editorOpen` names, and the
 owner's state carries `edit`. The request carries the page's
 `opener` token, and the result carries it back
 (`state.editor.opener`, "Completion and editors").
@@ -800,8 +818,8 @@ owner is below the cursor. A history page cut inside a stretch moves
 the cut to the stretch's first seq, so no answer holds a part of a
 stretch, and its context rows never move a cursor.
 
-The page reads the details with POST `/runs` of koa (not of ko), on
-the same session and view gates as the other koa routes. A request
+The page reads the details with the call `runs` of koa (not of ko),
+on the same session and view gates as the other koa calls. A request
 names the epoch and a list of refs (`seq`, `revision`, and the
 `part` of a mixed item); the host resolves each against its
 published heads and refuses a malformed, duplicate, overlapping,
@@ -1464,7 +1482,7 @@ and one time for each topic. The fold reads every branch, so a tree
 navigation never makes a read post unread again. A post's time is
 the one of its `koa.message` entry, so the state does not depend on
 the feed's epoch: a rebuild, a reload and a restart keep it. The
-page reports times on `POST /seen`; the host limits a time to the
+page reports times through `seen`; the host limits a time to the
 newest post of its topic, keeps only a later time, so between
 clients the newest wins and no report makes a post unread, and
 appends one entry only when a time moves. The feed sends the
@@ -1588,7 +1606,7 @@ mounts the match and places the selection for WebKit to highlight it.
 not raw Markdown syntax. A changed query, view or item cancels stale
 work before it moves the selection. The host runs the same pure
 module (the build bundles it into the installed `page/find.ts`) to
-count the matches of each compact ref through `/runs`, in batches of
+count the matches of each compact ref through `runs`, in batches of
 bounded size and in projection order, with the page's displayed cwd,
 topic labels and fence cutoff. The page sums the counts and loads
 the details only of the run that holds the selected match. A miss
@@ -1596,7 +1614,7 @@ loads no details.
 
 Select All copy uses the model when the selection covers the whole
 transcript. It exports all loaded items without mounting every row.
-For compact refs it asks `/runs` for their plain text and merges it
+For compact refs it asks `runs` for their plain text and merges it
 in row order; that text is never kept as details. Because the export
 can wait, the page claims the clipboard in the gesture with promised
 `text/plain` and `text/html` blobs, and it reports a failure rather
@@ -2250,7 +2268,7 @@ when those are rows of another topic or have no topic: whole rows, so the page's
 rows gives the host's answer. Such a row does not move the cursor of
 its own topic, is never appended and never unread, and does not count
 for the page's `more` or its next cursor. The history of all topics
-(`/items?topic=all`) counts the visible messages of live topics with
+(`items` with the topic `all`) counts the visible messages of live topics with
 the same projection, so a stretch of archived messages neither
 stops its cursor nor reports it exhausted; when no earlier visible
 message exists, its cursor is 0. The page keeps the coverage of all
@@ -2478,8 +2496,9 @@ the agent decides where its answer goes.
 
 ### The user's changes
 
-The page's routes for a name, an archive, a merge and a message's
-move are in `koa/page/http.ts`; each appends one topic entry, and a
+The page's calls for a name, an archive, a merge and a message's
+move are `topicsName`, `topicsArchive`, `topicsMerge` and
+`topicsTurn` of `koa/koa-api.ts`; each appends one topic entry, and a
 merge or a move also appends read state where the change would
 otherwise make a read topic unread. A merged id
 acts on its target, an unknown or dropped id is refused, and a
@@ -3171,7 +3190,7 @@ late ack as a pending close. An idle koa quits. A koa with a running
 turn, an unfinished user shell command or a running job opens one
 close dialog. The process owns it, not a session, so every agent and
 job view shows it before its own dialogs, a page reload and a
-session switch show it again, and `/dialog` answers it before the
+session switch show it again, and `dialog` answers it before the
 readiness checks. Close quits; Cancel removes it and keeps
 everything. A second close while it is open changes nothing. While
 it is open the root is blocked with the dialog's title as its

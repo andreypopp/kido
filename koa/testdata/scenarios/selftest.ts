@@ -18,7 +18,7 @@ export const scenarios: Scenarios = {
   wait: (): Scenario => ({
     open,
     steps: [
-      expect({ on: { method: 'POST', path: '/abort' }, reply: { status: 200, json: {} } }),
+      expect({ on: { fn: 'abort' }, reply: { json: {} } }),
       { on: 'next', records: [{ type: 'item', item: user(1, 'after') }] },
     ],
     files: {},
@@ -26,7 +26,7 @@ export const scenarios: Scenarios = {
   sequence: (): Scenario => ({
     open,
     steps: [
-      expect({ on: { method: 'POST', path: '/prompt' }, before: [{ type: 'item', item: user(10, 'before') }], reply: { status: 200, json: { disposition: 'started' } }, after: [{ type: 'item', item: user(11, 'after') }] }),
+      expect({ on: { fn: 'prompt' }, before: [{ type: 'item', item: user(10, 'before') }], reply: { json: { disposition: 'started' } }, after: [{ type: 'item', item: user(11, 'after') }] }),
       { on: 'next', records: [{ type: 'item', item: user(12, 'next') }] },
     ],
     files: {},
@@ -34,17 +34,17 @@ export const scenarios: Scenarios = {
   hold: (): Scenario => ({
     open,
     steps: [
-      expect({ on: { method: 'POST', path: '/sessions/list' }, reply: { status: 200, json: { rows: [] }, hold: 'rows' }, after: [{ type: 'item', item: user(1, 'released') }] }),
-      expect({ on: { method: 'POST', path: '/abort' }, reply: { status: 200, json: {} } }),
+      expect({ on: { fn: 'sessionsList' }, reply: { json: { rows: [] }, hold: 'rows' }, after: [{ type: 'item', item: user(1, 'released') }] }),
+      expect({ on: { fn: 'abort' }, reply: { json: {} } }),
     ],
     files: {},
   }),
   queue: (): Scenario => ({
     open,
     steps: [
-      expect({ on: { method: 'POST', path: '/prompt' }, before: ({ attachments }) => [queued(attachments)], reply: { status: 200, json: { disposition: 'queued' } } }),
-      expect({ on: { method: 'POST', path: '/queue/remove' }, after: ({ attachments }) => [{ type: 'item', item: user(1, 'taken back', attachments) }], reply: { status: 200, json: {} } }),
-      expect({ on: { method: 'POST', path: '/prompt' }, reply: { status: 200, json: { disposition: 'started' } } }),
+      expect({ on: { fn: 'prompt' }, before: ({ attachments }) => [queued(attachments)], reply: { json: { disposition: 'queued' } } }),
+      expect({ on: { fn: 'queueRemove' }, after: ({ attachments }) => [{ type: 'item', item: user(1, 'taken back', attachments) }], reply: { json: {} } }),
+      expect({ on: { fn: 'prompt' }, reply: { json: { disposition: 'started' } } }),
     ],
     files: {},
   }),

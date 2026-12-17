@@ -2,7 +2,8 @@ import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../step
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
 import { pathArg, type Attachment, type Ref, type WireItem } from '../../koa-records.ts';
 import { failedBlock, runParts, sourceKey, type Source } from '../../runs.ts';
-import { scoped, sessionOf } from '../http.ts';
+import { sessionOf } from '../../koa-records.ts';
+import { scoped } from '../http.ts';
 import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';

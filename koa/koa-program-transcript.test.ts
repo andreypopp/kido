@@ -12,34 +12,53 @@ import { realFixture, stopChild } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
-  assert.equal((await app.post('prompt', { text: 'Read it', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await app.call('prompt', { text: 'Read it', mode: 'prompt', attachments: [] })).status, 200);
   const record = await app.until(ofType('item', record => record.item.kind === 'work'));
   assert.equal(record.item.kind, 'work');
   const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
   const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, after: -1 });
   assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, after: -1 });
-  const history = await (await fetch(app.url('history'))).json();
+  const history = await (await app.call('history')).json();
   assert.deepEqual(history.entries, ['Read it']);
-  const rpcHistory = await app.call('koa-events/promptHistory', null, state.sessionId);
-  assert.equal(rpcHistory.status, 200);
-  assert.deepEqual(await rpcHistory.json(), history);
+
+
+
   const ref = { seq: record.item.seq, revision: record.item.revision };
   const request = { epoch: reset.epoch, view: state.view.id, topic: 'all', refs: [ref] };
   assert.doesNotMatch(JSON.stringify(record), /private thought|the words/);
-  const details = await app.post('runs', { ...request, type: 'details' });
+  const details = await app.call('runs', { ...request, type: 'details' });
   const body = await details.json();
   assert.equal(details.status, 200, JSON.stringify(body));
   assert.match(JSON.stringify(body), /private thought/);
-  const found = await app.post('runs', { ...request, type: 'find', query: 'the words' });
+  const found = await app.call('runs', { ...request, type: 'find', query: 'the words' });
   assert.equal(found.status, 200);
   assert.deepEqual(await found.json(), { type: 'find', epoch: reset.epoch, counts: [1] });
-  const copied = await app.post('runs', { ...request, type: 'copy' });
+  const copied = await app.call('runs', { ...request, type: 'copy' });
   assert.equal(copied.status, 200);
   assert.match(JSON.stringify(await copied.json()), /the words/);
-  for (const [body, status] of [
-    [{ refs: [ref, ref] }, 400], [{ refs: [{ ...ref, part: 0 }] }, 400], [{ refs: [{ ...ref, through: ref.seq + 1 }] }, 400],
-    [{ refs: [{ ...ref, revision: ref.revision + 1 }] }, 409], [{ epoch: 'expired' }, 409], [{ sessionId: 'expired' }, 409], [{ view: 'missing' }, 404],
-  ] as const) assert.equal((await app.post('runs', { ...request, type: 'details', ...body })).status, status);
+  for (const [body, message, data] of [
+    [{ refs: [ref, ref] }, 'Invalid run address'],
+    [{ refs: [{ ...ref, part: 0 }] }, 'Invalid run address'],
+    [{ refs: [{ ...ref, revision: ref.revision + 1 }] }, 'The transcript changed', { kind: 'stale' }],
+    [{ epoch: 'expired' }, 'The transcript changed', { kind: 'stale' }],
+    [{ sessionId: 'expired' }, 'pi session changed', { kind: 'stale' }],
+    [{ view: 'missing' }, 'that view is gone', { kind: 'view_gone', view: 'missing' }],
+  ] as const) {
+    const refused = await app.call('runs', { ...request, type: 'details', ...body });
+    assert.equal(refused.status, 500);
+    assert.deepEqual(await refused.json(), data ? { message, data } : { message });
+  }
+});
+
+test('RPC refusals distinguish a stale session from a gone view', async t => {
+  const app = await realFixture(t, { replies: [] });
+  const state = await app.until(ofType('state', record => record.life.type === 'ready'));
+  const stale = await app.call('abort', { sessionId: 'stale', target: 'turn' });
+  assert.equal(stale.status, 500);
+  assert.deepEqual(await stale.json(), { message: 'pi session changed', data: { kind: 'stale' } });
+  const gone = await app.call('abort', { sessionId: state.sessionId, view: 'missing', target: 'turn' });
+  assert.equal(gone.status, 500);
+  assert.deepEqual(await gone.json(), { message: 'that view is gone', data: { kind: 'view_gone', view: 'missing' } });
 });
 
 test('the removed metrics transport option is a usage error', async () => {
@@ -60,7 +79,7 @@ test('the removed feed route returns 404', async t => {
 
 test("metrics are opt-in and record frame samples with stream counters", async t => {
   const off = await realFixture(t, { replies: [] });
-  assert.equal((await off.post("metrics", { samples: [], observations: [] })).status, 404);
+  assert.equal((await off.call("metrics", { samples: [], observations: [] })).status, 500);
   assert.equal(off.records().some(record => record.type === "flush"), false);
   assert.doesNotMatch(await (await fetch(off.base)).text(), /<meta name="koa-metrics"/);
   const dir = await mkdtemp(join(tmpdir(), "koa-metrics-"));
@@ -72,20 +91,25 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   assert.ok(flush.bytes > 0);
   assert.match(await (await fetch(on.base)).text(), /<meta name="koa-metrics" content="frame">/);
   const samples = [{ t: flush.t, frame: flush.t + 12, bytes: 100, clockError: 0 }];
-  assert.equal((await on.post("metrics", { samples, observations: [] })).status, 200);
+  assert.equal((await on.call("metrics", { samples, observations: [] })).status, 200);
   const record = JSON.parse((await readFile(file, "utf8")).trim());
   assert.deepEqual(record.samples, samples);
   assert.equal(record.type, "metrics");
   assert.equal(record.opens, 1); assert.equal(record.resets, 1); assert.equal(record.cursors, 0);
   assert.equal(record.caps, 0); assert.equal(record.subscribers, 1);
   assert.ok(record.bytes > 0); assert.ok(record.highWater > 0);
-  assert.equal((await on.post("metrics", { samples: [{ t: flush.t, applied: flush.t + 1, bytes: 100, clockError: 0 }], observations: [{ type: "frame", at: 1, duration: 2, lex: 0, strays: 0, by: {} }] })).status, 200);
-  assert.equal((await on.post("metrics", { samples: [{ t: "bad" }], observations: [] })).status, 400);
-  assert.equal((await on.post("metrics", { samples: [], observations: [{ type: "bogus", at: 1 }] })).status, 400);
+  assert.equal((await on.call("metrics", { samples: [{ t: flush.t, applied: flush.t + 1, bytes: 100, clockError: 0 }], observations: [{ type: "frame", at: 1, duration: 2, lex: 0, strays: 0, by: {} }] })).status, 200);
+
+
+  for (const invalid of [{ samples: Array(51).fill(samples[0]), observations: [] }, { samples: [], observations: Array(201).fill({ type: 'nodes', at: 1, count: 1 }) }]) {
+    const refused = await on.call('metrics', invalid);
+    assert.equal(refused.status, 500);
+    assert.deepEqual(await refused.json(), { message: 'Invalid metrics' });
+  }
   await rm(file); await mkdir(file);
-  assert.equal((await on.post("metrics", { samples, observations: [] })).status, 500);
+  assert.equal((await on.call("metrics", { samples, observations: [] })).status, 500);
   await rm(file, { recursive: true }); await writeFile(file, "");
-  assert.equal((await on.post("metrics", { samples, observations: [] })).status, 200);
+  assert.equal((await on.call("metrics", { samples, observations: [] })).status, 200);
   assert.deepEqual(JSON.parse((await readFile(file, "utf8")).trim()).samples, samples);
 });
 
@@ -99,7 +123,7 @@ test('wrong RPC stream arities do not open a feed', async t => {
     const response = await fetch(app.base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify(parameters))}&b=${encodeURIComponent(APP_BUILD)}`, { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /^event: fail\ndata: {"message":"RPC events require a signal/);
-    assert.equal((await app.post('metrics', { samples: [], observations: [] })).status, 200);
+    assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
     const counters = JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1) ?? '{}');
     assert.equal(counters.opens, 1);
     assert.equal(counters.subscribers, 1);

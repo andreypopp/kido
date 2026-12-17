@@ -23,7 +23,7 @@ test("fixture cleanup stays complete when a status helper logs after koa closes"
     extensions: { "boom.ts": "export default function (pi) { pi.registerCommand('boom', { description: 'boom', handler: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }); }\n" },
   });
   await pollUntil(() => sockets.length > 0, 8000, "status helper gate");
-  await app.post("prompt", { text: "/boom", mode: "prompt", attachments: [] }).catch(() => {});
+  await app.call("prompt", { text: "/boom", mode: "prompt", attachments: [] }).catch(() => {});
   const code = await Promise.race([app.close.then(([c]) => c), new Promise(resolve => setTimeout(resolve, 8000, "alive").unref())]);
   assert.equal(code, 1, app.stderr());
   assert.match(app.stderr(), /boom-uncaught/);

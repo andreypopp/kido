@@ -10,12 +10,13 @@ import { join } from "node:path";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
+import { APP_BUILD } from './koa-assemble.ts';
 import { fresh, postTool, realFixture } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 type Listing = { agents: { name: string; target: { type: string; id?: string } }[] };
-const send = (app: App, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
+const send = (app: App, text: string) => app.call("prompt", { text, mode: "prompt", attachments: [] });
 const state = (app: App) => {
   const found = app.records().filter(ofType("state")).at(-1);
   assert.ok(found);
@@ -39,16 +40,16 @@ test('two custom deliveries waiting for one settled event both send exactly once
   const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
     { when: 'initial A', gate: 'initial', text: 'aborted' }, { when: 'first waiter', gate: 'first', text: 'one' }, { when: 'second waiter', gate: 'second', text: 'two' }, { when: 'held B', text: 'B done' },
   ] });
-  await app.post('prompt', { topic: 'aaaaaaaa', text: 'initial A', mode: 'prompt', attachments: [] });
+  await app.call('prompt', { topic: 'aaaaaaaa', text: 'initial A', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial run');
-  await app.post('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
+  await app.call('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
   const cursor = app.count(), from = { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' };
   try {
     await app.feed({ id: 'first-waiter', kind: 'interrupt', text: 'first waiter', from });
     await pollUntil(() => existsSync(join(app.cwd, 'entered-settled')), 5000, 'paused settled emission');
     await app.feed({ id: 'second-waiter', kind: 'steer', text: 'second waiter', from });
     await pollUntil(async () => (await app.acks()).some(row => row.id === 'second-waiter' && row.type === 'ack'), 5000, 'second delivery accepted');
-    await app.post('complete', { text: '', pos: 0 });
+    await app.call('complete', { text: '', pos: 0 });
     await writeFile(join(app.cwd, 'release-settled'), 'release');
     app.provider.release('first'); app.provider.release('second');
     await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.text.text === 'first waiter'), cursor);
@@ -72,7 +73,7 @@ test('a settled parent and its working child keep their topic rows until the par
     { when: 'notice from', text: 'noted' },
   ] });
   const root = state(app).view.id, topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
-  await app.post('prompt', { topic, text: 'spawn parent', mode: 'prompt', attachments: [] });
+  await app.call('prompt', { topic, text: 'spawn parent', mode: 'prompt', attachments: [] });
   await pollUntil(() => sidebarId(app, 'parent').startsWith('topic/') && sidebarId(app, 'kid').startsWith('topic/'));
   const recordId = sidebarId(app, 'parent'), childRecord = sidebarId(app, 'kid');
   await pollUntil(async () => {
@@ -137,7 +138,7 @@ test("a peer name from the client feed updates the page's agent links", async t 
   });
   await app.until(listed("existing"));
   const labels = async () => {
-    const body: { options: { kind: string; label: string }[] } = await (await app.post("complete", { text: "@", pos: 1 })).json();
+    const body: { options: { kind: string; label: string }[] } = await (await app.call("complete", { text: "@", pos: 1 })).json();
     return body.options.filter(option => option.kind === "agent").map(option => option.label);
   };
   await pollUntil(async () => (await labels()).length > 0, 5000, "agent discovery");
@@ -200,7 +201,7 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done")), 5000, "the child's first done record");
   const posts = await statusPosts(app);
   assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
-  assert.equal((await child.post('prompt', { text: 'more kid work', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await child.call('prompt', { text: 'more kid work', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "working") ?? false, 5000, "the same child's next working record");
   app.provider.release("next-turn");
   await pollUntil(async () => (await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done" && record.msg?.includes("kid again")) ?? false, 5000, "the child's next done record");
@@ -245,12 +246,12 @@ test("a close of a record stops that subagent for the user only, with a notice t
   const rootId = state(app).view.id;
   const kidView = await app.subscribe(kid);
   await kidView.until(ofType("state"));
-  for (const [path, body] of [["sessions/new", {}], ["sessions/list", { scope: "current" }], ["sessions/switch", { path: "/x" }], ["quit", {}]] as const) {
-    const refused = await kidView.post(path, body);
-    assert.equal(refused.status, 409, path);
-    assert.match((await refused.json()).error, /only in @/);
+  for (const [path, body] of [["sessionsNew", {}], ["sessionsList", { scope: "current" }], ["sessionsSwitch", { path: "/x" }], ["quit", {}]] as const) {
+    const refused = await kidView.call(path, body);
+    assert.equal(refused.status, 500, path);
+    assert.match((await refused.json()).message, /only in @/);
   }
-  assert.equal((await kidView.get("models")).status, 200);
+  assert.equal((await kidView.call("models")).status, 200);
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
   await app.feed({ id: "close-pane-1", kind: "close", text: sidebarId(app, 'kid'), from: { type: "pane", pane: "pane_2", session: "other", name: "other" } });
   await app.feed({ id: "close-none-2", kind: "close", text: "agents/nobody" });
@@ -278,10 +279,10 @@ test("a close of a record stops that subagent for the user only, with a notice t
     await pollUntil(() => reopened.ended(), 5000, 'the end of the stale stream');
     assert.deepEqual(reopened.records(), [{ type: 'view_gone', view, parent: rootId }]);
   }
-  const late = await kidView.post("prompt", { text: "late", mode: "prompt", attachments: [] });
-  assert.equal(late.status, 404);
-  assert.equal((await late.json()).kind, "view_gone");
-  assert.equal((await kidView.get("history")).status, 404);
+  const late = await kidView.call("prompt", { text: "late", mode: "prompt", attachments: [] });
+  assert.equal(late.status, 500);
+  assert.equal((await late.json()).data.kind, "view_gone");
+  assert.equal((await kidView.call('history')).status, 500);
 });
 
 test("a submitted prompt warns about each @name that is no agent and no path, and goes to the model unchanged", async t => {
@@ -368,7 +369,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   await send(app, "spawn one");
   await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
   const urls = () => [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].map(match => match[1] ?? "");
-  assert.equal((await send(app, "/restart")).status, 200);
+  assert.equal((await send(app, '/restart')).status, 200);
   await pollUntil(() => urls().length === 2, 15000, "the new koa incarnation");
   const base = urls()[1] ?? "";
 
@@ -377,7 +378,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
   await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));
-  const prompt = (text: string) => fetch(base + "prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: "prompt", attachments: [] }) });
+  const prompt = (text: string) => fetch(base + "@rpc/koa-api/prompt", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": APP_BUILD }, body: JSON.stringify([{ sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: "prompt", attachments: [] }]) });
   assert.equal((await prompt("list them")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
   assert.equal((await prompt("continue kid")).status, 200);
@@ -395,25 +396,25 @@ test("opening a child cannot change a delayed root request", async t => {
   await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
   const rootSession = state(app).sessionId;
   const url = new URL(app.base);
-  const body = JSON.stringify({ sessionId: rootSession, text: '/he', pos: 3 });
+  const body = JSON.stringify([{ sessionId: rootSession, text: '/he', pos: 3 }]);
   const socket = connect(Number(url.port), "127.0.0.1");
   t.after(() => socket.destroy());
   let answer = "";
   socket.on("data", bytes => { answer += bytes; });
-  socket.write(`POST /complete HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
+  socket.write(`POST /@rpc/koa-api/complete HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nX-App-Build: ${APP_BUILD}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
   const child = await app.subscribe(kid);
   const selected = await child.until(ofType('state'));
   assert.equal(selected.view.id, kid);
   socket.write(body);
   await pollUntil(() => answer.includes("\r\n\r\n"), 5000, "the answer");
   assert.match(answer, /^HTTP\/1\.1 200/);
-  assert.equal((await fetch(app.base + 'history?sessionId=' + rootSession)).status, 200);
-  assert.equal((await child.get('history')).status, 200);
+  assert.equal((await app.call('history', { sessionId: rootSession })).status, 200);
+  assert.equal((await child.call('history')).status, 200);
   const command = child.records().length;
-  assert.equal((await child.post('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await child.call('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
   await child.until(ofType('item', record => record.item.kind === 'notify' && record.item.text.text === "/new: only in @koa's view"), command);
-  assert.equal((await child.post('sessions/new')).status, 409);
-  assert.equal((await child.post('quit')).status, 409);
+  assert.equal((await child.call('sessionsNew')).status, 500);
+  assert.equal((await child.call('quit')).status, 500);
 });
 
 // Children discover extensions as any pi does, from the agent directory; the root of these tests loads none.
@@ -470,7 +471,7 @@ test("a child whose start failed starts again alone, from its saved session", as
   const failed = await child.until(ofType('state', record => record.life.type === 'failed'));
   assert.equal(failed.life.type, "failed");
   const cursor = child.records().length;
-  assert.equal((await child.post('agent/start')).status, 200);
+  assert.equal((await child.call('agentStart')).status, 200);
   assert.equal((await child.until(ofType('state', record => record.life.type === 'ready'), cursor)).view.id, kid);
 });
 
@@ -491,15 +492,15 @@ test("a view request cannot move a root subscriber", async t => {
   assert.equal((await kidView.until(ofType("state"))).view.id, kid);
   assert.equal((await rootView.until(ofType("state"))).view.id, rootId);
   const before = app.count();
-  assert.equal((await kidView.post("prompt", { text: "ping kid", mode: "prompt", attachments: [] })).status, 200);
+  assert.equal((await kidView.call("prompt", { text: "ping kid", mode: "prompt", attachments: [] })).status, 200);
   await pollUntil(() => seen(kidView.records(), "pong"), 10000, "the reply in the kid's view");
   assert.ok(!seen(rootView.records(), "ping kid"));
   assert.ok(!seen(app.records().slice(before), "ping kid"));
   assert.equal(state(app).view.id, rootId);
-  const kidHistory: { entries: string[] } = await (await kidView.get("history")).json();
-  const rootHistory: { entries: string[] } = await (await rootView.get("history")).json();
+  const kidHistory: { entries: string[] } = await (await kidView.call('history')).json();
+  const rootHistory: { entries: string[] } = await (await rootView.call('history')).json();
   assert.ok(kidHistory.entries.includes("ping kid") && !rootHistory.entries.includes("ping kid"));
-  const kidItems: { items: object[] } = await (await kidView.get("items?before=100")).json();
+  const kidItems: { items: object[] } = await (await kidView.call('items', { before: 100 })).json();
   assert.ok(seen(kidItems.items, "pong"));
   const mark = rootView.records().length, rootMark = app.count();
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 404);
@@ -563,7 +564,7 @@ test('two jobs and a child arriving together each arrive once with their explici
   const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'], jobs: string[] = [];
   for (const [index, topic] of ids.entries()) {
     const cursor = app.count();
-    await app.post('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
+    await app.call('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
     await app.until(ofType('state', record => !record.turn && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
     if (index < 2) { const job = state(app).jobs.find(id => !jobs.includes(id)); assert.ok(job); jobs.push(job); }
   }
@@ -601,11 +602,11 @@ test('two jobs and a child arriving together each arrive once with their explici
     assert.deepEqual(markers.length, 3);
     const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
     assert.deepEqual(deliveries.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
-    const response = await fetch(app.url(`items?topic=all&before=${Number.MAX_SAFE_INTEGER}`));
+    const response = await app.call('items', { topic: "all", before: Number.MAX_SAFE_INTEGER });
     assert.equal(response.status, 200);
     const { epoch, items }: { epoch: string; items: WireItem[] } = await response.json();
     const refs = items.flatMap(item => item.kind === 'work' && item.role === 'report' ? [{ seq: item.seq, revision: item.revision }] : []);
-    const hydrated = await app.post('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
+    const hydrated = await app.call('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
     assert.equal(hydrated.status, 200);
     const detail: RunsReply = await hydrated.json(); assert.equal(detail.type, 'details');
     const notices = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'agent' && item.inbound.form === 'report'

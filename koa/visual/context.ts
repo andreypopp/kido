@@ -6,6 +6,7 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import { js, snapshot, type Insets } from "./capture.ts";
 import type { Pixels, References } from "./pixels.ts";
 import { deadline } from "./deadline.ts";
+import { APP_BUILD } from "../koa-assemble.ts";
 import { fixtures } from "./cases.ts";
 
 export const koaIdle = "!document.querySelector('#field').inert&&document.querySelector('#work').hidden";
@@ -61,7 +62,8 @@ export class Context {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2, timezoneId: "America/Los_Angeles", colorScheme: "light" });
     this.browserContext = context;
     const locale = "for(const method of ['toLocaleTimeString','toLocaleDateString']){const native=Date.prototype[method];Date.prototype[method]=function(locale,options){return native.call(this,locale,{...options,timeZone:'America/Los_Angeles'})}};Date.prototype.toDateString=function(){return this.toLocaleDateString('en-US')};";
-    await context.addInitScript({ content: [locale, this.themeScript("light"), ...scripts].join(";\n") });
+    const rpc = `window.koaCall=(name,request)=>fetch('/@rpc/koa-api/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-App-Build':${JSON.stringify(APP_BUILD)}},body:JSON.stringify([request])});`;
+    await context.addInitScript({ content: [locale, rpc, this.themeScript("light"), ...scripts].join(";\n") });
     const page = await context.newPage();
     const errors: Error[] = [];
     page.on('pageerror', error => errors.push(error));

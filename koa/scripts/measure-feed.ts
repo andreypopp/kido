@@ -64,7 +64,7 @@ async function run(browser: Browser, file: string, scenario: Case, mode: Mode) {
     } else {
       const from = app.count();
       const text = scenario === 'D' ? 'spawn' : 'Measure streaming';
-      assert.equal((await app.post('prompt', { text, mode: 'prompt', attachments: [] })).status, 200);
+      assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200);
       if (scenario === 'D') {
         const report = await app.until(ofType('state', record => 'children' in record && record.children?.some(child => child.name === 'kid')), from);
         assert.ok('topics' in report);
@@ -228,7 +228,7 @@ async function burstRun(browser: Browser, program: string, file: string): Promis
     await page.waitForFunction(`window.koaMetrics && ${ready}`);
     app.disconnect();
     await pollUntil(async () => {
-      assert.equal((await app.post('metrics', { samples: [], observations: [] })).status, 200);
+      assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
       const line = (await read(file)).at(-1);
       return line?.resets === 2 && line.subscribers === 1;
     }, 5000, 'only the measured page is subscribed');

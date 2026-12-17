@@ -24,10 +24,10 @@ test('terminal resume report is authenticated and explicit quit clears it', asyn
   assert.equal(Buffer.from(payload.split(':cwd=')[1], 'base64').toString(), app.cwd);
   const reports = () => [...app.stdout().matchAll(/\x1b\]7577;[^\x1b]*:argv=/g)].length;
   const previous = app.records().filter(ofType('state')).at(-1)?.sessionId;
-  assert.equal((await app.post('sessions/new')).status, 200);
+  assert.equal((await app.call('sessionsNew')).status, 200);
   await pollUntil(() => reports() === 2, 5000, 'new session resume report');
   await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'));
-  assert.equal((await app.post('quit')).status, 200);
+  assert.equal((await app.call('quit')).status, 200);
   await app.close;
   assert.match(app.stdout(), /:clear=1:mac=/);
 });
@@ -41,10 +41,10 @@ test('koa children do not inherit the reporter token', async t => {
     setup: async ({ dir }) => { bash = join(dir, 'bash-env'); job = join(dir, 'job-env'); user = join(dir, 'user-env'); },
   });
   replies.push({ tools: [{ name: 'bash', args: { command: command(bash) } }, { name: 'async_bash', args: { command: command(job), name: 'env', topic: 'aaaaaaaa' } }] }, { text: 'done' });
-  await app.post('prompt', { topic: 'aaaaaaaa', text: 'check', mode: 'prompt', attachments: [] });
+  await app.call('prompt', { topic: 'aaaaaaaa', text: 'check', mode: 'prompt', attachments: [] });
   await pollUntil(async () => await readFile(job, 'utf8').catch(() => '') === 'absent\n', 10000, 'job environment');
   assert.equal(await readFile(bash, 'utf8'), 'absent\n');
-  await app.post('prompt', { topic: 'aaaaaaaa', text: '!' + command(user), mode: 'prompt', attachments: [] });
+  await app.call('prompt', { topic: 'aaaaaaaa', text: '!' + command(user), mode: 'prompt', attachments: [] });
   await pollUntil(async () => await readFile(user, 'utf8').catch(() => '') === 'absent\n', 5000, 'user command environment');
 });
 
@@ -58,7 +58,7 @@ for (const signal of ['SIGTERM', 'SIGHUP'] as const) test(`${signal} retains ter
 test('surface restoration does not replay a positional prompt', async t => {
   let saved = '';
   const app = await realFixture(t, { page: true, replies: [], args: ['repeat-me'], surfacePath: () => '/?' + new URLSearchParams({ session: saved }), setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); } });
-  await app.post('quit'); await app.close;
+  assert.equal((await app.call('quit')).status, 200); await app.close;
   assert.equal(app.records().some(ofType('state', record => !!record.turn)), false);
   assert.equal(app.provider.requests.length, 0);
 });

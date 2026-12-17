@@ -21,7 +21,7 @@ export type PromptCompletion = { type: 'prompt'; from: number; to: number; optio
 export type ShellCompletion = { type: 'shell'; from: number; to: number; options: { label: string; insert: string }[]; common: string; more: number };
 export type CompletionResult = PromptCompletion | ShellCompletion;
 export type CommandAction = { type: 'warning'; text: string } | { type: 'copy'; text: string } | { type: 'none' } | { type: 'picker'; kind: 'model' | 'thinking'; search: string } | { type: 'session'; kind: 'resume' | 'new' } | { type: 'quit' } | { type: 'reload' };
-export type PromptResult = { disposition: 'handled'; action: CommandAction; row: boolean } | { disposition: 'started' | 'queued' };
+export type PromptResult = { disposition: 'handled'; action: CommandAction; row: boolean; token?: string } | { disposition: 'started' | 'queued' };
 export type CommandResult = { type: 'export'; path: string } | { type: 'session'; stats: SessionStats; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel } | { type: 'compaction'; state: { type: 'running' } | { type: 'failed'; message: string } | { type: 'cancelled' } };
 export type SessionStats = { sessionFile: string | undefined; sessionId: string; userMessages: number; assistantMessages: number; toolCalls: number; toolResults: number; totalMessages: number; tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }; cost: number; contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } };
 export type SessionScope = "current" | "all";
@@ -102,13 +102,14 @@ export type Patch = { type: "patch"; seq: number; baseRevision: number; revision
 export type FeedCursor = { epoch: string; after: number };
 export type PageRecord = { type: "resume"; epoch: string; after: number } | { type: "reset"; epoch: string; more: boolean; items: WireItem[] } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number }[] } | { type: "item"; item: WireItem } | Patch | ({ type: "state" } & State) | { type: "flush"; id: number; bytes: number; t: number } | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
 export type ViewRequest = { view?: string };
+export type SeenTime = { topic: TopicId; at: number };
+export type Session = { sessionId: string | undefined } & ViewRequest;
+export const sessionOf = ({ sessionId, view }: Pick<State, 'sessionId' | 'view'>): Session => ({ sessionId, ...(view.type === 'root' ? {} : { view: view.id }) });
+export type Refusal = { kind: 'view_gone'; view: string } | { kind: 'topic_required' } | { kind: 'stale' } | { kind: 'unsent'; steering: QueuedPrompt[]; followUp: QueuedPrompt[] };
 export type ViewGone = { kind: "view_gone"; view: string; error: string };
 
-const recordTypes: Record<PageRecord["type"], true> = { reset: true, resume: true, unread: true, item: true, patch: true, state: true, flush: true, reload: true, "job-reset": true, "job-append": true, view_gone: true };
 const pageSources = { frame: true, key: true, scroll: true, pointer: true, animationend: true, ResizeObserver: true, other: true };
 export type WriteSource = keyof typeof pageSources | `apply:${PageRecord["type"]}`;
-const isRecordType = (value: unknown): value is PageRecord["type"] => typeof value === "string" && Object.hasOwn(recordTypes, value);
-const isWriteSource = (value: unknown): value is WriteSource => typeof value === "string" && (Object.hasOwn(pageSources, value) || value.startsWith("apply:") && isRecordType(value.slice(6)));
 export type MetricsMode = "applied" | "frame" | "probe";
 export type Stages = { id: number; received: number; visibility: "visible" | "hidden"; request?: { at: number; fired: number } };
 export type MetricsSample = { t: number; bytes: number; clockError: number; applied?: number; frame?: number; stages?: Stages };
@@ -119,27 +120,4 @@ export type Observation =
   | { type: "stray"; at: number; source: WriteSource }
   | { type: "key"; at: number; latency: number }
   | { type: "nodes"; at: number; count: number };
-type MetricsRequest = { samples: MetricsSample[]; observations: Observation[] };
-const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const record = (value: unknown): value is { [key: string]: unknown } => typeof value === "object" && value !== null && !Array.isArray(value);
-const validBy = (value: unknown) => record(value) && Object.entries(value).every(([source, count]) => isWriteSource(source) && Number.isSafeInteger(count));
-const validStages = (value: unknown) => value === undefined || record(value) && Number.isSafeInteger(value.id) && finite(value.received) && (value.visibility === "visible" || value.visibility === "hidden") && (value.request === undefined || record(value.request) && finite(value.request.at) && finite(value.request.fired));
-function validObservation(entry: unknown): entry is Observation {
-  if (!record(entry) || !finite(entry.at)) return false;
-  switch (entry.type) {
-    case "frame": return finite(entry.duration) && finite(entry.lex) && Number.isSafeInteger(entry.strays) && validBy(entry.by) && (entry.gap === undefined || finite(entry.gap));
-    case "apply": return finite(entry.duration) && finite(entry.lex) && Number.isSafeInteger(entry.strays) && validBy(entry.by) && isRecordType(entry.record);
-    case "markdown": return Number.isSafeInteger(entry.words) && finite(entry.lex) && Number.isSafeInteger(entry.fallbacks);
-    case "stray": return isWriteSource(entry.source);
-    case "key": return finite(entry.latency);
-    case "nodes": return Number.isSafeInteger(entry.count);
-    default: return false;
-  }
-}
-export function metricsRequest(body: unknown): MetricsRequest | undefined {
-  if (!record(body)) return;
-  const { samples, observations } = body;
-  if (!Array.isArray(samples) || samples.length > 50 || !samples.every(sample => record(sample) && finite(sample.t) && (finite(sample.frame) || finite(sample.applied)) && finite(sample.clockError) && validStages(sample.stages) && typeof sample.bytes === "number" && Number.isSafeInteger(sample.bytes) && sample.bytes >= 0)) return;
-  if (!Array.isArray(observations) || observations.length > 200 || !observations.every(validObservation)) return;
-  return { samples, observations };
-}
+export type MetricsRequest = { samples: MetricsSample[]; observations: Observation[] };

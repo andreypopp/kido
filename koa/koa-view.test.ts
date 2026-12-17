@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Socket } from 'node:net';
+
+
 import { captureFeed } from './koa-feed-fixture.ts';
 import { mkdtempSync } from 'node:fs';
 import { test } from 'node:test';
@@ -89,13 +89,7 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
   const published = publications;
   for (const before of [view.feed.items().length, view.feed.items().length - 1]) {
-    const request = new IncomingMessage(new Socket());
-    request.method = 'GET'; request.url = `/items?topic=${topic}&before=${before}`;
-    const response = new ServerResponse(request);
-    let body = '';
-    response.end = (value?: unknown) => { if (typeof value === 'string') body = value; return response; };
-    assert.equal(view.feed.handle(request, response), true);
-    assert.equal(response.statusCode, 200);
+    const body = JSON.stringify(view.feed.page(before, topic));
     assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
   }
   assert.equal(publications, published);

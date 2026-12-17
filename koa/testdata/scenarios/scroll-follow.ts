@@ -15,12 +15,12 @@ const shortUser = { seq: 1, revision: 0, at: stamp + 1, final: true, kind: 'user
 const shortOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, epoch: 'short', items: [{ seq: 0, revision: 0, at: stamp, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'Short history.' }], stop: 'stop', error: '' }] } : record);
 function sent(item: Extract<WireItem, { kind: 'user' }>): [ReturnType<typeof expect>, ReturnType<typeof next>] {
   const row = { ...item };
-  return [expect({ on: { method: 'POST', path: '/prompt', body: value => isRecord(value) && typeof value.sendId === 'string' },
-    reply: { status: 200, json: ({ body }) => { if (isRecord(body) && typeof body.sendId === 'string') row.sendId = body.sendId; return { disposition: 'started' }; } } }),
+  return [expect({ on: { fn: 'prompt', body: value => isRecord(value) && typeof value.sendId === 'string' },
+    reply: { json: ({ body }) => { if (isRecord(body) && typeof body.sendId === 'string') row.sendId = body.sendId; return { disposition: 'started' }; } } }),
   next([{ type: 'item', item: row }])];
 }
 
-const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 200, json: { epoch: "e1", from: 0, more: false, items: [
+const older = expect({ on: { fn: "items" }, reply: { json: { epoch: "e1", from: 0, more: false, items: [
   { seq: 8, revision: 0, at: stamp - 2, final: true, kind: "user", text: Array(60).fill("Oldest message").join("\n\n"), images: [], attachments: [] },
   { seq: 9, revision: 0, at: stamp - 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(30).fill("Oldest reply").join("\n\n") }], stop: "stop", error: "" },
 ] } } });
@@ -49,8 +49,8 @@ export const scenarios: Scenarios = {
       text: (seq < 30 ? 'Restored ' : 'Recent ') + seq, topic: seq % 2 ? a : b, images: [], attachments: [] });
     return { open: [state, { type: 'reset', epoch: 'paint-restore', more: true, items: Array.from({ length: 60 }, (_, i) => row(i + 30)) }],
       steps: [
-        expect({ on: { method: 'GET', path: '/items', body: value => value !== null && typeof value === 'object' && 'topic' in value && value.topic === b },
-          reply: { status: 200, json: {
+        expect({ on: { fn: 'items', body: value => value !== null && typeof value === 'object' && 'topic' in value && value.topic === b },
+          reply: { json: {
           epoch: 'paint-restore', from: 0, more: false, items: Array.from({ length: 15 }, (_, i) => row(i * 2)) } } }),
       ], files: {} };
   },

@@ -44,18 +44,18 @@ export const scenarios: Scenarios = {
     return { open: recordsFromResetOf1Items(dir),
     steps: [
       nextResetOf1Items(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+      expect({ on: { fn: "prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
         sessionId: "00000000-0000-7000-8000-000000000001", text: steeringText, mode: "prompt", attachments: [], sendId: value.sendId,
-      }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ body }) => {
+      }) }, reply: { json: { disposition: "queued" } }, after: ({ body }) => {
         if (!isRecord(body) || typeof body.sendId !== 'string') throw Error('A steer needs a send id');
         steeringId = body.sendId;
         return [{ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 },
           queue: { steering: [{ id: steeringId, text: steeringText, attachments: [] }], followUp: [] } }, patchSeq1Rev4];
       } }),
-      expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+      expect({ on: { fn: "prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
         sessionId: "00000000-0000-7000-8000-000000000001", text: followUpText, mode: "follow_up",
         attachments: [anything, anything], sendId: value.sendId,
-      }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ body, attachments }) => {
+      }) }, reply: { json: { disposition: "queued" } }, after: ({ body, attachments }) => {
         if (!steeringId || !isRecord(body) || typeof body.sendId !== 'string') throw Error('Both queued prompts need a send id');
         followUpId = body.sendId;
         return [{ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 }, queue: {
@@ -63,8 +63,8 @@ export const scenarios: Scenarios = {
           followUp: [{ id: followUpId, text: followUpText, attachments: [attachments[0], attachments[1]] }],
         } }];
       } }),
-      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) },
-        reply: { status: 200, json: ({ attachments }) => {
+      expect({ on: { fn: "queueClear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) },
+        reply: { json: ({ attachments }) => {
           if (!steeringId || !followUpId) throw Error('Both queued prompts need a send id');
           return { steering: [{ id: steeringId, text: steeringText, attachments: [] }],
             followUp: [{ id: followUpId, text: followUpText, attachments: [attachments[0], attachments[1]] }] };
@@ -83,7 +83,7 @@ export const scenarios: Scenarios = {
         { type: "reset", epoch: "epoch3", items: [], more: false },
         { ...stateIdleSecond(dir), aborted: true, context: { tokens: 84004, window: 200000, percent: 42.002 } },
       ]),
-      expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, { sendId: value.sendId, sessionId: "00000000-0000-7000-8000-000000000001", text: "Attach these to the review", mode: "prompt", attachments: [anything, anything, anything] }) }, reply: { status: 200, json: { disposition: "started" } }, after: ({ body, attachments }) => {
+      expect({ on: { fn: "prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, { sendId: value.sendId, sessionId: "00000000-0000-7000-8000-000000000001", text: "Attach these to the review", mode: "prompt", attachments: [anything, anything, anything] }) }, reply: { json: { disposition: "started" } }, after: ({ body, attachments }) => {
         if (!isRecord(body) || typeof body.sendId !== 'string') throw Error('A prompt needs a send id');
         return [
           { ...stateIdleSecond(dir), context: { tokens: 84004, window: 200000, percent: 42.002 }, turn: { since: 1794330720000, from: 0 } },

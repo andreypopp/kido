@@ -106,8 +106,8 @@ export const scenarios: Scenarios = {
     return { open: [state, { type: 'reset', epoch: 'native-drag', more: false, items: [
       { seq: 0, revision: 1, at: since, final: true, kind: 'user', topic: A, text: 'Move this turn', images: [], attachments: [] },
     ] }], steps: [
-      expect({ on: { method: 'POST', path: '/topics/turn', body: value => same(value, { sessionId: session, epoch: 'native-drag', seq: 0, topic: B }) }, reply: { status: 200, json: {} } }),
-      expect({ on: { method: 'POST', path: '/topics/merge', body: value => same(value, { view: state.view.id, sessionId: session, from: C, into: B }) }, reply: { status: 200, json: {} } }),
+      expect({ on: { fn: 'topicsTurn', body: value => same(value, { sessionId: session, epoch: 'native-drag', seq: 0, topic: B }) }, reply: { json: {} } }),
+      expect({ on: { fn: 'topicsMerge', body: value => same(value, { view: state.view.id, sessionId: session, from: C, into: B }) }, reply: { json: {} } }),
     ], files: {} };
   },
   topics: dir => {

@@ -9,6 +9,22 @@ import { Lexer, Marked } from "marked";
 import remend from "remend";
 
 import { assemblePage, readPage } from "./koa-assemble.ts";
+import { callSignal } from './page/http.ts';
+
+test('page calls preserve the 30 second deadline and the caller can cancel first', t => {
+  const deadline = new AbortController(), caller = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const signal = callSignal(caller.signal);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[30000]]);
+  deadline.abort(new DOMException('Timed out', 'TimeoutError'));
+  assert.equal(signal.reason.name, 'TimeoutError');
+  const next = new AbortController();
+  timeout.mock.mockImplementation(() => next.signal);
+  const cancelled = callSignal(caller.signal);
+  caller.abort();
+  assert.equal(cancelled.reason.name, 'AbortError');
+  assert.equal(next.signal.aborted, false);
+});
 import { markdown, type Mark } from "./page/markdown.ts";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
@@ -382,25 +398,25 @@ test('all run boundaries isolate shared notices and invalidate changed edges', (
   assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, breaks), { kind: 'block', seq: 2, index: 0 });
   assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, new Set()), { kind: 'block', seq: 0, index: 0 });
 });
-test('all and topic history retain independent coverage and reopen together', async t => {
+test('all and topic history retain independent coverage and reopen together', async () => {
   const A = topicId('aaaaaaaa'); let selection: RootSelection = { type: 'topic', topic: A };
-  const requests: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); return Response.json({ epoch: 'e', from: selection.type === 'all' ? 100 : 10, more: false, items: [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  const requests: (TopicId | 'all' | undefined)[] = [];
+  const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async ({ topic }) => { requests.push(topic); return { epoch: 'e', from: selection.type === 'all' ? 100 : 10, more: false, items: [] }; };
+  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ kind: 'user', seq: 200, revision: 0, at: 0, final: true, topic: A, text: 'latest', images: [], attachments: [] }] }));
   await history.earlier(); assert.equal(history.covered, 10);
   selection = { type: 'all' }; assert.equal(history.covered, 200);
   await history.earlier(); assert.equal(history.covered, 100); assert.equal(history.more, false);
   history.reopen(A); assert.equal(history.more, true);
   selection = { type: 'topic', topic: A }; assert.equal(history.covered, 200); assert.equal(history.more, true);
-  assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('topic')), [A, 'all']);
+  assert.deepEqual(requests, [A, 'all']);
 });
-test('restoring archived history rescans the raw reset boundary after all coverage is exhausted', async t => {
+test('restoring archived history rescans the raw reset boundary after all coverage is exhausted', async () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let restored = false;
   const row = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: seq, final: true, text: topic, images: [], attachments: [] });
   const store = new Map<number, WireItem>(), requests: number[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => { const before = Number(new URL(url, 'http://koa').searchParams.get('before')); requests.push(before); return Response.json({ epoch: 'e', from: 0, more: false, items: before > 0 ? [row(100, A), ...(restored ? [row(50, B)] : [])] : [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async ({ before }) => { requests.push(before); return { epoch: 'e', from: 0, more: false, items: before > 0 ? [row(100, A), ...(restored ? [row(50, B)] : [])] : [] }; };
+  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [row(200, A)] }));
   await history.earlier(); assert.equal(history.covered, 0); assert.equal(history.more, false); assert.equal(store.has(50), false);
   restored = true; history.reopen(); await history.earlier();
@@ -497,10 +513,10 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   assert.deepEqual(topics.memory(), [['one', { type: 'topic', topic: B }], ['two', { type: 'all' }]]);
   assert.deepEqual(topics.state('one', [], []), { selection: { from: { type: 'topic', topic: B }, to: { type: 'all' } }, moves: [{ from: B, to: undefined }] });
 });
-for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
+for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async () => {
   const A=topicId('aaaaaaaa');let calls=0;
-  t.mock.method(globalThis,'fetch',async()=>{calls++;return fails?new Response('{}',{status:500}):Response.json({epoch:'e',from:10,more:true,items:[]})});
-  const history=createTranscriptHistory({epoch:()=> 'e',binding: () => ({ sessionId: 's' }), job: () => false,scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
+  const page = async () => { calls++; if (fails) throw Error('failed'); return {epoch:'e',from:10,more:true,items:[]}; };
+  const history=createTranscriptHistory({ page, epoch:()=> 'e',binding: () => ({ sessionId: 's' }), job: () => false,scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
   history.use(historyCoverage({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]}));
   await history.earlier(); history.fill(); assert.equal(calls, 1);
   await history.earlier(); assert.equal(calls, fails ? 2 : 1);
@@ -513,13 +529,13 @@ test('typed notifications own their topic and raw wide notices need an own row o
   assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B),[]);
   assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B,2).map(row=>row.seq),[2]);
 });
-test('topic history preserves coverage after a move and loads an already stored row', async t => {
+test('topic history preserves coverage after a move and loads an already stored row', async () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let selected = B;
   const row: WireItem = { kind: 'user', seq: 10, revision: 1, at: 1, final: true, topic: B, text: 'old B', images: [], attachments: [] };
-  const store = new Map<number, WireItem>(), requests: string[] = []; let shown: number[] = [];
+  const store = new Map<number, WireItem>(), requests: { before: number; topic?: TopicId | 'all' }[] = []; let shown: number[] = [];
   const replies = [{ epoch: 'e', from: 200, more: false, items: [] }, { epoch: 'e', from: 10, more: false, items: [row] }];
-  t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); const reply = replies.shift(); assert.ok(reply); return Response.json(reply); });
-  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'topic', topic: selected }),
+  const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async request => { requests.push(request); const reply = replies.shift(); assert.ok(reply); return reply; };
+  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'topic', topic: selected }),
     viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
     accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
     apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},
@@ -527,8 +543,8 @@ test('topic history preserves coverage after a move and loads an already stored 
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ ...row, seq: 200, topic: A }] }));
   await history.earlier(); assert.deepEqual(history.more, false); assert.deepEqual(history.covered, 200);
   store.set(10, row); history.reopen(B); assert.deepEqual(history.more, true); assert.deepEqual(history.covered, 200);
-  await history.earlier(); assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('before')), ['200', '200']);
-  assert.ok(requests.every(url => new URL(url, 'http://koa').searchParams.get('topic') === B));
+  await history.earlier(); assert.deepEqual(requests.map(request => request.before), [200, 200]);
+  assert.ok(requests.every(request => request.topic === B));
   assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
 });
 test('Markdown previews strip first-line syntax and use the first fenced code line', () => {

@@ -64,8 +64,8 @@ const toolBashMakeVerifyFourth: Block = { type: "tool", id: "call_5_0", name: "b
 const reviewModel = (index: number) => ({ id: `model-${index}-` + 'long-name-'.repeat(12), provider: 'review-provider' });
 const pickerReviewSteps = (dir: string): Step[] => [
   next([{ ...stateIdle(dir), model: reviewModel(19) }]),
-  expect({ on: { method: 'GET', path: '/models' }, reply: { status: 200, json: { models: Array.from({ length: 20 }, (_, index) => reviewModel(index)) } } }),
-  expect({ on: { method: 'POST', path: '/model', body: value => same(value, { sessionId: '00000000-0000-7000-8000-000000000001', provider: 'review-provider', modelId: reviewModel(19).id }) }, reply: { status: 200, json: reviewModel(19) } }),
+  expect({ on: { fn: 'models' }, reply: { json: { models: Array.from({ length: 20 }, (_, index) => reviewModel(index)) } } }),
+  expect({ on: { fn: 'model', body: value => same(value, { sessionId: '00000000-0000-7000-8000-000000000001', provider: 'review-provider', modelId: reviewModel(19).id }) }, reply: { json: reviewModel(19) } }),
   modelsStep,
 ];
 
@@ -98,7 +98,7 @@ export const scenarios: Scenarios = {
       nextResetOf5ItemsSecond(dir),
       nextStateWithWorkingAndSinceSecond(dir),
       nextResetOf2ItemsSeventh(dir),
-      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { status: 200, json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
+      expect({ on: { fn: "queueClear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
         ] }),
@@ -150,9 +150,9 @@ export const scenarios: Scenarios = {
       nextResetOf5ItemsSecond(dir),
       nextStateWithWorkingAndSinceThird(dir),
       nextResetOf2ItemsSeventh(dir),
-      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
+      expect({ on: { fn: "queueClear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
-        ], reply: { status: 200, json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
+        ], reply: { json: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }, { id: 'q2', text: "use the tap's revision from the last release, not HEAD", attachments: [] }], followUp: [{ id: 'q3', text: "then draft the release notes from the commits since 0.31", attachments: [] }] } }, after: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
         ] }),
       next([

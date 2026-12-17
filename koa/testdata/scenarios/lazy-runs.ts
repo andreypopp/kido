@@ -24,16 +24,16 @@ function scenario(dir: string, rows: number) {
   const items = [...filler, user(seq - 1, 'Show the changes to the transcript.'), main,
     { ...post(seq + 1, 'The transcript keeps the previous row still.'), at: main.at + 58000 },
     user(seq + 2, 'What did the summary say?'), digest, user(seq + 4, 'Show a post with trailing work.'), post(seq + 5, 'The checks passed.'), tail, ...later];
-  const on = (ref: Ref) => ({ method: 'POST' as const, path: '/runs' as const, body: (value: unknown) => same(value,
+  const on = (ref: Ref) => ({ fn: 'runs' as const, body: (value: unknown) => same(value,
     { type: 'details', epoch, sessionId: state.sessionId, view: state.view.id, topic: state.first, refs: [ref] }) });
   const details = (hold: string, seq: number, revision = 1) => {
     const ref = { seq, revision };
-    return expect({ on: on(ref), reply: { status: 200, hold, json: { type: 'details', epoch, groups: [{ ref, items: [full(seq, revision)] }] } } });
+    return expect({ on: on(ref), reply: { hold, json: { type: 'details', epoch, groups: [{ ref, items: [full(seq, revision)] }] } } });
   };
-  const failed = (hold: string, seq: number) => expect({ on: on({ seq, revision: 1 }), reply: { status: 500, hold, json: { error: 'Could not load the steps' } } });
+  const failed = (hold: string, seq: number) => expect({ on: on({ seq, revision: 1 }), reply: { hold, error: { message: 'Could not load the steps' } } });
   const digestRef = { seq: digest.seq, revision: 1 };
   const summary: FullItem = { ...base(digest.seq), kind: 'summary', source: digest.source, text: digest.lead + '\n\nThe full summary stays available.' };
-  const digestRetry = expect({ on: on(digestRef), reply: { status: 200, hold: 'digest-retry',
+  const digestRetry = expect({ on: on(digestRef), reply: { hold: 'digest-retry',
     json: { type: 'details', epoch, groups: [{ ref: digestRef, items: [summary] }] } } });
   return {
     open: [state, { type: 'reset', epoch, more: false, items }] satisfies PageRecord[],

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
+import { APP_BUILD } from './koa-assemble.ts';
 import { eventsUrl, serveChild } from "./koa-program-fixture.ts";
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
@@ -29,7 +30,8 @@ async function start(t: TestContext, name: string, module = 'selftest') {
   const scope = { after(hook: () => unknown) { shutdown = hook; } };
   const { base } = await serveChild(scope, dir, [replay, "--browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
-    const response = await fetch(base + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const rpc = body !== undefined && !path.includes('/') && path !== 'attachments';
+    const response = await fetch(base + (rpc ? '@rpc/koa-api/' : '') + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", ...(rpc ? { 'X-App-Build': APP_BUILD } : {}) }, body: JSON.stringify(rpc ? [body] : body) });
     return { status: response.status, body: await response.json() };
   };
   const events = async (view?: string) => {
@@ -48,8 +50,8 @@ test('topic side channels validate their scope without consuming replay steps', 
   await feed.until(ofType('state'));
   const seen = { sessionId: 's1', topics: [{ topic: fixtureTopic, at: 3 }] };
   assert.equal((await app.json('seen', seen)).status, 200);
-  assert.equal((await app.json('seen', { ...seen, sessionId: 'stale' })).status, 409);
-  assert.equal((await app.json('seen', { ...seen, topics: [{ topic: fixtureTopic, at: -1 }] })).status, 400);
+  assert.equal((await app.json('seen', { ...seen, sessionId: 'stale' })).status, 500);
+  assert.equal((await app.json('seen', { ...seen, topics: [{ topic: fixtureTopic, at: -1 }] })).status, 500);
   const reconnect = await app.events(), root = await reconnect.until(ofType('state'));
   assert.equal(Object.hasOwn(root.view, 'selection'), false);
   assert.deepEqual((await app.status()).body, { step: 0, total: 2, mismatches: 0, pending: [] });
@@ -77,7 +79,7 @@ test("a held reply waits for its release, then pushes its after records; a disco
   const feed = await app.events();
   await feed.until(ofType("state"));
   const held = new AbortController();
-  const pending = fetch(app.base + "sessions/list", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: "s1", scope: "all" }), signal: held.signal });
+  const pending = fetch(app.base + "@rpc/koa-api/sessionsList", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": APP_BUILD }, body: JSON.stringify([{ sessionId: "s1", scope: "all" }]), signal: held.signal });
   await pollUntil(async () => (await app.status()).body.pending.length === 1, 5000, "the held reply");
   assert.equal((await app.json("replay/release", { name: "other" })).status, 409);
   assert.deepEqual((await app.status()).body, { step: 1, total: 2, mismatches: 1, last: "no held reply named other", pending: ["rows"] });
@@ -105,7 +107,7 @@ test("a real upload goes through prompt, the queue and its take-back", async t =
   assert.equal(queue.queue.steering[0]?.attachments[0]?.id, created.body.id);
   assert.equal(queue.queue.steering[0]?.attachments[0]?.path, created.body.path);
   assert.equal((await app.json("attachments/" + created.body.id + "/delete", {})).status, 409);
-  assert.equal((await app.json("queue/remove", { topic: fixtureTopic, sessionId: "s1", id: "q1" })).status, 200);
+  assert.equal((await app.json("queueRemove", { topic: fixtureTopic, sessionId: "s1", id: "q1" })).status, 200);
   const back = await feed.until(ofType("item", record => record.item.seq === 1));
   assert.equal(back.item.kind === "user" && back.item.attachments[0]?.id, created.body.id);
   assert.equal((await app.json("prompt", prompt)).body.disposition, "started");
@@ -146,14 +148,15 @@ test('scenario sequences remap static and computed history replies without chang
   const matches = (value: unknown) => value === 'exact';
   const input = { body: 'exact', attachments: [] };
   const history = { epoch: 'same', from: 0, more: false, items: [] };
-  const staticStep = expect({ on: { method: 'GET', path: '/items', body: matches }, reply: { status: 200, json: history } });
-  const computedStep = expect({ on: { method: 'GET', path: '/items', body: matches }, before: () => [{ type: 'reset', epoch: 'same', more: false, items: [] }], reply: { status: 200, json: () => history }, after: [{ type: 'reset', epoch: 'same', more: false, items: [] }] });
+  const staticStep = expect({ on: { fn: 'items', body: matches }, reply: { json: history } });
+  const computedStep = expect({ on: { fn: 'items', body: matches }, before: () => [{ type: 'reset', epoch: 'same', more: false, items: [] }], reply: { json: () => history }, after: [{ type: 'reset', epoch: 'same', more: false, items: [] }] });
   const combined = sequence([{ open: [], steps: [staticStep], files: {} }, { open: [], steps: [computedStep], files: {} }]);
   const first = combined.steps[0], last = combined.steps[2];
   assert.ok(typeof first.on === 'object' && typeof last.on === 'object');
   assert.equal(first.on.body, matches);
   assert.equal(last.on.body, matches);
   assert.equal(last.on.body?.('wrong'), false);
+  assert.ok('json' in first.reply && 'json' in last.reply);
   assert.deepEqual(first.reply.json, { ...history, epoch: '0:same' });
   assert.equal(typeof last.reply.json, 'function');
   if (typeof last.reply.json !== 'function') throw Error('Missing computed reply');
@@ -184,10 +187,10 @@ test("a next that arrives before the page's earlier request waits for it; a mism
   assert.equal((await app.json("abort", { target: "turn" })).status, 200);
   assert.equal((await next).status, 200);
   await feed.until(ofType("item", record => record.item.seq === 1));
-  assert.equal((await app.json("abort", { target: "turn" })).status, 409);
+  assert.equal((await app.json("abort", { target: "turn" })).status, 500);
   const status = (await app.status()).body;
   assert.equal(status.mismatches, 1);
-  assert.match(status.last, /expected no request, got POST \/abort/);
+  assert.match(status.last, /expected no request, got abort/);
 });
 
 test("a next that waits for a prompt with an upload pushes its records after the prompt's", async t => {

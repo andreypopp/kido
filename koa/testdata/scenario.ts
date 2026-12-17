@@ -1,13 +1,13 @@
-import type { Attachment, PageRecord, QueuedPrompt } from '../koa-records.ts';
-import type { Routes } from '../page/http.ts';
+import type { Attachment, PageRecord, Refusal } from '../koa-records.ts';
+import type { Api } from '../koa-program.ts';
 
-export type StepPath = Exclude<keyof Routes, `/attachments${string}`>;
+export type StepPath = keyof Api;
 export type Input = { body: unknown; attachments: Attachment[] };
 export type Batch = PageRecord[] | ((input: Input) => PageRecord[]);
-type Expect<P extends StepPath = StepPath> = { method: 'GET' | 'POST'; path: P; body?: (value: unknown) => boolean };
-type ErrorStatus = 400 | 403 | 404 | 409 | 413 | 500;
+type Expect<P extends StepPath = StepPath> = { fn: P; body?: (value: unknown) => boolean };
+
 type Json<T> = T | ((input: Input) => T);
-type Reply<P extends StepPath = StepPath> = ({ status: 200; json: Json<Routes[P]['response']> } | { status: ErrorStatus; json: Json<{ error: string; unsent?: { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } }> }) & { hold?: string };
+type Reply<P extends StepPath = StepPath> = ({ json: Json<Awaited<ReturnType<Api[P]>>> } | { error: Json<{ message: string; data?: Refusal }> }) & { hold?: string };
 type Expected<P extends StepPath> = { on: Expect<P>; before?: Batch; reply: Reply<P>; after?: Batch };
 export type Step = { on: 'next'; view?: string; records: PageRecord[] } | { on: 'events'; view: string; records: PageRecord[] } | Expected<StepPath>;
 export const next = (records: PageRecord[], view?: string): Step => ({ on: 'next', view, records });
@@ -29,8 +29,8 @@ export function sequence(phases: Scenario[]): Scenario {
       steps: phase.steps.map((step): Step => {
         if (step.on === 'next' || step.on === 'events') return { ...step, records: records(step.records) };
         let reply = step.reply;
-        if (step.on.path === '/items' && reply.status === 200) {
-          const history = (value: Routes[StepPath]['response']): Routes['/items']['response'] => {
+        if (step.on.fn === 'items' && 'json' in reply) {
+          const history = (value: Awaited<ReturnType<Api[StepPath]>>): Awaited<ReturnType<Api['items']>> => {
             if (!('epoch' in value) || typeof value.epoch !== 'string' || !('items' in value) || !Array.isArray(value.items) || !('more' in value) || typeof value.more !== 'boolean' || !('from' in value) || typeof value.from !== 'number') throw new Error('Invalid history scenario response');
             return { epoch: `${index}:${value.epoch}`, from: value.from, items: value.items, more: value.more };
           };

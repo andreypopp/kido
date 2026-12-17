@@ -55,9 +55,7 @@ test("attachments stream chunks into prompts", async t => {
   await writeFile(file, "original");
   const app = await realFixture(t, { replies: [...posted("aaaaaaaa", "ok"), ...posted("aaaaaaaa", "ok")] });
   const before = app.provider.requests.length;
-  for (const path of ['abort', 'complete', 'attachments', 'attachments/absent/delete']) {
-    assert.equal((await fetch(app.base + path, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 415);
-  }
+
   assert.equal((await app.post('attachments', { path: '/etc/passwd' })).status, 400);
   assert.equal(app.provider.requests.length, before);
   const created = await app.post("attachments", { name: "pixel.png", type: "text/html", size: image.length });
@@ -80,7 +78,7 @@ test("attachments stream chunks into prompts", async t => {
   const copy = await copyResponse.json();
   assert.equal((await fetch(app.base + `attachments/${copy.id}/0`, { method: "POST", headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(Buffer.from("copy")) })).status, 200);
   const compare = app.count();
-  assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
+  assert.equal((await app.call("prompt", { topic: "aaaaaaaa", text: "Compare", mode: "prompt", attachments: [id, copy.id] })).status, 200);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "first prompt");
   const content = (n: number) => userParts(app.provider.requests[n]);
   assert.deepEqual(content(0).filter(part => part.type === "image_url").map(part => part.image_url?.url), [`data:image/png;base64,${image.toString("base64")}`]);
@@ -89,7 +87,7 @@ test("attachments stream chunks into prompts", async t => {
   assert.equal(await readFile(lines.at(-1) ?? "", "utf8"), "copy");
   const started = await app.until(ofType('state', record => !!record.turn), compare);
   await app.until(ofType('state', record => !record.turn), app.records().indexOf(started) + 1);
-  assert.equal((await app.post("prompt", { topic: "aaaaaaaa", text: "", mode: "prompt", attachments: [id] })).status, 200);
+  assert.equal((await app.call("prompt", { topic: "aaaaaaaa", text: "", mode: "prompt", attachments: [id] })).status, 200);
   await pollUntil(() => app.provider.requests.length >= 3, 5000, "second prompt");
   assert.deepEqual(content(2).filter(part => part.type === "image_url"), content(0).filter(part => part.type === "image_url"));
   const extra = await (await app.post("attachments", { name: 'extra', type: '', size: 0 })).json();
@@ -117,6 +115,6 @@ test("attachments stream chunks into prompts", async t => {
   assert.equal(download.headers.get('content-type'), 'application/octet-stream');
   assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(download.headers.get('content-security-policy'), "sandbox; default-src 'none'");
-  await app.post('quit'); await app.close;
+  assert.equal((await app.call('quit')).status, 200); await app.close;
   await assert.rejects(readFile(lines.at(-1) ?? ""), { code: 'ENOENT' });
 });

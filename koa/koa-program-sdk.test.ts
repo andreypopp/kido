@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { realFixture } from "./koa-program-fixture.ts";
 
-const prompt = (app: { post(path: string, body?: object): Promise<Response> }, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
+const prompt = (app: { call(name: string, body?: object): Promise<Response> }, text: string) => app.call("prompt", { text, mode: "prompt", attachments: [] });
 
 test("/restart replaces koa by execve during a turn, on the same session", async t => {
   const app = await realFixture(t, { replies: [{ gate: "hold", text: "late" }] });
@@ -11,7 +11,7 @@ test("/restart replaces koa by execve during a turn, on the same session", async
   assert.ok(before);
   await prompt(app, "work");
   await app.until(ofType("state", record => !!record.turn));
-  const restarted = await app.post("prompt", { text: "/restart", mode: "prompt", attachments: [] });
+  const restarted = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.equal(restarted.status, 200, await restarted.text());
   const urls = () => app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\//g)?.length ?? 0;
   await pollUntil(() => urls() === 2, 15000, "the new koa incarnation");
@@ -24,7 +24,7 @@ test("a pi that cannot start offers Start again", async t => {
   
   assert.ok(state.life.type === "failed");
   assert.equal(typeof state.life.message, "string");
-  assert.equal((await app.post("agent/start")).status, 200);
+  assert.equal((await app.call("agentStart")).status, 200);
 });
 
 test("an extension hook error becomes a page notice", async t => {
