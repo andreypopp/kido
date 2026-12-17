@@ -3045,15 +3045,20 @@ empty id is the root. `WebviewPaneView` reads it after the document
 has finished loading and on each later change of its URL; a location
 without `record=` at the load is not yet a report. After a write,
 each window calls the page's hook `window.__koSelect` in its webview
-of that pane, unless the webview already shows or has asked for that
-value. Each webview keeps the hook calls that no report has answered
-yet, in order. A report that one of them names answers the calls up
-to it and writes nothing: it is the echo of a pick, and a later pick
-may be in flight, so a fast second click is not undone by the first
-one's echo, and two windows do not send old values to each other. A
-report outside the list is the page's own switch: it clears the list
-and writes the value. A pick that koa refuses stays in the list and
-blocks nothing. A snapshot update never calls the hook: a second
+of that pane, except the webview whose report made the write. A pick
+is done when the hook call completes, not when a later location names
+it: two fast picks that end on the shown record change no location,
+and an echo that never comes must not swallow the page's next own
+switch. While a hook call of the webview has not completed, its
+location changes update the last seen record and write nothing, so
+an older location does not undo a newer pick. When the last call
+completes and the hook returned the shown record, that record is the
+last report, also for the document's first report: a location that
+differs from it is the page's own switch during the call and is a
+write. After that, each change of the location's record is a write.
+A pick that koa refuses or holds returns nothing and blocks nothing
+after its call completes; a held pick at a load keeps the rule of the
+first report below. A snapshot update never calls the hook: a second
 call for a pick in flight would switch again.
 
 When a document has finished loading and the pane has a value, the
@@ -3081,9 +3086,9 @@ the pane's mounted webviews, or removes the entry (the root), and only
 then notifies the windows, once. A page that still reports the gone
 record (its `view_gone` has not arrived) does not write it back. A
 window whose snapshot is older than the connection's model can draw
-one frame of an older highlight; no hook follows from it. The hook
-returns nothing, so a pick that koa refuses while its record stays
-listed keeps its highlight until the page's next own switch.
+one frame of an older highlight; no hook follows from it. A pick that
+koa refuses while its record stays listed keeps its highlight until
+the page's next own switch.
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the

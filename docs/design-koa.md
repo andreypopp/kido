@@ -673,8 +673,13 @@ the subagent or job. A subagent or job view writes only `record=` and
 keeps the root's session, selection and position. A shown view with
 no record (a topic without one, "Status records and signals", or a
 subagent that the root's state does not list yet) has no `record=`,
-so the app highlights no row. Nothing is written while a restore is
-pending. A restore reads `record=` once: when the first ready root
+so the app highlights no row. A change of `record=` writes the
+location at once; a write that keeps the record (a settled position)
+waits 500 ms, so a fast series of positions writes once. The app
+reads the record from the location, and a delayed write could skip a
+switch that returns to the URL's record before it, or name a view
+that a later pick has replaced. Nothing is written while a restore is
+pending, including the root's view of a child restore. A restore reads `record=` once: when the first ready root
 state lists that subagent or job among its children, the page opens
 its view, with the root's saved topic kept for the return; else it
 shows the root. The location is the one source of the view to
@@ -3312,7 +3317,9 @@ The selection hook `window.__koSelect(id)` takes a status record id
 (a topic, a subagent or a job, or the empty id for all topics) and
 runs the page's own switch to that view, as a link in the page does;
 the id of the shown record and an id that names no live view change
-nothing. The page reports the
+nothing. It returns the record of the shown view when the location
+already names it, and nothing while the call is held or pending, so
+the app knows the view at the end of the call. The page reports the
 record of its shown view in its location (`record=`, "Views"), so
 the app reads what the page shows from the URL that it observes.
 The empty id and a topic's record switch the root's topic in the

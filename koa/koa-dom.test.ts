@@ -1108,6 +1108,32 @@ test('the native selection hook switches root topics locally and subscribes only
   });
 });
 
+test('record changes write the location immediately but anchor changes wait', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  assert.equal(evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); flushLocation();
+    window.__koSelect('topic/bbbbbbbb');`), 'topic/bbbbbbbb');
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb', 'the native pick reaches the URL before the timer');
+  evaluate("showTopic('all')");
+  assert.equal(app.context.location.searchParams.get('record'), '');
+
+  let pending: (() => void) | undefined;
+  const setTimeout = app.context.setTimeout;
+  app.context.setTimeout = (callback, delay) => {
+    if (callback.name !== 'flushLocation') return setTimeout(callback, delay);
+    assert.equal(delay, 500);
+    pending = callback;
+  };
+  evaluate(`const saved = new URLSearchParams(location.search);
+    saved.set('at', JSON.stringify({key:'u1',seq:1,offset:8}));
+    history.replaceState(history.state,'','/?'+saved);
+    writeLocation(true);`);
+  assert.equal(app.context.location.searchParams.get('at'), '{"key":"u1","seq":1,"offset":8}');
+  assert.ok(pending);
+  pending();
+  assert.equal(app.context.location.searchParams.get('at'), 'following');
+});
+
 test('the held native topic pick wins over the saved selection at the first ready state', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw');
   const evaluate = app.repl();
@@ -1186,8 +1212,9 @@ for (const saved of [true, false] as const) test(`record restoration opens a liv
   app.context.location.search = '?record=topic/bbbbbbbb/a/child';
   Object.assign(app.context, { records: addressedTopicRecords() });
   const evaluate = app.repl();
-  evaluate(`const [root, reset]=records;apply({...root,sessionFile:'/saved'});apply(reset);
-    const {topics,merged,...common}=root;
+  evaluate(`const [root, reset]=records;apply({...root,sessionFile:'/saved'});apply(reset);frame();flushLocation();`);
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb/a/child');
+  evaluate(`const [root]=records, {topics,merged,...common}=root;
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}};
     childStream.source.onmessage({data:JSON.stringify(child)});
     childStream.source.onmessage({data:JSON.stringify({type:'reset',epoch:'child',items:[],more:false})});

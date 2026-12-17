@@ -1312,6 +1312,7 @@ private class AlertEscape: NSView {
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
         view.reportRecord = { [weak self] pane, record, first in
             guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return nil }
+            if let record { note("webview record reported pane=\(pane) record=\(record)") }
             return connection.report(record, first: first, instance: instance, pane: pane)
         }
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }

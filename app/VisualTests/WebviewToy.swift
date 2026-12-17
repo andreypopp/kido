@@ -247,12 +247,19 @@ final class WebviewToy: @unchecked Sendable {
     if(location.pathname==='/held' && new URLSearchParams(location.search).has('record')){
       window.selectCalls=[];
       window.holdSelection=new URLSearchParams(location.search).has('hold');
-      let reports=0;
-      window.reportSelection=id=>history.replaceState(null,'','?record='+encodeURIComponent(id)+'&report='+ ++reports);
+      let reports=0, shown=new URLSearchParams(location.search).get('record');
+      window.reportSelection=id=>{
+        shown=id;
+        history.replaceState(null,'','?record='+encodeURIComponent(id)+'&report='+ ++reports);
+      };
+      window.flushSelection=()=>{
+        if(shown!==new URLSearchParams(location.search).get('record'))reportSelection(shown);
+      };
       window.__koSelect=id=>{
         if(!['','x','y'].includes(id))return;
         selectCalls.push(id);
-        if(!holdSelection)reportSelection(id);
+        shown=id;
+        if(!holdSelection){flushSelection();return shown;}
       };
     }
     window.httpsPolicy=new Promise(resolve=>addEventListener('securitypolicyviolation',e=>{if(e.blockedURI.startsWith('https://example.invalid'))resolve(e.violatedDirective)}));

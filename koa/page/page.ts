@@ -49,7 +49,7 @@ declare global {
     koaFocused?: boolean;
     __koFind?: (query: string, backwards: boolean) => Promise<{ index: number; count: number; loading: boolean } | { cancelled: true } | null>;
     __koFindCancel?: () => void;
-    __koSelect?: (id: string) => void;
+    __koSelect?: (id: string) => string | undefined;
     __koQuoteSelection?: () => { record: string; quote?: string } | undefined;
     __koComposer?: (state: { type: 'focus' | 'quote' } | { type: 'prompt' | 'prompt_quote'; record: string }) => void;
     koaMetrics?: { flush(): Promise<void>; readonly after: number; readonly count: number; readonly items: WireItem[] };
@@ -222,11 +222,14 @@ if (window.ko) {
   window.__koFind = (query, backwards) => finder.find(query, backwards);
   window.__koFindCancel = () => finder.cancel();
   window.__koSelect = id => {
-    if (nativeSelection.type === 'waiting') nativeSelection.id = id;
-    else {
-      selectRecord(id);
-      if (widgetRoot?.sessionId && !listed(id, widgetRoot)) nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
+    if (nativeSelection.type === 'waiting') { nativeSelection.id = id; return; }
+    selectRecord(id);
+    if (widgetRoot?.sessionId && !listed(id, widgetRoot)) {
+      nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
+      return;
     }
+    const shown = shownRecord();
+    if (new URLSearchParams(location.search).get('record') === shown) return shown;
   };
 }
 function rescope() {
@@ -746,7 +749,7 @@ let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
-  if (wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
+  if (restoringChild || wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
   try { history.replaceState(history.state, '', '/' + wantedSearch); } catch {}
 }
 function shownRecord(): string | undefined {
@@ -768,11 +771,12 @@ function writeLocation(live = false) {
     else anchor = transcript.memory().positions.find(saved => saved.scope.view === view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && JSON.stringify(saved.scope.selection) === JSON.stringify(selection))?.anchor;
     params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
   } else params = new URLSearchParams(wantedSearch ?? location.search);
-  if (restoringChild && !live) { wantedSearch = '?' + params; return; }
+  if (restoringChild) { wantedSearch = '?' + params; return; }
   const record = shownRecord();
   if (record === undefined) params.delete('record'); else params.set('record', record);
   wantedSearch = '?' + params;
-  if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
+  if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
+  else if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function saveBottomDraft(key = draftKey(bottomTarget())) {
   writeDraft(key, bottomEditor.text(), bottomEditor.selection());

@@ -175,7 +175,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private(set) var reportedRecord: ShownRecord?
-    private var inFlight: [ShownRecord] = []
+    private var pendingSelections = Set<UUID>()
+    private var publishingRecord: ShownRecord?
+    #if KIDO_VISUAL
+    var visualSelectionPending: Bool { !pendingSelections.isEmpty }
+    #endif
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
 
@@ -563,26 +567,28 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         #endif
     }
 
-    private func reportShownRecord(allowUnnamed: Bool) {
+    private func reportShownRecord(allowUnnamed: Bool, afterSelection: ShownRecord? = nil) {
         guard !stopped, let url = browser.url, allowed(url) else { return }
         let record = ShownRecord(location: url)
         guard allowUnnamed || record != .unnamed else { return }
         let previous = reportedRecord
-        let first = previous == nil
         reportedRecord = record
-        if let index = inFlight.lastIndex(of: record) {
-            inFlight.removeFirst(index + 1)
-        } else if previous != record {
-            if !first { inFlight.removeAll() }
-            _ = pane?.reportRecord(record, first)
-        }
+        guard pendingSelections.isEmpty, (afterSelection ?? previous) != record else { return }
+        publishingRecord = record
+        defer { publishingRecord = nil }
+        _ = pane?.reportRecord(record, previous == nil && afterSelection == nil)
     }
 
     func select(_ record: ShownRecord) {
-        guard !stopped, case .loaded(_, .finished) = document, record != (inFlight.last ?? reportedRecord),
+        guard !stopped, case .loaded(_, .finished) = document, record != publishingRecord,
               let id = record.hookArgument else { return }
-        inFlight.append(record)
-        browser.callAsyncJavaScript("window.__koSelect&&window.__koSelect(id)", arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
+        let token = UUID()
+        pendingSelections.insert(token)
+        browser.callAsyncJavaScript("return window.__koSelect?.(id)", arguments: ["id": id], in: nil, in: .page) { [weak self] result in
+            guard let self, pendingSelections.remove(token) != nil, pendingSelections.isEmpty,
+                  case .loaded(_, .finished) = document, case .success(let value) = result, let shown = value as? String else { return }
+            reportShownRecord(allowUnnamed: true, afterSelection: shown.isEmpty ? .root : .record(shown))
+        }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -600,7 +606,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard let pendingDocument, pendingDocument.navigation === navigation else { return }
         generation = pendingDocument.generation
         reportedRecord = nil
-        inFlight.removeAll()
+        pendingSelections.removeAll()
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
         if ownsFocus { window?.makeFirstResponder(browser) }

@@ -106,6 +106,35 @@ import PaneGeometry
         }
     }
 
+    func testCoalescedRecordPicksDoNotHideLaterRootReport() async throws {
+        try await recordPage(initial: "x&hold") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            let root = SidebarRow.ID.pane(position.session, position.pane)
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            toy.releaseDocuments()
+            try await wait("the sidebar marks x") { list.visualRows.first { $0.focused }?.id == x }
+            list.press(root)
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.length === 2")
+            try await webviewEqual(host.browser, "selectCalls", "[\"\",\"x\"]")
+            try await webviewEqual(host.browser, "(flushSelection(),location.search)", "\"?record=x&hold\"")
+            try await wait("both picks are acknowledged") { !host.visualSelectionPending }
+
+            _ = try await webviewJS(host.browser, "(reportSelection(''),true)")
+            try await wait("the page reports All topics") { host.reportedRecord == .root }
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, root, "The sidebar must mark the pane after the page switches to All topics")
+
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.length === 3")
+            try await wait("the pick is acknowledged before the URL changes") { !host.visualSelectionPending }
+            list.press(root)
+            try await webviewUntil(host.browser, "selectCalls.length === 4")
+            try await webviewEqual(host.browser, "selectCalls", "[\"\",\"x\",\"x\",\"\"]")
+        }
+    }
+
     func testInFlightRecordReportsDoNotReplayPicks() async throws {
         try await recordPage(initial: "") { owner, toy in
             let list = owner.sidebar.list
@@ -115,7 +144,15 @@ import PaneGeometry
             toy.releaseDocuments()
             try await wait("the page reports root") { host.reportedRecord == .root }
             let web = host.browser
-            _ = try await webviewJS(web, "(window.holdSelection=true,true)")
+            _ = try await webviewJS(web, """
+                (() => {
+                    window.holdSelection = true;
+                    const select = window.__koSelect;
+                    const gate = new Promise(resolve => { window.finishSelection = resolve; });
+                    window.__koSelect = id => { select(id); return gate; };
+                    return true;
+                })()
+                """)
             let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
             let root = SidebarRow.ID.pane(snapshot.client.session, key.pane)
             let changed = owner.connection.shownChanged
@@ -131,9 +168,12 @@ import PaneGeometry
             try await wait("the second pending report arrives") { host.reportedRecord == .root }
             XCTAssertEqual(values, [.record("x"), .root])
             XCTAssertEqual(owner.connection.shownRecords(in: key.instance)[key.pane], .root)
+            _ = try await webviewJS(web, "(finishSelection(),true)")
+            try await wait("both picks are acknowledged") { !host.visualSelectionPending }
 
             list.press(x)
             try await webviewUntil(web, "selectCalls.length === 3")
+            try await wait("the pick is acknowledged without a URL report") { !host.visualSelectionPending }
             _ = try await webviewJS(web, "(reportSelection('y'),true)")
             try await wait("the page's own switch wins") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
             list.press(x)
@@ -159,6 +199,53 @@ import PaneGeometry
             try await wait("the app's pick is reported") { host.reportedRecord == .record("x") }
             _ = try await webviewJS(host.browser, "(reportSelection('y'),true)")
             try await wait("the later report changes the app's pick") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
+        }
+    }
+
+    func testLoadedRecordCanReturnToRootWithoutAnEchoOfTheStoredPick() async throws {
+        try await recordPage(initial: "x") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            let root = SidebarRow.ID.pane(position.session, position.pane)
+            list.press(x)
+            toy.releaseDocuments()
+            try await wait("the record document loaded") { host.visualDocuments == 1 }
+            try await webviewUntil(host.browser, "window.selectCalls?.length === 1")
+            try await wait("the load pick has finished") { !host.visualSelectionPending }
+            _ = try await webviewJS(host.browser, "(reportSelection(''),true)")
+            try await wait("the page reports All topics") { host.reportedRecord == .root }
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, root, "The first URL change after a matching load pick must reach the sidebar")
+        }
+    }
+
+    func testPageSwitchDuringRecordPickReachesSidebarAfterAcknowledgement() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            let root = SidebarRow.ID.pane(position.session, position.pane)
+            toy.releaseDocuments()
+            try await wait("the page reports root") { host.reportedRecord == .root }
+            _ = try await webviewJS(host.browser, """
+                (() => {
+                    const select = window.__koSelect;
+                    window.__koSelect = id => { select(id); return new Promise(resolve => {
+                        window.finishSelection = () => resolve(id);
+                    }); };
+                    return true;
+                })()
+                """)
+            list.press(x)
+            try await wait("the pick reaches the URL") { host.visualSelectionPending && host.reportedRecord == .record("x") }
+            _ = try await webviewJS(host.browser, "(reportSelection(''),true)")
+            try await wait("the page reports root before acknowledgement") { host.reportedRecord == .root }
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+            _ = try await webviewJS(host.browser, "(finishSelection(),true)")
+            try await wait("the pick is acknowledged") { !host.visualSelectionPending }
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, root, "The page switch during the pick must reach the sidebar")
         }
     }
 
