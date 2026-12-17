@@ -2,7 +2,24 @@ use std::io::Read;
 
 use serde_json::json;
 
-use crate::harness::{Dir, Headers, Server, Ws, base64, start};
+use crate::harness::{Dir, Headers, Message, Server, Ws, start};
+
+pub(crate) fn serve_bytes(tag: u8, req: &serde_json::Value, data: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![tag];
+    bytes.extend_from_slice(&req.as_u64().unwrap().to_le_bytes());
+    bytes.extend_from_slice(data);
+    bytes
+}
+
+pub(crate) fn send_serve(ws: &mut Ws, tag: u8, req: &serde_json::Value, data: &[u8]) {
+    ws.socket
+        .send(tungstenite::Message::binary(serve_bytes(tag, req, data)))
+        .unwrap();
+}
+
+fn assert_serve(ws: &mut Ws, tag: u8, req: &serde_json::Value, data: &[u8]) {
+    assert_eq!(ws.read(), Message::Binary(serve_bytes(tag, req, data)));
+}
 
 fn serving(s: &Server) -> (String, Ws, Ws, Headers) {
     let pane = s.token_pane("stty raw -echo; exec cat");
@@ -37,16 +54,14 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     );
     let request = stream.event("request");
     assert_eq!(request["path"], "/serve");
-    stream.event("body");
+    assert_serve(&mut stream, 4, &request["req"], b"");
     stream.send(&json!({"type":"response","req":request["req"],"status":200,"headers":[]}));
-    stream.send(
-        &json!({"type":"body","req":request["req"],"data":base64(b"serve page"),"more":false}),
-    );
+    send_serve(&mut stream, 5, &request["req"], b"serve page");
     assert_eq!(s.read_reply(response), (200, b"serve page".to_vec()));
     let path = format!("/panes/{pane}/webview/fault");
     let response = s.send_request("GET", &path, &headers, b"");
     let req = stream.event("request")["req"].clone();
-    stream.event("body");
+    assert_serve(&mut stream, 4, &req, b"");
     stream.send(&json!({"type":"abort","req":req,"reason":{"type":"encoded","coding":"gzip"}}));
     let (status, body) = s.read_reply(response);
     assert_eq!(status, 502);
@@ -54,9 +69,9 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     stream.send(&json!({"type":"abort","req":req,"reason":{"type":"program"}}));
     let mut response = s.send_request("GET", &path, &headers, b"");
     let req = stream.event("request")["req"].clone();
-    stream.event("body");
+    assert_serve(&mut stream, 4, &req, b"");
     stream.send(&json!({"type":"response","req":req,"status":200,"headers":[]}));
-    stream.send(&json!({"type":"body","req":req,"data":base64(b"partial"),"more":true}));
+    send_serve(&mut stream, 0x85, &req, b"partial");
     let mut bytes = Vec::new();
     assert_eq!(s.read_head(&mut response, &mut bytes).status, 200);
     stream.send(&json!({"type":"abort","req":req,"reason":{"type":"program"}}));
@@ -64,9 +79,9 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     assert!(!bytes.ends_with(b"0\r\n\r\n"));
     let response = s.send_request("GET", &path, &headers, b"");
     let req = stream.event("request")["req"].clone();
-    stream.event("body");
+    assert_serve(&mut stream, 4, &req, b"");
     stream.send(&json!({"type":"response","req":req,"status":200,"headers":[]}));
-    stream.send(&json!({"type":"body","req":req,"data":base64(b"ok"),"more":false}));
+    send_serve(&mut stream, 5, &req, b"ok");
     assert_eq!(s.read_reply(response), (200, b"ok".to_vec()));
     let mut capable = s.ws("/client");
     capable.send(
@@ -93,7 +108,8 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     let mut sent_headers = headers.clone();
     sent_headers.push(("Origin".into(), "ko://pane".into()));
     sent_headers.push(("Accept-Encoding".into(), "gzip".into()));
-    let mut response = s.send_request("POST", &path, &sent_headers, b"posted");
+    let posted: Vec<u8> = (0..=255).cycle().take(65_537).collect();
+    let mut response = s.send_request("POST", &path, &sent_headers, &posted);
     let request = stream.event("request");
     assert_eq!(request["path"], "/assets/main?plain&x=a=b?c");
     assert_eq!(request["method"], "POST");
@@ -117,10 +133,11 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     assert!(pairs.iter().any(
         |pair| pair[0].as_str().unwrap().eq_ignore_ascii_case("origin") && pair[1] == "ko://pane"
     ));
-    assert_eq!(stream.event("body")["data"], base64(b"posted"));
     let req = request["req"].clone();
+    assert_serve(&mut stream, 0x84, &req, &posted[..65_536]);
+    assert_serve(&mut stream, 0x04, &req, &posted[65_536..]);
     stream.send(&json!({"type":"response","req":req,"status":201,"headers":[["content-type","text/plain"],["Cache-Control","public, max-age=3600"],["content-security-policy","script-src 'none'"]]}));
-    stream.send(&json!({"type":"body","req":req,"data":base64(b"first"),"more":true}));
+    send_serve(&mut stream, 0x85, &req, &posted[..65_536]);
     let mut bytes = Vec::new();
     let head = s.read_head(&mut response, &mut bytes);
     assert_eq!(head.status, 201);
@@ -150,17 +167,22 @@ fn webview_proxy_http_auth_streaming_and_failures() {
             .any(|policy| policy.contains("default-src 'self'")
                 && policy.contains("frame-src 'none'"))
     );
-    stream.send(&json!({"type":"body","req":req,"data":base64(b"second"),"more":false}));
+    send_serve(&mut stream, 5, &req, &posted[65_536..]);
     while !bytes.ends_with(b"0\r\n\r\n") {
         let mut chunk = [0; 1024];
         let n = response.read(&mut chunk).unwrap();
         assert!(n > 0);
         bytes.extend_from_slice(&chunk[..n]);
     }
-    assert_eq!(
-        &bytes[head.size..],
-        b"5\r\nfirst\r\n6\r\nsecond\r\n0\r\n\r\n"
-    );
+    let expected = [
+        b"10000\r\n",
+        &posted[..65_536],
+        b"\r\n1\r\n",
+        &posted[65_536..],
+        b"\r\n0\r\n\r\n",
+    ]
+    .concat();
+    assert_eq!(&bytes[head.size..], expected);
     let waiting = s.send_request("GET", &path, &headers, b"");
     stream.event("request");
     drop(stream);
@@ -174,7 +196,7 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     let mut response = s.send_request("GET", &path, &headers, b"");
     let request = stream.event("request");
     stream.send(&json!({"type":"response","req":request["req"],"status":200,"headers":[]}));
-    stream.send(&json!({"type":"body","req":request["req"],"data":base64(b"partial"),"more":true}));
+    send_serve(&mut stream, 0x85, &request["req"], b"partial");
     let mut bytes = Vec::new();
     let head = s.read_head(&mut response, &mut bytes);
     assert_eq!(head.status, 200);
@@ -280,7 +302,7 @@ fn webview_proxy_websocket_frames_close_and_size_limit() {
     );
     let request = stream.event("upgrade");
     stream.send(&json!({"type":"response","req":request["req"],"status":403,"headers":[]}));
-    stream.send(&json!({"type":"body","req":request["req"],"data":"","more":false}));
+    send_serve(&mut stream, 5, &request["req"], b"");
     assert_eq!(s.read_reply(denied).0, 403);
     let rejected = s.send_request(
         "GET",
@@ -314,16 +336,15 @@ fn webview_proxy_websocket_frames_close_and_size_limit() {
     assert_eq!(bytes.len(), head.size);
     let mut socket =
         tungstenite::WebSocket::from_raw_socket(socket, tungstenite::protocol::Role::Client, None);
-    socket.send(tungstenite::Message::text("page")).unwrap();
-    let frame = stream.event("frame");
-    assert_eq!(frame["req"], req);
-    assert_eq!(frame["data"], base64(b"page"));
-    assert_eq!(frame["binary"], false);
-    stream.send(&json!({"type":"frame","req":req,"data":base64(&[0,255]),"binary":true}));
-    assert_eq!(
-        socket.read().unwrap(),
-        tungstenite::Message::binary(vec![0, 255])
-    );
+    for (tag, message, data) in [
+        (6, tungstenite::Message::text("page"), b"page".as_slice()),
+        (7, tungstenite::Message::binary(vec![0, 255]), &[0, 255]),
+    ] {
+        socket.send(message.clone()).unwrap();
+        assert_serve(&mut stream, tag, &req, data);
+        send_serve(&mut stream, tag, &req, data);
+        assert_eq!(socket.read().unwrap(), message);
+    }
     let mut waiting = Vec::new();
     for _ in 0..15 {
         waiting.push(s.send_request(
@@ -355,20 +376,23 @@ fn webview_proxy_websocket_frames_close_and_size_limit() {
         tungstenite::Message::Close(Some(close)) => assert_eq!(u16::from(close.code), 1009),
         other => panic!("{other:?}"),
     }
-    let mut socket = s.send_request("GET", &format!("/panes/{pane}/webview/ws"), &headers, b"");
-    let request = stream.event("upgrade");
-    stream.send(&json!({"type":"response","req":request["req"],"status":101,"headers":[]}));
-    s.read_head(&mut socket, &mut Vec::new());
-    let mut socket =
-        tungstenite::WebSocket::from_raw_socket(socket, tungstenite::protocol::Role::Client, None);
-    stream.send(
-        &json!({"type":"frame","req":request["req"],"data":base64(&vec![0;65537]),"binary":true}),
-    );
-    match socket.read().unwrap() {
-        tungstenite::Message::Close(Some(close)) => assert_eq!(u16::from(close.code), 1009),
-        other => panic!("{other:?}"),
+    for (tag, data, code) in [(7, vec![0; 65537], 1009), (6, vec![255], 1007)] {
+        let mut socket = s.send_request("GET", &format!("/panes/{pane}/webview/ws"), &headers, b"");
+        let request = stream.event("upgrade");
+        stream.send(&json!({"type":"response","req":request["req"],"status":101,"headers":[]}));
+        s.read_head(&mut socket, &mut Vec::new());
+        let mut socket = tungstenite::WebSocket::from_raw_socket(
+            socket,
+            tungstenite::protocol::Role::Client,
+            None,
+        );
+        send_serve(&mut stream, tag, &request["req"], &data);
+        match socket.read().unwrap() {
+            tungstenite::Message::Close(Some(close)) => assert_eq!(u16::from(close.code), code),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(stream.event("close")["code"], code);
     }
-    assert_eq!(stream.event("close")["code"], 1009);
     let mut socket = s.send_request("GET", &format!("/panes/{pane}/webview/ws"), &headers, b"");
     let request = stream.event("upgrade");
     stream.send(&json!({"type":"response","req":request["req"],"status":101,"headers":[]}));

@@ -14,10 +14,13 @@ use crate::runtime::exec::{
 use crate::runtime::{Ending, RuntimeKey, Wait, Who};
 use ko_wire::exec_wire::{Command, Start, ToKo};
 use ko_wire::protocol::{
-    DROP_IDLE, EXEC_CHUNK, Ended, ExecClient, ExecRequest, ExecServer, LinkState, Text,
+    DROP_IDLE, EXEC_CHUNK, Ended, ExecClient, ExecClientControl, ExecRequest, ExecServerControl,
+    LinkState, Text, binary,
 };
 
-const FRAMING: usize = 80;
+const TERMINAL_JSON: usize = 1024;
+const FRAMING: usize =
+    crate::ws::FRAME_HEADER + binary::STDIO_HEADER + crate::ws::FRAME_HEADER + TERMINAL_JSON;
 const READS_PER_TURN: usize = 16;
 const UPLOAD_REPLY: usize = 16 << 10;
 const CHANGED: &str = "the ssh session in this pane changed";
@@ -129,11 +132,12 @@ impl ExecOutput<'_> {
     fn forward(&mut self, stream: Stream, data: Vec<u8>) -> Result<(), String> {
         match self {
             Self::WebSocket { wire } => {
-                let message = match stream {
-                    Stream::Stdout => ExecServer::Stdout { data: Text(data) },
-                    Stream::Stderr => ExecServer::Stderr { data: Text(data) },
+                let kind = match stream {
+                    Stream::Stdout => binary::Kind::Stdout,
+                    Stream::Stderr => binary::Kind::Stderr,
                 };
-                wire.ws.send(wire.out, protocol::json(&message));
+                let message = kind.encode(&data).map_err(|error| error.to_string())?;
+                wire.ws.binary_send(wire.out, message.into());
             }
             Self::Captured { stdout, stderr } => {
                 let target = match stream {
@@ -151,17 +155,27 @@ impl ExecOutput<'_> {
 }
 
 fn fit(room: usize) -> usize {
-    room.saturating_sub(FRAMING)
-        .saturating_mul(3)
-        .checked_div(4)
-        .unwrap_or(0)
-        .min(EXEC_CHUNK)
+    room.saturating_sub(FRAMING).min(EXEC_CHUNK)
+}
+
+fn terminal_text(control: &ExecServerControl) -> String {
+    let text = protocol::json(control);
+    if text.len() > TERMINAL_JSON
+        && let ExecServerControl::Error { message } = control
+    {
+        let prefix = message.floor_char_boundary(TERMINAL_JSON / 8);
+        protocol::json(&ExecServerControl::Error {
+            message: format!("{}…", &message[..prefix]),
+        })
+    } else {
+        text
+    }
 }
 
 impl State {
-    fn exec_send(&mut self, index: usize, message: &ExecServer) {
+    fn exec_send(&mut self, index: usize, message: &ExecServerControl) {
         if let Some((Role::Exec(_), wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
-            wire.ws.send(wire.out, protocol::json(message));
+            wire.ws.send(wire.out, terminal_text(message));
         }
     }
 
@@ -181,7 +195,7 @@ impl State {
             conn.phase = Phase::Closing(Close::body(remaining));
             router::uploaded(conn, Err(std::io::Error::other(message)));
         } else {
-            self.exec_send(index, &ExecServer::Error { message });
+            self.exec_send(index, &ExecServerControl::Error { message });
             if let Some((_, wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
                 wire.ws.abort(wire.out, "error");
             }
@@ -227,7 +241,7 @@ impl State {
             router::uploaded(conn, result);
             self.serve(poll, index);
         } else {
-            self.exec_send(index, &ExecServer::Exit { ended });
+            self.exec_send(index, &ExecServerControl::Exit { ended });
             if let Some((_, wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
                 wire.ws.finish(wire.out);
             }
@@ -384,9 +398,25 @@ impl State {
     }
 
     pub(super) fn exec_text(&mut self, poll: &mut Poll, index: usize, text: &[u8]) {
-        match protocol::decode::<ExecClient>(text) {
-            Ok(message) => self.exec_message(poll, index, message),
+        match protocol::decode::<ExecClientControl>(text) {
+            Ok(message) => self.exec_message(poll, index, ExecClient::Control(message)),
             Err(_) => self.exec_fail(poll, index, "invalid message".to_owned()),
+        }
+    }
+
+    pub(super) fn exec_binary(&mut self, poll: &mut Poll, index: usize, bytes: &[u8]) {
+        match binary::decode(bytes) {
+            Ok((binary::Kind::Stdin, data)) => self.exec_message(
+                poll,
+                index,
+                ExecClient::Stdin {
+                    data: Text(data.to_vec()),
+                },
+            ),
+            Err(binary::Error::TooLarge(binary::Kind::Stdin)) => {
+                self.exec_fail(poll, index, "stdin data exceeds 64 KiB".to_owned())
+            }
+            _ => self.exec_fail(poll, index, "invalid message".to_owned()),
         }
     }
 
@@ -396,19 +426,20 @@ impl State {
                 return;
             };
             match (&mut session.stage, message) {
-                (Stage::Open, ExecClient::Exec(request)) => Ok(Some(request)),
-                (Stage::Open, _) => Err("the first message must be exec"),
-                (Stage::Queued { .. } | Stage::Running(_), ExecClient::Exec(_)) => {
-                    Err("exec was already sent")
+                (Stage::Open, ExecClient::Control(ExecClientControl::Exec(request))) => {
+                    Ok(Some(request))
                 }
+                (Stage::Open, _) => Err("the first message must be exec"),
+                (
+                    Stage::Queued { .. } | Stage::Running(_),
+                    ExecClient::Control(ExecClientControl::Exec(_)),
+                ) => Err("exec was already sent"),
                 (Stage::Queued { .. }, message) => {
                     session.backlog.push_back(message);
                     Ok(None)
                 }
                 (Stage::Running(running), ExecClient::Stdin { data }) => {
-                    if data.0.len() > EXEC_CHUNK {
-                        Err("stdin data exceeds 64 KiB")
-                    } else if !running.request.stdin {
+                    if !running.request.stdin {
                         Err("the session was opened without stdin")
                     } else {
                         running.helper.send(poll, &ToKo::Stdin(&data.0));
@@ -416,14 +447,17 @@ impl State {
                         Ok(None)
                     }
                 }
-                (Stage::Running(running), ExecClient::Eof {}) => {
+                (Stage::Running(running), ExecClient::Control(ExecClientControl::Eof {})) => {
                     if running.request.stdin {
                         running.helper.send(poll, &ToKo::Eof);
                         running.fed = true;
                     }
                     Ok(None)
                 }
-                (Stage::Running(running), ExecClient::Signal { signal }) => {
+                (
+                    Stage::Running(running),
+                    ExecClient::Control(ExecClientControl::Signal { signal }),
+                ) => {
                     running.helper.send(poll, &ToKo::Signal(signal));
                     Ok(None)
                 }
@@ -1026,13 +1060,47 @@ mod tests {
         assert_eq!(fit(0), 0);
         assert_eq!(fit(FRAMING), 0);
         assert_eq!(fit(1 << 30), EXEC_CHUNK);
-        for room in [FRAMING + 1, 100, 1000, 4096, 65536, 262_144] {
+        for room in [4096, 65_536, 262_144] {
             let raw = fit(room);
-            let encoded = raw.div_ceil(3) * 4;
-            assert!(
-                encoded + 64 <= room.max(64),
-                "{room}: {raw} raw bytes are {encoded} encoded"
-            );
+            let mut wire = Vec::new();
+            let payload = binary::Kind::Stdout.encode(&vec![0; raw]).unwrap();
+            tungstenite::protocol::frame::Frame::message(
+                payload,
+                tungstenite::protocol::frame::coding::OpCode::Data(
+                    tungstenite::protocol::frame::coding::Data::Binary,
+                ),
+                true,
+            )
+            .format(&mut wire)
+            .unwrap();
+            let data_len = wire.len();
+            for end in [
+                ExecServerControl::Exit {
+                    ended: Ended::Status { status: i32::MIN },
+                },
+                ExecServerControl::Error {
+                    message: "command failed".repeat(30),
+                },
+                ExecServerControl::Error {
+                    message: "\0".repeat(1024),
+                },
+            ] {
+                wire.truncate(data_len);
+                tungstenite::protocol::frame::Frame::message(
+                    terminal_text(&end).into_bytes(),
+                    tungstenite::protocol::frame::coding::OpCode::Data(
+                        tungstenite::protocol::frame::coding::Data::Text,
+                    ),
+                    true,
+                )
+                .format(&mut wire)
+                .unwrap();
+                assert!(
+                    wire.len() <= room,
+                    "{room}: {} wire bytes with {end:?}",
+                    wire.len()
+                );
+            }
         }
     }
 }

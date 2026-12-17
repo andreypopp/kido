@@ -48,6 +48,7 @@ pub(crate) fn request_target_bytes(value: &str) -> bool {
     value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
+pub mod binary;
 pub mod webview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3916,15 +3917,21 @@ impl ExecRequest {
     }
 }
 
-/// A message of the client of an exec session. The first one must be exec. The data of stdin is
-/// at most 64 KiB before its encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecClient {
-    Exec(ExecRequest),
     Stdin {
         data: Text,
     },
+    #[serde(untagged)]
+    Control(ExecClientControl),
+}
+
+/// The first message from an exec client must be exec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExecClientControl {
+    Exec(ExecRequest),
     /// Closes the input of the command.
     Eof {},
     Signal {
@@ -3996,8 +4003,6 @@ impl From<Exit> for Ended {
     }
 }
 
-/// A message of the server in an exec session. After exit the server closes with 1000, and
-/// after error with 1011. Error is the one way a session ends without exit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecServer {
@@ -4007,6 +4012,14 @@ pub enum ExecServer {
     Stderr {
         data: Text,
     },
+    #[serde(untagged)]
+    Control(ExecServerControl),
+}
+
+/// After exit the server closes with 1000, and after error with 1011.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExecServerControl {
     Exit {
         #[serde(flatten)]
         ended: Ended,

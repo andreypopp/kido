@@ -956,7 +956,7 @@ fn get_runtimes(name: Option<&str>) -> ExitCode {
 }
 
 fn exec_failed(message: &str) -> ExitCode {
-    emit_message(&ExecServer::Error {
+    emit_message(&ExecServerControl::Error {
         message: message.to_owned(),
     });
     eprintln!("ko api: closed: 1011 {message}");
@@ -1004,7 +1004,7 @@ fn exec_session(name: &str) -> ExitCode {
     let Ok(line) = messages.recv() else {
         return exec_failed("missing exec request");
     };
-    let Ok(ExecClient::Exec(request)) = protocol::decode(line.as_bytes()) else {
+    let Ok(ExecClientControl::Exec(request)) = protocol::decode(line.as_bytes()) else {
         return exec_failed("invalid exec request");
     };
     append(
@@ -1092,7 +1092,7 @@ fn exec_session(name: &str) -> ExitCode {
                         let _ = pipe.write_all(&bytes);
                     }
                 }
-                ExecClient::Eof {} => input = None,
+                ExecClient::Control(ExecClientControl::Eof {}) => input = None,
                 _ => {}
             }
         }
@@ -1102,7 +1102,7 @@ fn exec_session(name: &str) -> ExitCode {
     for pump in pumps {
         let _ = pump.join();
     }
-    emit_message(&ExecServer::Exit {
+    emit_message(&ExecServerControl::Exit {
         ended: match ended {
             Ok(Waited::Ended(exit)) => exit.into(),
             _ => Ended::Status { status: 255 },

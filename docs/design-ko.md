@@ -196,7 +196,8 @@ no server code: `protocol.rs` (the wire types), `ids.rs`, `vars.rs`
 (the checked variable map), `http.rs` (with `http/response.rs`, the
 incremental response reader that `ko_client`'s upstream also uses,
 for `ko webview serve` and the C ABI), `ws.rs` (the record parser, the
-upgrade and the frame reader), `exec_wire.rs` (the exec session's frames), `api.rs`, `route.rs` and `schema.rs`
+upgrade and the frame reader), `protocol/binary.rs` (the header of the
+exec session's and the serve stream's binary data messages), `exec_wire.rs` (the exec session's frames), `api.rs`, `route.rs` and `schema.rs`
 (the routes and the OpenAPI document), `ssh.rs`, `local.rs` (the state
 directory and the socket path) and the build id. `api.rs` declares
 every route in one `routes!` block (the macro is in `route.rs`). The
@@ -1130,7 +1131,10 @@ the terminal client fail at once with the server's own text.
 server. With `--stream`, it upgrades a WebSocket route, prints each
 text message as one line and sends each line of its stdin as one text
 message, for a script or a harness that answers on its message
-stream or runs an exec session. A stream whose link stays silent past
+stream or runs an exec session. On the exec route it converts the
+binary data messages to JSON lines with base64 data and back
+(protocol.md, section 15), so a harness reads one line format; any
+other binary message fails the stream. A stream whose link stays silent past
 the client's watchdog (protocol.md, section 1) fails with exit 1, as
 any other lost link does. `ko panes`, `ko layout` and `ko layout put` or `edit` are
 readers and writers of the document from the shell. The signal rules

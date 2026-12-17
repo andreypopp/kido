@@ -163,7 +163,7 @@ impl State {
                     } else if let Some((timer, _)) = forward.0.connected() {
                         poll.free(timer);
                         wire.ws
-                            .forward_send(wire.out, Bytes::from_static(&FORWARD_OPEN));
+                            .binary_send(wire.out, Bytes::from_static(&FORWARD_OPEN));
                         resume = true;
                     }
                 }
@@ -202,9 +202,9 @@ impl State {
                     Received::Close(close) => return Err(close),
                     Received::Send(count) => {
                         bytes.truncate(count);
-                        wire.ws.forward_send(wire.out, bytes.into());
+                        wire.ws.binary_send(wire.out, bytes.into());
                     }
-                    Received::Eof => wire.ws.forward_send(wire.out, Bytes::new()),
+                    Received::Eof => wire.ws.binary_send(wire.out, Bytes::new()),
                     Received::Ignore => {}
                 }
             }

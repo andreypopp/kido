@@ -10,7 +10,10 @@ use ko_sys::event::{Events, Interest, Mode, Poll, Wake};
 use ko_wire::api::Route;
 use ko_wire::http::Response;
 use ko_wire::local::{self, Dir};
-use ko_wire::protocol::{self, ErrorKind, Snapshot, Version};
+use ko_wire::protocol::{
+    self, ErrorKind, ExecClient, ExecServer, Snapshot, Text, Version,
+    binary::{self, Kind},
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -223,9 +226,8 @@ pub fn probe<T: Serialize + DeserializeOwned>(
 pub fn stream(
     dir: &Path,
     caller: Option<Caller>,
-    path: &str,
+    route: &Route,
 ) -> Result<Result<Link, Response>, Error> {
-    let route = Route::of_request("GET", path).map_err(|_| Error::NotWebsocket)?;
     let limit = route.upgrade().ok_or(Error::NotWebsocket)?;
     let stream = socket(dir, caller.as_ref())
         .and_then(|endpoint| {
@@ -235,7 +237,7 @@ pub fn stream(
     Link::handshake(
         stream,
         (None, caller),
-        &route,
+        route,
         None,
         wire::READ_TIMEOUT,
         limit,
@@ -309,28 +311,45 @@ impl From<io::Error> for StreamError {
     }
 }
 
-fn send_lines(link: &mut Link, pending: &mut Vec<u8>, end: bool) -> Result<(), StreamError> {
-    while let Some(at) = pending.iter().position(|byte| *byte == b'\n') {
-        let line: Vec<u8> = pending.drain(..=at).take(at).collect();
-        if line.len() > LINE_MAX {
+fn send_lines(
+    link: &mut Link,
+    route: &Route,
+    pending: &mut Vec<u8>,
+    end: bool,
+) -> Result<(), StreamError> {
+    loop {
+        let (len, drain) = match pending.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (at, at.saturating_add(1)),
+            None if end && !pending.is_empty() => (pending.len(), pending.len()),
+            None if pending.len() > LINE_MAX => return Err(StreamError::LineTooLong),
+            None => return Ok(()),
+        };
+        if len > LINE_MAX {
             return Err(StreamError::LineTooLong);
         }
-        if !line.is_empty() {
+        let line: Vec<u8> = pending.drain(..drain).take(len).collect();
+        if line.is_empty() {
+            continue;
+        }
+        if matches!(route, Route::Exec { .. }) {
+            match protocol::decode::<ExecClient>(&line).map_err(io::Error::other)? {
+                ExecClient::Stdin { data: Text(bytes) } => {
+                    let message = Kind::Stdin
+                        .encode(&bytes)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    link.message(tungstenite::Message::Binary(message.into()))?;
+                }
+                ExecClient::Control(control) => link.send(protocol::json(&control))?,
+            }
+        } else {
             link.send(String::from_utf8_lossy(&line).into_owned())?;
         }
     }
-    if pending.len() > LINE_MAX {
-        return Err(StreamError::LineTooLong);
-    }
-    if end && !pending.is_empty() {
-        link.send(String::from_utf8_lossy(pending).into_owned())?;
-        pending.clear();
-    }
-    Ok(())
 }
 
 pub fn forward(
     mut link: Link,
+    route: &Route,
     stdin: BorrowedFd<'_>,
     mut print: impl FnMut(&str) -> io::Result<()>,
 ) -> Result<Option<(u16, String)>, StreamError> {
@@ -349,6 +368,18 @@ pub fn forward(
                         .close_frame()
                         .cloned()
                         .map(|(code, reason)| (code.into(), reason)));
+                }
+                Next::Binary(bytes) if matches!(route, Route::Exec { .. }) => {
+                    let message = match binary::decode(&bytes) {
+                        Ok((Kind::Stdout, bytes)) => ExecServer::Stdout {
+                            data: Text(bytes.to_vec()),
+                        },
+                        Ok((Kind::Stderr, bytes)) => ExecServer::Stderr {
+                            data: Text(bytes.to_vec()),
+                        },
+                        _ => return Err(StreamError::Binary),
+                    };
+                    print(&protocol::json(&message))?;
                 }
                 Next::Binary(_) => return Err(StreamError::Binary),
                 Next::Wait => break,
@@ -379,14 +410,14 @@ pub fn forward(
                 if let Some(token) = input.take() {
                     poll.unwatch(token);
                 }
-                send_lines(&mut link, &mut pending, true)?;
+                send_lines(&mut link, route, &mut pending, true)?;
             }
             Ok(count) => {
                 let bytes = chunk.get(..count).ok_or(StreamError::LineTooLong)?;
                 if !crate::bounded::append(&mut pending, bytes, LINE_MAX + chunk.len()) {
                     return Err(StreamError::LineTooLong);
                 }
-                send_lines(&mut link, &mut pending, false)?;
+                send_lines(&mut link, route, &mut pending, false)?;
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error.into()),

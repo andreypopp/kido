@@ -14,9 +14,7 @@ use ko_sys::event::{Events, Interest, Mode, Poll, Token};
 use ko_wire::api::Route;
 use ko_wire::http::{self, response};
 use ko_wire::protocol::Method;
-use ko_wire::protocol::webview::{
-    AbortReason, Data, Headers, MAX_IN_FLIGHT, ServeIn, ServeOut, Status,
-};
+use ko_wire::protocol::webview::{AbortReason, Headers, MAX_IN_FLIGHT, ServeIn, ServeOut, Status};
 use ko_wire::protocol::{self, CloseCode, CloseReason};
 use tungstenite::{Bytes, Message};
 
@@ -425,7 +423,7 @@ fn command(
         }
         ServeOut::Body { req, data, .. } => {
             if let Some(at) = requests.iter().position(|request| request.req == req)
-                && requests[at].upstream.body(&data.into_bytes()).is_err()
+                && requests[at].upstream.body(&data).is_err()
             {
                 failed(server, &requests[at], AbortReason::Program)?;
                 remove(poll, requests, at);
@@ -434,9 +432,8 @@ fn command(
         }
         ServeOut::Frame { req, data, binary } => {
             if let Some(at) = requests.iter().position(|request| request.req == req) {
-                let bytes = data.into_bytes();
                 let message = binary
-                    .into_message(bytes)
+                    .into_message(data)
                     .map_err(|error| invalid(error.to_string()))?;
                 if requests[at].upstream.send(message).is_err() {
                     failed(server, &requests[at], AbortReason::Program)?;
@@ -506,7 +503,8 @@ fn receive(poll: &mut Poll, server: &mut Link, request: &mut Request) -> io::Res
             }
         };
         let req = request.req;
-        server.send(protocol::json(&match event {
+        let done = matches!(event, Event::End);
+        let message = match event {
             Event::Response(head) | Event::Upgraded(head) => {
                 let (Ok(status), Ok(headers)) = (
                     Status::try_from(head.status),
@@ -521,28 +519,19 @@ fn receive(poll: &mut Poll, server: &mut Link, request: &mut Request) -> io::Res
                     headers,
                 }
             }
-            Event::Body(bytes) => {
-                let Ok(data) = Data::new(bytes) else {
-                    failed(server, request, AbortReason::Program)?;
-                    return Ok(true);
-                };
-                ServeIn::Body {
-                    req,
-                    data,
-                    more: true,
-                }
-            }
-            Event::End => {
-                server.send(protocol::json(&ServeIn::Body {
-                    req,
-                    data: Data::empty(),
-                    more: false,
-                }))?;
-                return Ok(true);
-            }
+            Event::Body(data) => ServeIn::Body {
+                req,
+                data,
+                more: true,
+            },
+            Event::End => ServeIn::Body {
+                req,
+                data: Vec::new(),
+                more: false,
+            },
             Event::Message { data, binary } => ServeIn::Frame {
                 req,
-                data: protocol::Text(Vec::from(data)),
+                data: Vec::from(data),
                 binary,
             },
             Event::Closed {
@@ -553,7 +542,15 @@ fn receive(poll: &mut Poll, server: &mut Link, request: &mut Request) -> io::Res
                 let _ = result;
                 ServeIn::Close { req, code, reason }
             }
-        }))?;
+        };
+        server.message(
+            message
+                .encode()
+                .map_err(|error| invalid(error.to_string()))?,
+        )?;
+        if done {
+            return Ok(true);
+        }
     }
     Ok(request.upstream.closing() && request.upstream.drained())
 }
@@ -566,8 +563,8 @@ pub fn serve(
     status: fn(ServeOut) -> io::Result<()>,
 ) -> io::Result<()> {
     let pane = caller.pane;
-    let (_, route) = Route::WebviewServe { id: pane }.to_request();
-    let mut server = match api::stream(dir, Some(caller), route.as_str()) {
+    let route = Route::WebviewServe { id: pane };
+    let mut server = match api::stream(dir, Some(caller), &route) {
         Ok(Ok(link)) => link,
         Ok(Err(response)) => {
             return Err(io::Error::other(api::describe(
@@ -598,20 +595,15 @@ pub fn serve(
         }
         if !requests.iter().any(|request| request.upstream.backed_up()) {
             loop {
-                match server.next(&mut poll, Instant::now())? {
-                    Next::Text(text) => command(
-                        &mut poll,
-                        &mut server,
-                        &mut requests,
-                        path,
-                        protocol::decode(text.as_bytes())
-                            .map_err(|error| invalid(error.to_string()))?,
-                        status,
-                    )?,
+                let message = match server.next(&mut poll, Instant::now())? {
+                    Next::Text(text) => protocol::decode(text.as_bytes())
+                        .map_err(|error| invalid(error.to_string()))?,
+                    Next::Binary(bytes) => ServeOut::decode_binary(&bytes)
+                        .map_err(|error| invalid(error.to_string()))?,
                     Next::Wait => break,
                     Next::Shutdown | Next::Closed | Next::Gone => return Ok(()),
-                    Next::Binary(_) => return Err(invalid("binary webview serve message")),
-                }
+                };
+                command(&mut poll, &mut server, &mut requests, path, message, status)?;
                 if requests.iter().any(|request| request.upstream.backed_up()) {
                     break;
                 }

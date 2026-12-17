@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::harness::{
-    DEADLINE, Dir, Server, base64, contains, poll, quote, run_ko, run_program, stays, test_env,
-    text_of, wait_gone, which,
+    DEADLINE, Dir, Server, contains, poll, quote, run_ko, run_program, stays, test_env, text_of,
+    wait_gone, which,
 };
 use crate::harness::{enabled, ko};
 use crate::outer::{Keys, Outer};
@@ -498,7 +498,9 @@ fn an_exec_session_runs_through_a_live_master_that_the_server_adopts_and_retries
         json!({"argv": ["/bin/sh", "-c", "cat; printf err >&2; echo \"$0|$1|$K|$KO_RUNTIME|$(pwd -P)|[$KO_E2E_MARK]\"; exit 3", "it's", "$(touch HACK)"],
                "cwd": text_of(&work), "env": {"K": "a b'c"}, "stdin": true}),
     );
-    ws.send(&json!({"type": "stdin", "data": base64(b"hello")}));
+    ws.socket
+        .send(tungstenite::Message::binary(b"\x01hello".to_vec()))
+        .unwrap();
     ws.send(&json!({"type": "eof"}));
     let done = read_exec(&mut ws);
     assert_eq!(done.end, json!({"type": "exit", "status": 3}), "{done:?}");
@@ -565,13 +567,13 @@ fn an_exec_session_runs_through_a_live_master_that_the_server_adopts_and_retries
         work.join("a.started").exists() && work.join("b.started").exists()
     });
     let mut third = start_exec(s, "box", request("echo third"));
-    let crate::harness::Message::Text(refusal) = third.read() else {
-        panic!("a binary message in an exec session");
+    let crate::harness::Message::Binary(refusal) = third.read() else {
+        panic!("expected a binary stderr message");
     };
-    let refusal: Value = serde_json::from_str(&refusal).unwrap();
     assert_eq!(
-        refusal["type"], "stderr",
-        "the channel was refused before a session ended: {refusal}"
+        refusal.first(),
+        Some(&3),
+        "the channel was refused before a session ended: {refusal:?}"
     );
     release(&s.scratch, &fifos[0], "go");
     assert_eq!(read_exec(&mut first).stdout, b"held-a\n");

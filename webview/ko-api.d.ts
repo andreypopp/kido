@@ -1014,18 +1014,16 @@ export interface components {
             /** @constant */
             kind: "vt_mismatch";
         } & components["schemas"]["Version"]));
-        /**
-         * @description A message of the client of an exec session. The first one must be exec. The data of stdin is
-         *     at most 64 KiB before its encoding.
-         */
-        ExecClient: ({
-            /** @constant */
-            type: "exec";
-        } & components["schemas"]["ExecRequest"]) | {
+        ExecClient: {
             data: components["schemas"]["Base64"];
             /** @constant */
             type: "stdin";
-        } | {
+        } | components["schemas"]["ExecClientControl"];
+        /** @description The first message from an exec client must be exec. */
+        ExecClientControl: ({
+            /** @constant */
+            type: "exec";
+        } & components["schemas"]["ExecRequest"]) | {
             /** @constant */
             type: "eof";
         } | {
@@ -1046,10 +1044,6 @@ export interface components {
             };
             stdin: boolean;
         };
-        /**
-         * @description A message of the server in an exec session. After exit the server closes with 1000, and
-         *     after error with 1011. Error is the one way a session ends without exit.
-         */
         ExecServer: {
             data: components["schemas"]["Base64"];
             /** @constant */
@@ -1058,7 +1052,9 @@ export interface components {
             data: components["schemas"]["Base64"];
             /** @constant */
             type: "stderr";
-        } | ({
+        } | components["schemas"]["ExecServerControl"];
+        /** @description After exit the server closes with 1000, and after error with 1011. */
+        ExecServerControl: ({
             /** @constant */
             type: "exit";
         } | {
@@ -1746,18 +1742,6 @@ export interface components {
             /** @constant */
             type: "response";
         } | {
-            data: components["schemas"]["WebviewData"];
-            more: boolean;
-            req: number;
-            /** @constant */
-            type: "body";
-        } | {
-            binary: boolean;
-            data: components["schemas"]["Base64"];
-            req: number;
-            /** @constant */
-            type: "frame";
-        } | {
             code: components["schemas"]["CloseCode"];
             reason: components["schemas"]["CloseReason"];
             req: number;
@@ -1780,12 +1764,6 @@ export interface components {
             /** @constant */
             type: "request";
         } | {
-            data: components["schemas"]["WebviewData"];
-            more: boolean;
-            req: number;
-            /** @constant */
-            type: "body";
-        } | {
             req: number;
             /** @constant */
             type: "cancel";
@@ -1795,12 +1773,6 @@ export interface components {
             req: number;
             /** @constant */
             type: "upgrade";
-        } | {
-            binary: boolean;
-            data: components["schemas"]["WebviewData"];
-            req: number;
-            /** @constant */
-            type: "frame";
         } | {
             code: components["schemas"]["CloseCode"];
             reason: components["schemas"]["CloseReason"];
@@ -2116,7 +2088,6 @@ export interface components {
             serving: boolean;
         };
         WebviewBody: string;
-        WebviewData: string;
         WebviewHeaders: [
             string,
             string
