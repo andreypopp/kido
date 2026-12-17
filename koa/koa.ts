@@ -13,11 +13,14 @@ import type { AgentSession, SlashCommandSource } from "@earendil-works/pi-coding
 import { bashResult } from "./koa-transcript.ts";
 import { later } from "./koa-timer.ts";
 import { afterReply, respond, readBody, serveFile, wrongPostType } from "./koa-http.ts";
-import { frame, reloadPages } from "./koa-feed.ts";
+import { reloadPages, send } from "./koa-feed.ts";
+import { events, promptHistory } from "./koa-events.ts";
+import { setResolver } from "./koa-events-resolver.ts";
+import { dispatcher, frame } from "../webview/app/server.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { isRecord, errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import { webview, type RootStatus } from "../webview/index.ts";
-import { assemblePage, readPage, type PageSource } from "./koa-assemble.ts";
+import { APP_BUILD, assemblePage, readPage, type PageSource } from "./koa-assemble.ts";
 import { complete, findFd } from "./koa-complete.ts";
 import { exportParts, findSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic, type Source } from './runs.ts';
@@ -172,6 +175,7 @@ Koa:
   --pi PATH              Use this pi executable
   --metrics PATH         Write rendering metrics
   --metrics-mode MODE    Select applied, frame or probe metrics
+  --metrics-transport rpc  Measure the RPC feed
   --runtime NAME         Route tools to a runtime
 
 Use --option=value for a value that starts with -.
@@ -184,15 +188,18 @@ Everything after -- is message text.
   const metricsMode = parsed.values['metrics-mode'];
   if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new Error("--metrics-mode requires applied, frame or probe");
   if (metricsMode && !metricsFile) throw new Error("--metrics-mode requires --metrics");
+  const metricsTransport = parsed.values['metrics-transport'];
+  if (metricsTransport !== undefined && metricsTransport !== 'rpc') throw new Error("--metrics-transport requires rpc");
+  if (metricsTransport && !metricsFile) throw new Error("--metrics-transport requires --metrics");
   const executable = parsed.values.pi ?? "pi";
   const pass = restartArgs(parsed, undefined);
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
   type Served = { html: string; instance: string; hash: string };
   const source = await readPage(location), instance = randomUUID();
-  let served: Served = { html: assemblePage(source, instance, metrics), instance, hash: source.hash };
+  let served: Served = { html: assemblePage(source, instance, metrics, metricsTransport), instance, hash: source.hash };
   const swapPage = (source: PageSource) => {
     const instance = randomUUID();
-    served = { html: assemblePage(source, instance, metrics), instance, hash: source.hash };
+    served = { html: assemblePage(source, instance, metrics, metricsTransport), instance, hash: source.hash };
     reloadPages();
   };
   const identity = await installedIdentity(location).catch(() => undefined);
@@ -959,9 +966,32 @@ Everything after -- is message text.
         respond(response, 200, JSON.stringify(await (file ? tree.switchSession(file) : tree.newSession())));
       } catch (error) { if (root().view.life.type !== 'failed') { throw error; } respond(response, 409, JSON.stringify({ error: errorText(error) })); }
     };
+    const prepareEvents = (view: string | null, instance: string | null) => {
+      if (instance !== null && instance !== served.instance) return { type: 'reload' } satisfies PageRecord;
+      const id = view ?? root().id, target = tree.resolveView(id);
+      if (!target || target.agent.stopping) return { type: 'view_gone', view: id, parent: root().id } satisfies PageRecord;
+      if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
+      refreshRows(target.agent);
+      return { type: 'feed' as const, id, feed: target.type === 'job' ? jobFeed(target) : target.agent.view.feed };
+    };
+    setResolver({
+      events: (subscriber, view, instance, cursor) => {
+        const result = prepareEvents(view, instance);
+        if (result.type === 'feed') result.feed.open(subscriber, result.id, instance !== null, cursor ?? undefined);
+        else send(subscriber, JSON.stringify(result), 'end');
+      },
+      history: (view, sessionId) => {
+        const target = tree.resolveView(view ?? root().id);
+        if (!target || target.agent.stopping || target.type === 'job') throw new Error('that view is gone');
+        access(target.agent, 'any', sessionId ?? undefined);
+        return target.agent.view.feed.historyEntries();
+      },
+    });
+    const rpc = dispatcher({ 'koa-events': { calls: { promptHistory }, streams: { events } } }, APP_BUILD);
     const handle = async (request: IncomingMessage, response: ServerResponse) => {
       try {
         if (wrongPostType(request)) { respond(response, 415, "{}"); return; }
+        if (rpc(request, response)) return;
         const url = new URL(request.url ?? "/", "http://koa");
         if (metricsFile && request.method === "POST" && url.pathname === "/metrics") {
           const bytes = await readBody(request, 1 << 20);
@@ -980,9 +1010,11 @@ Everything after -- is message text.
           try { await write; } catch (error) { respond(response, 500, JSON.stringify({ error: errorText(error) })); return; }
           respond(response, 200, "{}"); return;
         }
-        if (request.method === "GET") {
-          const stale = url.pathname === "/events" && url.searchParams.has("koa") && url.searchParams.get("koa") !== served.instance;
-          if (stale) { const record: PageRecord = { type: "reload" }; respond(response, 200, `data: ${JSON.stringify(record)}\n\n`, "text/event-stream"); return; }
+        if (request.method === "GET" && url.pathname === "/events") {
+          const result = prepareEvents(url.searchParams.get('view'), url.searchParams.get('koa'));
+          if (result.type === 'feed') result.feed.handle(request, response, result.id);
+          else respond(response, 200, frame(JSON.stringify(result)), 'text/event-stream');
+          return;
         }
         if (await attached.handle(request, response, () => { if (stopping) throw new Error("koa is stopping"); })) return;
         const route = routes[url.pathname];
@@ -1003,10 +1035,8 @@ Everything after -- is message text.
         const view: unknown = request.method === "GET" ? url.searchParams.get("view") ?? undefined : isRecord(value) ? value.view : undefined;
         if (view !== undefined && typeof view !== 'string') { respond(response, 400, JSON.stringify({ error: 'A view must be a string' })); return; }
         const id = view ?? root().id, target = tree.resolveView(id);
-        const events = request.method === 'GET' && url.pathname === '/events';
         if (!target || target.agent.stopping) {
-          if (events) respond(response, 200, frame({ type: 'view_gone', view: id, parent: root().id } satisfies PageRecord), 'text/event-stream');
-          else respond(response, 404, JSON.stringify({ kind: 'view_gone', view: id, error: 'that view is gone' } satisfies ViewGone));
+          respond(response, 404, JSON.stringify({ kind: 'view_gone', view: id, error: 'that view is gone' } satisfies ViewGone));
           return;
         }
         const { agent } = target, entrySession = agent.view.state.sessionId;
@@ -1018,11 +1048,7 @@ Everything after -- is message text.
         }
         if (target.type !== 'job' && await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
         if (request.method === 'GET' && ['/images/', '/history', '/items'].some(path => url.pathname.startsWith(path))) access(agent, 'any', url.searchParams.get('sessionId') ?? undefined);
-        if (events) {
-          if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
-          refreshRows(agent);
-        }
-        if (target.type !== 'job' ? agent.view.feed.handle(request, response, id) : events && jobFeed(target).handle(request, response, id)) return;
+        if (target.type !== 'job' && agent.view.feed.handle(request, response, id)) return;
         if (request.method === "GET" && url.pathname === "/") {
           respond(response, 200, served.html, "text/html; charset=utf-8");
           return;

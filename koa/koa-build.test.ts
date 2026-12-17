@@ -5,15 +5,10 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { pageOptions } from './koa-assemble.ts';
 
 test('React and the shared UI stay within the page budget', async () => {
-  const root = fileURLToPath(new URL('.', import.meta.url));
-  const result = await build({
-    absWorkingDir: root, entryPoints: ['page/page.ts'], bundle: true, write: false,
-    format: 'esm', platform: 'browser', target: 'safari26', metafile: true, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
-    alias: { react: resolve(root, '../webview/ui/node_modules/react'), 'react-dom': resolve(root, '../webview/ui/node_modules/react-dom') },
-  });
+  const result = await build({ ...await pageOptions(new URL(import.meta.url)), entryPoints: ['page/page.ts'], write: false, metafile: true });
   let bytes = 0;
   for (const output of Object.values(result.metafile.outputs)) {
     for (const [path, input] of Object.entries(output.inputs)) {

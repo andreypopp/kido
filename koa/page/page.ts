@@ -13,6 +13,7 @@ import { composer } from './composer.ts';
 import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { fetchJSON, scoped, sessionOf, type Routes } from './http.ts';
+import { events, promptHistory } from 'koa-events';
 import { bashCommand } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
 import { createJobPage } from './job.ts';
@@ -52,7 +53,7 @@ declare global {
     __koSelect?: (id: string) => void;
     __koQuoteSelection?: () => { record: string; quote?: string } | undefined;
     __koComposer?: (state: { type: 'focus' | 'quote' } | { type: 'prompt' | 'prompt_quote'; record: string }) => void;
-    koaMetrics?: { flush(): Promise<void>; readonly after: number; readonly count: number; readonly items: WireItem[] };
+    koaMetrics?: { flush(): Promise<void>; timeHistory(transport: 'sse' | 'rpc'): Promise<number[]>; readonly after: number; readonly count: number; readonly items: WireItem[] };
   }
 }
 
@@ -1141,9 +1142,10 @@ function dockResized(height: number) {
   transcript.schedule();
 }
 const koaInstance = document.querySelector<HTMLMetaElement>('meta[name="koa-instance"]')?.content;
+const rpcFeed = document.querySelector<HTMLMetaElement>('meta[name="koa-feed"]')?.content === 'rpc';
 const metricsMode = document.querySelector<HTMLMetaElement>('meta[name="koa-metrics"]')?.content;
 const metrics: { mode: string; view?: string; bytes: number; pending: { t: number; stages: Stages }[]; samples: MetricsSample[]; timer?: number; writes: Promise<void>; frames: Set<Promise<void>>; waiting: (() => void)[]; error?: string } | undefined = metricsMode ? { mode: metricsMode, bytes: 0, pending: [], samples: [], timer: undefined, writes: Promise.resolve(), frames: new Set(), waiting: [], error: undefined } : undefined;
-const probe = metrics && install(() => transcript.frame(), metrics.mode === 'probe');
+const probe = metrics && install(transcript.frame, metrics.mode === 'probe');
 function sendMetrics(force = false) {
   if (!metrics || !force && !metrics.samples.length && !probe?.pending()) return;
   clearTimeout(metrics.timer); metrics.timer = undefined;
@@ -1160,12 +1162,22 @@ if (metrics) window.koaMetrics = {
     sendMetrics(true); await metrics.writes;
     if (metrics.error) throw Error(metrics.error);
   },
+  async timeHistory(transport) {
+    const binding = sessionOf(state), elapsed: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const start = performance.now();
+      if (transport === 'rpc') await promptHistory(binding.view ?? null, binding.sessionId ?? null);
+      else await fetchJSON('/history', undefined, 'GET', undefined, binding);
+      elapsed.push(performance.now() - start);
+    }
+    return elapsed;
+  },
   get after() { return activeCursor()?.after ?? -1; },
   get count() { return transcript.store.items.size; },
   get items() { return [...transcript.store.items.values()]; },
 };
 type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' | 'unread' }>;
-type Stream = { view?: string; source?: EventSource; retry?: number; delay: number; catchingUp: boolean };
+type Stream = { view?: string; source?: { close(): void }; retry?: number; delay: number; catchingUp: boolean };
 const rootStream: Stream = { delay: 200, catchingUp: false };
 let childStream: Stream | undefined, closed = false, failed = false;
 function hiddenRoot(record: RootRecord) {
@@ -1194,10 +1206,7 @@ function hiddenRoot(record: RootRecord) {
 }
 function disconnect(stream?: Stream) {
   if (!stream) return;
-  if (stream.source) {
-    stream.source.onopen = stream.source.onerror = stream.source.onmessage = null;
-    stream.source.close(); stream.source = undefined;
-  }
+  stream.source?.close(); stream.source = undefined;
   clearTimeout(stream.retry); stream.retry = undefined;
 }
 function beginSwitch(stream: Stream, next?: State) {
@@ -1260,22 +1269,19 @@ function connect(stream = rootStream, reset = false) {
   const target = stream === rootStream ? transcript.root?.store : activeCursor();
   const cursor = reset || switching?.stream === stream || !target?.epoch ? undefined : target;
   stream.catchingUp = !!cursor;
-  const query = new URLSearchParams({ koa: koaInstance ?? '' });
-  if (stream.view !== undefined) query.set('view', stream.view);
-  if (cursor) { query.set('epoch', cursor.epoch); query.set('after', String(cursor.after)); }
-  const source = stream.source = new EventSource('/events?' + query);
-  const current = () => !closed && !failed && stream.source === source && (stream === rootStream || stream === childStream);
-  source.onopen = () => { if (!current()) return; stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
-  source.onerror = () => {
-    if (!current()) return;
+  const opened = () => { stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
+  const lost = () => {
     if (!reloading && stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
     restart(stream);
   };
-  source.onmessage = event => {
-    if (!current()) return;
-    const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';
+  const fatal = (error: unknown) => {
+    failed = true; disconnect(rootStream); disconnect(childStream);
+    console.error(error);
+    setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
+  };
+  const applyRecord = (record: PageRecord, received: number) => {
+    const visibility = metrics && document.hidden ? 'hidden' : 'visible';
     try {
-      const record: PageRecord = JSON.parse(event.data);
       if (record.type === 'resume' || record.type === 'reset' || record.type === 'job-reset' || record.type === 'state' && record.view.type === 'job') stream.catchingUp = false;
       const presented = stream.view === sessionOf(state).view;
       if (record.type === 'flush' && !presented) return;
@@ -1292,7 +1298,7 @@ function connect(stream = rootStream, reset = false) {
           metrics.view = stream.view;
           for (const { t, stages } of pending) {
             if (request && request.fired >= stages.received) stages.request = request;
-            metrics.samples.push({ t, [kind]: at, bytes, clockError: Date.now() - at, ...kind === 'frame' && { stages } });
+            metrics.samples.push({ t, [kind]: at, bytes, clockError: Date.now() - at, stages });
             if (metrics.samples.length === 50) sendMetrics();
           }
           metrics.timer ??= setTimeout(sendMetrics, 250);
@@ -1307,11 +1313,43 @@ function connect(stream = rootStream, reset = false) {
         }
       }
     } catch (error) {
-      failed = true; disconnect(rootStream); disconnect(childStream);
-      console.error(error);
-      setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
+      fatal(error);
     }
   };
+  const current = (source: Stream['source']) => !closed && !failed && stream.source === source && (stream === rootStream || stream === childStream);
+  const stamp = () => metrics ? performance.timeOrigin + performance.now() : 0;
+  if (rpcFeed) {
+    const abort = new AbortController();
+    const source = stream.source = { close: () => abort.abort() };
+    void (async () => {
+      let first = true;
+      try {
+        for await (const record of events(stream.view ?? null, koaInstance ?? null, cursor ? { epoch: cursor.epoch, after: cursor.after } : null, abort.signal)) {
+          if (!current(source)) break;
+          if (first) { opened(); first = false; }
+          applyRecord(record, stamp());
+        }
+      } catch {}
+      if (current(source)) lost();
+    })();
+  } else {
+    const query = new URLSearchParams({ koa: koaInstance ?? '' });
+    if (stream.view !== undefined) query.set('view', stream.view);
+    if (cursor) { query.set('epoch', cursor.epoch); query.set('after', String(cursor.after)); }
+    const source = new EventSource('/events?' + query);
+    const connection = stream.source = { close() {
+      source.onopen = source.onerror = source.onmessage = null;
+      source.close();
+    } };
+    source.onopen = () => { if (current(connection)) opened(); };
+    source.onerror = () => { if (current(connection)) lost(); };
+    source.onmessage = event => {
+      if (!current(connection)) return;
+      const received = stamp();
+      try { applyRecord(JSON.parse(event.data), received); }
+      catch (error) { fatal(error); }
+    };
+  }
 }
 window.addEventListener('pagehide', () => { closed = true; disconnect(rootStream); disconnect(childStream); });
 window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); if (childStream) connect(childStream); } });

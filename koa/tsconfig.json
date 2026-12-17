@@ -12,10 +12,13 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
     "paths": {
+      "esbuild": ["./node_modules/esbuild/lib/main.d.ts"],
+      "typescript/unstable/sync": ["./node_modules/typescript/dist/api/sync/api.d.ts"],
+      "typescript/unstable/ast": ["./node_modules/typescript/dist/ast/index.d.ts"],
       "@earendil-works/pi-coding-agent": ["./node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"],
       "@earendil-works/pi-tui": ["./node_modules/@earendil-works/pi-tui/dist/index.d.ts"],
       "@earendil-works/pi-agent-core": ["./node_modules/@earendil-works/pi-agent-core/dist/index.d.ts"]
     }
   },
-  "include": ["*.ts", "../webview/*.ts", "testdata/*.ts", "testdata/scenarios/*.ts", "visual/*.ts"]
+  "include": ["*.ts", "../webview/*.ts", "../webview/app/*.ts", "scripts/build-page.ts", "scripts/measure-feed.ts", "testdata/*.ts", "testdata/scenarios/*.ts", "visual/*.ts"]
 }

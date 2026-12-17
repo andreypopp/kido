@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BackgroundJob } from "./koa-agent.ts";
-import { frame, forget, send, follow, expire, closeFeeds } from "./koa-feed.ts";
+import { send, follow, expire, closeFeeds, feedOpen, responseFeed, queryCursor, type Subscriber } from "./koa-feed.ts";
 import { LOG_CHUNK, readLog } from "./koa-job-log.ts";
-import type { LogChunk, PageRecord } from "./koa-records.ts";
+import type { FeedCursor, LogChunk, PageRecord } from "./koa-records.ts";
 import { mintId } from "./text.ts";
 
 type Cursor = { sent: number; busy: boolean; stateDue: boolean };
@@ -19,22 +19,17 @@ export const liveSource = (job: BackgroundJob): Source => ({
 export function jobView(source: Source, empty: () => void = () => {}) {
   const epoch = mintId();
   const lifetime = new AbortController();
-  const cursors = new WeakMap<ServerResponse, Cursor>();
-  const subscribers = new Set<ServerResponse>();
+  const cursors = new WeakMap<Subscriber, Cursor>();
+  const subscribers = new Set<Subscriber>();
   let currentState: PageRecord | undefined;
   const tailStart = (): number => source.logged() - source.tail().length;
   const flushed = source.flushed;
-  const sendState = (response: ServerResponse): void => { if (currentState) send(response, frame(currentState), "live"); };
-  const open = (response: ServerResponse): void => {
-    const end = source.logged();
-    send(response, frame({ type: "job-reset", view: source.id, epoch, start: tailStart(), end, data: source.tail().toString("base64") }), "reset");
-    cursors.set(response, { sent: end, busy: false, stateDue: false });
-  };
-  const pump = async (response: ServerResponse): Promise<void> => {
+  const sendState = (response: Subscriber): void => { if (currentState) send(response, JSON.stringify(currentState), "live"); };
+  const pump = async (response: Subscriber): Promise<void> => {
     const cursor = cursors.get(response);
     if (!cursor || cursor.busy) return;
     cursor.busy = true;
-    const owned = (): boolean => cursors.get(response) === cursor && !lifetime.signal.aborted && !response.destroyed && !response.writableEnded;
+    const owned = (): boolean => cursors.get(response) === cursor && !lifetime.signal.aborted && subscribers.has(response) && feedOpen(response);
     try {
       while (owned() && cursor.sent < source.logged()) {
         const start = cursor.sent, base = tailStart();
@@ -46,16 +41,29 @@ export function jobView(source: Source, empty: () => void = () => {}) {
           end = chunk.end; data = chunk.data;
         }
         if (!owned()) return;
-        send(response, frame({ type: "job-append", view: source.id, epoch, start, data }), "live");
+        send(response, JSON.stringify({ type: "job-append", view: source.id, epoch, start, data }), "live");
         cursor.sent = end;
       }
-    } catch { if (owned()) send(response, "", "end"); }
+    } catch { if (owned()) send(response, [], "end"); }
     finally {
       cursor.busy = false;
       if (owned() && cursor.stateDue) { cursor.stateDue = false; sendState(response); }
     }
   };
+  const open = (response: Subscriber, view: string, document: boolean, cursor?: FeedCursor): void => {
+    follow(subscribers, response, view, document, empty);
+    if (cursor?.epoch === epoch && Number.isSafeInteger(cursor.after) && cursor.after >= 0 && cursor.after <= source.logged()) {
+      cursors.set(response, { sent: cursor.after, busy: false, stateDue: true });
+      void pump(response);
+    } else {
+      sendState(response);
+      const end = source.logged();
+      send(response, JSON.stringify({ type: "job-reset", view: source.id, epoch, start: tailStart(), end, data: source.tail().toString("base64") }), "reset");
+      cursors.set(response, { sent: end, busy: false, stateDue: false });
+    }
+  };
   return {
+    open,
     state(record: Extract<PageRecord, { type: "state" }>): void {
       currentState = record;
       for (const response of subscribers) {
@@ -69,15 +77,9 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     handle(request: IncomingMessage, response: ServerResponse, view: string): boolean {
       const url = new URL(request.url ?? "/", "http://koa");
       if (request.method !== "GET" || url.pathname !== "/events") return false;
-      response.once("close", () => forget(response));
-      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      const subscriber = responseFeed(response);
       response.flushHeaders();
-      follow(subscribers, response, view, url.searchParams.has("koa"), empty);
-      const after = Number(url.searchParams.get("after") ?? "");
-      if (url.searchParams.get("epoch") === epoch && Number.isSafeInteger(after) && after >= 0 && after <= source.logged()) {
-        cursors.set(response, { sent: after, busy: false, stateDue: true });
-        void pump(response);
-      } else { sendState(response); open(response); }
+      open(subscriber, view, url.searchParams.has("koa"), queryCursor(url.searchParams, 0));
       return true;
     },
     async earlier(requestEpoch: string, before: number, signal: AbortSignal): Promise<LogChunk | undefined> {

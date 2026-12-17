@@ -10,6 +10,8 @@ export async function installedIdentity(location: URL): Promise<string> {
   const all = [
     ...await files(koa, 'koa/', name => !name.endsWith('.test.ts') && !['page.html', 'page.css', 'page.js'].includes(name)),
     ...await files(new URL('webview/', root), 'webview/', name => !name.endsWith('.md')),
+    ...await files(new URL('webview/app/', root), 'webview/app/', name => name === 'server.ts'),
+    ...await files(new URL('webview/app/', root), 'webview/app/', name => name === 'server.ts'),
   ].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const hash = createHash('sha256');
   for (const [name, url] of all) hash.update(name + '\0').update(await readFile(url)).update('\0');

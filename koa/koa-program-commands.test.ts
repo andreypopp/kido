@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile, rm, mkdir, cp, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
@@ -23,8 +23,7 @@ test('startup failures release the view before exiting', async t => {
 test('page assets stay with the running program', async t => {
   const dir = await mkdtemp('/tmp/koa-page-install-');
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve('../build/koa/share/koa/koa'), join(dir, 'koa'), { recursive: true });
-  await symlink(resolve('../webview'), join(dir, 'webview'));
+  await cp(resolve('../build/koa/share/koa'), dir, { recursive: true });
   await writeFile(join(dir, 'koa/page.html'), '<head><!-- style --></head><body>original<!-- script --></body>');
   await writeFile(join(dir, 'koa/page.css'), 'original-style');
   await writeFile(join(dir, 'koa/page.js'), 'original-script');
@@ -38,8 +37,7 @@ test('page assets stay with the running program', async t => {
 
 test('a listener startup failure closes pi', async t => {
   const dir = await mkdtemp('/tmp/koa-listen-failure-'); t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve('../build/koa/share/koa/koa'), join(dir, 'koa'), { recursive: true });
-  await mkdir(join(dir, 'webview'));
+  await cp(resolve('../build/koa/share/koa'), dir, { recursive: true });
   const marker = join(dir, 'socket');
   await writeFile(join(dir, 'webview/index.ts'), `import {webview as real} from ${JSON.stringify(new URL('../webview/index.ts', import.meta.url).href)};import {writeFileSync} from 'node:fs';export async function webview(server,options){const listen=server.listen;server.listen=function(path,...args){writeFileSync(${JSON.stringify(marker)},path);writeFileSync(path,'occupied');return listen.call(this,path,...args)};return real(server,options);}`);
   const child = spawn(process.execPath, [join(dir, 'koa/koa.ts'), '--browser', '--pi', realPi], { env: { ...process.env }, stdio: 'pipe' });

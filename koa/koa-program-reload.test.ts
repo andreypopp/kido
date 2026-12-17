@@ -14,12 +14,10 @@ const urls = (app: App) => (app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\/
 async function install(t: TestContext) {
   const dir = await mkdtemp("/tmp/koa-reload-");
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve("../build/koa/share/koa/koa"), join(dir, "koa"), { recursive: true });
-  await symlink(resolve("../build/koa/share/koa/webview"), join(dir, "webview"));
+  await cp(resolve("../build/koa/share/koa"), dir, { recursive: true });
   return dir;
 }
 const updatePage = async (dir: string) => writeFile(join(dir, "koa/page.html"), (await readFile(join(dir, "koa/page.html"), "utf8")).replace("<title>koa</title>", "<title>RELOADED-MARKER</title>"));
-const updateProgram = async (dir: string) => writeFile(join(dir, "koa/koa-identity.ts"), (await readFile(join(dir, "koa/koa-identity.ts"), "utf8")) + "\n// program change\n");
 const saved = async ({ cwd, sessions }: { cwd: string; sessions: string }) => ["--session", await writeSession(cwd, sessions, 1, "saved")];
 
 const instanceOf = (html: string) => html.match(/name="koa-instance" content="([^"]+)"/)?.[1] ?? "";
@@ -80,8 +78,8 @@ test("/reload keeps the process and page when the program changed", async t => {
   const dir = await install(t);
   const app = await realFixture(t, { replies: [], program: join(dir, "koa/koa.ts"), setup: saved });
   const before = await (await fetch(app.base)).text();
-  await updateProgram(dir);
-  await updatePage(dir);
+  const server = join(dir, 'webview/app/server.ts');
+  await writeFile(server, await readFile(server, 'utf8') + '\n');
   assert.deepEqual((await (await reload(app)).json()).action, { type: "none" });
   await app.until(note("reloaded · /restart needed to load the new koa"));
   assert.equal(urls(app), 1);

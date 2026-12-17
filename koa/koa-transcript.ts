@@ -13,8 +13,8 @@ import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, type Annotation } from "./koa-records.ts";
 import { isRelation, isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult } from "./koa-records.ts";
-import { send, forget, follow, expire, closeFeeds } from "./koa-feed.ts";
+import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor } from "./koa-records.ts";
+import { send, follow, expire, closeFeeds, feedOpen, responseFeed, queryCursor, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import type { JobPlace, AgentRef, AgentOutcome, JobRef, JobEnd, Inbound, AgentDetails, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -186,7 +186,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   let items: Item[] = [];
   let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
   let assistant: number | undefined;
-  let subscribers = new Set<ServerResponse>();
+  const subscribers = new Set<Subscriber>();
   const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
   const posts = new Map<string, Assistant>();
   const postStarts = new Map<string, number>();
@@ -203,7 +203,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     return historyFacts(item, itemTopic(item), bound, transient);
   };
   let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
-  const unreadFrame = () => unreadRecord ? frame(JSON.stringify(unreadRecord)) : '';
+  const unreadRecords = () => unreadRecord ? [JSON.stringify(unreadRecord)] : [];
   const foldChanged = (changes: readonly TopicChange[]) => {
     if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
     for (const change of changes) if (change.type === 'listing' || change.type === 'merge') {
@@ -317,12 +317,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const pendingTimes: { seq: number; index: number; edge: 'started' | 'ended'; at: number }[] = [];
   const pendingTools = new Map<string, { type: "running"; content: Content } | { type: "done"; content: Content; error: boolean; at?: number; durationMs?: number; structuredContent?: unknown; details?: unknown }>();
   let flushTimer: NodeJS.Timeout | null = null;
-  const frame = (json: string): string => "data: " + json + "\n\n";
-  const body = (req: ServerResponse, text: string, mode: "live" | "reset" | "end" = "end"): void => send(req, text, mode, counters);
-  const broadcast = (record: PageRecord): void => {
-    const line = frame(JSON.stringify(record));
-    for (const req of subscribers) body(req, line, "live");
-  };
+  const body = (req: Subscriber, text: string | string[], mode: "live" | "reset" | "end"): void => send(req, text, mode, counters);
+  const broadcast = (record: PageRecord): void => broadcastRecord(subscribers, JSON.stringify(record), counters);
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
   const window = (before: number, selection?: RootSelection) => {
     before = head(before);
@@ -361,13 +357,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       return current?.at === row.at && current.count === row.count && current.first === row.first;
     })) return;
     unreadRecord = record;
-    if (notify) {
-      const line = unreadFrame();
-      for (const req of subscribers) body(req, line, 'live');
-    }
+    if (notify) broadcast(record);
     unreadChanged?.();
   };
-  const reset = (): string => { const { items: rows, more } = window(items.length); return unreadFrame() + frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
+  const reset = (): string[] => { const { items: rows, more } = window(items.length); return [...unreadRecords(), JSON.stringify({ type: 'reset', epoch, items: rows, more })]; };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
@@ -720,8 +713,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const req of [...subscribers]) body(req, record, "reset");
   };
 
-  const catchUp = (after: number): string => {
-    let replay = unreadFrame();
+  const catchUp = (after: number): string[] => {
+    const replay = unreadRecords();
     const corrected = new Set<number>();
     for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
     for (let seq = after + 1; seq < items.length; seq++) {
@@ -733,8 +726,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       corrected.add(seq);
     }
-    for (const item of published(corrected)) replay += frame(JSON.stringify({ type: 'item', item } satisfies PageRecord));
-    return replay + frame(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
+    for (const item of published(corrected)) replay.push(JSON.stringify({ type: 'item', item } satisfies PageRecord));
+    replay.push(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
+    return replay;
   };
   const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => Item | undefined = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
@@ -768,6 +762,28 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     flushTimer = null;
     closeFeeds(subscribers);
   };
+  const open = (subscriber: Subscriber, view: string, document: boolean, cursor?: FeedCursor): void => {
+    if (counters) counters.opens++;
+    flush();
+    if (currentState) body(subscriber, JSON.stringify(currentState), "live");
+    if (cursor?.epoch === epoch) {
+      if (counters) counters.cursors++;
+      if (!Number.isSafeInteger(cursor.after) || cursor.after < -1) { body(subscriber, [], "end"); return; }
+      body(subscriber, catchUp(cursor.after), "reset");
+    } else { if (counters) counters.resets++; body(subscriber, reset(), "reset"); }
+    if (!feedOpen(subscriber)) return;
+    follow(subscribers, subscriber, view, document);
+    if (counters) body(subscriber, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), "live");
+  };
+  const historyEntries = () => {
+    const entries: string[] = [];
+    for (let index = items.length - 1; index >= 0 && entries.length < 100; index--) {
+      const item = items[index];
+      const text = (item?.kind === 'user' ? item.text : item?.kind === 'bash' ? (item.excludeFromContext ? '!!' : '!') + item.command : '').trim();
+      if (text && entries.at(-1) !== text) entries.push(text);
+    }
+    return { entries };
+  };
   const handle = (request: IncomingMessage, req: ServerResponse, view: string): boolean => {
     const url = new URL(request.url ?? "/", "http://ko");
     if (request.method === "GET" && url.pathname.startsWith("/images/")) {
@@ -775,13 +791,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!image) { respond(req, 404, "{}"); return true; }
       void serveFile(req, image.path, image.ref.id + "." + (imageExtensions[image.ref.mimeType] ?? "bin"), 410);
     } else if (request.method === 'GET' && url.pathname === '/history') {
-      const history: string[] = [];
-      for (let index = items.length - 1; index >= 0 && history.length < 100; index--) {
-        const item = items[index];
-        const text = (item?.kind === 'user' ? item.text : item?.kind === 'bash' ? (item.excludeFromContext ? '!!' : '!') + item.command : '').trim();
-        if (text && history.at(-1) !== text) history.push(text);
-      }
-      respond(req, 200, JSON.stringify({ entries: history }));
+      respond(req, 200, JSON.stringify(historyEntries()));
     } else if (request.method === "GET" && url.pathname === "/items") {
       flush();
       const before = Number(url.searchParams.get("before"));
@@ -789,20 +799,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
       else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
     } else if (request.method === "GET" && url.pathname === "/events") {
-      if (counters) counters.opens++;
-      req.once("close", () => forget(req));
-      flush();
-      req.writeHead(200, { "Content-Type": "text/event-stream" });
-      if (currentState) body(req, frame(JSON.stringify(currentState)), "live");
-      if (url.searchParams.get("epoch") === epoch) {
-        if (counters) counters.cursors++;
-        const after = Number(url.searchParams.get("after") ?? -1);
-        if (!Number.isSafeInteger(after) || after < -1) { body(req, ""); return true; }
-        body(req, catchUp(after), "reset");
-      } else { if (counters) counters.resets++; body(req, reset(), "reset"); }
-      if (req.writableEnded || req.destroyed) return true;
-      follow(subscribers, req, view, url.searchParams.has("koa"));
-      if (counters) body(req, frame(JSON.stringify(flushRecord(counters.bytes, counters.flushes))), "live");
+      open(responseFeed(req), view, url.searchParams.has("koa"), queryCursor(url.searchParams, -1));
     } else return false;
     return true;
   };
@@ -885,5 +882,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    open, historyEntries, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

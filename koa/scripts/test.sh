@@ -41,17 +41,21 @@ visual)
 	./node_modules/.bin/playwright install webkit
 	exec node visual/main.ts
 	;;
-test) ;;
+test|measure) ;;
 *) echo "unknown check: $mode" >&2; exit 1 ;;
 esac
 make --no-print-directory -C "$repo" build-fake-ko
 KO_FAKE_KO="$repo/target/debug/fake_ko"
 export KO_FAKE_KO
 make --no-print-directory build
+if [ "$mode" = measure ]; then
+	./node_modules/.bin/playwright install webkit
+	exec node scripts/measure-feed.ts --out ../build/koa-measure
+fi
 if [ "$#" -gt 0 ]; then
 	exec ../scripts/quiet-limit 180 -- node --test --test-timeout=60000 --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./testdata/start-reporter.mjs --test-reporter-destination=stdout "$@"
 fi
-set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts visual/pixels.test.ts
+set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts ../webview/app/app.test.ts visual/pixels.test.ts
 for file in koa-*.test.ts agents.test.ts; do
 	case " $* " in *" $file "*) ;; *) set -- "$@" "$file" ;; esac
 done
