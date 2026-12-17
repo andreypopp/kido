@@ -7,10 +7,12 @@ import { randomUUID } from "node:crypto";
 import { webview } from "../../webview/index.ts";
 import { dispatcher, encoded, RpcError } from "../../webview/app/server.ts";
 import { queueFeed, send, type Subscriber } from "../koa-feed.ts";
-import { APP_BUILD, assemblePage, readPage } from "../koa-assemble.ts";
+import { builtPage } from "../koa-build-fixture.ts";
 import { attachments } from "../koa-attach.ts";
 import type { Upload } from '../../webview/app/types.ts';
-import { respond } from "../koa-http.ts";
+const respond = (response: ServerResponse, status: number, body: string, type = 'application/json') => {
+  response.writeHead(status, { 'Content-Type': type }).end(body);
+};
 import { fileBlob } from '../koa-file.ts';
 import { stepFileAt } from '../koa-editor.ts';
 import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
@@ -32,7 +34,8 @@ if (!build) throw Error(`${module} has no scenario ${method}`);
 const scenario = build(dir);
 const { open, steps, files } = module === 'topics' ? scenario : singleTopicScenario(scenario);
 
-const instance = randomUUID();
+const processId = randomUUID();
+const { build: pageBuild, document: html } = builtPage();
 const selection: [string, { type: 'topic'; topic: typeof fixtureTopic }][] = [];
 if (module !== 'topics') {
   const records = [...scenario.open, ...scenario.steps.flatMap(step => step.on === 'next' || step.on === 'events' ? step.records : [...(Array.isArray(step.before) ? step.before : []), ...(Array.isArray(step.after) ? step.after : [])])];
@@ -42,7 +45,7 @@ if (module !== 'topics') {
     sessions.add(record.sessionId); selection.push([record.sessionId, { type: 'topic', topic: fixtureTopic }]);
   }
 }
-const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance).replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
+const page = html.replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
 const store = mkdtempSync(join(tmpdir(), `koa-replay-${process.pid}-`));
 const attached = attachments(store);
 
@@ -92,8 +95,8 @@ const mismatch = (response: ServerResponse, text: string) => { mismatches++; las
 
 push(open);
 
-async function* events(view: string | null, id: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
-  if (id !== null && id !== instance) { yield { type: 'reload' } satisfies PageRecord; return; }
+async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+  yield { type: 'hello', process: processId } satisfies PageRecord;
   const queue = queueFeed(signal);
   try {
     await serial(async () => {
@@ -227,7 +230,7 @@ const rpc = dispatcher({ 'koa-files': {
     },
     stepFile: ({ view }: { view?: string }, seq: number, index: number) => stepFileAt(pathAt(view ?? null, seq, index), dir, dir),
   },
-}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, APP_BUILD);
+}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, pageBuild);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });

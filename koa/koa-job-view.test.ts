@@ -16,10 +16,10 @@ test("an expired feed ends even while its pump is reading the disk", async t => 
   const view = jobView({ id: "j", log, logged: () => 200000, tail: () => Buffer.alloc(1000), flushed: () => gate });
   const signal = new AbortController().signal;
   const first = queueFeed(signal), second = queueFeed(signal);
-  view.open(first.subscriber, 'j', false);
+  view.open(first.subscriber, 'j');
   const { epoch } = JSON.parse(first.take() ?? '');
   assert.notEqual(epoch, "");
-  view.open(second.subscriber, 'j', false, { epoch, after: 0 });
+  view.open(second.subscriber, 'j', { epoch, after: 0 });
   view.expire('root');
   assert.deepEqual(JSON.parse(second.take() ?? ''), { type: 'view_gone', view: 'j', parent: 'root' });
   assert.equal(second.subscriber.closed, true);

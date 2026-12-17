@@ -63,21 +63,31 @@ function args(body: string): unknown[] | undefined {
   }
 }
 
-export function dispatcher(modules: Record<string, Module>, build: string, idleMs = 30_000): (request: IncomingMessage, response: ServerResponse) => boolean {
-  const uploads = new Map<string, UploadCall>();
-  return (request, response) => {
-    const target = request.url;
-    if (!target?.startsWith("/@rpc/")) return false;
-    void dispatch(request, response, target, modules, build, uploads, idleMs).catch((error: unknown) => {
-      if (response.destroyed) return;
-      if (response.headersSent) response.destroy();
-      else json(response, 500, errorBody(error));
-    });
-    return true;
+function routing(modules: Record<string, Module>, build: string, idleMs = 30_000) {
+  const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
+  return {
+    handle(request: IncomingMessage, response: ServerResponse): boolean {
+      const target = request.url;
+      if (!target?.startsWith("/@rpc/")) return false;
+      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal).catch((error: unknown) => {
+        if (response.destroyed) return;
+        if (response.headersSent) response.destroy();
+        else json(response, 500, errorBody(error));
+      });
+      return true;
+    },
+    retire() {
+      lifetime.abort(new Error("App build changed"));
+      for (const upload of uploads.values()) upload.abort(lifetime.signal.reason);
+    },
   };
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number) {
+export function dispatcher(modules: Record<string, Module>, build: string, idleMs?: number): (request: IncomingMessage, response: ServerResponse) => boolean {
+  return routing(modules, build, idleMs).handle;
+}
+
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -103,14 +113,14 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
   const abort = new AbortController();
   response.once("close", () => abort.abort());
-  if (request.method === "POST" && call) return runCall(request, response, call, build, abort.signal, uploads, idleMs);
+  if (request.method === "POST" && call) return runCall(request, response, call, build, abort.signal, uploads, idleMs, lifetime);
   if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
   if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
   if (bytes) return runBytes(request, response, url, bytes, build, abort.signal);
   return runStream(response, url, stream!, build, abort.signal);
 }
 
-async function runCall(request: IncomingMessage, response: ServerResponse, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number) {
+async function runCall(request: IncomingMessage, response: ServerResponse, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal) {
   if (!checkBuild(request, response, build)) return;
   let body = "";
   let bytes = 0;
@@ -124,7 +134,10 @@ async function runCall(request: IncomingMessage, response: ServerResponse, call:
   try { parameters = JSON.parse(body); }
   catch { response.writeHead(400).end(); return; }
   if (signal.aborted) return;
-  if (!Array.isArray(parameters)) return runUploadOpen(response, parameters, call, uploads, idleMs);
+  if (!Array.isArray(parameters)) {
+    if (lifetime.aborted) { json(response, 409, { reload: true }); return; }
+    return runUploadOpen(response, parameters, call, uploads, idleMs);
+  }
   writeResult(response, await call(...[...parameters, signal] as never[]));
 }
 
@@ -437,14 +450,15 @@ export function register(modules: Record<string, Module>, install: Install, docu
   app = { modules, install, document };
 }
 
-let serving: { build: string; document: string; dispatch: ReturnType<typeof dispatcher>; view?: Webview } | undefined;
+let serving: { build: string; document: string; route: ReturnType<typeof routing>; view?: Webview } | undefined;
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
 
 function replacePage(state: NonNullable<typeof serving>, modules: Record<string, Module>, build: string, document: string): boolean {
   if (state.build === build) return false;
-  Object.assign(state, { build, document, dispatch: dispatcher(modules, build) });
+  state.route.retire();
+  Object.assign(state, { build, document, route: routing(modules, build) });
   return true;
 }
 
@@ -508,11 +522,11 @@ export async function serve(options?: { target?: "pane" | "browser" }): Promise<
     build = installed.build;
     document = await publishedDocument(path, manifest, before);
   }
-  const state: NonNullable<typeof serving> = { build, dispatch: dispatcher(modules, build), document };
+  const state: NonNullable<typeof serving> = { build, route: routing(modules, build), document };
   serving = state;
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];
-    if (state.dispatch(request, response)) return;
+    if (state.route.handle(request, response)) return;
     if (request.method === "GET" && path === "/") {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(state.document);
     } else response.writeHead(404).end();

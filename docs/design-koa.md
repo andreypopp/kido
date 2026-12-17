@@ -28,7 +28,8 @@ record shapes, command catalogs and tool schemas.
 
 ### Ownership
 
-`koa/koa.ts` connects the HTTP server, the agent tree and the page.
+`koa/koa-main.ts` connects the agent tree, the page's server
+functions and the runtime's `serve()`.
 `koa/koa-agents.ts` owns the tree. Each agent has a pi
 `AgentSessionRuntime`, its own services and extension instance, and
 one view from `koa/koa-view.ts`. The process shares one
@@ -51,20 +52,24 @@ this harness; its classification belongs to the status model.
 
 ### Startup and the SDK boundary
 
-`koa/bin/koa` checks Node and pi before it starts the program.
-The host needs Node 24 or later and an installed pi. The client that
+The launcher that `koapp build` writes checks Node before it starts
+the bundle, and the program exits 127 when no pi is on `PATH` and
+none is named. The host needs Node 24 or later and an installed pi. The client that
 shows the page needs neither. `koa/koa-child.ts` finds pi's package
 from its executable, including Homebrew's wrapper layout.
 `koa/koa-sdk.ts` loads that package, not a second installed copy,
 and refuses a pi that is older than the one koa was built against
 (`checkPiVersion`): koa reads pi's private fields, so an older pi is
 a start failure with a message, not a later fault.
-Its resolve hook applies only to imports from koa's own directory,
-so a user's extension keeps its own module resolution.
-
-The installed program has no `node_modules`. It uses the selected
-pi's SDK and supporting modules; the page's dependencies are bundled
-at build time. Node's compile cache is enabled before the SDK loads.
+The installed program has no `node_modules` and registers no resolve
+hook. It is one bundle (`server.js`) with its packages, such as
+`typebox` and `marked`; pi is never a value import of the bundle.
+The values of the selected pi's SDK come from `loadSdk` and reach
+the code that uses them as arguments, because a bundled import of
+pi would carry pi's CommonJS dependencies, and an external one would
+load before `loadSdk` can name the pi. `koa/koa-resume.ts` is the
+exception: it runs as its own source file beside the bundle and
+imports pi itself. Node's compile cache is enabled before the SDK loads.
 The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types.
@@ -116,7 +121,8 @@ terminal UI. Custom components reject, and theme switching reports
 that it is unsupported. The session binds in RPC mode. Loader and
 extension-handler errors become notices.
 
-Each page route declares its access and scope in `koa/koa.ts`.
+Each server function declares its access and scope in
+`koa/koa-api.ts`.
 Session actions wait for readiness. Startup dialogs can be answered
 before readiness, and completion and uploads have their own access
 rules. Do not replace these declarations with a general ready check:
@@ -185,11 +191,11 @@ protocol version and no hash of the wire types: those find a changed
 type, not a changed meaning, and would permit a new page beside an
 old program.
 
-After the session reload, koa reads the installed page, then
-`koa/koa-identity.ts` hashes the installed program and webview SDK
-without the page files. The order matters: an install that runs
-during the read cannot pair a new page with the old program, because
-the program is read last.
+After the session reload, koa asks the runtime's `refresh()`
+(design-node-app.md, "The runner"), which reads the installed
+manifest: the server hash first, then the page's build. An install
+that runs during the read cannot pair a new page with the old
+program.
 
 - If the program changed, `/reload` does not restart koa: a restart
   ends running work, and only the user decides that. The old
@@ -197,14 +203,16 @@ the program is read last.
   that `/restart` is needed to load the new koa. A failed program
   read counts as no change.
 - If the program is equal and the page changed, koa swaps the served
-  document ("One document, one instance"). The notice says when the
+  document and sends the reload record ("One document, one
+  process"). The notice says when the
   agents were not reloaded because one was busy.
 - If the page cannot be read, the old document stays, with a warning
   notice.
 
 `make -C koa install` is atomic for a running koa: it copies to
 `share/koa.new` and renames, so a read sees the old files, the new
-files or no files, never half of a file.
+files or no files, never half of a file. A build publishes its
+manifest last (design-node-app.md, "The build").
 
 A process replacement is the only way to load new program code.
 Node's ESM cache has no eviction, and the state that must survive
@@ -218,8 +226,10 @@ root session file when one exists, or on the original startup
 arguments otherwise.
 
 The new process is the `koa` that koa's own `PATH` names at the
-restart, not the running script, so a `brew upgrade` or a `make
-install` takes effect. koa does not ask a login shell: the new
+restart, not the running bundle, so a `brew upgrade` or a `make
+install` takes effect. A koa started from a checkout
+(`koa/koa.ts`, which sets `KOA_CHECKOUT` for koa alone) runs that
+launcher again, which builds and starts the checkout's bundle. koa does not ask a login shell: the new
 process inherits koa's environment, so a lookup on that same `PATH`
 finds the program that a later `koa` in it would run. A host pane
 got that `PATH` from the login shell at its start (design.md,
@@ -457,36 +467,30 @@ the `/restart` replacement, which is koa again, gets it back. The
 agent extension does not remove it: in plain pi, which does not
 report, a child that reports speaks for the pane.
 
-### One document, one instance
+### One document, one process
 
-`koa/koa-assemble.ts` combines HTML, CSS and JavaScript into one
-response. Remote page loads otherwise pay a round trip for each
-asset. It hashes the exact bytes that it reads, so the page identity
-and the document cannot come from two reads. It reads the files twice
-and refuses the page when the two hashes differ: one install rename
-can mix at most one of the reads, so equal hashes mean a page of one
-build. koa assembles the
-document at startup and serves that copy until `/reload` swaps it
-("Reload, restart and failure"); a page load never reads the files.
-koa also reads the shell-completion script at startup.
+`koapp build` makes koa's page one document with its script and
+styles inline, so a remote page load pays no round trip for each
+asset, and the runtime serves it (design-node-app.md, "The
+build"). koa reads the shell-completion script at startup.
 
-`koa/koa.ts` also runs from a checkout, with no install: when
-`page/page.ts` is beside it, koa bundles the page in memory with the
-checkout's esbuild instead of reading the built files, so `/reload`
-serves the edited page. `/restart` then runs the same source file
-again, not the `koa` on PATH.
+The document is static, so a fact of the process reaches the page
+on the feed: the first record of every `events` stream is `hello`,
+with the process's id and, under `--metrics`, the measure. The id
+is the lifetime of the uploads ("Drafts"), and it ties a page to
+one process: a later `hello` with another id, after a `/restart`,
+reloads the page. The build identity of the runtime ties a page to
+one build: a call or stream of another build gets `reload`. Both
+are reload boundaries, not support for old record formats.
 
-The document carries an instance identity. It identifies the served
-document, not the process: a swap makes a new instance. Each event
-stream open sends it back. A different identity gets a reload record
-rather than new state for an old page. This also covers hidden pages
-and browser back/forward restoration. It is a reload boundary, not
-support for old record formats.
+`koa/koa.ts` runs koa from a checkout: it runs `make -C koa build`
+and starts the built bundle, so a page edit reaches a running koa
+through `make -C koa watch` and `/reload`, and `/restart` runs it
+again (docs/dev-koa.md, "Build, install and run").
 
-A swap writes the reload record to each open event stream that named
-an instance, agent feeds and job feeds, and ends
-it (`reloadPages` in `koa/koa-feed.ts`). A stream that named no
-instance belongs to no document and is not touched. The page that
+A page swap writes the reload record to each open event stream,
+agent feeds and job feeds, and ends it (`reloadPages` in
+`koa/koa-feed.ts`). The page that
 sent `/reload` gets its reload on its stream as every other page
 does; the notice is a koa-owned item, so the new document shows it.
 Browser mode keeps its port and tab. The swap takes no cause, so a
@@ -566,7 +570,7 @@ focus back to the "…". When a subagent or job ends, every stream of
 its view gets a gone-view record that names the root and ends; the
 host moves no one, and the client returns to the root. A stream that
 opens for a view that is gone gets the same record in a 200 event
-stream, and ends, as a stale instance gets its reload record; the
+stream, and ends, as a page of another build gets its reload; the
 other requests get 404 with the gone-view body. So the page has one
 path for an ended view and does not retry it. A stream sends state
 before transcript data, since links and image requests need the new
@@ -623,8 +627,9 @@ and validates them as untrusted input; a draft without a session id
 stays in memory. Each entry has the time its session last showed or changed:
 at start the page removes entries older than 30 days and keeps the
 50 newest. Attachments are kept as references, with the upload
-lifetime of the koa process (`koa-uploads` in the page's head,
-which `/reload` keeps): a new process has removed the uploads, so
+lifetime of the koa process (the id of the feed's `hello`, which
+`/reload` keeps; the page applies the stored references on the
+first `hello`): a new process has removed the uploads, so
 the page drops the references and keeps the text. In Kido.app the
 origin's store lives as long as the pane on that client
 (design-app.md, "Sandbox"), so drafts survive the view's eviction,

@@ -12,7 +12,8 @@ import { readFile } from "node:fs/promises";
 import { sessionOf, type FeedCursor, type PageRecord, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { calls, files } from './koa-calls.ts';
+import { calls } from './koa-calls.ts';
+import { attachment, image, stepFile, pathPreview, jobLog } from './koa-files.ts';
 import { bytesUrl } from './koa-program-fixture.ts';
 import type { Attachment } from './koa-records.ts';
 import { RpcError } from '../webview/app/client.ts';
@@ -904,7 +905,7 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime = 'uploads') {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime: string | null = 'uploads') {
   const localStorage = { get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null, getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) };
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
@@ -980,7 +981,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const listeners = new Map<string, (event: unknown) => void>(), captures = new Map<string, (event: unknown) => void>();
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
-  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string) => selector === 'meta[name="koa-uploads"]' ? { content: uploadLifetime } : selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
+  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string) => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
   type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
   let handlers: Handlers | undefined;
   let text = () => '';
@@ -1030,7 +1031,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   Object.assign(context, {
     attach: (file: File, signal: AbortSignal) => upload.add(file, signal),
     detach: ({ id }: { id: string }) => upload.remove(id),
-    ...files, onProgress() {},
+    attachment, image, stepFile, pathPreview, jobLog, onProgress() {},
     url: (fn: { name: string }, ...args: unknown[]) => bytesUrl('/', fn.name, ...args),
   });
   const feeds: { view: string | null; cursor: FeedCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
@@ -1133,10 +1134,10 @@ function fixtureRecord(record) {
 }
 if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;transcript.scope(currentScope())}
 const applyRecord=apply;apply=(record,...args)=>{record=fixtureRecord(record);if(record.type==='reset'&&state.view.type==='root')topicHost.accept(record);applyRecord(record,...args);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
-function events(view, instance, cursor, signal) {
+function events(view, cursor, signal) {
   const source = (view === null ? rootStream : childStream).source;
   if (!source) throw Error('A feed must have a source');
-  feeds.push({ view, instance, cursor, source, get closed() { return signal.aborted; } });
+  feeds.push({ view, cursor, source, get closed() { return signal.aborted; } });
   return (async function* () {
     if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
   })();
@@ -1148,7 +1149,8 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
   const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
     + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
-  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
+  const hello = uploadLifetime === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(uploadLifetime) + "});\n";
+  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
 
@@ -1874,6 +1876,27 @@ test('only completed uploads survive a new document and can be read, detached an
   assert.deepEqual(requests, [['two.png']]);
   assert.equal(storage.has('koa.drafts.' + session), false);
 });
+test('hello restores only the saved attachments of its process and reloads for a replacement', async () => {
+  for (const process of ['same', 'other']) {
+    const id = JSON.stringify([session, session]) + '\nnew';
+    const key = 'koa.drafts.' + session;
+    const saved = { text: 'saved text', selection: { anchor: 0, head: 0 }, revision: 1, attachments: [{ id: 'file', name: 'file.txt', path: '/tmp/file', kind: 'file', size: 1 }] };
+    const storage = new Map([[key, JSON.stringify({ seen: 1700000012000, uploadLifetime: 'same', entries: [[id, saved]] })]]);
+    const app = await page(null, 'raw', true, storage, null), evaluate = app.repl();
+    let reloads = 0;
+    Object.assign(app.context.location, { reload() { reloads++; } });
+    Object.assign(app.context, { id, process });
+    assert.equal(evaluate('drafts.get(id)?.text'), 'saved text');
+    assert.equal(evaluate('attachmentFiles(drafts.get(id).attachments).length'), 0);
+    evaluate("receive(rootStream,{type:'hello',process})");
+    const count = process === 'same' ? 1 : 0;
+    assert.equal(evaluate('attachmentFiles(drafts.get(id).attachments).length'), count);
+    assert.equal(JSON.parse(storage.get(key) ?? '').entries[0][1].attachments.length, count);
+    evaluate("receive(rootStream,{type:'hello',process:'replacement'})");
+    assert.equal(reloads, 1);
+  }
+});
+
 test('a new upload lifetime keeps the draft text but drops old attachment references', async () => {
   const storage = new Map<string, string>(), records = idleTopicRecords();
   const open = async (uploadLifetime?: string) => {
@@ -2443,7 +2466,7 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   const error = { textContent: 'Reloading…' };
   const received: object[] = [];
   let retries = 0;
-  runInNewContext(connect + ';connect()', { switching: undefined, metrics: undefined, probe: undefined, reloading: true, koaInstance: 'i1', AbortController, sessionOf: () => ({}), setAlert(text: string) { error.textContent = text; }, async *events() { yield { type: 'resume' }; }, apply(record: object) { received.push(record); }, state: { view: { type: 'root' } }, transcript: {}, URLSearchParams, clearTimeout, epoch: '', element: () => error, schedule() {}, setTimeout() { retries++; }, window: { addEventListener() {} } });
+  runInNewContext(connect + ';connect()', { switching: undefined, metrics: undefined, probe: undefined, reloading: true, AbortController, sessionOf: () => ({}), setAlert(text: string) { error.textContent = text; }, async *events() { yield { type: 'resume' }; }, apply(record: object) { received.push(record); }, state: { view: { type: 'root' } }, transcript: {}, URLSearchParams, clearTimeout, epoch: '', element: () => error, schedule() {}, setTimeout() { retries++; }, window: { addEventListener() {} } });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(received, [{ type: 'resume' }]);
   assert.equal(retries, 1);
@@ -3155,9 +3178,9 @@ test("closing a picker or a dialog returns focus to the composer", async () => {
 test("the transcript page hands each feed record to apply at intake and reconnects with the applied cursor", async () => {
   const connect = await connectSource("page/page.ts");
   type Record = { type: string; epoch?: string; after?: number };
-  const sources: { view: string | null; instance: string | null; cursor: FeedCursor | null; signal: AbortSignal; input: PromiseWithResolvers<Record | undefined> }[] = [];
-  async function* events(view: string | null, instance: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
-    const feed = { view, instance, cursor, signal, input: Promise.withResolvers<Record | undefined>() };
+  const sources: { view: string | null; cursor: FeedCursor | null; signal: AbortSignal; input: PromiseWithResolvers<Record | undefined> }[] = [];
+  async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+    const feed = { view, cursor, signal, input: Promise.withResolvers<Record | undefined>() };
     sources.push(feed);
     while (!signal.aborted) {
       const record = await feed.input.promise;
@@ -3172,7 +3195,7 @@ test("the transcript page hands each feed record to apply at intake and reconnec
   let teardown: () => void = () => {};
   let restore: (event: { persisted: boolean }) => void = () => {};
   const error = { textContent: '' };
-  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, koaInstance: "i1", reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
+  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
     if (record.type === "bad") throw Error("Apply failed");
     received.push(record);
     if (record.epoch) context.transcript.root.store.epoch = record.epoch;
@@ -3192,8 +3215,8 @@ test("the transcript page hands each feed record to apply at intake and reconnec
   restore({ persisted: false });
   assert.equal(sources.length, 2);
   restore({ persisted: true });
-  assert.deepEqual(sources.map(({ view, instance, cursor }) => [view, instance, cursor && { ...cursor }]), [
-    [null, 'i1', null], [null, 'i1', { epoch: 'new', after: 3 }], [null, 'i1', { epoch: 'new', after: 3 }],
+  assert.deepEqual(sources.map(({ view, cursor }) => [view, cursor && { ...cursor }]), [
+    [null, null], [null, { epoch: 'new', after: 3 }], [null, { epoch: 'new', after: 3 }],
   ]);
   restore({ persisted: true });
   assert.equal(sources.length, 3);
@@ -3218,7 +3241,7 @@ test("stream metrics use the selected mode in a Kido page", async () => {
     const waiting: (() => void)[] = [], metrics = { mode, bytes: 0, pending: [], samples: [], frames: new Set(), timer: undefined, waiting };
     const sampled = Promise.withResolvers<void>();
     async function* events() { yield { type: 'flush', id: 7, t: 1000, bytes: 1234 }; sampled.resolve(); }
-    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, koaInstance: "i1", AbortController, events, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
+    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, AbortController, events, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
     await sampled.promise;
     assert.equal(metrics.waiting.length, mode === "frame" ? 1 : 0);
     for (const waiter of metrics.waiting.splice(0)) waiter();

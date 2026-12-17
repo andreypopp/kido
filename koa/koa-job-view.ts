@@ -49,8 +49,8 @@ export function jobView(source: Source, empty: () => void = () => {}) {
       if (owned() && cursor.stateDue) { cursor.stateDue = false; sendState(response); }
     }
   };
-  const open = (response: Subscriber, view: string, document: boolean, cursor?: FeedCursor): void => {
-    follow(subscribers, response, view, document, empty);
+  const open = (response: Subscriber, view: string, cursor?: FeedCursor): void => {
+    follow(subscribers, response, view, empty);
     if (cursor?.epoch === epoch && Number.isSafeInteger(cursor.after) && cursor.after >= 0 && cursor.after <= source.logged()) {
       cursors.set(response, { sent: cursor.after, busy: false, stateDue: true });
       void pump(response);

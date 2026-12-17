@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { dispatcher } from '../webview/app/server.ts';
-import { APP_BUILD } from './koa-assemble.ts';
+import { buildId } from './koa-build-fixture.ts';
 import { bytesUrl } from './koa-program-fixture.ts';
 import { createServer } from "node:http";
 
@@ -899,7 +899,7 @@ test('large resets keep a stalled stream open until live output exceeds the cap'
   t.after(() => child.close());
   for (let i = 0; i < 80; i++) child.message({ role: 'user', content: 'x'.repeat(16384), timestamp: i }, 'end');
   const { subscriber } = queueFeed(new AbortController().signal);
-  child.open(subscriber, 'child', false);
+  child.open(subscriber, 'child');
   assert.ok(subscriber.bytes > 1 << 20);
   assert.equal(subscriber.closed, false);
   for (let i = 0; i < 80; i++) child.message({ role: 'user', content: 'y'.repeat(16384), timestamp: 100 + i }, 'end');
@@ -915,7 +915,7 @@ test('large reconnect replays keep a stalled stream open', t => {
   const after = last.seq;
   for (let i = 0; i < 80; i++) view.message({ role: 'user', content: 'x'.repeat(16384), timestamp: i + 1 }, 'end');
   const { subscriber } = queueFeed(new AbortController().signal);
-  view.open(subscriber, '', false, { epoch: snapshot.epoch, after });
+  view.open(subscriber, '', { epoch: snapshot.epoch, after });
   assert.ok(subscriber.bytes > 1 << 20);
   assert.equal(subscriber.closed, false);
 });
@@ -1402,7 +1402,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 test("image references keep disk bytes beyond the feed window and serve missing and unknown images", async t => {
   const dir = directory(t);
   const view = transcript({ sessionEntryToContextMessages, dir, flushMs: 1 });
-  const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: { image: (_: object, id: string, key: Parameters<typeof view.imageFile>[1]) => view.imageFile(id, key) } } }, APP_BUILD);
+  const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: { image: (_: object, id: string, key: Parameters<typeof view.imageFile>[1]) => view.imageFile(id, key) } } }, buildId());
   const server = createServer((request, response) => { rpc(request, response); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => { view.close(); server.closeAllConnections(); server.close(() => resolve()); }));

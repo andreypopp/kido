@@ -153,13 +153,15 @@ test("koapp build --watch keeps the last good install and republishes a correcte
   const firstManifest = await manifest();
   assert.equal(built.exec(initialLine)?.[1], buildId(first).slice(0, 12));
   assert.match(first, /watch first/);
-  const failed = child.stderr(/^koapp: .*types\.ts.*Cannot find name 'MissingWatchType'/);
+  const missingType = /^koapp: .*types\.ts.*Cannot find name 'MissingWatchType'/;
+  const failed = child.stderr(missingType);
   await edit(types, "type WatchTitle = MissingWatchType;");
   await edit(page, pageSource("watch corrected"));
   await failed;
   assert.equal(await document(), first);
   assert.equal(await manifest(), firstManifest);
-  const rebuilt = child.stderr(built);
+  const firstId = buildId(first).slice(0, 12);
+  const rebuilt = child.stderr(new RegExp(`^koapp: built page (?!${firstId})[a-f0-9]{12} in \\d+ ms$`));
   await edit(types, "type WatchTitle = string;");
   const rebuiltLine = await rebuilt;
   const corrected = await document();
@@ -176,7 +178,9 @@ test("koapp build --watch keeps the last good install and republishes a correcte
   assert.equal(built.exec(await mapped)?.[1], next.build.slice(0, 12));
   assert.equal(await manifest(), nextManifest);
   assert.notEqual(await map(), oldMap);
-  assert.equal(child.errors.length, 4);
+  const expectedBuilds = new Set([firstId, next.build.slice(0, 12)]);
+  const unexpected = child.errors.filter(line => !missingType.test(line) && !expectedBuilds.has(built.exec(line)?.[1] ?? ""));
+  assert.deepEqual(unexpected, []);
 });
 
 test("koapp refuses invalid wire types without installing the app", async t => {

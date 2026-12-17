@@ -1,3 +1,4 @@
+import './page.css';
 import { mountDock, type Dock } from './dock.tsx';
 import { mountQuestion } from './question.tsx';
 import { mountExit } from './exit.tsx';
@@ -24,7 +25,7 @@ import { displayPath } from '../path-token.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, through } from '../koa-records.ts';
-import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
+import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import type { TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
@@ -94,15 +95,17 @@ const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) &
 }) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined));
 const memory = pageMemory(stored) ? stored : undefined;
 const draftPrefix = 'koa.drafts.', draftExpiry = 30 * 24 * 60 * 60 * 1000;
-const uploadLifetime = document.querySelector<HTMLMetaElement>('meta[name="koa-uploads"]')?.content;
+let uploadLifetime: string | undefined;
 const drafts = new Map<string, DraftRecord>(), restoreStoredDrafts = new Set<string>();
+const pendingUploads = new Map<string, { lifetime: string | undefined; files: Map<string, readonly Attachment[]> }>();
 const isDraftData = (value: unknown): value is DraftData => isRecord(value) && typeof value.text === 'string' && Number.isSafeInteger(value.revision) && isRecord(value.selection) && Number.isSafeInteger(value.selection.anchor) && Number.isSafeInteger(value.selection.head) && isAttachmentFiles(value.attachments);
 function readStoredDrafts(key: string) {
   const entries = new Map<string, DraftData>();
   let value: unknown;
   try { value = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch {}
-  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, dirty: true };
-  const session = key.slice(draftPrefix.length), uploads = uploadLifetime !== undefined && value.uploadLifetime === uploadLifetime;
+  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, dirty: true, lifetime: undefined };
+  const lifetime = typeof value.uploadLifetime === 'string' ? value.uploadLifetime : undefined;
+  const session = key.slice(draftPrefix.length), uploads = uploadLifetime === undefined || lifetime === uploadLifetime;
   let dirty = false;
   for (const entry of value.entries) {
     if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') { dirty = true; continue; }
@@ -115,24 +118,24 @@ function readStoredDrafts(key: string) {
     if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments });
     else dirty = true;
   }
-  return { seen: value.seen, entries, dirty };
+  return { seen: value.seen, entries, dirty, lifetime };
 }
-function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number) {
+function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number, lifetime = uploadLifetime) {
   if (entries.size) try {
-    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime, entries: [...entries] }));
+    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime: lifetime, entries: [...entries] }));
     return;
   } catch {}
   try { localStorage.removeItem(key); } catch {}
 }
 function persistDrafts(session: string | undefined, ...changed: string[]) {
   if (session === undefined) return;
-  const key = draftPrefix + session, { entries } = readStoredDrafts(key);
+  const key = draftPrefix + session, { entries, lifetime } = readStoredDrafts(key);
   for (const id of changed) {
-    const draft = drafts.get(id), attachments = draft ? attachmentFiles(draft.attachments) : [];
+    const draft = drafts.get(id), attachments = draft ? uploadLifetime === undefined ? entries.get(id)?.attachments ?? [] : attachmentFiles(draft.attachments) : [];
     if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments });
     else entries.delete(id);
   }
-  writeStoredDrafts(key, entries, Date.now());
+  writeStoredDrafts(key, entries, Date.now(), uploadLifetime ?? lifetime);
 }
 try {
   const cutoff = Date.now() - draftExpiry, saved: ({ key: string } & ReturnType<typeof readStoredDrafts>)[] = [];
@@ -140,18 +143,39 @@ try {
     const key = localStorage.key(index);
     if (key?.startsWith(draftPrefix)) saved.push({ key, ...readStoredDrafts(key) });
   }
-  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, dirty }, index) => {
+  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, dirty, lifetime }, index) => {
     if (seen < cutoff || index >= 50) entries.clear();
-    const session = key.slice(draftPrefix.length);
+    const session = key.slice(draftPrefix.length), files = new Map<string, readonly Attachment[]>();
     for (const [id, data] of entries) {
       const scope = decodeDraftKey(id);
       if (!scope) continue;
-      drafts.set(id, { ...data, scope, attachments: attachmentState(() => persistDrafts(session, id), data.attachments) });
+      drafts.set(id, { ...data, scope, attachments: attachmentState(() => persistDrafts(session, id)) });
       restoreStoredDrafts.add(session);
+      if (data.attachments.length) files.set(id, data.attachments);
     }
-    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen);
+    if (files.size) pendingUploads.set(session, { lifetime, files });
+    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen, lifetime);
   });
 } catch {}
+function restoreUploads(lifetime: string) {
+  uploadLifetime = lifetime;
+  let restored = false;
+  for (const [session, pending] of pendingUploads) {
+    if (pending.lifetime === lifetime) {
+      for (const [id, files] of pending.files) {
+        const saved = drafts.get(id);
+        if (!saved) continue;
+        saved.attachments = attachmentState(() => persistDrafts(session, id), files);
+        restored = true;
+      }
+    } else {
+      const key = draftPrefix + session, { seen, entries, dirty } = readStoredDrafts(key);
+      if (dirty) writeStoredDrafts(key, entries, seen);
+    }
+  }
+  pendingUploads.clear();
+  if (restored) { draft.view(draftKey(inputTarget())); refreshComposer(); }
+}
 function draftRecord(key: string): DraftRecord {
   let value = drafts.get(key);
   if (!value) {
@@ -179,7 +203,7 @@ const labels = (root?: RootState) => JSON.stringify(root?.topics.map(topic => [t
 let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ changed: () => schedule() });
 type Reset = Extract<PageRecord, { type: 'reset' }>;
-type BufferedRecord = Exclude<PageRecord, { type: 'reload' | 'view_gone' | 'flush' }>;
+type BufferedRecord = Exclude<PageRecord, { type: 'hello' | 'reload' | 'view_gone' | 'flush' }>;
 type Switching = { stream: Stream; state?: State; snapshot?: Reset | Extract<PageRecord, { type: 'job-reset' }>; records: BufferedRecord[]; prepared?: AbortController | { coverage?: HistoryCoverage; older: WireItem[] } };
 let switching: Switching | undefined;
 const listedTopics = (value: State) => new Set('topics' in value ? value.topics.map(topic => topic.id) : []);
@@ -1221,20 +1245,21 @@ function dockResized(height: number) {
   dockHeight = height;
   transcript.schedule();
 }
-const koaInstance = document.querySelector<HTMLMetaElement>('meta[name="koa-instance"]')?.content;
-const metricsMode = document.querySelector<HTMLMetaElement>('meta[name="koa-metrics"]')?.content;
-const metrics: { mode: string; view?: string; bytes: number; pending: { t: number; stages: Stages }[]; samples: MetricsSample[]; timer?: number; writes: Promise<void>; frames: Set<Promise<void>>; waiting: (() => void)[]; error?: string } | undefined = metricsMode ? { mode: metricsMode, bytes: 0, pending: [], samples: [], timer: undefined, writes: Promise.resolve(), frames: new Set(), waiting: [], error: undefined } : undefined;
-const probe = metrics && install(transcript.frame, metrics.mode === 'probe');
+type PageMetrics = { mode: MetricsMode; view?: string; bytes: number; pending: { t: number; stages: Stages }[]; samples: MetricsSample[]; timer?: number; writes: Promise<void>; frames: Set<Promise<void>>; waiting: (() => void)[]; error?: string };
+let metrics: PageMetrics | undefined, probe: ReturnType<typeof install> | undefined;
 function sendMetrics(force = false) {
-  if (!metrics || !force && !metrics.samples.length && !probe?.pending()) return;
-  clearTimeout(metrics.timer); metrics.timer = undefined;
-  const view = metrics.view, samples = metrics.samples.splice(0, 50), observations = probe?.drain(200) ?? [];
-  metrics.writes = metrics.writes.then(async () => {
+  const current = metrics;
+  if (!current || !force && !current.samples.length && !probe?.pending()) return;
+  clearTimeout(current.timer); current.timer = undefined;
+  const view = current.view, samples = current.samples.splice(0, 50), observations = probe?.drain(200) ?? [];
+  current.writes = current.writes.then(async () => {
     await calls.metrics({ view, samples, observations }, callSignal());
-
-  }).catch(error => { metrics.error = error.message; console.error(error); });
+  }).catch(error => { current.error = error.message; console.error(error); });
 }
-if (metrics) window.koaMetrics = {
+function startMetrics(mode: MetricsMode) {
+  const metrics: PageMetrics = { mode, bytes: 0, pending: [], samples: [], writes: Promise.resolve(), frames: new Set(), waiting: [] };
+  probe = install(transcript.frame, mode === 'probe');
+  window.koaMetrics = {
   async flush() {
     await Promise.all([...metrics.frames]);
     while (metrics.samples.length || probe?.pending()) sendMetrics();
@@ -1253,7 +1278,9 @@ if (metrics) window.koaMetrics = {
   get after() { return activeCursor()?.after ?? -1; },
   get count() { return transcript.store.items.size; },
   get items() { return [...transcript.store.items.values()]; },
-};
+  };
+  return metrics;
+}
 type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' | 'unread' }>;
 type Stream = { view?: string; source?: { close(): void; take(record: PageRecord): boolean; end(): void }; retry?: number; delay: number; catchingUp: boolean };
 const rootStream: Stream = { delay: 200, catchingUp: false };
@@ -1323,7 +1350,29 @@ function bufferSwitch(pending: Switching, record: BufferedRecord) {
 }
 function receive(stream: Stream, record: PageRecord) {
   if (record.type === 'flush') return;
-  if (record.type === 'reload') { location.reload(); disconnect(rootStream); disconnect(childStream); return; }
+  if (record.type === 'reload' || record.type === 'hello' && uploadLifetime !== undefined && record.process !== uploadLifetime) {
+    location.reload(); disconnect(rootStream); disconnect(childStream); return;
+  }
+  if (record.type === 'hello') {
+    if (uploadLifetime !== undefined) return;
+    restoreUploads(record.process);
+    if (record.metrics) metrics = startMetrics(record.metrics);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    return;
+  }
   if (record.type === 'view_gone') {
     if (stream !== childStream) return;
     const id = stream.view;
@@ -1366,37 +1415,38 @@ function connect(stream = rootStream, reset = false) {
     setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
   };
   const applyRecord = (record: PageRecord, received: number) => {
+    const measurement = metrics;
     try {
       if (record.type === 'resume' || record.type === 'reset' || record.type === 'job-reset' || record.type === 'state' && record.view.type === 'job') stream.catchingUp = false;
-      const presented = (record.type === 'flush' || probe || metrics?.pending.length) && stream.view === sessionOf(state).view;
+      const presented = (record.type === 'flush' || probe || measurement?.pending.length) && stream.view === sessionOf(state).view;
       if (record.type === 'flush' && !presented) return;
-      if (metrics && record.type === 'flush') {
-        metrics.bytes = record.bytes;
-        metrics.pending.push({ t: record.t, stages: { id: record.id, received, visibility: document.hidden ? 'hidden' : 'visible' } });
+      if (measurement && record.type === 'flush') {
+        measurement.bytes = record.bytes;
+        measurement.pending.push({ t: record.t, stages: { id: record.id, received, visibility: document.hidden ? 'hidden' : 'visible' } });
       }
       else if (probe && presented) probe.applying(record.type, () => receive(stream, record));
       else receive(stream, record);
-      if (presented && metrics?.pending.length) {
-        const pending = metrics.pending.splice(0), bytes = metrics.bytes;
+      if (presented && measurement?.pending.length) {
+        const pending = measurement.pending.splice(0), bytes = measurement.bytes;
         const sampled = (kind: 'applied' | 'frame') => {
           if (stream.view !== sessionOf(state).view) return;
           const at = performance.timeOrigin + performance.now();
           const request = kind === 'frame' ? probe?.request() : undefined;
-          if (metrics.samples.length && metrics.view !== stream.view) sendMetrics();
-          metrics.view = stream.view;
+          if (measurement.samples.length && measurement.view !== stream.view) sendMetrics();
+          measurement.view = stream.view;
           for (const { t, stages } of pending) {
             if (request && request.fired >= stages.received) stages.request = request;
-            metrics.samples.push({ t, [kind]: at, bytes, clockError: Date.now() - at, stages });
-            if (metrics.samples.length === 50) sendMetrics();
+            measurement.samples.push({ t, [kind]: at, bytes, clockError: Date.now() - at, stages });
+            if (measurement.samples.length === 50) sendMetrics();
           }
-          metrics.timer ??= setTimeout(sendMetrics, 250);
+          measurement.timer ??= setTimeout(sendMetrics, 250);
         };
-        if (metrics.mode === 'applied') sampled('applied');
+        if (measurement.mode === 'applied') sampled('applied');
         else {
           let finish: () => void = () => {};
           const frame = new Promise<void>(resolve => { finish = resolve; });
-          metrics.frames.add(frame);
-          metrics.waiting.push(() => { sampled('frame'); metrics.frames.delete(frame); finish(); });
+          measurement.frames.add(frame);
+          measurement.waiting.push(() => { sampled('frame'); measurement.frames.delete(frame); finish(); });
           schedule();
         }
       }
@@ -1419,7 +1469,7 @@ function connect(stream = rootStream, reset = false) {
   };
   void (async () => {
     try {
-      for await (const record of events(stream.view ?? null, koaInstance ?? null, cursor ? { epoch: cursor.epoch, after: cursor.after } : null, abort.signal)) {
+      for await (const record of events(stream.view ?? null, cursor ? { epoch: cursor.epoch, after: cursor.after } : null, abort.signal)) {
         if (!source.take(record)) break;
       }
     } catch {}

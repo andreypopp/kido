@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { APP_BUILD } from './koa-assemble.ts';
+import { buildId } from './koa-build-fixture.ts';
 import { bytesUrl, upload, eventsUrl, rpc, serveChild } from "./koa-program-fixture.ts";
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
@@ -65,7 +65,7 @@ test('replay consumes a named subscription in order and sends its updates only t
   assert.ok(reviewer?.target.type === 'view');
   const unexpected = await fetch(eventsUrl(app.base, 'wrong'));
   assert.equal(unexpected.status, 200);
-  assert.match(await unexpected.text(), /^event: fail\ndata: {"message":"expected events\(.+?\), got events\(wrong\)"}/);
+  assert.match(await unexpected.text(), /\nevent: fail\ndata: {"message":"expected events\(.+?\), got events\(wrong\)"}/);
   assert.equal((await app.status()).body.step, 0);
   const child = await app.events(reviewer.target.id);
   assert.equal((await child.until(ofType('state'))).view.id, reviewer.target.id);
@@ -80,7 +80,7 @@ test("a held reply waits for its release, then pushes its after records; a disco
   const feed = await app.events();
   await feed.until(ofType("state"));
   const held = new AbortController();
-  const pending = fetch(app.base + "@rpc/koa-api/sessionsList", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": APP_BUILD }, body: JSON.stringify([{ sessionId: "s1", scope: "all" }]), signal: held.signal });
+  const pending = fetch(app.base + "@rpc/koa-api/sessionsList", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": buildId() }, body: JSON.stringify([{ sessionId: "s1", scope: "all" }]), signal: held.signal });
   await pollUntil(async () => (await app.status()).body.pending.length === 1, 5000, "the held reply");
   assert.equal((await app.json("replay/release", { name: "other" })).status, 409);
   assert.deepEqual((await app.status()).body, { step: 1, total: 2, mismatches: 1, last: "no held reply named other", pending: ["rows"] });

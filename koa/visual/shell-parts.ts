@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { builtPage } from '../koa-build-fixture.ts';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 import type { Browser } from 'playwright';
@@ -22,7 +22,7 @@ export async function shellParts(browser: Browser, root: string): Promise<void> 
     page.setDefaultTimeout(5000);
     page.on('pageerror', error => errors.push(error.message));
     await page.setContent('<html class="ko-ui"><body><div id="question"></div><div id="path"></div></body></html>');
-    await page.addStyleTag({ content: readFileSync(join(root, 'build/koa/share/koa/koa/page.css'), 'utf8') });
+    await page.addStyleTag({ content: builtPage().style });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await page.evaluate("parts.show({id:'locked',method:'input',title:'Answer',placeholder:'',whilePending:'locked'})");
     await page.getByRole('textbox').fill('typed answer');

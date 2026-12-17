@@ -18,13 +18,14 @@ import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rm
 
 import { join, delimiter } from "node:path";
 
-import { SessionManager, initTheme } from "@earendil-works/pi-coding-agent";
+
 
 import { agentExtension, createJobs, isBackgroundJob, type BackgroundJob, type Job, type JobRegistry, type Jobs } from "./koa-agent.ts";
 import type { components } from "../webview/ko-api.d.ts";
 import { isRecord } from "./text.ts";
 
-initTheme("dark");
+const piSdk = await import("@earendil-works/pi-coding-agent");
+piSdk.initTheme("dark");
 
 export function at<T>(items: readonly T[], index: number): T {
   const item = items.at(index);
@@ -92,7 +93,7 @@ const hosts = new Map<object, AgentHost>();
 const liveHosts: AgentHost[] = [];
 export const liveJobs = (): Jobs => { const host = liveHosts.at(-1); assert.ok(host); return host.jobs; };
 let shared: ReturnType<typeof createChannel> | undefined;
-export const koaExtension: Extension = pi => { Reflect.apply(agentExtension(hosts.get(pi) ?? (() => { throw new Error("no host for this pi"); })()), undefined, [pi]); };
+export const koaExtension: Extension = pi => { Reflect.apply(agentExtension(hosts.get(pi) ?? (() => { throw new Error("no host for this pi"); })(), piSdk), undefined, [pi]); };
 
 export const jobId = (result: ToolResult): string => getStr(result.details, "job", "id");
 export const jobLog = (result: ToolResult): string => getStr(result.details, "job", "log");
@@ -462,7 +463,7 @@ export function createChannel(active = true) {
   }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
   const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
   const host: AgentHost = {
-    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined,
+    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs(piSdk, { changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined,
     deliver: unused,
     panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
   };
@@ -573,7 +574,7 @@ export function createFakePi(sessionDir = "/tmp/koa-agent-no-sessions/caller", e
 
 export function savedSession(dir: string, cwd: string, id: string, name?: string): string {
   mkdirSync(dir, { recursive: true });
-  const session = SessionManager.create(cwd, dir, { id });
+  const session = piSdk.SessionManager.create(cwd, dir, { id });
   const path = session.getSessionFile();
   assert.ok(path);
   if (name) session.appendSessionInfo(name);

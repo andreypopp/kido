@@ -7,7 +7,10 @@ is in [design-koa.md](design-koa.md).
 
 Start at these owners rather than duplicating their contracts:
 
-- `koa/koa.ts`: program startup, HTTP dispatch and view selection.
+- `koa/koa-main.ts`: program startup, the server functions' program
+  and view selection; `koa/koa.ts` is the checkout launcher.
+- `koa/koa-api.ts`, `koa/koa-files.ts`, `koa/koa-events.ts`: the
+  server modules, the page's calls, byte calls and feed.
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: agent
   lifetime, session projection and message delivery.
 - `koa/koa-agent.ts`: tools, registry, routed operations and jobs.
@@ -28,19 +31,20 @@ Start at these owners rather than duplicating their contracts:
 
 - `webview/ko-api.d.ts` is generated from ko's schema (`make schemas`).
 - `webview/index.ts`: pane and browser transports.
-- `webview/app/`: `@kido/app` and `koapp` (design-node-app.md).
-  `koa/koa-events.ts` is koa's one server module, the feed stream
-  of the measured slice.
+- `webview/app/`: `@kido/app` and `koapp` (design-node-app.md),
+  which build and serve koa.
 
 `koa/package.json` and its lockfile pin the build and test
 dependencies, including the real pi used by tests. Each target that
 needs them runs `npm ci` when the lockfile changed. TypeScript checks
-the Node side with `koa/tsconfig.json`. The page goes through
-`koapp check` with `--tsconfig koa/page/tsconfig.json`, so its
-options stay in that file, and `--node-path` for the UI packages
-of `webview/ui/`. The page check has DOM globals only, and it gets
-the types of `koa/koa-events.ts` from the server declarations that
-the check emits, with no hand-written copy. Like every app's
+the Node side with `koa/tsconfig.json`, which also covers the
+program that `koapp` leaves to the app (`--main`). The page goes
+through `koapp check` with `--main koa-main.ts` and `--tsconfig
+koa/page/tsconfig.json`, so its options stay in that file, and
+`--node-path` for the UI packages of `webview/ui/`. The page check
+has DOM globals only, and it gets the types of the server modules
+from the server declarations that the check emits, with no
+hand-written copy. Like every app's
 browser project it does not check declaration files
 (design-node-app.md, "The static checks"). `make -C koa
 typecheck` also checks `webview/app/`, its fixture app and its
@@ -59,26 +63,25 @@ A checkout needs Node 24 or newer with npm:
 
 ```sh
 make -C koa
-build/koa/bin/koa --help
-build/koa/bin/koa --browser
+koa/koa.ts --help
+koa/koa.ts --browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
-`koa/Makefile` is the installed-file manifest. It ships every root
-module except tests, fixtures and the fake provider, so a new module
-needs no list edit; `koa/koa-build.test.ts` fails when a module that
-the program, extension or page imports is not shipped. Its output in
-`build/koa/` has a launcher and a share tree with the program, built
-page, extension, skill and webview SDK, with the SDK's
-`webview/document.ts` and the Node runtime `webview/app/server.ts`
-of `@kido/app`, which koa's program imports. The program and SDK remain
-TypeScript; only the page is bundled. The bundle is unminified for
-WebKit inspection and is not committed. The checkout and installed
-share tree keep koa and webview as siblings so relative imports agree.
+`make -C koa build` runs `koapp build` with `--main koa-main.ts`
+(design-node-app.md, "The build"). Its output in `build/koa/` is
+koapp's launcher and a share tree with the server bundle
+`server.js` and its map, the document, the manifest `build.json`,
+the shell script, the skill and the two source files that run beside
+the bundle, `koa-resume.ts` and `koa-session-dir.ts`. The release
+ships this tree prebuilt, so an installed host runs no npm. The
+bundle is unminified for WebKit inspection and is not committed.
 `make -C koa install` copies the tree under `PREFIX`, default
 `~/.local`.
 
-Run the built launcher in a pane for the native page. Outside a pane,
+`koa/koa.ts` is the checkout's launcher: it runs `make -C koa build`
+and starts `build/koa/share/koa/server.js` with source maps, so a
+stack names koa's sources. Run it in a pane for the native page. Outside a pane,
 use browser mode. Select a different pi executable with koa's pi
 option. The program loads that executable's package, so a development
 pi and the test pin need not be the same installation. It must not
@@ -92,11 +95,12 @@ For page-only iteration:
 make -C koa watch
 ```
 
-In a pane, run the built launcher `build/koa/bin/koa`. After the
-watcher rebuilds the page, `/reload` swaps the document in every open
-page of that koa, without a process restart. The watcher does not
-copy program files; a program change needs `make -C koa`, and then
-`/reload` restarts koa when it is safe.
+It runs `koapp build --watch`, which builds, checks and installs on
+each change (about 1.7 s for a change of the page's CSS). In a pane,
+run `koa/koa.ts`. After a rebuild of only the page, `/reload` swaps
+the document in every open page of that koa, without a process
+restart. A program change makes `/reload` say that `/restart` is
+needed; `/restart` runs `koa/koa.ts` again.
 
 For an installed preview, install into a preview prefix and put its
 bin directory before Homebrew in the login shell's PATH. New Agent

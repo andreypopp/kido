@@ -1,8 +1,12 @@
 .DEFAULT_GOAL := build
 OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
-KOA_SRC := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts)) koa-shell.sh package.json
-KOA_ESBUILD = node scripts/build-page.ts $(OUT)/share/koa/koa
+KOAPP = ../webview/app/bin/koapp build page/page.ts --main koa-main.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules --out $(OUT) --name koa
+
+DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
+SHARE := $(OUT)/share/koa
+SUPPORT := $(addprefix $(SHARE)/,koa-shell.sh package.json koa-resume.ts koa-session-dir.ts)
+SOURCES := $(filter-out koa.ts %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
 
 .PHONY: build watch install typecheck lint test check prompts visual verify measure
 typecheck lint prompts:
@@ -22,11 +26,7 @@ visual: build
 
 verify: check visual
 
-build: $(OUT)/bin/koa $(OUT)/share/koa/koa/page.js
-	rm -rf $(OUT)/share/koa/webview
-	mkdir -p $(OUT)/share/koa/webview/app
-	cp ../webview/index.ts ../webview/document.ts ../webview/ko-api.d.ts ../webview/package.json $(OUT)/share/koa/webview/
-	cp ../webview/app/server.ts $(OUT)/share/koa/webview/app/
+build: $(SHARE)/build.json $(SUPPORT) $(SHARE)/skills
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
@@ -35,19 +35,27 @@ node_modules/.package-lock.json: package-lock.json package.json
 ../webview/ui/node_modules/.package-lock.json: ../webview/ui/package-lock.json ../webview/ui/package.json
 	$(MAKE) -C ../webview/ui node_modules/.package-lock.json
 
-$(OUT)/bin/koa: bin/koa
-	mkdir -p $(OUT)/bin
-	cp bin/koa $@
+../webview/app/node_modules/.package-lock.json: ../webview/app/package-lock.json ../webview/app/package.json
+	$(MAKE) -C ../webview/app node_modules/.package-lock.json
 
-$(OUT)/share/koa/koa/page.js: $(wildcard page/* page/transcript/* skills/*/*) $(KOA_SRC) node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/document.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css scripts/build-page.ts tsconfig.json
-	rm -rf $(OUT)/share/koa/koa
-	mkdir -p $(OUT)/share/koa/koa
-	$(KOA_ESBUILD)
-	cp $(KOA_SRC) $(OUT)/share/koa/koa/
-	cp -R skills $(OUT)/share/koa/koa/skills
+$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+	$(KOAPP)
 
-watch: build
-	$(KOA_ESBUILD) --watch
+$(SUPPORT): $(SHARE)/%: %
+	mkdir -p $(@D)
+	cp $< $@.tmp
+	mv $@.tmp $@
+
+$(SHARE)/skills: skills $(wildcard skills/* skills/*/*)
+	mkdir -p $(@D)
+	rm -rf $@.tmp
+	cp -R skills $@.tmp
+	rm -rf $@
+	mv $@.tmp $@
+	touch $@
+
+watch: $(DEPS) $(SUPPORT) $(SHARE)/skills
+	$(KOAPP) --watch
 
 install: build
 	mkdir -p $(PREFIX)/bin $(PREFIX)/share

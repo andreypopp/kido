@@ -390,6 +390,13 @@ import PaneGeometry
         await fulfillment(of: [exited], timeout: 5)
     }
 
+    private func koaStyle() throws -> String {
+        let html = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/index.html"), encoding: .utf8)
+        let start = try XCTUnwrap(html.range(of: "<style>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</style>", range: start..<html.endIndex)).lowerBound
+        return String(html[start..<end])
+    }
+
     func testKoaHeadMeetsTheSidebarStrip() async throws {
         _ = try await pageStart()
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
@@ -407,7 +414,7 @@ import PaneGeometry
         owner.sidebar.viewDidLayout()
         let web = try XCTUnwrap(pane.webviewView?.browser)
         let html = try String(contentsOf: checkoutRoot.appendingPathComponent("koa/page/page.html"), encoding: .utf8)
-        let css = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/koa/page.css"), encoding: .utf8)
+        let css = try koaStyle()
         let topics = #"<div class="ko-topics-line" data-topic-colour="2"><span class="ko-topics-line-name">Release 0.32</span></div><div class="ko-topics"><div class="ko-row ko-topic ko-topic-all" data-topic-colour="new"><span class="ko-topic-name">All topics</span><span class="ko-topic-mark"><span class="ko-count">2</span></span></div><div class="ko-topic-rail"><div><div class="ko-row ko-topic" data-topic-colour="0"><span class="ko-topic-name">Stop the server only without clients</span><span class="ko-topic-mark"><span class="ko-topic-mark-rest">Nov 14</span></span></div></div><div><div class="ko-row ko-topic ko-topic-current" data-topic-colour="2" aria-current="true"><span class="ko-topic-name">Release 0.32</span><span class="ko-topic-mark"><span class="ko-topic-mark-rest"><span class="ko-count">1</span></span></span></div></div></div></div>"#
         let document = html.replacingOccurrences(of: "<!-- style -->", with: "<style>\(css)</style>")
             .replacingOccurrences(of: #"<aside id="topics" hidden></aside>"#, with: #"<aside id="topics" data-form="wide">"# + topics + "</aside>")
@@ -640,7 +647,7 @@ import PaneGeometry
         let pane = try await webviewStart()
         let web = try XCTUnwrap(pane.webviewView?.browser)
         let html = try String(contentsOf: checkoutRoot.appendingPathComponent("koa/page/page.html"), encoding: .utf8)
-        let css = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/koa/page.css"), encoding: .utf8)
+        let css = try koaStyle()
         let document = html.replacingOccurrences(of: "<!-- style -->", with: "<style>\(css)</style>")
         let encoded = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
         _ = try await webviewJS(web, """

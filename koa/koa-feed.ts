@@ -8,11 +8,11 @@ type Queued = { json: string; bytes: number; reset: boolean };
 export type Subscriber = { records: (Queued | undefined)[]; bytes: number; resetBytes: number; closed: boolean; wake?: () => void };
 
 type FeedCounters = { bytes: number; highWater: number; caps: number };
-const owners = new Map<Subscriber, { set: Set<Subscriber>; view: string; document: boolean; empty: () => void }>();
+const owners = new Map<Subscriber, { set: Set<Subscriber>; view: string; empty: () => void }>();
 
-export function follow(set: Set<Subscriber>, subscriber: Subscriber, view: string, document: boolean, empty: () => void = () => {}): void {
+export function follow(set: Set<Subscriber>, subscriber: Subscriber, view: string, empty: () => void = () => {}): void {
   set.add(subscriber);
-  owners.set(subscriber, { set, view, document, empty });
+  owners.set(subscriber, { set, view, empty });
 }
 
 function forget(subscriber: Subscriber): void {
@@ -57,7 +57,7 @@ export function queueFeed(signal: AbortSignal) {
 }
 
 export function reloadPages(): void {
-  for (const [subscriber, owner] of owners) if (owner.document) send(subscriber, JSON.stringify({ type: "reload" } satisfies PageRecord), "end");
+  for (const subscriber of owners.keys()) send(subscriber, JSON.stringify({ type: "reload" } satisfies PageRecord), "end");
 }
 
 export function expire(set: Set<Subscriber>, parent: string): void {

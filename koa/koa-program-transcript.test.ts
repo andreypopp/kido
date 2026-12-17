@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { once } from "node:events";
 import { ofType } from "./koa-agent-fixture.ts";
-import { APP_BUILD } from "./koa-assemble.ts";
+import { share } from "./koa-build-fixture.ts";
 import { follow, queueFeed, send, type Subscriber } from "./koa-feed.ts";
-import { realFixture, stopChild } from "./koa-program-fixture.ts";
+import { realFixture, rpcUrl, stopChild } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
@@ -62,7 +62,7 @@ test('RPC refusals distinguish a stale session from a gone view', async t => {
 });
 
 test('the removed metrics transport option is a usage error', async () => {
-  const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), '--metrics-transport', 'rpc'], { env: { ...process.env, PATH: '' } });
+  const child = spawn(process.execPath, [join(share, 'server.js'), '--metrics-transport', 'rpc'], { env: { ...process.env, PATH: '' } });
   let error = '';
   child.stderr.on('data', bytes => { error += bytes; });
   const [code] = await once(child, 'close');
@@ -81,7 +81,8 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   const off = await realFixture(t, { replies: [] });
   assert.equal((await off.call("metrics", { samples: [], observations: [] })).status, 500);
   assert.equal(off.records().some(record => record.type === "flush"), false);
-  assert.doesNotMatch(await (await fetch(off.base)).text(), /<meta name="koa-metrics"/);
+  const first = off.records()[0]; assert.ok(first?.type === 'hello' && first.process);
+  assert.equal(first.metrics, undefined);
   const dir = await mkdtemp(join(tmpdir(), "koa-metrics-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "metrics.jsonl");
@@ -89,7 +90,8 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   const flush = await on.until(ofType("flush"));
   assert.equal(typeof flush.t, "number");
   assert.ok(flush.bytes > 0);
-  assert.match(await (await fetch(on.base)).text(), /<meta name="koa-metrics" content="frame">/);
+  const hello = on.records()[0]; assert.ok(hello?.type === 'hello' && hello.process);
+  assert.equal(hello.metrics, 'frame');
   const samples = [{ t: flush.t, frame: flush.t + 12, bytes: 100, clockError: 0 }];
   assert.equal((await on.call("metrics", { samples, observations: [] })).status, 200);
   const record = JSON.parse((await readFile(file, "utf8")).trim());
@@ -119,8 +121,8 @@ test('wrong RPC stream arities do not open a feed', async t => {
   const file = join(dir, 'metrics');
   const app = await realFixture(t, { replies: [], args: ['--metrics', file] });
   await app.until(ofType('flush'));
-  for (const parameters of [[null, null], [null, null, null, null]]) {
-    const response = await fetch(app.base + `@rpc/koa-events/events?a=${encodeURIComponent(JSON.stringify(parameters))}&b=${encodeURIComponent(APP_BUILD)}`, { signal: AbortSignal.timeout(5000) });
+  for (const parameters of [[null], [null, null, null]]) {
+    const response = await fetch(rpcUrl(app.base, 'koa-events/events', parameters), { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /^event: fail\ndata: {"message":"RPC events require a signal/);
     assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
@@ -151,7 +153,7 @@ test('a consumed reset no longer increases the cap of a stalled queue', () => {
   const counters = { bytes: 0, highWater: 0, caps: 0 };
   const stalled = queueFeed(signal.signal), current = queueFeed(signal.signal);
   try {
-    for (const { subscriber } of [stalled, current]) follow(listeners, subscriber, 'root', true);
+    for (const { subscriber } of [stalled, current]) follow(listeners, subscriber, 'root');
     const reset = JSON.stringify({ text: 'r'.repeat(2 * 1024 * 1024) });
     const record = JSON.stringify({ text: 'a'.repeat(64 * 1024) });
     send(stalled.subscriber, reset, 'reset', counters);
@@ -174,7 +176,7 @@ test('a consumed reset no longer increases the cap of a stalled queue', () => {
 
 test("metrics mode is explicit and requires metrics", async t => {
   for (const args of [["--metrics-mode", "frame"], ["--metrics-mode", "invalid"]]) {
-    const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), ...args], { env: { ...process.env, PATH: '' } });
+    const child = spawn(process.execPath, [join(share, 'server.js'), ...args], { env: { ...process.env, PATH: '' } });
     const close = once(child, "close");
     t.after(() => stopChild(child, close));
     let error = "";

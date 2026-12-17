@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, statSync, existsSync, realpathSync, symlinkSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { makeFixture, selfPane, startSession, customMessages, notices, pollUntil, text, gatedCommand, jobRegistry, logHas, processGone, withEnv, at, jobId, jobLog, jsonRows, get, getStr, rowWhere, liveRegistry, backgroundJob, timerFire, timerDelay } from "./koa-agent-fixture.ts";
+import { truncateTail } from "@earendil-works/pi-coding-agent";
 import { splitLines, newSplit, streamBatch } from "./koa-agent.ts";
 
 const list = async (s: Awaited<ReturnType<typeof startSession>>) => jsonRows(await s.tool("list_async_bash").execute("l", {}));
@@ -379,7 +380,7 @@ test("splitLines drops escape sequences and keeps the last state of a progress l
 });
 
 test("streamBatch bounds batches and names the output log", () => {
-  const batch = streamBatch(Array.from({ length: 2100 }, (_, i) => `line ${i}`), "/tmp/output.log", 5).content.split("\n");
+  const batch = streamBatch(truncateTail, Array.from({ length: 2100 }, (_, i) => `line ${i}`), "/tmp/output.log", 5).content.split("\n");
   assert.equal(batch[0], "... 105 lines omitted (log: /tmp/output.log)");
   assert.equal(batch.at(-1), "line 2099");
 });

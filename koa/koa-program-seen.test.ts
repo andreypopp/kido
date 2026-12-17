@@ -61,7 +61,7 @@ test('root streams share read times across reports, restore and tree navigation'
   assert.deepEqual(app.records()[app.records().indexOf(snapshot) - 1], { type: 'unread', epoch: snapshot.epoch, topics: [{ topic: A, at: first.at, count: 1, first: restored.seq }] });
   const catchup = await app.subscribe(lastOf(app.records(), 'state').view.id, { epoch: snapshot.epoch, after: restored.seq - 1 });
   await catchup.until(isPost);
-  assert.equal(catchup.records()[1]?.type, 'unread');
+  assert.deepEqual(catchup.records().slice(0, 3).map(record => record.type), ['hello', 'state', 'unread']);
   const back = app.count();
   assert.equal((await send(app, '/back')).status, 200);
   const branched = await app.until(ofType('reset', row => row.epoch !== snapshot.epoch), back);

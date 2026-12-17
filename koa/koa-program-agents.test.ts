@@ -10,8 +10,8 @@ import { join } from "node:path";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
-import { APP_BUILD } from './koa-assemble.ts';
-import { fresh, postTool, realFixture } from "./koa-program-fixture.ts";
+import { buildId } from './koa-build-fixture.ts';
+import { rpc, fresh, postTool, realFixture } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -277,7 +277,7 @@ test("a close of a record stops that subagent for the user only, with a notice t
     const reopened = await app.subscribe(view);
     assert.equal(reopened.status, 200);
     await pollUntil(() => reopened.ended(), 5000, 'the end of the stale stream');
-    assert.deepEqual(reopened.records(), [{ type: 'view_gone', view, parent: rootId }]);
+    assert.deepEqual(reopened.records(), [app.records()[0], { type: 'view_gone', view, parent: rootId }]);
   }
   const late = await kidView.call("prompt", { text: "late", mode: "prompt", attachments: [] });
   assert.equal(late.status, 500);
@@ -378,7 +378,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
   await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));
-  const prompt = (text: string) => fetch(base + "@rpc/koa-api/prompt", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": APP_BUILD }, body: JSON.stringify([{ sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: "prompt", attachments: [] }]) });
+  const prompt = (text: string) => rpc(base, 'koa-api/prompt', { sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: 'prompt', attachments: [] });
   assert.equal((await prompt("list them")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
   assert.equal((await prompt("continue kid")).status, 200);
@@ -401,7 +401,7 @@ test("opening a child cannot change a delayed root request", async t => {
   t.after(() => socket.destroy());
   let answer = "";
   socket.on("data", bytes => { answer += bytes; });
-  socket.write(`POST /@rpc/koa-api/complete HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nX-App-Build: ${APP_BUILD}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
+  socket.write(`POST /@rpc/koa-api/complete HTTP/1.1\r\nHost: ${url.host}\r\nContent-Type: application/json\r\nX-App-Build: ${buildId()}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`);
   const child = await app.subscribe(kid);
   const selected = await child.until(ofType('state'));
   assert.equal(selected.view.id, kid);

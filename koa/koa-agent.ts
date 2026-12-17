@@ -1,39 +1,4 @@
-import {
-  SessionManager,
-  parseSessionEntries,
-  type BashOperations,
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
-  type ExtensionAPI,
-  type ExtensionContext,
-  type ExtensionToolContext,
-  type FindOperations,
-  type GrepToolDetails,
-  type GrepToolInput,
-  type LsOperations,
-  type ReadOperations,
-  type ToolDefinition,
-  type WriteOperations,
-  createBashToolDefinition,
-  createEditTool,
-  createEditToolDefinition,
-  createFindTool,
-  createFindToolDefinition,
-  createGrepToolDefinition,
-  createLsTool,
-  createLsToolDefinition,
-  createReadTool,
-  createReadToolDefinition,
-  createWriteTool,
-  createWriteToolDefinition,
-  formatSize,
-  getAgentDir,
-  getShellConfig,
-  SHELL_COMMAND_ENV_VAR,
-  truncateHead,
-  truncateTail,
-  truncateLine,
-} from "@earendil-works/pi-coding-agent";
+import type { BashOperations, ExtensionAPI, ExtensionContext, ExtensionToolContext, FindOperations, GrepToolDetails, GrepToolInput, LsOperations, ReadOperations, ToolDefinition, WriteOperations } from "@earendil-works/pi-coding-agent";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -51,6 +16,7 @@ import { isAgentFailure, jobEndText, parseTopicId, type TopicId, type InProcessM
 import { reconnectBackoff, parsePanes, placesOf, koaAgent, peerPanes, runningRows, MIN_ID_PREFIX, VAR_SESSION, VAR_NAME, VAR_ACTIVITY, VAR_TASK, VAR_RUNTIME, type PaneInfo, type AgentRow, type Where } from "./agents.ts";
 
 type Api = components["schemas"];
+type PiSdk = typeof import('@earendil-works/pi-coding-agent');
 
 const PEER_RESULT_RULE = "independent peer; no report or ending notice";
 
@@ -263,6 +229,7 @@ class MovedToJob extends Error {
   }
 }
 export type JobRegistry = {
+  maxLines: number;
   session: string;
   stopAll(): string[];
   jobs: Map<string, Job>;
@@ -354,10 +321,10 @@ function pruneJobs(registry: JobRegistry): void {
   }
 }
 
-function createJobRegistry(session: string): JobRegistry {
+function createJobRegistry(session: string, maxLines: number): JobRegistry {
   const jobs = new Map<string, Job>();
   const registry: JobRegistry = {
-    session, jobs, owner: null,
+    session, jobs, owner: null, maxLines,
     stopAll() {
       const live = [...jobs.values()].filter((job) => job.state.type !== "ended");
       for (const job of live) {
@@ -382,8 +349,8 @@ export type JobSink = {
 };
 
 // The jobs of one agent live as long as the agent: a reload replaces the extension that delivers their notices, not them.
-export function createJobs(options: { changed(): void; path: (job: BackgroundJob) => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
-  const registry = createJobRegistry("");
+export function createJobs(sdk: Pick<PiSdk, 'DEFAULT_MAX_LINES' | 'truncateTail'>, options: { changed(): void; path: (job: BackgroundJob) => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
+  const registry = createJobRegistry("", sdk.DEFAULT_MAX_LINES);
   let working = false;
   const recordOf = (record: string): BackgroundJob | undefined => {
     return [...registry.jobs.values()].find((job): job is BackgroundJob => isBackgroundJob(job) && job.state.type === "running" && options.path(job) === record);
@@ -395,7 +362,7 @@ export function createJobs(options: { changed(): void; path: (job: BackgroundJob
     const stream = job.mode.stream;
     const sink = options.sink();
     if (!sink || !stream.lines.length) return;
-    const batch = streamBatch(stream.lines, job.mode.log, stream.dropped, stream.cut);
+    const batch = streamBatch(sdk.truncateTail, stream.lines, job.mode.log, stream.dropped, stream.cut);
     stream.lastBatch = performance.now();
     sink.jobStream(job, batch);
     stream.lines = [];
@@ -503,10 +470,10 @@ function writeJobOutput(job: BackgroundJob, bytes: Buffer): void {
   output.once("error", resume);
 }
 
-function trimStream(job: BackgroundJob): void {
+function trimStream(registry: JobRegistry, job: BackgroundJob): void {
   const stream = job.mode.stream;
   let removed = 0;
-  while (stream.lines.length - removed > DEFAULT_MAX_LINES || (stream.held > HELD_BYTES && stream.lines.length > removed)) {
+  while (stream.lines.length - removed > registry.maxLines || (stream.held > HELD_BYTES && stream.lines.length > removed)) {
     if (stream.lines.length - removed === 1 && !stream.split.line) {
       const old = stream.lines[removed] ?? "";
       stream.lines[removed] = utf8Suffix(old, HELD_BYTES - stream.carry.length - 1);
@@ -546,7 +513,7 @@ function jobData(registry: JobRegistry, job: Job, bytes: Buffer): void {
   stream.lines.push(...lines);
   stream.held += lines.reduce((bytes, line) => bytes + Buffer.byteLength(line) + 1, 0) + Buffer.byteLength(stream.split.line) + decoded.carry.length - before;
   stream.carry = decoded.carry;
-  trimStream(job);
+  trimStream(registry, job);
   registry.owner?.onLines(job);
 }
 
@@ -571,7 +538,7 @@ async function finishJob(registry: JobRegistry, job: Job, result: ExecResult): P
         job.mode.stream.held++;
       }
       job.mode.stream.split.line = "";
-      trimStream(job);
+      trimStream(registry, job);
     }
     job.mode.output.end();
     await job.mode.logClosed;
@@ -639,8 +606,8 @@ function promoteJob(registry: JobRegistry, job: Job, origin: JobOutput["origin"]
   return moved;
 }
 
-function getShellEnv(): NodeJS.ProcessEnv {
-  const bin = join(getAgentDir(), "bin");
+function getShellEnv(agentDir: string): NodeJS.ProcessEnv {
+  const bin = join(agentDir, "bin");
   const key = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
   const path = process.env[key] ?? "";
   return { ...process.env, [key]: path.split(delimiter).filter(Boolean).includes(bin) ? path : [bin, path].filter(Boolean).join(delimiter) };
@@ -654,11 +621,11 @@ function localCompletion(child: ChildProcess): Promise<ExecResult> {
   });
 }
 
-function localJob(registry: JobRegistry, shell: ReturnType<typeof getShellConfig>, command: string, cwd: string, options: Parameters<JobOperations["exec"]>[2]): ReturnType<BashOperations["exec"]> {
+function localJob(sdk: Pick<PiSdk, 'getAgentDir' | 'SHELL_COMMAND_ENV_VAR'>, registry: JobRegistry, shell: ReturnType<PiSdk['getShellConfig']>, command: string, cwd: string, options: Parameters<JobOperations["exec"]>[2]): ReturnType<BashOperations["exec"]> {
   if (options.signal?.aborted) return Promise.reject(new Error("aborted"));
   const stdin = shell.commandTransport === "stdin";
-  const env = options.env ?? getShellEnv();
-  const child = spawn(shell.shell, stdin || shell.commandTransport === "env" ? shell.args : [...shell.args, command], { cwd, env: shell.commandTransport === "env" ? { ...env, [SHELL_COMMAND_ENV_VAR]: command } : env, detached: true, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
+  const env = options.env ?? getShellEnv(sdk.getAgentDir());
+  const child = spawn(shell.shell, stdin || shell.commandTransport === "env" ? shell.args : [...shell.args, command], { cwd, env: shell.commandTransport === "env" ? { ...env, [sdk.SHELL_COMMAND_ENV_VAR]: command } : env, detached: true, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
   if (stdin) { child.stdin?.on("error", () => {}); child.stdin?.end(command); }
   const observed = observeJob(registry, { type: "local", child }, command, options, localCompletion(child));
   const data = jobData.bind(null, registry, observed.job);
@@ -802,7 +769,7 @@ export function splitLines(state: SplitState, text: string): string[] {
   return lines;
 }
 
-export function streamBatch(lines: string[], log: string, alreadyDropped = 0, cut = false) {
+export function streamBatch(truncateTail: PiSdk['truncateTail'], lines: string[], log: string, alreadyDropped = 0, cut = false) {
   const tail = truncateTail(lines.join("\n"));
   const omitted = tail.totalLines - tail.outputLines + alreadyDropped;
   const notes: string[] = [];
@@ -1065,7 +1032,7 @@ function grepHit(line: string): GrepHit | undefined {
   return found ? { file: line.slice(0, at), line: Number(found[1]), text: found[3] ?? "", match: found[2] === ":" } : undefined;
 }
 
-async function routedGrep(r: Routed, params: GrepToolInput, signal: AbortSignal | undefined): Promise<{ content: Array<{ type: "text"; text: string }>; details: GrepToolDetails | undefined }> {
+async function routedGrep(sdk: Pick<PiSdk, 'truncateHead' | 'truncateLine' | 'formatSize' | 'DEFAULT_MAX_BYTES'>, r: Routed, params: GrepToolInput, signal: AbortSignal | undefined): Promise<{ content: Array<{ type: "text"; text: string }>; details: GrepToolDetails | undefined }> {
   const given = (params.path ?? ".").replace(/^@/, "");
   const root = given.startsWith("/") ? toRuntime(r, given) : posix.resolve(r.cwd, given);
   const limit = Math.max(1, params.limit ?? GREP_DEFAULT_LIMIT);
@@ -1083,7 +1050,7 @@ async function routedGrep(r: Routed, params: GrepToolInput, signal: AbortSignal 
   const onLine = lineReader({ partial: Buffer.alloc(0) }, (line) => {
     const hit = state.limitReached ? undefined : rg ? ripgrepHit(line) : grepHit(line);
     if (!hit) return;
-    const { text, wasTruncated } = truncateLine(hit.text.replace(/\r/g, ""), GREP_MAX_LINE_LENGTH);
+    const { text, wasTruncated } = sdk.truncateLine(hit.text.replace(/\r/g, ""), GREP_MAX_LINE_LENGTH);
     if (wasTruncated) state.linesTruncated = true;
     hits.push({ ...hit, text });
     if (hit.match && ++state.matches >= limit) {
@@ -1107,7 +1074,7 @@ async function routedGrep(r: Routed, params: GrepToolInput, signal: AbortSignal 
     const separator = hit.match ? ":" : "-";
     return `${name}${separator}${hit.line}${separator} ${hit.text}`;
   });
-  const truncation = truncateHead(output.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
+  const truncation = sdk.truncateHead(output.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
   const details: GrepToolDetails = {};
   const notices: string[] = [];
   if (state.limitReached) {
@@ -1115,7 +1082,7 @@ async function routedGrep(r: Routed, params: GrepToolInput, signal: AbortSignal 
     details.matchLimitReached = limit;
   }
   if (truncation.truncated) {
-    notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+    notices.push(`${sdk.formatSize(sdk.DEFAULT_MAX_BYTES)} limit reached`);
     details.truncation = truncation;
   }
   if (state.linesTruncated) {
@@ -1125,7 +1092,13 @@ async function routedGrep(r: Routed, params: GrepToolInput, signal: AbortSignal 
   return { content: [{ type: "text", text: truncation.content + (notices.length ? `\n\n[${notices.join(". ")}]` : "") }], details: Object.keys(details).length ? details : undefined };
 }
 
-export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
+export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI): void => {
+  const {
+    SessionManager, parseSessionEntries, getAgentDir, getShellConfig,
+    createBashToolDefinition, createEditTool, createEditToolDefinition, createFindTool, createFindToolDefinition,
+    createGrepToolDefinition, createLsTool, createLsToolDefinition, createReadTool, createReadToolDefinition,
+    createWriteTool, createWriteToolDefinition,
+  } = sdk;
   pi.registerFlag("runtime", { description: "Run the built-in tools and ! commands in a configured runtime or an ad-hoc runtime of this session by name", type: "string" });
   pi.on("project_trust", async (event) => {
     const trusted = host.trusted;
@@ -1727,7 +1700,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   };
   const localExec: JobOperations = {
     async exec(command, cwd, options) {
-      return localJob(jobRegistry(), getShellConfig(pi.getSettings().shellPath), command, cwd, options);
+      return localJob(sdk, jobRegistry(), getShellConfig(pi.getSettings().shellPath), command, cwd, options);
     },
   };
   const bashOperations = (r: Routed): JobOperations => ({
@@ -2559,7 +2532,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     );
     route(createLsToolDefinition(cwd), async (r, id, params, signal, onUpdate) => createLsTool(r.cwd, { operations: lsOperations(r) }).execute(id, { ...params, path: await homed(r, params.path, signal) }, signal, onUpdate));
     route(createFindToolDefinition(cwd), async (r, id, params, signal, onUpdate) => createFindTool(r.cwd, { operations: findOperations(r) }).execute(id, { ...params, path: await homed(r, params.path, signal) }, signal, onUpdate));
-    route(createGrepToolDefinition(cwd), async (r, _id, params, signal) => routedGrep(r, { ...params, path: await homed(r, params.path, signal) }, signal));
+    route(createGrepToolDefinition(cwd), async (r, _id, params, signal) => routedGrep(sdk, r, { ...params, path: await homed(r, params.path, signal) }, signal));
   };
 
   pi.on("user_bash", async () => {

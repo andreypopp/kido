@@ -10,7 +10,7 @@ export type Program<Req> = {
   enter(session: Partial<Session>, scope: Scope): Req;
   closeDialog(request: Parameters<Api['dialog']>[0]): { token?: string } | undefined;
   api: { [K in keyof (Api & Files)]: (req: Req, ...args: Parameters<(Api & Files)[K]>) => ReturnType<(Api & Files)[K]> };
-  events(subscriber: Subscriber, view: string | null, instance: string | null, cursor: FeedCursor | null): void;
+  events(subscriber: Subscriber, view: string | null, cursor: FeedCursor | null): void;
 };
 
 type Bound = Pick<Program<never>, 'closeDialog' | 'events'> & { run: typeof run };

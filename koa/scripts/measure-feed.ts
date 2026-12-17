@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { webkit, type Browser } from 'playwright';
 import { ofType, pollUntil, selfPane } from '../koa-agent-fixture.ts';
+import { buildId, share } from '../koa-build-fixture.ts';
 import { postTool, realFixture, writeSession, type Real } from '../koa-program-fixture.ts';
 import type { MetricsSample, Observation } from '../koa-records.ts';
 
@@ -161,21 +162,21 @@ function summary(values: number[][]) {
 const burstRecords = 20000;
 
 async function burstProgram(dir: string) {
-  await cp(resolve('../build/koa/share/koa'), dir, { recursive: true });
-  const rewrite = async (name: string, marker: string, insert: string) => {
-    const path = join(dir, 'koa', name), source = await readFile(path, 'utf8');
-    assert.equal(source.split(marker).length, 2, `burst marker in ${name}`);
-    await writeFile(path, source.replace(marker, () => insert));
+  await cp(share, dir, { recursive: true });
+  const rewrite = async (name: string, marker: RegExp, insert: (match: RegExpMatchArray) => string) => {
+    const path = join(dir, name), source = await readFile(path, 'utf8');
+    const matches = [...source.matchAll(marker)];
+    assert.equal(matches.length, 1, `burst marker in ${name}`);
+    const match = matches[0]; assert.ok(match);
+    await writeFile(path, source.replace(match[0], () => insert(match)));
   };
-  const dispatch = 'if (rpc(request, response)) return;';
-  await rewrite('koa.ts', dispatch, dispatch + `
-        if (request.method === 'POST' && request.url === '/@measure/burst') {
-          respond(response, 200, JSON.stringify(await root().view.feed.measureBurst()));
-          return;
-        }`);
-  const transcript = '    open, historyEntries,';
-  await rewrite('koa-transcript.ts', transcript, `    async measureBurst() {
-      if (!counters || subscribers.size !== 1 || items.length !== 0) throw new Error('burst needs one reader and an empty transcript');
+  await rewrite('server.js', /^      async metrics\(_req, value\) \{$/gm, match => match[0] + `
+        if (value.burst === true) return root().view.feed.measureBurst();`);
+  const server = await readFile(join(dir, 'server.js'), 'utf8'), items = [...server.matchAll(/^  let (items\d*) = \[\];$/gm)];
+  assert.equal(items.length, 1);
+  await rewrite('server.js', /^    historyEntries,$/gm, match => `
+    async measureBurst() {
+      if (!counters || subscribers.size !== 1 || ${items[0][1]}.length !== 0) throw new Error('burst needs one reader and an empty transcript');
       const bytes = counters.bytes, started = performance.now();
       let busy = 0;
       broadcast({ type: 'item', item: { kind: 'assistant', seq: 0, at: Date.now(), revision: 0, final: false, stop: '', error: '', blocks: [{ type: 'text', text: '' }] } });
@@ -193,11 +194,8 @@ async function burstProgram(dir: string) {
       }
       return { busy, total: performance.now() - started, bytes: counters.bytes - bytes, caps: counters.caps };
     },
-` + transcript);
-  const page = await readFile(join(dir, 'koa/page.js'), 'utf8');
-  const receive = page.match(/^function receive\(\w+, record\) \{/m)?.[0];
-  assert.ok(receive, 'the built page has a feed intake');
-  await rewrite('page.js', receive, `let burstStart, burstCount = 0;
+` + match[0]);
+  await rewrite('index.html', /^function receive\(\w+, record\) \{$/gm, match => `let burstStart, burstCount = 0;
 function receive(stream, record) {
   const measured = record.type === 'patch' && record.seq === 0;
   if (measured && record.revision === 1) burstStart = performance.now();
@@ -206,8 +204,8 @@ function receive(stream, record) {
     window.koaBurst = { total: performance.now() - burstStart, count: burstCount, revision: transcript.store.items.get(0)?.revision };
   }
 }
-` + receive.replace('receive(', 'receiveRecord('));
-  return join(dir, 'koa/koa.ts');
+` + match[0].replace('receive(', 'receiveRecord('));
+  return join(dir, 'server.js');
 }
 
 type Burst = { page: number; server: number; wall: number; bytes: number; caps: number };
@@ -232,8 +230,8 @@ async function burstRun(browser: Browser, program: string, file: string): Promis
       const line = (await read(file)).at(-1);
       return line?.resets === 2 && line.subscribers === 1;
     }, 5000, 'only the measured page is subscribed');
-    const result = await page.evaluate<{ busy: number; total: number; bytes: number; caps: number }>(`fetch('/@measure/burst', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    const result = await page.evaluate<{ busy: number; total: number; bytes: number; caps: number }>(`fetch('/@rpc/koa-api/metrics', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': ${JSON.stringify(buildId())} }, body: '[{"burst":true}]'
     }).then(async response => {
       if (!response.ok) throw new Error(await response.text());
       return response.json();

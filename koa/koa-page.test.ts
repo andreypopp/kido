@@ -8,7 +8,7 @@ import { build } from "esbuild";
 import { Lexer, Marked } from "marked";
 import remend from "remend";
 
-import { assemblePage, readPage } from "./koa-assemble.ts";
+import { builtPage } from "./koa-build-fixture.ts";
 import { callSignal } from './page/call.ts';
 
 test('page calls preserve the 30 second deadline and the caller can cancel first', t => {
@@ -617,18 +617,11 @@ const full = (source: string, final = false) => {
   return parser.parser(tokens);
 };
 
-test("page assembly inlines the built document, style and module once", async () => {
-  const location = new URL("../build/koa/share/koa/koa/koa.ts", import.meta.url);
-  const html = assemblePage(await readPage(location), "instance", undefined, "uploads");
-  const metadata = '<meta name="koa-instance" content="instance"><meta name="koa-uploads" content="uploads">';
-  assert.ok(html.includes(metadata));
-  const page = html.replace(metadata, "");
-  assert.equal(page.match(/<script type="module">/g)?.length, 1);
-  const [document, style, bundle] = await Promise.all(["page.html", "page.css", "page.js"].map(name => readFile(new URL(name, location), "utf8")));
-  for (const part of document.split(/<!-- (?:style|script) -->/)) assert.equal(page.split(part).length - 1, 1);
-  assert.equal(page.split(style).length - 1, 1);
-  assert.equal(page.split(bundle.replace(/<\/script/gi, "<\\/script")).length - 1, 1);
-  const script = page.split('<script type="module">')[1]?.split('</script>')[0] ?? "";
+test("the built page contains one inline module and its matching build ID", () => {
+  const { build, document, script, style } = builtPage();
+  assert.ok(style.includes('.ko-'));
+  assert.equal(document.match(/<script type="module">/g)?.length, 1);
+  assert.ok(script.startsWith('const __APP_BUILD__ = ' + JSON.stringify(build)));
   assert.doesNotMatch(script, /\bimport\s|\bexport\s/);
   new Script(script);
 });

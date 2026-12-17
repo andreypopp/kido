@@ -4,11 +4,13 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { pollUntil } from "./koa-agent-fixture.ts";
 import { realFixture, realPi } from "./koa-program-fixture.ts";
 
-const koa = resolve("../build/koa/share/koa/koa/koa.ts");
+import { share } from './koa-build-fixture.ts';
+
+const koa = join(share, 'server.js');
 
 test("--help prints usage without starting pi or a webview", async () => {
   const child = spawn(process.execPath, [koa, "--help", "--pi", "/does-not-exist"], { env: { PATH: "" }, stdio: "pipe" });

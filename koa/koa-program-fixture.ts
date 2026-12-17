@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { APP_BUILD } from './koa-assemble.ts';
+import { buildId, share } from './koa-build-fixture.ts';
+
 import type { FeedCursor } from './koa-records.ts';
 
-export function eventsUrl(base: string, view: string | null = null, instance: string | null = null, cursor: FeedCursor | null = null): string {
-  return rpcUrl(base, 'koa-events/events', [view, instance, cursor]);
+export function eventsUrl(base: string, view: string | null = null, cursor: FeedCursor | null = null, build = buildId()): string {
+  return rpcUrl(base, 'koa-events/events', [view, cursor], build);
 }
 import { newestTopic, type PageRecord } from './koa-records.ts';
 import type { components } from "../webview/ko-api.d.ts";
@@ -24,15 +25,15 @@ export function bytesUrl(base: string, name: string, ...args: unknown[]): string
   return rpcUrl(base, 'koa-files/' + name, args);
 }
 
-function rpcUrl(base: string, endpoint: string, args: unknown[]): string {
-  return base + `@rpc/${endpoint}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(APP_BUILD)}`;
+export function rpcUrl(base: string, endpoint: string, args: unknown[], build = buildId()): string {
+  return base + `@rpc/${endpoint}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(build)}`;
 }
 
-export const rpc = (base: string, name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': APP_BUILD }, body: JSON.stringify(args) });
+export const rpc = (base: string, name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': buildId() }, body: JSON.stringify(args) });
 
 export async function uploadOpen(base: string, file: { name: string; type: string; size: number }) {
   const id = randomUUID();
-  const post = (path: string, body?: string | Blob) => fetch(base + path, { method: 'POST', headers: { 'X-App-Build': APP_BUILD, 'Content-Type': typeof body === 'string' || body === undefined ? 'application/json' : 'application/octet-stream' }, body });
+  const post = (path: string, body?: string | Blob) => fetch(base + path, { method: 'POST', headers: { 'X-App-Build': buildId(), 'Content-Type': typeof body === 'string' || body === undefined ? 'application/json' : 'application/octet-stream' }, body });
   const reply = await post('@rpc/koa-api/attach', JSON.stringify({ call: id, args: [file], uploads: [0] }));
   return { reply, step: (operation: string, bytes?: Blob) => post(`@rpc/@upload/${id}/${operation}`, bytes) };
 }
@@ -73,7 +74,7 @@ export type After = { after(hook: () => unknown): void };
 const SERVE_TIMEOUT_MS = 15000;
 export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string; ready?: (signal: AbortSignal) => Promise<string> }) {
   await writeFile(join(dir, process.platform === "darwin" ? "open" : "xdg-open"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$OPEN_LOG"\n', { mode: 0o700 });
-  const child = spawn(process.execPath, args, { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
+  const child = spawn(process.execPath, ['--enable-source-maps', ...args], { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", bytes => { stdout += bytes; });
@@ -150,7 +151,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const subscribe = async (view: string, cursor: FeedCursor | null = null) => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
-    const named = await fetch(eventsUrl(base, view, null, cursor), { signal: viewer.signal });
+    const named = await fetch(eventsUrl(base, view, cursor), { signal: viewer.signal });
     const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
     return {
@@ -205,7 +206,7 @@ export async function realFixture(t: After, options: Real) {
   }
   if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true, page: { path: options.surfacePath?.() ?? "/" } } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
   const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
-  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? resolve("../build/koa/share/koa/koa/koa.ts"), options.page);
+  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? join(share, "server.js"), options.page);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
   const feed = (message: { id: string; kind: string; text?: string; record?: string; data?: unknown; from?: object; relation?: string }) => {

@@ -2,48 +2,91 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect } from 'node:net';
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen, writeSession } from "./koa-program-fixture.ts";
+import { share } from './koa-build-fixture.ts';
 import { userParts } from "./koa-fake-provider.ts";
 test('startup failures release the view before exiting', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-startup-failure-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await symlink(process.execPath, join(dir, 'node'));
-  const child = spawn(process.execPath, [resolve('../build/koa/share/koa/koa/koa.ts'), '--browser', '--pi', realPi, '--metrics', '/does-not-exist/metrics'], { env: { ...process.env, PATH: dir }, stdio: 'pipe' });
+  const child = spawn(process.execPath, [join(share, 'server.js'), '--browser', '--pi', realPi, '--metrics', '/does-not-exist/metrics'], { env: { ...process.env, PATH: dir }, stdio: 'pipe' });
   const close = once(child, 'close'); t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
   const [code] = await close; assert.equal(code, 1); assert.match(stderr, /ENOENT/);
 });
 
-test('page assets stay with the running program', async t => {
+test('a standalone installed bundle serves its own document', async t => {
   const dir = await mkdtemp('/tmp/koa-page-install-');
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve('../build/koa/share/koa'), dir, { recursive: true });
-  await writeFile(join(dir, 'koa/page.html'), '<head><!-- style --></head><body>original<!-- script --></body>');
-  await writeFile(join(dir, 'koa/page.css'), 'original-style');
-  await writeFile(join(dir, 'koa/page.js'), 'original-script');
-  const app = await realFixture(t, {replies: [], program: join(dir, 'koa/koa.ts') });
+  await cp(share, dir, { recursive: true });
+  assert.equal((await readdir(dir)).includes('node_modules'), false);
+  const marker = '<title>STANDALONE</title>', path = join(dir, 'index.html');
+  await writeFile(path, (await readFile(path, 'utf8')).replace('<title>koa</title>', marker));
+  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js') });
   const original = await (await fetch(app.base)).text();
-  assert.match(original, /original-script/);
-  await writeFile(join(dir, 'koa/page.html'), '<head><!-- style --></head><body>replacement<!-- script --></body>');
-  await writeFile(join(dir, 'koa/page.js'), 'replacement-script');
+  assert.ok(original.includes(marker));
+  await writeFile(path, original.replace(marker, '<title>REPLACEMENT</title>'));
   assert.equal(await (await fetch(app.base)).text(), original);
 });
 
-test('a listener startup failure closes pi', async t => {
+test('a listener startup failure cleans up its socket', async t => {
   const dir = await mkdtemp('/tmp/koa-listen-failure-'); t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve('../build/koa/share/koa'), dir, { recursive: true });
-  const marker = join(dir, 'socket');
-  await writeFile(join(dir, 'webview/index.ts'), `import {webview as real} from ${JSON.stringify(new URL('../webview/index.ts', import.meta.url).href)};import {writeFileSync} from 'node:fs';export async function webview(server,options){const listen=server.listen;server.listen=function(path,...args){writeFileSync(${JSON.stringify(marker)},path);writeFileSync(path,'occupied');return listen.call(this,path,...args)};return real(server,options);}`);
-  const child = spawn(process.execPath, [join(dir, 'koa/koa.ts'), '--browser', '--pi', realPi], { env: { ...process.env }, stdio: 'pipe' });
+  const marker = join(dir, 'socket'), hook = join(dir, 'listen.mjs');
+  await writeFile(hook, `import {Server} from 'node:net'; import {writeFileSync} from 'node:fs'; const listen=Server.prototype.listen; Server.prototype.listen=function(path,...args){if(typeof path==='string'){writeFileSync(${JSON.stringify(marker)},path);writeFileSync(path,'occupied')}return listen.call(this,path,...args)};`);
+  const child = spawn(process.execPath, ['--import', hook, join(share, 'server.js'), '--browser', '--pi', realPi], { env: { ...process.env }, stdio: 'pipe' });
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
   const [code] = await once(child, 'close'); assert.equal(code, 1); assert.match(stderr, /EADDRINUSE/);
   await assert.rejects(readFile(await readFile(marker, 'utf8')), { code: 'ENOENT' });
+});
+
+test('starting without pi returns 127', async () => {
+  const child = spawn(process.execPath, [join(share, 'server.js'), '--browser'], { env: { ...process.env, PATH: '' } });
+  let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
+  assert.equal((await once(child, 'close'))[0], 127);
+  assert.equal(stderr, 'koa: pi is required on this host; none found on PATH\n');
+});
+
+test('the installed server maps an exception to its koa source', async t => {
+  const dir = await mkdtemp('/tmp/koa-source-map-'); t.after(() => rm(dir, { recursive: true, force: true }));
+  const hook = join(dir, 'throw.mjs'), metrics = join(dir, 'metrics');
+  await writeFile(hook, `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module'; const write=fs.writeFile; fs.writeFile=function(path,...args){if(path===${JSON.stringify(metrics)}){const error=Error('source-map probe');queueMicrotask(()=>{throw error})}return write(path,...args)};syncBuiltinESMExports();`);
+  const child = spawn(process.execPath, ['--enable-source-maps', '--import', hook, join(share, 'server.js'), '--pi', realPi, '--browser', '--metrics', metrics]);
+  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
+  assert.equal((await once(child, 'close'))[0], 1);
+  assert.match(stderr, /source-map probe/);
+  assert.match(stderr, /koa-main\.ts:\d+:\d+/);
+});
+
+test('the checkout build does not inherit server credentials or restart state', async t => {
+  const dir = await mkdtemp('/tmp/koa-checkout-launch-'); t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin'), source = join(dir, 'koa'), share = join(dir, 'build/koa/share/koa');
+  await Promise.all([bin, source, share].map(path => mkdir(path, { recursive: true })));
+  const launcher = join(source, 'koa.ts'), received = join(dir, 'make-env');
+  await cp(new URL('./koa.ts', import.meta.url), launcher);
+  const values = { OSC7577_TOKEN: 'test-secret', KOA_CHECKOUT: 'previous-checkout', KOA_RELOAD: '3' };
+  const env = "Object.fromEntries(['OSC7577_TOKEN','KOA_CHECKOUT','KOA_RELOAD'].map(key=>[key,process.env[key]]))";
+  await writeFile(join(bin, 'make'), `#!${process.execPath}\nimport {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(received)},JSON.stringify(${env}));\n`, { mode: 0o700 });
+  await writeFile(join(share, 'server.js'), `console.log(JSON.stringify({env:${env},args:process.argv.slice(2)}));\n`);
+  const child = spawn(process.execPath, [launcher, '--browser'], { env: { ...values, PATH: bin } });
+  let stdout = ''; child.stdout.on('data', bytes => { stdout += bytes; });
+  assert.equal((await once(child, 'close'))[0], 0);
+  assert.deepEqual(JSON.parse(await readFile(received, 'utf8')), {});
+  assert.deepEqual(JSON.parse(stdout), { env: { ...values, KOA_CHECKOUT: await realpath(launcher) }, args: ['--browser'] });
+});
+
+test('a terminal resume picker can skip when a session is explicit', async t => {
+  const dir = await mkdtemp('/tmp/koa-resume-skip-'); t.after(() => rm(dir, { recursive: true, force: true }));
+  const program = join(dir, 'terminal.mjs');
+  await writeFile(program, `process.stdin.isTTY=true;process.stdout.isTTY=true;await import(${JSON.stringify(new URL('server.js', 'file://' + share).href)});`);
+  const app = await realFixture(t, { program, replies: [], setup: async ({ cwd, sessions }) => ['--resume', '--session', await writeSession(cwd, sessions, 1, 'saved')] });
+  assert.equal((await fetch(app.base)).status, 200);
 });
 
 test('a malformed request target does not stop koa', async t => {
@@ -56,7 +99,7 @@ test('a malformed request target does not stop koa', async t => {
   const chunks: Buffer[] = [];
   socket.on('data', chunk => chunks.push(chunk));
   await once(socket, 'end');
-  assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1\.1 400 /);
+  assert.match(Buffer.concat(chunks).toString(), /^HTTP\/1\.1 404 /);
   assert.equal((await fetch(app.base)).status, 200);
 });
 

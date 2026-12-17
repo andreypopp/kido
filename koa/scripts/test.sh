@@ -21,7 +21,7 @@ case "$mode" in
 typecheck)
 	make --no-print-directory -C ../webview/app typecheck
 	make --no-print-directory ../webview/ui/node_modules/.package-lock.json
-	../webview/app/bin/koapp check page/page.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules
+	../webview/app/bin/koapp check page/page.ts --main koa-main.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules
 	exec ./node_modules/.bin/tsc --build .
 	;;
 lint|prompts)

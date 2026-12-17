@@ -3,16 +3,47 @@ import { once } from "node:events";
 import { openAsBlob } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bytes, call, onProgress, RpcError as ClientError, stream, upload, url } from "./client.ts";
-import { dispatcher, encoded, RpcError, type Module, type Upload } from "./server.ts";
+import { dispatcher, encoded, refresh, register, serve, RpcError, type Module, type Upload } from "./server.ts";
 
 const build = "test";
 const maxBody = 'é'.repeat(((1 << 20) - 4) / 2);
 const targetPrefix = '/@rpc/fixture/values?a=%5B%22', targetSuffix = '%22%5D&b=test';
 const maxTarget = 'x'.repeat(8192 - targetPrefix.length - targetSuffix.length);
 Object.defineProperty(globalThis, "__APP_BUILD__", { value: build });
+
+test("a served build swap aborts an upload before refusing its next chunk", async t => {
+  const dir = await mkdtemp("/tmp/app-upload-swap-");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "index.html"), manifest = join(dir, "build.json"), server = "unchanged";
+  await writeFile(path, "<p>initial</p>");
+  await writeFile(manifest, JSON.stringify({ build: "old", server }));
+  const aborted = Promise.withResolvers<void>();
+  register({ fixture: { calls: { async put(source: Upload, signal: AbortSignal) {
+    signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+    const reader = source.stream().getReader();
+    try { await reader.read(); } finally { reader.releaseLock(); }
+  } }, streams: {}, bytes: {} } }, { type: "bundle", server }, pathToFileURL(path));
+  const view = await serve({ target: "browser" });
+  t.after(() => view.close());
+  const id = "39d64382-e6e2-44e1-9a4f-377291313b76";
+  const send = (target: string, type: string, body: string) => fetch(new URL(target, view.url), {
+    method: "POST", headers: { "X-App-Build": "old", "Content-Type": type }, body, signal: AbortSignal.timeout(2000),
+  });
+  const opened = await send("/@rpc/fixture/put", "application/json", JSON.stringify({ call: id, uploads: [0], args: [{ name: "test.txt", size: 2, type: "" }] }));
+  assert.deepEqual(await opened.json(), { next: 0 });
+  await writeFile(path, "<p>changed</p>");
+  await writeFile(manifest, JSON.stringify({ build: "new", server }));
+  assert.equal(await refresh(), "page");
+  const next = await send(`/@rpc/@upload/${id}/0?last=1`, "application/octet-stream", "ab");
+  assert.equal(next.status, 409);
+  assert.deepEqual(await next.json(), { reload: true });
+  const deadline = AbortSignal.timeout(1000);
+  await Promise.race([aborted.promise, once(deadline, "abort").then(() => assert.fail("the old upload's signal did not abort"))]);
+});
 
 test("the dispatcher frames calls and streams and cancels a closed reader", async (t) => {
   const dir = await mkdtemp("/tmp/app-test-");

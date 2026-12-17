@@ -762,7 +762,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     flushTimer = null;
     closeFeeds(subscribers);
   };
-  const open = (subscriber: Subscriber, view: string, document: boolean, cursor?: FeedCursor): void => {
+  const open = (subscriber: Subscriber, view: string, cursor?: FeedCursor): void => {
     if (counters) counters.opens++;
     flush();
     if (currentState) body(subscriber, JSON.stringify(currentState), "live");
@@ -772,7 +772,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       body(subscriber, catchUp(cursor.after), "reset");
     } else { if (counters) counters.resets++; body(subscriber, reset(), "reset"); }
     if (subscriber.closed) return;
-    follow(subscribers, subscriber, view, document);
+    follow(subscribers, subscriber, view);
     if (counters) body(subscriber, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), "live");
   };
   const historyEntries = () => {

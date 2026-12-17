@@ -266,7 +266,7 @@ export function createTree(options: TreeOptions): Tree {
   patchQueue(pi.AgentSession);
   if (parsed.offline || process.env.PI_OFFLINE) { process.env.PI_OFFLINE = "1"; process.env.PI_SKIP_VERSION_CHECK = "1"; }
   const { agentDir } = options;
-  const dir = sessionDir(parsed, options.cwd);
+  const dir = sessionDir(parsed, () => pi.SettingsManager.create(options.cwd, agentDir).getSessionDir());
   let records: ReturnType<typeof createPublisher>;
   let modelRuntimeCache: Awaited<ReturnType<typeof pi.ModelRuntime.create>> | undefined;
   const getModelRuntime = async () => modelRuntimeCache ??= await pi.ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), signal: AbortSignal.timeout(15_000) });
@@ -349,7 +349,7 @@ export function createTree(options: TreeOptions): Tree {
     const resolveTrust = override === undefined && cached === undefined && needsTrust;
     const projectTrusted = resolveTrust ? false : cached ?? override ?? trustStore.get(cwd) ?? !needsTrust;
     const flags = role.kind === "root" ? parsed.unknownFlags : new Map<string, boolean | string>(role.plan.runtime ? [["runtime", role.plan.runtime]] : []);
-    const extensionFactory = { name: "koa", hidden: true, factory: agentExtension(agent.host) };
+    const extensionFactory = { name: "koa", hidden: true, factory: agentExtension(agent.host, pi) };
     const services = await pi.createAgentSessionServices({
       cwd, agentDir, modelRuntime,
       settingsManager: pi.SettingsManager.create(cwd, agentDir, { projectTrusted }),
@@ -446,7 +446,7 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs(pi, { changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,

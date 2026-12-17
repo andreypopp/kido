@@ -19,7 +19,7 @@ export default async function () {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("resume requires a terminal");
     const cwd = process.cwd();
     const settings = SettingsManager.create(cwd, getAgentDir());
-    const dir = sessionDir(args, cwd);
+    const dir = sessionDir(args, () => settings.getSessionDir());
     initTheme(settings.getThemeSetting());
     const result = await new Promise<{ type: "selected"; path: string } | { type: "cancel" }>(resolve => {
       const cancel = () => resolve({ type: "cancel" });

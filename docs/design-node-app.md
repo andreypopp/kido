@@ -50,8 +50,7 @@ The package is `webview/app/`, `@kido/app`, beside the webview SDK
   `dev`.
 - `json.d.ts`: the types of the signature check.
 - `examples/shelf/`: an example app that uses every form of the API.
-- `webview/document.ts`: the inline document and its hash, shared
-  with koa (`koa/koa-assemble.ts`).
+- `webview/document.ts`: the inline document and its hash.
 
 `@kido/app` resolves through the build, not through `package.json`:
 an app outside the package has no `node_modules` link to it. The
@@ -118,7 +117,7 @@ A built app is a launcher and a share tree with the
 document and the server bundle, and needs no `node_modules`: each
 bundle holds its runtime and its npm packages, except the packages
 that `--external` names. The launcher checks for Node 24 or later on
-the PATH, as `koa/bin/koa` does, and runs Node with
+the PATH and runs Node with
 `--enable-source-maps`: the server bundle's map is installed beside
 it, without the sources and with paths relative to the app's root,
 so a stack names the source files and no path of the build host
@@ -162,7 +161,9 @@ because a page runs only beside the server bundle it was built
 with; `current` when the build is the served one; `page` after it
 serves the new document and its dispatcher takes the new build
 identity, so a page of the old build gets `reload` on its next call
-or stream. An unreadable manifest, or one that changes during the
+or stream. The swap aborts the uploads of the old build at once,
+through their calls' signals, because their page can never finish
+them. An unreadable manifest, or one that changes during the
 read, is an error and changes nothing. An app gets no way to pass a
 document: the runtime alone decides which page it serves. Dev's
 page swap goes through the same swap, so `refresh()` after it
@@ -485,13 +486,10 @@ page swap loses the uploads in flight.
 
 ## koa's measured slice
 
-koa's feed stream is the runtime's: `koa/koa-events.ts` is a server
-module with the feed stream `events` and one call, `promptHistory`;
-`koa/koa-events-resolver.ts` binds them to koa's program. The
-stream drains the subscriber's queue of the feed (`koa/koa-feed.ts`)
-with its cap. koa's page type check goes through `koapp check`.
-koa is not bundled, so `koa/koa.ts` writes the registry of its one
-server module by hand. `events` requires the dispatcher's signal in
+koa is an app of the runtime: `koapp build` builds it with its own
+main (`koa/koa-main.ts`), and the feed stream `events` of
+`koa/koa-events.ts` drains the subscriber's queue of the feed
+(`koa/koa-feed.ts`) with its cap. `events` requires the dispatcher's signal in
 its last parameter and refuses a call without it, so a wrong number
 of arguments cannot leave a subscriber behind.
 

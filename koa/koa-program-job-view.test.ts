@@ -69,7 +69,7 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
   assert.equal((await job.call("jobEarlier", { id: f.id, epoch: "stale", before: 5 })).status, 500);
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(eventsUrl(f.app.base, f.id, null, { epoch: reset.epoch, after: 0 }), { signal: controller.signal });
+  const response = await fetch(eventsUrl(f.app.base, f.id, { epoch: reset.epoch, after: 0 }), { signal: controller.signal });
   assert.ok(response.body);
   const resumed = sse(Readable.from(response.body));
   await pollUntil(() => resumed.state.records.filter(isAppend).reduce((end, record) => record.start === end ? end + Buffer.from(record.data, "base64").length : end, 0) === reset.end, 5000, "every byte arrives in order");
