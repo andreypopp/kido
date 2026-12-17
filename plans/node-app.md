@@ -341,8 +341,10 @@ milliseconds and tsc does not. In this repository `make -C koa
 typecheck` calls it on the runtime's fixture app, so CI covers it.
 `koapp check` on koa's own page is the last, separable step of the
 build unit: it reports the fields of koa's records that fail `Json`
-and changes no record (user). Until koa passes, the page keeps its
-hand-written declaration of the server module.
+and changes no record (user). When koa passes, that step removes
+the page's hand-written declaration of the server module
+(`koa/page/koa-events.d.ts`) and its `paths` entry; when koa fails,
+it keeps the file and reports the fields (user).
 
 The checks say nothing about a value that lies about its type (a
 cast, an `any` from a library). The wire then carries what

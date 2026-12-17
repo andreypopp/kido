@@ -13,7 +13,7 @@ import { composer } from './composer.ts';
 import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { fetchJSON, scoped, sessionOf, type Routes } from './http.ts';
-import { events, promptHistory } from 'koa-events';
+import { events, promptHistory } from '../koa-events.ts';
 import { bashCommand } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
 import { createJobPage } from './job.ts';

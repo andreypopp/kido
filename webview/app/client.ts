@@ -1,3 +1,5 @@
+export type { Upload } from "./types.ts";
+
 declare const __APP_BUILD__: string;
 
 const MAX_STREAMS = 4;

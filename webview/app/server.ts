@@ -1,8 +1,12 @@
 import { once } from "node:events";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+
+import { webview, type Webview } from "../index.ts";
+import type { Upload } from "./types.ts";
 
 export type Module = {
   calls: Record<string, (...args: never[]) => Promise<unknown>>;
@@ -10,12 +14,7 @@ export type Module = {
   bytes: Record<string, (...args: never[]) => Promise<Blob>>;
 };
 
-export type Upload = {
-  readonly name?: string;
-  readonly type: string;
-  readonly size: number;
-  stream(): ReadableStream<Uint8Array>;
-};
+export type { Upload } from "./types.ts";
 
 export class RpcError extends Error {
   readonly data?: unknown;
@@ -395,4 +394,25 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
   } catch (error) {
     if (!signal.aborted) response.end(`event: fail\ndata: ${JSON.stringify(errorBody(error))}\n\n`);
   }
+}
+
+let app: { modules: Record<string, Module>; build: string; document: URL } | undefined;
+
+export function register(modules: Record<string, Module>, build: string, document: URL) {
+  app = { modules, build, document };
+}
+
+export async function serve(options?: { target?: "pane" | "browser" }): Promise<Webview> {
+  if (!app) throw new Error("App is not registered");
+  const dispatch = dispatcher(app.modules, app.build);
+  const document = await readFile(app.document);
+  const server = createServer((request, response) => {
+    if (dispatch(request, response)) return;
+    if (request.method === "GET" && request.url?.split("?", 1)[0] === "/") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(document);
+    } else response.writeHead(404).end();
+  });
+  const view = await webview(server, options);
+  if (!view) throw new Error("Webview is not available");
+  return view;
 }

@@ -2,5 +2,10 @@
   "name": "@kido/app",
   "type": "module",
   "private": true,
-  "exports": { ".": "./server.ts", "./client": "./client.ts" }
+  "exports": "./server.ts",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
 }

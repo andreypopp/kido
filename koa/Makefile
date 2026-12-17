@@ -25,7 +25,7 @@ verify: check visual
 build: $(OUT)/bin/koa $(OUT)/share/koa/koa/page.js
 	rm -rf $(OUT)/share/koa/webview
 	mkdir -p $(OUT)/share/koa/webview/app
-	cp ../webview/index.ts ../webview/ko-api.d.ts ../webview/package.json $(OUT)/share/koa/webview/
+	cp ../webview/index.ts ../webview/document.ts ../webview/ko-api.d.ts ../webview/package.json $(OUT)/share/koa/webview/
 	cp ../webview/app/server.ts $(OUT)/share/koa/webview/app/
 
 node_modules/.package-lock.json: package-lock.json package.json
@@ -39,7 +39,7 @@ $(OUT)/bin/koa: bin/koa
 	mkdir -p $(OUT)/bin
 	cp bin/koa $@
 
-$(OUT)/share/koa/koa/page.js: $(wildcard page/* page/transcript/* skills/*/*) $(KOA_SRC) node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css scripts/build-page.ts tsconfig.json
+$(OUT)/share/koa/koa/page.js: $(wildcard page/* page/transcript/* skills/*/*) $(KOA_SRC) node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/document.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css scripts/build-page.ts tsconfig.json
 	rm -rf $(OUT)/share/koa/koa
 	mkdir -p $(OUT)/share/koa/koa
 	$(KOA_ESBUILD)

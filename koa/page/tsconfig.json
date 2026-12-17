@@ -3,7 +3,6 @@
     "target": "ES2024",
     "jsx": "react-jsx",
     "paths": {
-      "koa-events": ["./koa-events.d.ts"],
       "react": ["../../webview/ui/node_modules/@types/react"],
       "react/jsx-runtime": ["../../webview/ui/node_modules/@types/react/jsx-runtime"],
       "react-dom": ["../../webview/ui/node_modules/@types/react-dom"],
