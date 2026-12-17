@@ -103,6 +103,38 @@ open fails at once: without the cap, a sixth stream would make every
 call wait with no error. The only benefit of a WebSocket is one slot
 for any number of streams; koa needs two.
 
+**The cap that the plan needs.** None above the present ones: 6 for
+each page in Kido.app and `MAX_IN_FLIGHT` 16 for each pane. The
+page's cap is the one that binds: a document cannot have more than
+6 requests in flight, so a higher `MAX_IN_FLIGHT` alone gives one
+page nothing. The pane's cap only counts clients: 16 serves two
+clients at their full burst.
+
+Can `MAX_IN_FLIGHT` rise to hundreds (user's question)? Not without
+other work, and the plan does not need it:
+
+- Each proxied request is one connection descriptor in the server
+  and one Unix socket in `ko webview serve` (and one in the
+  program). ko does not raise its descriptor limit (no `setrlimit`
+  in the tree), and under launchd the soft limit is 256 for the
+  whole server. The cap is for each pane and the limit is for the
+  server: 64 on each of four busy panes is the whole limit.
+- A remote client's requests are QUIC streams through Caddy, which
+  share its limit of concurrent streams for each connection (about
+  100 by default) with the client's views. A stalled stream can
+  hold up to its 4 MiB window.
+- Hundreds therefore needs a raised descriptor limit (new `unsafe`
+  in `ko_sys`, which needs approval) and a raised stream limit in
+  Caddy.
+
+A rise to 64 is a constant with no other work, and it serves ten
+clients of one pane at full burst. It is safe in practice only
+because each page stays at 6: the real bound on descriptors is 6
+times the pages that show the pane. So the budget of each document
+must stay small whatever `MAX_IN_FLIGHT` is. If an app later needs
+many streams in one document, the answer is tagged records on one
+stream, or then a multiplexed stream; it is not a larger cap.
+
 ## The pieces
 
 A new package `webview/app/`, `@kido/app`, beside `@kido/webview`
@@ -427,7 +459,9 @@ The rewrite of koa is a later plan, written after the slice passes.
 1. **Is the stream budget of 4 for each document accepted?** It
    comes from the app's 6 active fetches. Recommendation: yes; koa
    needs 2. An app that needs more sends tagged records on one
-   stream. The caps do not move in this plan.
+   stream. The caps do not move in this plan. A rise of
+   `MAX_IN_FLIGHT` to 64 is optional and helps only a pane with
+   more than two clients; hundreds is not recommended.
 2. **Do bytes cross the RPC?** Choices: (a) no, bytes use `handler`
    routes; (b) a `Uint8Array` as the one argument or the result,
    sent as `application/octet-stream`. Recommendation: (a) for the
