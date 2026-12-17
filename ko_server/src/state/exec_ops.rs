@@ -653,8 +653,8 @@ impl State {
                     self.read_ws(poll, index);
                 } else {
                     self.conns[index].feed_upload(poll);
+                    self.pump_exec(poll, index);
                 }
-                self.pump_exec(poll, index);
                 Ok(())
             }
             Err(message) => {

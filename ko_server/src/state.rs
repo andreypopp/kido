@@ -2056,6 +2056,7 @@ impl State {
         if let Some(conn) = self.conns.get_mut(index) {
             conn.reads = reads;
         }
+        self.pump_exec(poll, index);
     }
 
     fn webview_supported(&self) -> bool {
@@ -2357,26 +2358,22 @@ impl State {
     }
 
     fn ping(&mut self, poll: &mut Poll, timer: Timer) {
-        if self
-            .conns
-            .iter_mut()
-            .find(|conn| conn.timer == timer)
-            .is_some_and(Conn::expire_close)
-        {
+        let Some(index) = self.conns.iter().position(|conn| conn.timer == timer) else {
+            return;
+        };
+        let conn = &mut self.conns[index];
+        if conn.expire_close() {
             return;
         }
-        if let Some(index) = self.conns.iter().position(|conn| {
-            conn.timer == timer
-                && matches!(conn.phase, Phase::Handling(crate::conn::Handling::Exec(_)))
-        }) {
+        if matches!(conn.phase, Phase::Handling(crate::conn::Handling::Exec(_))) {
             self.exec_fail(poll, index, "no upload input for 60 seconds".to_owned());
             return;
         }
-        if let Some(Conn {
+        if let Conn {
             out,
             phase: Phase::Ws(link),
             ..
-        }) = self.conns.iter_mut().find(|conn| conn.timer == timer)
+        } = conn
         {
             let now = Instant::now();
             let reads = link.role.reads();
@@ -2384,9 +2381,9 @@ impl State {
                 out.shut();
                 return;
             }
-            let left = link.ws.ping(out, now, reads);
-            if let Ping::After(left) = left {
+            if let Ping::After(left) = link.ws.ping(out, now, reads) {
                 let _ = poll.start(timer, left, None);
+                self.pump_exec(poll, index);
             }
         }
     }
@@ -2461,20 +2458,23 @@ impl State {
         }
         for index in 0..self.conns.len() {
             self.settle_forward(poll, index);
-            let interest = self.webview_interest(index);
+            let mut interest = self.webview_interest(index);
             let Some(conn) = self.conns.get_mut(index) else {
                 break;
             };
-            if interest.reads() != poll.interest_of(conn.token).reads()
+            let token = conn.token;
+            if interest.reads() != poll.interest_of(token).reads()
                 && let Phase::Ws(link) = &mut conn.phase
             {
                 let now = Instant::now();
                 link.ws.reads_changed(interest.reads(), now);
                 if let Ping::After(left) = link.ws.ping(&mut conn.out, now, link.role.reads()) {
                     let _ = poll.start(conn.timer, left, None);
+                    self.pump_exec(poll, index);
+                    interest = self.webview_interest(index);
                 }
             }
-            poll.interest(conn.token, interest);
+            poll.interest(token, interest);
         }
     }
 }
