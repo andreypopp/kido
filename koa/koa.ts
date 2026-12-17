@@ -987,7 +987,7 @@ Everything after -- is message text.
         return target.agent.view.feed.historyEntries();
       },
     });
-    const rpc = dispatcher({ 'koa-events': { calls: { promptHistory }, streams: { events } } }, APP_BUILD);
+    const rpc = dispatcher({ 'koa-events': { calls: { promptHistory }, streams: { events }, bytes: {} } }, APP_BUILD);
     const handle = async (request: IncomingMessage, response: ServerResponse) => {
       try {
         if (wrongPostType(request)) { respond(response, 415, "{}"); return; }

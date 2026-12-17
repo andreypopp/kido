@@ -51,7 +51,7 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
         closed.resolve();
       }
     },
-  } } }, build);
+  }, bytes: {} } }, build);
   const server = createServer((req, res) => { if (!dispatch(req, res)) res.writeHead(404).end(); });
   server.listen(socketPath);
   t.after(async () => {

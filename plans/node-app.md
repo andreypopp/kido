@@ -326,7 +326,11 @@ that:
 skips it. `koapp dev` runs it after each rebuild and prints the
 errors, but does not stop the reload: esbuild rebuilds in
 milliseconds and tsc does not. In this repository `make -C koa
-typecheck` calls it, so koa's checks and CI cover it.
+typecheck` calls it on the runtime's fixture app, so CI covers it.
+`koapp check` on koa's own page is the last, separable step of the
+build unit: it reports the fields of koa's records that fail `Json`
+and changes no record (user). Until koa passes, the page keeps its
+hand-written declaration of the server module.
 
 The checks say nothing about a value that lies about its type (a
 cast, an `any` from a library). The wire then carries what
@@ -390,7 +394,7 @@ await attach(file.name, file);
 
 **A byte call.** A function that returns `Promise<Blob>`. One GET,
 with the JSON arguments in the URL; the response is the bytes, with
-the blob's type and size, and no JSON. `fn.url(...)` gives the URL
+the blob's type and size, and no JSON. `url(fn, ...)` gives the URL
 for an element, so the bytes go from the disk to WebKit's loader
 and the page's script holds no copy. `await fn(...)` gives a `Blob`,
 which the page then holds whole.
@@ -403,7 +407,7 @@ export async function image(id: string): Promise<Blob> {
 ```
 
 ```ts
-img.src = image.url(id);
+img.src = url(image, id);
 const blob = await image(id);
 ```
 
@@ -503,7 +507,7 @@ If ko's proxy later streams request bodies, the same `Upload` API
 uses one request in place of the chunks, with no change for an app.
 
 **A byte call.** `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD`, the
-stream's URL form with the same 8 KiB limit; `fn.url(...args)`
+stream's URL form with the same 8 KiB limit; `url(fn, ...args)`
 returns it, and `await fn(...args)` fetches it and gives
 `response.blob()`. The arguments are JSON only: no `Upload`.
 
@@ -606,7 +610,7 @@ its edge does.
 - **Files.** `/images/`, `/path-previews/` and the step files become
   byte calls that return `openAsBlob` of the file, after the access
   checks that the routes make now; the page's `<img>` and
-  `window.ko.preview` take `fn.url(...)`. koa's raw handler goes.
+  `window.ko.preview` take `url(fn, ...)`. koa's raw handler goes.
 - **The editor.** `/editor/open`, `/editor/path` and `/editor/ack`
   are calls. The result still arrives as state on the feed, with the
   `opener` token. The float pane is the server half's work with `ko
@@ -679,7 +683,7 @@ The rewrite of koa is a later plan, written after the slice passes.
   back-pressure and no total limit (user): "A call with an upload".
   The streamed proxy body in ko is not part of this plan.
 - A function that returns `Promise<Blob>` is a byte call with
-  `fn.url` (user's delegation): "A byte call". `serve` has no raw
+  `url(fn, ...args)` (user's delegation): "A byte call". `serve` has no raw
   handler.
 - The build reads the exports through the TypeScript API (user),
   not through a second parser.
@@ -691,6 +695,17 @@ The rewrite of koa is a later plan, written after the slice passes.
   and CI stop (user).
 - The slice passes within 5% or 1 ms at the median and the 95th
   percentile (user).
+
+- `url(fn, ...args)` of `@kido/app` gives a byte call's URL; there
+  is no `fn.url` (user). The page imports the server function's
+  type, which has no `url` member, and the plan has no type mapping.
+  The helper's type takes the function's own parameters:
+  `url<A extends unknown[]>(fn: (...args: A) => Promise<Blob>, ...args: A): string`.
+- The units after the slice are bytes, build and dev. Bytes and
+  build run in parallel from one preparatory commit that fixes
+  their shared shapes (the export kinds of the build, the registry
+  with its `bytes` map, the `Upload` type); build merges second
+  (user).
 
 ## Open questions
 

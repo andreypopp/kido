@@ -5,14 +5,32 @@ import type { Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 
-export function appPlugin({ root, build, typescript, tsconfig }: {
-  root: string; build: string; typescript: typeof Sync; tsconfig: string;
+export type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
+export type ServerExport = { module: string; name: string; path: string; kind: Kind };
+
+function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclaration, checker: Sync.Checker, typescript: typeof Sync): Kind {
+  const type = checker.getTypeOfSymbol(exported);
+  const signature = type && checker.getSignaturesOfType(type, typescript.SignatureKind.Call)[0];
+  const result = signature && checker.getReturnTypeOfSignature(signature)?.getSymbol()?.name;
+  if (result !== (decl.asteriskToken ? "AsyncGenerator" : "Promise")) {
+    throw new Error(`${path}: ${exported.name} has an invalid return type`);
+  }
+  return decl.asteriskToken ? { type: "stream" } : { type: "call", uploads: [] };
+}
+
+function stubLine(e: ServerExport, names: { call: string; stream: string; upload: string; bytes: string }): string {
+  if (e.kind.type === "bytes") throw new Error(`${e.path}: ${e.name} has an unsupported export kind`);
+  return `export const ${e.name} = ${names[e.kind.type]}(${JSON.stringify(e.module)}, ${JSON.stringify(e.name)});`;
+}
+
+export function appPlugin({ root, build, typescript, tsconfig, found }: {
+  root: string; build?: string; typescript: typeof Sync; tsconfig: string; found?: (e: ServerExport) => void;
 }): Plugin {
   const ast: typeof Ast = createRequire(tsconfig)("typescript/unstable/ast");
   return {
     name: "kido-app",
     setup(builder) {
-      builder.initialOptions.define = { ...builder.initialOptions.define, __APP_BUILD__: JSON.stringify(build) };
+      if (build !== undefined) builder.initialOptions.define = { ...builder.initialOptions.define, __APP_BUILD__: JSON.stringify(build) };
       let api: Sync.API;
       let snapshot: Sync.Snapshot;
       const files = new Set<string>();
@@ -60,6 +78,7 @@ export function appPlugin({ root, build, typescript, tsconfig }: {
         while (names.has(call)) call += '$';
         while (names.has(stream)) stream += '$';
         const contents = [`import { call as ${call}, stream as ${stream} } from ${JSON.stringify(client)};`];
+        const locals = { call, stream, upload: "$upload", bytes: "$bytes" };
         for (const exported of exports) {
           if (!(exported.flags & (typescript.SymbolFlags.Value | typescript.SymbolFlags.Alias))) continue;
           const [handle, extra] = exported.declarations;
@@ -69,14 +88,9 @@ export function appPlugin({ root, build, typescript, tsconfig }: {
             || !decl.modifiers?.some((modifier) => modifier.kind === ast.SyntaxKind.AsyncKeyword) || !decl.body) {
             throw new Error(`${path}: ${exported.name} must be a named async function declaration`);
           }
-          const type = checker.getTypeOfSymbol(exported);
-          const signature = type && checker.getSignaturesOfType(type, typescript.SignatureKind.Call)[0];
-          const result = signature && checker.getReturnTypeOfSignature(signature)?.getSymbol()?.name;
-          const kind = decl.asteriskToken ? stream : call;
-          if (result !== (decl.asteriskToken ? "AsyncGenerator" : "Promise")) {
-            throw new Error(`${path}: ${exported.name} has an invalid return type`);
-          }
-          contents.push(`export const ${exported.name} = ${kind}(${JSON.stringify(id)}, ${JSON.stringify(exported.name)});`);
+          const entry = { module: id, name: exported.name, path, kind: kindOf(path, exported, decl, checker, typescript) };
+          contents.push(stubLine(entry, locals));
+          found?.(entry);
         }
         return { contents: contents.join("\n") + "\n", loader: "ts", resolveDir: root };
       });
