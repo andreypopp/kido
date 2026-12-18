@@ -186,8 +186,15 @@ test('the wide list marks the topic on the screen and gives each row its colour'
 });
 
 test('a child marks its own row and opens its owner past the fold', () => {
-  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: 'works', time: '' }));
+  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: index === 6 ? 'works' : 'ended', time: '' }));
   const rows = [row('a', { colour: 2, kids }), row('b', { unread: 2, waiting: true })];
+  const folded = list(rows, { child: 'kid6', owner: 'a' });
+  assert.match(folded, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid6</);
+  assert.match(folded, /class="ko-topic-kid-more">\+ 1 more</);
+  assert.doesNotMatch(folded, />@kid7</);
+  const ended = list([row('a', { kids: kids.map(kid => ({ ...kid, status: 'ended' })) })], 'a');
+  assert.equal((ended.match(/class="ko-topic-kid /g) ?? []).length, 6);
+  assert.match(ended, /class="ko-topic-kid-more">\+ 2 more</);
   const markup = list(rows, { child: 'kid7', owner: 'a' });
   assert.doesNotMatch(markup, /ko-topic-current|ko-topic-kid-more/);
   assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
@@ -227,9 +234,11 @@ test('the title of the wide form is the topic\'s name in its colour, with no con
 
 test('the selected topic lists its children as rows and the others show dots', () => {
   const kid = (id: string, status: TopicKid['status'], depth = 0, time = '1m05s'): TopicKid => ({ id, name: '@' + id, depth, status, time });
-  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
+  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works'), kid('h', 'ended'), kid('i', 'ended')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
   const markup = list(rows, 'a');
-  assert.equal((markup.match(/class="ko-topic-kid /g) ?? []).length, 6, 'six rows, then the rest line');
+  assert.equal((markup.match(/class="ko-topic-kid /g) ?? []).length, 8, 'all rows through the last live child');
+  assert.match(markup, />@g</);
+  assert.doesNotMatch(markup, />@[hi]</);
   assert.match(markup, /class="ko-topic-kid-more">\+ 2 more</);
   assert.match(markup, /<span class="ko-topic-kid-name">@rg<\/span><span class="ko-dot ko-kid-waits"/, 'a waiting child has no time');
   assert.match(markup, /ko-topic-kid ko-topic-kid-ended"[^>]*><span class="ko-topic-kid-name">@tests<\/span><span class="ko-topic-kid-time">1m05s<\/span><span class="ko-kid-check"/);

@@ -55,16 +55,23 @@ export function topicKids(children: readonly TopicChild[], resolve: (topic: Topi
   const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId | undefined, TopicKid[]>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
   for (const child of children) add(under, child.parent !== undefined && known.has(child.parent) ? child.parent : undefined, child);
-  const visit = (parent: string | undefined, depth: number, hops: number) => {
-    if (hops > 64) return;
-    for (const child of under.get(parent) ?? []) {
-      const topic = child.topic && resolve(child.topic);
+  type Branch = { child: TopicChild; status: TopicKid['status']; descendants: Branch[]; live: boolean };
+  const ordered = (parent: string | undefined, hops: number): Branch[] => {
+    if (hops > 64) return [];
+    return (under.get(parent) ?? []).map(child => {
       const status: TopicKid['status'] = child.state === 'working' || child.state === 'idle' ? 'works' : child.state === 'blocked' ? 'waits' : child.state === 'error' ? 'failed' : 'ended';
+      const descendants = ordered(child.id, hops + 1);
+      return { child, status, descendants, live: status !== 'ended' || descendants.some(branch => branch.live) };
+    }).sort((a, b) => Number(b.live) - Number(a.live));
+  };
+  const visit = (branches: Branch[], depth: number) => {
+    for (const { child, status, descendants } of branches) {
+      const topic = child.topic && resolve(child.topic);
       const clock = status === 'works' ? child.started : undefined;
       add(result, topic, { id: child.view, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: clock === undefined ? '' : time(clock), ...(clock === undefined ? {} : { clock }) });
-      visit(child.id, depth + 1, hops + 1);
+      visit(descendants, depth + 1);
     }
   };
-  visit(undefined, 0, 0);
+  visit(ordered(undefined, 0), 0);
   return result;
 }

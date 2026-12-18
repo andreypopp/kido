@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { listKey } from './list-key.ts';
-import { topicLabel, topicMark, createTopicOrder, kidDots, KID_LIMIT, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
+import { topicLabel, topicMark, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
 const archiveControl = Symbol();
 export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; reading?: string; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
@@ -82,7 +82,10 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const unfiled = !!props.unfiled?.length && <><div className="ko-topic-label" role="presentation">No topic</div><div className="ko-topic-kids ko-topic-rail ko-topic-unfiled" data-topic-colour="new" role="presentation">{props.unfiled.map(kidRow)}</div></>;
   const rendered = rows.map((row, index) => {
     const listed = row.type === 'listed' ? row : undefined, sign = topicMark(row, now);
-    const unfolded = more === row.id || row.id === child?.owner && listed && listed.kids.findIndex(kid => kid.id === child.child) >= KID_LIMIT;
+    const kids = listed?.kids ?? [];
+    const folded = row.id === expanded ? kidFold(kids) : 0;
+    const unfolded = more === row.id || row.id === child?.owner && kids.findIndex(kid => kid.id === child.child) >= folded;
+    const shown = unfolded ? kids.length : folded;
     return <div key={row.id} role="presentation">
       <div className={`ko-row ko-topic${row.id === props.current ? ' ko-topic-current' : ''}${listed?.archived ? ' ko-topic-archived' : ''}${mark === row.id ? ' ko-topic-marked' : ''}`} id={`${id}-${index + 1}`} role="option" data-topic-colour={listed?.colour ?? 'new'} aria-selected={mark === row.id || over === row.id} aria-current={child ? undefined : row.id === props.current} draggable={!!listed && editing?.id !== row.id} onClick={() => props.onShow(row.id)} onDragStart={event => { if (!listed) return; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); dragging.current = row.id; setDrag(true); props.onDrag(row.id); }} onDragEnd={endDrag} onDragOver={event => { if (!listed || dragging.current === undefined || dragging.current === row.id) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(row.id); }} onDragLeave={() => setOver(undefined)} onDrop={event => {
         const from = dragging.current;
@@ -108,9 +111,9 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
           {listed && !listed.working && !listed.waiting && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={`${listed.archived ? 'Restore' : 'Archive'} ${listed.name ?? 'New topic'}`} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !listed.archived); }}>{listed.archived ? 'restore' : 'archive'}</button>}
         </span>
       </div>
-      {listed && row.id === expanded && listed.kids.length > 0 && <div className="ko-topic-kids" data-topic-colour={listed.colour} role="presentation">
-        {(unfolded ? listed.kids : listed.kids.slice(0, KID_LIMIT)).map(kidRow)}
-        {!unfolded && listed.kids.length > KID_LIMIT && <div className="ko-topic-kid-more" onClick={() => setMore(row.id)}>+ {listed.kids.length - KID_LIMIT} more</div>}
+      {listed && row.id === expanded && kids.length > 0 && <div className="ko-topic-kids" data-topic-colour={listed.colour} role="presentation">
+        {kids.slice(0, shown).map(kidRow)}
+        {kids.length > shown && <div className="ko-topic-kid-more" onClick={() => setMore(row.id)}>+ {kids.length - shown} more</div>}
       </div>}
     </div>;
   });

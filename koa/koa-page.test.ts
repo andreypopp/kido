@@ -479,6 +479,27 @@ test('topic child rows show depth, names, status and the working child clock', (
   assert.deepEqual(topicKids(children, id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [['parent-view', '@parent', 0, 'ended', undefined], ['kid-view', '@kid', 1, 'works', 200]]);
 });
 
+test('topic child rows put live subtrees first in sibling order', () => {
+  const topic = topicId('aaaaaaaa');
+  const ended = Array.from({ length: 6 }, (_, index): TopicChild => ({
+    id: `ended${index}`, view: `ended${index}`, kind: 'agent', name: `ended${index}`, topic, state: 'done',
+  }));
+  const children: TopicChild[] = [
+    ...ended,
+    { ...ended[0], id: 'live', view: 'live', state: 'blocked' },
+    { ...ended[0], id: 'parent', view: 'parent' },
+    { ...ended[0], id: 'ended-child', view: 'ended-child', parent: 'parent' },
+    { ...ended[0], id: 'live-child', view: 'live-child', parent: 'parent', state: 'error' },
+    { ...ended[0], id: 'unfiled-ended', view: 'unfiled-ended', topic: undefined },
+    { ...ended[0], id: 'unfiled-live', view: 'unfiled-live', topic: undefined, state: 'idle' },
+  ];
+  const groups = topicKids(children, id => id, () => '');
+  assert.deepEqual(groups.get(topic)?.map(row => [row.id, row.depth]), [
+    ['live', 0], ['parent', 0], ['live-child', 1], ['ended-child', 1], ...ended.map(child => [child.id, 0]),
+  ]);
+  assert.deepEqual(groups.get(undefined)?.map(row => row.id), ['unfiled-live', 'unfiled-ended']);
+});
+
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });
