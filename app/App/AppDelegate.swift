@@ -734,13 +734,10 @@ import SidebarFeed
            connection.model?.layout.layout.locate(position.pane)?.session.id != target.session {
             return owner.notice("The pane is no longer available", "This window has not changed.")
         }
-        let presenter = routeSession(.init(instance: target.instance, session: target.session, selection: destination.selection, focus: focus), connection: connection, in: owner, openWindow: openWindow)
-        if case .pane(let position, let record?) = destination.selection {
-            presenter.pick(record, instance: target.instance, pane: position.pane, connection: connection)
-        }
+        routeSession(.init(instance: target.instance, session: target.session, selection: destination.selection, focus: focus), connection: connection, in: owner, openWindow: openWindow)
     }
 
-    @discardableResult private func routeSession(_ target: WindowOwner.InitialTarget, connection: Connection, in owner: WindowOwner, openWindow: Bool = false) -> WindowOwner {
+    private func routeSession(_ target: WindowOwner.InitialTarget, connection: Connection, in owner: WindowOwner, openWindow: Bool = false) {
         var presenter = owner
         defer {
             if !background || presenter.window.isVisible {
@@ -758,7 +755,6 @@ import SidebarFeed
         } else if owner.connection === connection {
             owner.selectInitially(target)
         } else { owner.switchConnection(connection, intent: .session(target)) }
-        return presenter
     }
 
     private func endConnection(_ connection: Connection) {

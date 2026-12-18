@@ -116,6 +116,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
     private var page: String?
+    private var initialRecord: ShownRecord?
     private var serving = false
     private var ready = false
     private var stopped = false
@@ -344,6 +345,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func load() {
         guard ready, !stopped, serving, let pane, let page,
               let url = URL(string: "ko://\(pane.pane)\(page)") else { return }
+        let pick = pane.recordPick()
+        if pick != initialRecord {
+            initialRecord = pick
+            installScripts()
+        }
+        if let pick { note("webview record pick pane=\(pane.pane) record=\(pick) delivery=document") }
         browser.load(URLRequest(url: url))
     }
 
@@ -558,7 +565,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard case .loaded(let active, .committed) = document, active === navigation else { return }
         document = .loaded(active, .finished)
-        let command = pane?.wantedRecord()
+        let pick = pane?.recordPick()
+        let command: ShownRecord? = if let pick { pick == initialRecord ? nil : pick } else { initialRecord == nil ? pane?.wantedRecord() : nil }
+        if initialRecord != nil {
+            initialRecord = nil
+            installScripts()
+        }
         reportShownRecord()
         if let command { select(command) }
         #if KIDO_VISUAL
@@ -571,9 +583,20 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         reportedRecord = ShownRecord(location: url)
     }
 
-    func select(_ record: ShownRecord) {
-        guard !stopped, case .loaded(_, .finished) = document, let id = record.hookArgument else { return }
-        browser.callAsyncJavaScript("window.__koSelect?.(id)", arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
+    func applyRecordPick(_ record: ShownRecord) -> Bool {
+        guard !stopped, case .loaded(_, .finished) = document else { return false }
+        select(record)
+        return reportedRecord == record
+    }
+
+    private func select(_ record: ShownRecord) {
+        guard let pane, let id = record.hookArgument else { return }
+        let paneID = pane.pane
+        note("webview record pick pane=\(paneID) record=\(id) delivery=hook")
+        browser.callAsyncJavaScript("if (!window.__koSelect) return false; window.__koSelect(id); return true",
+                                    arguments: ["id": id], in: nil, in: .page) { result in
+            if (try? result.get() as? Bool) != true { note("webview record pick not delivered pane=\(paneID) record=\(id)") }
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -700,6 +723,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         #endif
         controller.addUserScript(WKUserScript(source: Self.socketScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         controller.addUserScript(WKUserScript(source: theme, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        if let id = initialRecord?.hookArgument, let data = try? JSONEncoder().encode(id) {
+            let id = String(decoding: data, as: UTF8.self)
+            controller.addUserScript(WKUserScript(source: "window.ko.initialRecord=\(id)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
     }
 
     @objc func updateTheme() {

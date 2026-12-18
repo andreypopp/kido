@@ -32,9 +32,6 @@ import SidebarFeed
     owner.sidebar.list.activateDestination = { [weak owner] destination, focus in
         guard let owner, destination.target.place == owner.connection.id, destination.target.instance == owner.snapshot?.serverInstance else { return }
         owner.selectInitially(.init(instance: destination.target.instance, session: destination.target.session, selection: destination.selection, focus: focus))
-        if case .pane(let position, let record?) = destination.selection, owner.connection.validates(destination.target) {
-            owner.pick(record, instance: destination.target.instance, pane: position.pane, connection: owner.connection)
-        }
     }
     owner.sidebar.list.shown = { [weak owner] in owner?.shownRecords($0) ?? [:] }
     owner.sidebar.list.closeRecord = { [weak owner] target, pane, record in

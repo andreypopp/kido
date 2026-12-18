@@ -278,6 +278,7 @@ const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
 let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } = { type: 'waiting' };
 if (window.ko) {
+  nativeSelection.id = window.ko.initialRecord;
   window.__koFind = (query, backwards) => finder.find(query, backwards);
   window.__koFindCancel = () => finder.cancel();
   window.__koSelect = id => {

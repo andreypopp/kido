@@ -878,7 +878,7 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime = 'uploads') {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime = 'uploads', initialRecord?: string) {
   const localStorage = { get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null, getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) };
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
@@ -999,6 +999,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  Object.assign(context.window.ko, { initialRecord });
   const eventSources: { url: string; closed: boolean; onmessage?: (event: { data: string }) => void; onerror?: () => void }[] = [];
   Object.assign(context, { eventSources, EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; eventSources.push(this); } close() { this.closed = true; } } });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
@@ -1172,6 +1173,13 @@ test('an early native topic pick survives a ready state that does not list it ye
     apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
     apply(ready); flushLocation()`);
   assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb');
+});
+
+test('the first ready root shows the native document topic instead of All topics', async () => {
+  const app = await page(null, 'raw', true, undefined, undefined, 'topic/bbbbbbbb');
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  app.repl()('apply(records[0])');
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
 });
 
 test('a pending native topic pick applies when the hidden root lists it', async () => {

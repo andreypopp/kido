@@ -3352,7 +3352,10 @@ its view's stream. No hook call sends a request that changes a view.
 A call is held until the page has applied a ready root state with
 the root's topic rows; the last id wins. The app calls the hook when
 its document has loaded, which can be before the page shows a
-session. A held id replaces the restore from `history.state`, the
+session. For a document that the app loads for a pick, the app sets
+the id as `window.ko.initialRecord` at document start, and the page
+holds it as if the hook had been called first, so a first ready
+root state that lists the record shows that view and not All topics. A held id replaces the restore from `history.state`, the
 URL and `record=`: a topic or the empty id applies in the frame of
 the first ready root state, and a child's record opens that child,
 with the restored topic kept for a return. A held or later id that
