@@ -62,7 +62,7 @@ if (parentPort) {
     }
   }
   rmSync(output, { recursive: true, force: true });
-  const priority = new Map(["Catalogue", "AllTopics", "TopicsWidget", "WorkLine"].map((name, index) => [name, index]));
+  const priority = new Map(["Catalogue", "Inbox", "TopicsWidget", "WorkLine"].map((name, index) => [name, index]));
   const tasks: Task[] = fixtures.filter(fixture => !selected.size || selected.has(fixture.name))
     .toSorted((a, b) => (priority.get(a.name) ?? priority.size) - (priority.get(b.name) ?? priority.size)
       || Object.keys(b.captures).length - Object.keys(a.captures).length)

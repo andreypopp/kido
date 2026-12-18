@@ -352,7 +352,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!countedMessage(item)) continue;
       const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
       if (seen === undefined || at <= seen) continue;
-      if (row) row.count++;
+      if (row) { row.count++; row.first = Math.min(row.first, item.seq); }
       else topics.set(topic, { topic, at: seen, count: 1, first: item.seq });
     }
     const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
@@ -786,7 +786,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       flush();
       const before = Number(url.searchParams.get("before"));
       const topic = parseRootSelection(url.searchParams.get('topic'));
-      if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
+      const inbox = url.searchParams.get('inbox');
+      if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))
+        || inbox !== null && (inbox !== '1' || !history || topic?.type !== 'all')) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
+      else if (inbox && history) respond(req, 200, JSON.stringify({ epoch, items: published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))), from: before, more: false }));
       else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
     } else if (request.method === "GET" && url.pathname === "/events") {
       if (counters) counters.opens++;

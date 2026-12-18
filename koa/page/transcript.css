@@ -29,9 +29,9 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 #items>.row{position:absolute;left:0;right:0;display:flow-root}
 #items>.row>*{margin-block:0}
 @property --send-slide-left{syntax:'<number>';inherits:true;initial-value:0}
-#items[data-send-slide]>.row:not(.ko-topic-stuck){transform:translateY(calc(var(--send-slide-left) * var(--send-slide-glide)))}
-#items[data-send-slide]>.row.send-tail:not(.ko-topic-stuck){transform:translateY(calc(var(--send-slide-left) * var(--send-slide-distance)))}
-#items[data-send-slide]>.row:not(.ko-topic-stuck),#items[data-send-slide]>.row:not(.ko-topic-stuck) *{pointer-events:none}
+#items[data-send-slide]>.row{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-glide)))}
+#items[data-send-slide]>.row.send-tail{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-distance)))}
+#items[data-send-slide]>.row,#items[data-send-slide]>.row *{pointer-events:none}
 #tail-slot{height:var(--work-slot)}
 #gauge{min-width:var(--reply-height);position:absolute;visibility:hidden;height:var(--work-slot);padding:var(--s-1) 0 round(calc(var(--px) * 14),1px);margin:var(--s-6) 0 var(--s-4);border-top:round(calc(var(--px) * 14),1px) solid transparent}
 .ko-run:not(.step)>.ko-run-line{height:var(--lh-ui)}

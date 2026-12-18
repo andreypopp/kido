@@ -18,6 +18,8 @@ export function createTopics(deps: { changed(): void }) {
   const sessions = new Map<string | undefined, { shown: Selection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
   const shownIn = (id: string | undefined) => rootSelection(sessions.get(id)?.shown ?? all);
   const shown = () => shownIn(session);
+  let inboxOrder: TopicId[] = [];
+  const ordered = (rows: readonly Topic[]) => [...rows].sort((a, b) => newestActivityFirst(a.at, b.at));
   return {
     shown, shownIn,
     state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): Change {
@@ -26,19 +28,27 @@ export function createTopics(deps: { changed(): void }) {
       const target = selection.type === 'provisional' && !known.has(selection.topic) && !aliases.has(selection.topic) ? selection : resolveSelection(rootSelection(selection), topics, merged);
       const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
       if (selection.type === 'provisional' && !known.has(selection.topic) && aliases.has(selection.topic)) moves.push({ from: selection.topic, to: aliases.get(selection.topic) });
+      if (session !== id || target.type !== 'all') inboxOrder = [];
       session = id; sessions.set(id, { shown: target, known, aliases });
       const to = shown(), changed = !sameRootSelection(from, to);
       if (changed) deps.changed();
       return { ...(sameSession && changed ? { selection: { from, to } } : {}), moves };
     },
-    ordered(rows: readonly Topic[]): Topic[] {
-      return [...rows].sort((a, b) => newestActivityFirst(a.at, b.at));
+    ordered,
+    inbox(rows: readonly Topic[]): TopicId[] {
+      const live = new Set(rows.filter(row => !row.archived).map(row => row.id));
+      const previous = new Set(inboxOrder);
+      const added = rows.filter(row => live.has(row.id) && !previous.has(row.id));
+      inboxOrder = [...ordered(added).map(row => row.id), ...inboxOrder.filter(id => live.has(id))];
+      return inboxOrder;
     },
+    leaveInbox() { inboxOrder = []; },
     provisional(topic: TopicId) { const current = sessions.get(session)?.shown; return current?.type === 'provisional' && current.topic === topic; },
     show(selection: Selection): Change {
       const current = sessions.get(session), from = shown(), to = rootSelection(selection);
       if (!current || sameRootSelection(from, to) || selection.type === 'topic' && !current.known.has(selection.topic)) return { moves: [] };
       const moves = current.shown.type === 'provisional' ? [{ from: current.shown.topic, to: undefined }] : [];
+      if (to.type !== 'all') inboxOrder = [];
       current.shown = selection; deps.changed();
       return { selection: { from, to }, moves };
     },

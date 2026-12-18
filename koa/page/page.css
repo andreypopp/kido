@@ -54,18 +54,40 @@ body::before{content:'';position:fixed;inset:0 0 auto;height:var(--ko-inset-top,
 #topics>.ko-popup{pointer-events:auto}
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
-#items{isolation:isolate}
+#items{isolation:isolate;--thread-time:round(calc(var(--px) * 64),1px)}
+body:has(#transcript > #dock) #topics[data-form=wide]>.ko-topics{top:calc(round(calc(var(--px) * 14),1px) + 2 * var(--s-3) + (var(--lh-ui) - var(--h-path)) / 2 + var(--ko-inset-top,0px))}
 #gauge{top:var(--ko-inset-top,0px);max-width:var(--h-title)}
-.ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg)}
+.ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg);gap:var(--s-4)}
+#items .ko-topic-group::before{display:none}
 body:has(#topics[data-form=wide]) .ko-topic-title-row{height:var(--h-title)}
-body:has(#topics[data-form=wide]) .ko-topic-carrier{position:absolute;inset:0 0 auto;height:var(--group-extent,var(--h-title));pointer-events:none}
+body:has(#topics[data-form=wide]) .ko-topic-carrier{position:absolute;inset:0 0 auto;height:var(--thread-extent,var(--h-title));pointer-events:none}
 body:has(#topics[data-form=wide]) .ko-topic-group{position:sticky;top:var(--ko-inset-top,0px);z-index:1;pointer-events:auto}
+#items>.ko-topic-stuck{z-index:1}
 .ko-topic-group::after{content:'';position:absolute;inset:auto 0 0;height:1px;background:var(--line-color);opacity:0;transition:opacity 120ms ease-out;pointer-events:none}
 .ko-topic-stuck .ko-topic-group::after{opacity:1}
 @media(prefers-reduced-motion:reduce){.ko-topic-group::after{transition:none}}
+.ko-thread-count{font:600 var(--fs-small)/var(--lh-ui) var(--prose);color:var(--ko-topic-ink)}
+.ko-thread-time{margin-inline-start:auto;flex:none;width:var(--thread-time);text-align:end;white-space:nowrap;color:var(--faint-text);font:var(--fs-mini)/var(--lh-ui) var(--code)}
+#transcript > #dock{position:relative;margin-inline:calc(var(--side) * -1);margin-bottom:round(calc(var(--px) * 28),1px)}
+#transcript:has(> #dock) #gauge{padding-bottom:round(calc(var(--px) * 10),1px);margin-top:round(calc(var(--px) * 28),1px);margin-bottom:var(--s-3)}
+#transcript > #dock #latest{display:none}
+.row[data-inbox-topic]{cursor:pointer}
+#items>.row[data-preview]{display:grid;grid-template-columns:minmax(0,1fr) var(--thread-time);column-gap:var(--s-6)}
+.row[data-preview]>.message-time{grid-area:1/2;align-self:start;margin:0;text-align:end;white-space:nowrap;color:var(--faint-text)}
+.row[data-preview]>.message-time>:is(.ko-time,.waiting-mode){font:var(--fs-mini)/var(--lh-ui) var(--code);min-width:0;white-space:nowrap}
+.row[data-preview]:not(.ko-inbox-expanded)>:is(.msg,.t){max-height:3lh;overflow:hidden}
+.row[data-preview=unread]:not(.ko-inbox-expanded)>.msg{max-height:6lh}
+.row[data-preview=read]{color:var(--secondary)}
+.waiting[data-preview] .waiting-remove{inset-inline:auto 100%;margin-inline-end:var(--s-2);margin-inline-start:0}
+.row[data-preview=unread]::before{content:'';position:absolute;width:var(--s-3);aspect-ratio:1;border-radius:50%;background:var(--ko-topic);left:calc(-1 * (round(calc(var(--px) * 10),1px) + var(--s-3) / 2));top:calc((1lh - var(--s-3)) / 2)}
+.ko-inbox-more{grid-column:1;justify-self:start;border:0;background:none;color:var(--secondary);padding:0;text-decoration:none}
+.ko-inbox-more:is(:hover,:focus-visible){text-decoration:underline}
+.ko-reply input,.ko-reply .cm-content{min-width:0}
 body:has(#dock[data-selection=all]):not(:has(#topics>.ko-topics-line)) #transcript{padding-top:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
+body:has(#topics>.ko-topics-line) #transcript:has(> #dock){padding-top:calc(var(--h-title) + var(--ko-inset-top,0px))}
 #transcript{--reply-height:round(calc(var(--px) * 28),1px)}
-.ko-reply{min-height:var(--reply-height);margin-inline:calc(var(--side) * -1)}
+.ko-reply{min-height:calc(var(--lh-ui) + 2 * var(--s-3));margin-inline:calc(var(--side) * -1);padding:var(--s-3) calc(var(--side) + var(--thread-time) + var(--s-6)) var(--s-3) var(--side)}
+.ko-reply::before{inset-block:0}
 .ko-reply-drop{color:var(--ko-fg)}
 .ko-reply-drop::before{inset-block:0;background:var(--ko-topic)}
 .ko-reply-text{position:relative}

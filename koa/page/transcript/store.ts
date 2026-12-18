@@ -13,7 +13,8 @@ export const createStore = (epoch = ''): Store => ({ epoch, items: new Map(), an
 function shapeOf(item: WireItem): string {
   switch (item.kind) {
     case 'work': return JSON.stringify(item);
-    case 'assistant': return [item.kind, item.topic, item.final, item.stop, item.ended, !!item.error, ...item.blocks.map(block => block.type === 'tool'
+    case 'assistant': return [item.kind, item.topic, item.post && item.at, item.final, item.stop, item.ended, !!item.error,
+      ...item.blocks.map(block => block.type === 'tool'
       ? ['tool', block.state.type, block.started, block.ended, block.durationMs, failedBlock(block), block.post && JSON.stringify(block.post)].join(':')
       : block.type + ':' + (block.type === 'text'
         ? visibleText(block) : !!block.text.trim() + ':' + !!block.redacted + ':' + (block.ended !== undefined)))].join('|');

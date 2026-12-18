@@ -38,95 +38,6 @@ async function captureThemes(context: Context, name: string) {
   }
 }
 export async function run(context: Context, browser: Browser): Promise<void> {
-if (context.fixture === 'ReplyDuringRun') {
-  const web = await context.start(browser, 'topics', 'replyDuringRun', context.replayRoot(), { width: 1080, height: 700 }, [`
-    const Source = EventSource;
-    window.koaFocused = true;
-    window.replyRecords = 0;
-    window.EventSource = class extends Source {
-      constructor(...args) {
-        super(...args);
-        this.addEventListener('message', () => window.replyRecords++);
-      }
-    };
-  `]);
-  const reply = web.locator('#items [data-key="f0"] .ko-reply');
-  const editor = reply.locator('.cm-content');
-  const faults: string[] = [];
-  for (const focused of [true, false]) {
-    await reply.click({ timeout: 5000 });
-    await editor.fill('only the last', { timeout: 5000 });
-    await editor.press('End', { timeout: 5000 });
-    await editor.press('Shift+ArrowLeft', { timeout: 5000 });
-    if (!focused) await editor.evaluate(el => { if (el instanceof HTMLElement) el.blur(); });
-    await js(web, `(()=>{
-      const scroller = document.querySelector('#scroll');
-      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
-      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - 28;
-      scroller.dispatchEvent(new Event('scroll'));
-      return true;
-    })()`);
-    await ready(web);
-    await js(web, `(()=>{
-      const samples = window.replyFrames = [];
-      const row = key => document.querySelector('#items>[data-key="'+key+'"]');
-      const box = el => el ? [el.getBoundingClientRect().top, el.getBoundingClientRect().height] : null;
-      window.replyPhase = 'draft';
-      function sample() {
-        const field = row('f0')?.querySelector('.ko-reply'), run = document.querySelector('#items .ko-run-line');
-        const selection = getSelection(), focused = !!field?.contains(document.activeElement);
-        samples.push({ phase: replyPhase, field: box(field), prompt: box(row('u20')), notice: box(row('n21')),
-          run: run?.textContent ?? '', expanded: run?.getAttribute('aria-expanded') ?? null,
-          steps: document.querySelectorAll('#items .step').length, post: box(row('${focused ? 't23.0' : 't22.0'}')),
-          scroll: document.querySelector('#scroll').scrollTop, focused,
-          selection: focused ? [selection.anchorOffset, selection.focusOffset, selection.toString()] : null,
-          draft: field?.querySelector('.cm-content,.ko-reply-rest')?.textContent ?? null });
-        window.replyFrame = requestAnimationFrame(sample);
-      }
-      window.replyFrame = requestAnimationFrame(sample);
-      return true;
-    })()`);
-    const painted = () => js(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
-    await painted();
-    for (const [phase, records] of [['start', 1], ['steps', 1], ['duration', 1], ['post', 1], ['seal', 2]] as const) {
-      const received = await js<number>(web, `window.replyPhase=${JSON.stringify(phase)},replyRecords`);
-      await advanceReplay(web);
-      await context.until(web, `replyRecords>=${received + records}`);
-      await painted();
-    }
-    type Sample = { phase: string; field: [number, number] | null; prompt: [number, number] | null; post: [number, number] | null;
-      notice: [number, number] | null; run: string; draft: string | null; focused: boolean; selection: [number, number, string] | null };
-    const samples = await js<Sample[]>(web, '(cancelAnimationFrame(replyFrame),replyFrames)');
-    const changes = samples.filter((sample, i) => i === 0 || JSON.stringify(sample) !== JSON.stringify(samples[i - 1]));
-    const log = JSON.stringify(changes);
-    context.log(`ReplyDuringRun ${focused ? 'focused' : 'blurred'} frames: ${log}`);
-    const first = requireValue(samples[0]);
-    const fieldTop = requireValue(first.field)[0], promptTop = requireValue(first.prompt)[0];
-    const posted = samples.findLast(sample => sample.phase === 'post' && sample.post && sample.run.includes('Worked for 16s'));
-    const postTop = posted?.field?.[0];
-    if (postTop === undefined || focused && !first.selection?.[2]) faults.push('The run needs a post and, when focused, a draft selection: ' + log);
-    if (samples.some(sample => sample.draft !== 'only the last' || sample.focused !== focused
-      || JSON.stringify(sample.selection) !== JSON.stringify(first.selection))) faults.push('The draft, focus or selection changed: ' + log);
-    const holds = (box: [number, number] | null, top: number) => box && Math.abs(box[0] - top) <= 1;
-    if (focused) {
-      if (samples.some(sample => !holds(sample.field, fieldTop))) faults.push('The focused draft moved: ' + log);
-      if (!first.notice || first.notice[0] <= fieldTop || !samples.some(sample => sample.phase === 'steps' && sample.notice && sample.notice[0] < fieldTop)) {
-        faults.push('The existing notice moves from below the field into the group before a post arrives: ' + log);
-      }
-      const received = await js<number>(web, 'replyRecords');
-      await advanceReplay(web);
-      await context.until(web, `replyRecords>${received}&&!document.querySelector('#items>[data-key="t23.0"]')`);
-    } else {
-      let postSeen = false;
-      if (postTop === undefined || postTop <= fieldTop || samples.some(sample => {
-        postSeen ||= sample.post !== null;
-        return !holds(sample.prompt, promptTop) || !holds(sample.field, postSeen ? postTop : fieldTop) || postSeen && !sample.post;
-      })) faults.push('The blurred draft moves once as the post appears and the reader anchor holds: ' + log);
-    }
-  }
-  require(faults.length === 0, faults.join('\n'));
-  return;
-}
 if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled') {
   const short = context.fixture === 'LazyRunsShort', seq = short ? 1 : 73;
   const epoch = `window.lazyEpoch='';const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);this.addEventListener('message',event=>{const row=JSON.parse(event.data);if(row.type==='reset')window.lazyEpoch=row.epoch})}}`;
@@ -234,11 +145,11 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   return;
 }
 if (context.fixture === 'ReaderAnchorLive') {
-  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, ['window.koaFocused = false;', interceptTopicState]);
-  await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3");
+  const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 700 }, ['window.koaFocused = false;', interceptTopicState]);
+  await web.locator('#topics .ko-topic').filter({ hasText: 'Flaky e2e client_resume' }).click();
   const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));const ids=topicsState.topics.map(topic=>topic.id);${source};return true})()`); };
   const frames = (count: number) => js(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
-  const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[Math.floor(seq/4)%3],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
+  const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[2],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
   await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
   await frames(4);
   await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000046,count:1,first:47}]})`);
@@ -266,389 +177,194 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (context.fixture === 'AllTopics' || context.fixture === 'StickyTopics') {
+if (context.fixture === 'Inbox') {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
       constructor(...args) { super(...(args.length ? args : [1700000012000])); }
       static now() { return 1700000012000; }
     };
-    window.koaFocused = false;
-    history.replaceState({
-      scroll: { positions: [] },
-      topics: []
-    }, '');
-    const Source = EventSource;
-    window.EventSource = class extends Source {
-      constructor(...args) {
-        super(...args);
-        window.topicsSource = this;
-        this.addEventListener('message', event => {
-          const record = JSON.parse(event.data);
-          if (record.type === 'state') window.topicsState = record;
-          if (record.type === 'reset') window.topicsReset = record;
-        });
+    window.koaFocused = true;
+    window.inboxRequests = [];
+    const realFetch = window.fetch;
+    window.fetch = async (input, options) => {
+      const path = new URL(input, location.href).pathname;
+      if (path === '/attachments') return Response.json({ id: JSON.parse(options.body).name });
+      const attachment = /^\\/attachments\\/([^/]+)\\/0$/.exec(path);
+      if (attachment) {
+        const name = decodeURIComponent(attachment[1]), size = options.body.byteLength;
+        return Response.json({ received: size, attachment: { id: name, name, size, kind: 'file', path: '/tmp/' + name } });
       }
+      if (['/prompt','/seen','/topics/archive'].includes(path)) {
+        const body = JSON.parse(options.body); inboxRequests.push([path, body]);
+        return Response.json(path === '/prompt' ? { disposition: 'queued' } : {});
+      }
+      return realFetch(input, options);
     };
-  `;
-  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, [initial]);
-  await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
-  const showLatest = !context.selection || context.selection.has('latest-new-light') || context.selection.has('latest-new-dark');
-  if (showLatest) await js(web, "window.latestExample={state:topicsState,reset:topicsReset}");
-  const capture = async (name: string, rule?: { selector: string; opacity: string }) => {
-    for (const theme of ['light', 'dark'] as const) {
-      if (context.fixture === 'StickyTopics' && context.selection && !context.selection.has(name + '-' + theme)) continue;
-      await context.setTheme(theme);
-      await ready(web);
-      await js(web, `new Promise((resolve, reject) => {
-        let previous, stable = 0;
-        const timer = setTimeout(() => reject(Error('Scroll did not settle')), 5000);
-        const frame = () => {
-          const top = document.querySelector('#scroll').scrollTop;
-          stable = top === previous ? stable + 1 : 0;
-          previous = top;
-          if (stable === 3) { clearTimeout(timer); resolve(true); }
-          else requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
-      })`);
-      await context.until(web, `(()=>{
-        const latest=document.querySelector('#latest');
-        return getComputedStyle(latest).opacity===(latest.classList.contains('show')?'1':'0')
-          && [...document.querySelectorAll('.ko-topic-group')].every(title=>getComputedStyle(title,'::after').opacity===(title.closest('.ko-topic-stuck')?'1':'0'));
-      })()`);
-      if (rule) await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(rule.selector)}),'::after').opacity===${JSON.stringify(rule.opacity)}`);
-      await context.pageSnapshot(name + '-' + theme, context.fixture === 'StickyTopics' ? 'testKoaStickyTopics()' : 'testKoaAllTopics()');
-    }
-  };
-  const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${source};return true})()`); await ready(web); };
-  if (context.fixture === 'StickyTopics') {
-    await push(`const style=document.createElement('style');style.textContent=':root{--ko-inset-top:9px!important}';document.head.append(style);
-      push({...topicsState,turn:undefined});push({type:'unread',epoch:'sticky',topics:[]});
-      const rows=Array.from({length:101},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq<80?'cccccccc':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));
-      rows[56]={kind:'assistant',seq:56,revision:0,at:1700000012056,final:true,topic:'cccccccc',post:{call:'covered'},blocks:[{type:'text',text:'Short reply.'}],stop:'stop',error:''};
-      rows[80]={kind:'notify',level:'info',seq:80,revision:0,at:1700000012080,final:true,text:{text:'reloaded',cut:0}};
-      push({type:'reset',epoch:'sticky',more:false,items:rows})`);
-    const go = async (position: string) => {
-      await js(web, `new Promise(resolve=>{const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));s.scrollTop=${position};s.dispatchEvent(new Event('scroll'));requestAnimationFrame(()=>resolve(true))})`);
-      await ready(web);
+  ` + interceptTopicState;
+  const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
+  await web.addStyleTag({ content: '.ko-topic-group::after,.ko-topics-line::after{transition:none!important}' });
+  const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  const capture = (name: string) => captureThemes(context, name);
+  const a = '#items>[data-key="reply:aaaaaaaa"]';
+  const firstExtra = '#items>[data-key="reply:00000001"]';
+  const c = '#items>[data-key="reply:cccccccc"]';
+  const more = web.locator('#items>[data-key="t7.0"] .ko-inbox-more');
+  await context.until(web, "document.querySelectorAll('#items [data-key^=title]').length===4");
+  await context.until(web, "document.querySelector('.ko-inbox-more:not([hidden])')!==null");
+  equal(await js(web, "(document.querySelector('#scroll').scrollTop===0 && document.querySelector('#dock').parentElement.id==='transcript')"), true,
+    'Inbox opens at the top with the composer in flow');
+  equal(await js(web, "Boolean(document.querySelector('#items .ko-unread,#latest.show'))"), false, 'Inbox has no unread divider or Latest');
+  equal(await web.locator('#items .koa-work-line,#dock .koa-work:not([hidden])').count(), 0, 'Inbox shows no working indicator');
+  const aligned = await web.evaluate(() => {
+    const get = (selector: string) => {
+      const target = document.querySelector(selector);
+      if (!target) throw Error(`Missing Inbox alignment target: ${selector}`);
+      return target;
     };
-    await go('0');
-    const title = '#items .ko-topic-group[data-topic-colour="2"]';
-    const flow = await web.locator('#items>[data-key="u2"]').evaluate(el => el.getBoundingClientRect().top);
-    const box = (selector: string) => js<{ top: number; bottom: number } | null>(web, `(()=>{const rect=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return rect?{top:rect.top,bottom:rect.bottom}:null})()`);
-    const normal = requireValue(await box(title)), first = requireValue(await box('#items>[data-key="u0"]'));
-    const gap = first.top - normal.bottom;
-    await web.emulateMedia({ reducedMotion: 'reduce' });
-    await go('90');
-    const anchored = await web.locator('#items>[data-key="u2"]').evaluate(el => el.getBoundingClientRect().top);
-    near(anchored, flow - 90, 1, 'Sticking does not move a transcript row');
-    const stuck = requireValue(await box(title));
-    const height = normal.bottom - normal.top;
-    near(stuck.bottom - stuck.top, height, 0, 'Sticking does not resize the title');
-    const failures: string[] = [];
-    const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
-    const atInset = async () => { const rect = await box(title); return !!rect && Math.abs(rect.top - 9) <= 1; };
-    check(await atInset(), 'Wide title does not stick at the 9 px inset');
-    const checkInset = async (label: string, row: string, columns: number[]) => {
-      const y = 4, width = requireValue(web.viewportSize()).width;
-      const bounds = requireValue(await box(row));
-      require(bounds.top <= y && y < bounds.bottom, `${label}: no transcript row under the inset`);
-      const strip = async (content: string) => {
-        const style = await web.addStyleTag({ content });
-        const image = await web.screenshot({ clip: { x: 0, y, width, height: 1 }, scale: 'css' });
-        await style.evaluate(el => { el.parentNode?.removeChild(el); });
-        return decode(image).rgba;
-      };
-      const painted = await strip('#scroll{background:#ff00ff}');
-      const background = await strip('#scroll{visibility:hidden}');
-      for (const x of columns) check(painted.subarray(x * 4, x * 4 + 4).equals(background.subarray(x * 4, x * 4 + 4)),
-        `${label}: the inset is not opaque at (${x}, ${y})`);
+    const box = (selector: string) => get(selector).getBoundingClientRect();
+    const row = (key: string) => `#items > [data-key="${key}"]`;
+    const release = row('title:bbbbbbbb'), user = row('u5'), post = row('t6.0'), list = row('t7.0');
+    const reply = row('reply:bbbbbbbb'), sidebar = row('title:aaaaaaaa');
+    const field = box('#dock .cm-line'), footer = box('#dock .koa-cwd');
+    const widget = '#topics > .ko-topics', inbox = box(`${widget} .ko-topic-all`), header = box(`${widget} .ko-topic-date`);
+    const boxDate = get(`${widget} .ko-topic-date`), archived = get(`${widget} .ko-topic-label`);
+    const stamp = box(`${post} > .message-time`), firstLine = box(`${post} .msg p`);
+    const dot = getComputedStyle(get(post), '::before'), bullet = getComputedStyle(get(`${list} li`));
+    const centre = (rect: DOMRect) => rect.top + rect.height / 2;
+    const startText = (selector: string) => {
+      const range = document.createRange(); range.selectNodeContents(get(selector)); return range.getBoundingClientRect().left;
     };
-    await go('s.scrollTop+document.querySelector(\'#items>[data-key="u2"]\').getBoundingClientRect().top');
-    await checkInset('Wide stuck title', '#items>[data-key="u2"]', [120, 900]);
-    await js(web, `(()=>{
-      const s=document.querySelector('#scroll'),head=document.querySelector('${title}');
-      const frames=window.stickyWheel=[];
-      let last=s.scrollTop;
-      const deadline=performance.now()+5000;
-      const sample=()=>{
-        if(last!==s.scrollTop){last=s.scrollTop;frames.push(head.getBoundingClientRect().top);}
-        if(frames.length<3&&performance.now()<deadline)requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);return true;
-    })()`);
-    await web.mouse.move(350, 160);
-    for (let frame = 0; frame < 3; frame++) {
-      await web.mouse.wheel(0, 20);
-      await context.until(web, `stickyWheel.length>${frame}`);
-    }
-    const wheel = await js<number[]>(web, 'stickyWheel');
-    check(wheel.every(y => Math.abs(y - 9) <= 1), `Wide title slipped in a wheel frame: ${JSON.stringify(wheel)}`);
-    await go('3200');
-    check(await atInset(), 'Windowing removed the active title');
-    await capture('wide-stuck', { selector: title, opacity: '1' });
-    const shared = '#items>[data-key="n80"]', reply = '#items>[data-key="f0"]';
-    await go('s.scrollHeight - s.clientHeight - 900');
-    await go(`s.scrollTop + document.querySelector('${reply}').getBoundingClientRect().bottom - 26`);
-    const leaving = await box(title), end = await box(reply);
-    check(!!leaving && !!end && leaving.top < 9 && Math.abs(leaving.bottom - end.bottom) <= 1, 'Wide title does not leave with its reply field');
-    check(await js(web, `getComputedStyle(document.querySelector('${title}'),'::after').opacity`) === '1', 'The wide rule disappeared during push-off');
-    await capture('push-off', { selector: title, opacity: '1' });
-    await go(`s.scrollTop + document.querySelector('${shared}').getBoundingClientRect().top - 9`);
-    check(((await box(title))?.bottom ?? 9) <= 10, 'Wide title covers a session-wide row');
-    await go('s.scrollTop+9');
-    await checkInset('Session-wide row without a stuck title', shared, [120, 900]);
-    const result = await js(web, "window.__koFind('Windowed message 55', false)");
-    const found = await box('#items>[data-key="u55"]'), foundTitle = await box(title);
-    const landedGap = found && foundTitle ? found.top - foundTitle.bottom : null;
-    check(landedGap !== null && Math.abs(landedGap - gap) <= 1, `Find did not land at the ${gap} px flow gap: ${JSON.stringify({result, found, foundTitle})}`);
-    const post = '#items>[data-key="t56.0"]', badge = '#topics .ko-topic-all .ko-count';
-    const seen = '**/seen';
-    await web.route(seen, route => route.fulfill({ json: {} }));
-    await go(`s.scrollTop+document.querySelector('${post}').getBoundingClientRect().top-document.querySelector('${title}').getBoundingClientRect().bottom+4`);
-    await push(`push({type:'unread',epoch:'sticky',topics:[{topic:'cccccccc',at:0,count:1,first:56}]});window.koaFocused=true;window.dispatchEvent(new Event('focus'))`);
-    await js(web, 'new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))');
-    check(await web.locator(badge).count() === 1, 'The covered reply was marked read');
-    await go('s.scrollTop-8');
-    await context.until(web, `!document.querySelector('${badge}')`);
-    await push("push({type:'unread',epoch:'sticky',topics:[]})");
-    await web.unroute(seen);
-    await web.setViewportSize({ width: 460, height: 700 }); await ready(web);
-    await go('0');
-    const line = '#topics>.ko-topics-line';
-    const reading = await js<{ name: string; colour: string; top: number; visible: boolean; left: number; textBottom: number; dx: number; dy: number }[]>(web, `new Promise(resolve=>{
-      const frames=[],s=document.querySelector('#scroll'),line=document.querySelector('${line}'),title=document.querySelector('${title}');
-      if(!title)throw Error('Missing narrow title at scroll '+s.scrollTop);
-      const name=line.querySelector('.ko-topics-line-name');
-      const threshold=Math.ceil(title.getBoundingClientRect().top-line.getBoundingClientRect().top);
-      const positions=[threshold-2,threshold-1,threshold,threshold+1,threshold+80];
-      const textBox=element=>{const range=document.createRange();range.selectNodeContents(element);return range.getBoundingClientRect()};
-      const next=()=>{s.scrollTop=positions.shift();s.dispatchEvent(new Event('scroll'));requestAnimationFrame(()=>{
-        const a=textBox(name),b=textBox(title.querySelector('button')),box=title.getBoundingClientRect();
-        frames.push({name:name.textContent,colour:line.dataset.topicColour,top:box.top,visible:box.bottom>line.getBoundingClientRect().bottom,left:a.left,textBottom:a.bottom,dx:a.left-b.left,dy:a.bottom-b.bottom});
-        if(positions.length)next();else resolve(frames);
-      })};next();
-    })`);
-    check(reading.every(frame => !frame.visible || frame.name === 'All topics'), `The narrow name appeared twice in a frame: ${JSON.stringify(reading)}`);
-    check(reading.map(frame => frame.name).join('|') === 'All topics|All topics|Release 0.32|Release 0.32|Release 0.32', `Narrow name did not switch in the crossing frame: ${JSON.stringify(reading)}`);
-    check(reading[2].colour === '2', 'Narrow bar did not take the reading topic colour');
-    check(Math.abs(reading[2].dx) <= 1 && Math.abs(reading[2].dy) <= 1, `The swapped name does not align with the title: ${JSON.stringify(reading[2])}`);
-    near(reading[2].left, reading[1].left, 0, 'The swap holds the name’s left edge');
-    near(reading[2].textBottom, reading[1].textBottom, 0, 'The swap holds the bottom of the same-font text box');
-    context.log('StickyTopics geometry', JSON.stringify({ normal, stuck, height, gap, landedGap, names: reading.slice(1, 3) }));
-    check(Math.abs(reading[2].top - reading[4].top - 80) <= 1, 'Narrow title did not scroll in flow');
-    await capture('narrow-swapped');
-    await go('s.scrollHeight - s.clientHeight - 900');
-    await go(`s.scrollTop + document.querySelector('${shared}').getBoundingClientRect().top - document.querySelector('${line}').getBoundingClientRect().bottom`);
-    equal(await web.locator(line + ' .ko-topics-line-name').textContent(), 'All topics', 'A session-wide row restores the All topics name');
-    await go('100');
-    await push(`push({...topicsState,turn:undefined,topics:topicsState.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,name:'All topics'}:topic)})`);
-    await context.until(web, `document.querySelector('${line} .ko-topics-line-name')?.textContent==='Release 0.32'`);
-    await web.locator(line).click();
-    await web.locator('.ko-popup .ko-topic[data-topic-colour="1"]').click();
-    await context.until(web, `document.querySelector('${line}:not(.ko-topics-line-all)')?.dataset.topicColour==='1'&&!document.querySelector('#presentation')`);
-    check(await web.locator(line + ' .ko-topics-line-name').textContent() === 'All topics', 'Selecting a topic called All topics left the old reading name');
-    await go('0');
-    const chatRow = '#items>[data-key="u84"]';
-    await go(`s.scrollTop+document.querySelector('${chatRow}').getBoundingClientRect().top`);
-    await checkInset('Pinned topic chat title', chatRow, [120, 450]);
-    await web.setViewportSize({ width: 1080, height: 700 });
-    await push(`window.koaFocused=false;window.dispatchEvent(new Event('blur'));
-      push({type:'item',item:{kind:'assistant',seq:57,revision:1,at:1700000012057,final:true,topic:'cccccccc',post:{call:'unread-label'},blocks:[{type:'text',text:'Unread label example.'}],stop:'stop',error:''}});
-      push({type:'unread',epoch:'sticky',topics:[{topic:'cccccccc',at:1700000012056,count:1,first:57}]})`);
-    await web.locator('#topics .ko-topic-all').click();
-    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')&&!!document.querySelector('#items .ko-unread')");
-    const unreadLabel = requireValue(await box('#items .ko-unread')), unreadTitle = requireValue(await box(title));
-    check(unreadLabel.top >= unreadTitle.bottom, `The unread label at ${unreadLabel.top} px overlaps the title ending at ${unreadTitle.bottom} px`);
-    equal(failures, [], 'Sticky topics geometry');
-    context.captured.add('sticky');
-    return;
-  }
-  const replyGrowth = async () => {
-    await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'reply-growth',more:false,items:rows})`);
-    await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
-    await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
-    const following = "(()=>{const scroll=document.querySelector('#scroll'),field=document.querySelector('#items>[data-seq=\"399\"] .ko-reply');return !!field&&!document.querySelector('#latest').classList.contains('show')&&Math.abs(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop)<=1&&field.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().bottom+1})()";
-    await context.until(web, following);
-    require(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), 'Reply growth uses a windowed transcript');
-    const reply = web.locator('#items>[data-seq="399"] .ko-reply');
-    await reply.click();
-    await web.keyboard.insertText('First paragraph');
-    await web.keyboard.press('Shift+Enter');
-    await web.keyboard.insertText('Second paragraph');
-    await ready(web);
-    await context.until(web, following);
-    await web.locator('#items>[data-seq="399"] .ko-reply .cm-content').fill('');
-    await ready(web);
-    await context.until(web, following);
-    context.captured.add('reply-growth');
-  };
-  if (context.selection?.has('reply-growth')) { await replyGrowth(); return; }
-  if (!context.selection || [...context.selection].some(name => name.startsWith('reply-attachments-'))) {
-    const selector = '#items>[data-seq="7"] .ko-reply';
-    const reply = web.locator(selector), editor = reply.locator('.cm-content'), bottom = web.locator('#prompt .cm-content');
-    const height = () => reply.evaluate(row => row.getBoundingClientRect().height);
-    const rows = () => js(web, "[...document.querySelectorAll('#items>[data-key]')].map(row=>[row.dataset.key,row.getBoundingClientRect().top,row.getBoundingClientRect().height])");
-    const gap = `(()=>{const row=document.querySelector(${JSON.stringify(selector)}).parentElement;return row.nextElementSibling.getBoundingClientRect().top-row.getBoundingClientRect().bottom})()`;
-    const take = async (name: string) => {
-      if (!context.selection || ['light', 'dark'].some(theme => context.selection?.has(`reply-attachments-${name}-${theme}`))) await capture('reply-attachments-' + name);
+    const olderClock = document.createRange();
+    olderClock.selectNodeContents(get(`${row('u0')} > .message-time .ko-time`));
+    return {
+      left: [box(`${release} button`).left, box(`${user} .t`).left, firstLine.left, box(`${list} .ko-inbox-more`).left,
+        box(`${reply} .ko-reply-rest`).left].map(x => x - field.left),
+      bands: [box('#dock').left, box(release).left - parseFloat(getComputedStyle(get('#transcript')).paddingLeft), box(user).left, box(`${reply} .ko-reply`).left],
+      timeEdges: [box(`${release} .ko-thread-time`).right, box(`${user} > .message-time`).right, stamp.right,
+        ...[...olderClock.getClientRects()].map(rect => rect.right)].map(x => x - footer.right),
+      wrap: [box(`${post} .msg`).right, box(`${list} .msg`).right, box(`${user} .t`).right].map(x => stamp.left - x), timeWidth: stamp.width,
+      dot: [parseFloat(dot.width), -parseFloat(dot.left) - parseFloat(dot.width) / 2, box(post).top + parseFloat(dot.top) + parseFloat(dot.width) / 2 - centre(firstLine)],
+      bullet: [bullet.display, bullet.listStyleType],
+      gaps: [box(user).top - box(release).bottom, box(post).top - box(user).bottom, box(list).top - box(post).bottom,
+        box(reply).top - box(list).bottom, box(sidebar).top - box(reply).bottom, box(release).top - box('#dock').bottom,
+        box(`${list} .ko-inbox-more`).top - box(`${list} .msg`).bottom],
+      padding: [user, `${reply} .ko-reply`].map(sel => { const style = getComputedStyle(get(sel)); return [style.paddingTop, style.paddingBottom]; }),
+      widgetLeft: [startText(`${widget} .ko-topic-all .ko-topic-name`), startText(`${widget} .ko-topic-date`),
+        startText(`${widget} .ko-topic-label`), startText(`${widget} .ko-topic:not(.ko-topic-all) .ko-topic-name`)],
+      widgetRight: [...get(widget).querySelectorAll('.ko-topic-mark')].map(mark => mark.getBoundingClientRect().right),
+      widgetRows: [...get(widget).querySelectorAll('.ko-topic:not(.ko-topic-all), .ko-topic-date')].map(mark => mark.getBoundingClientRect().height),
+      widgetGaps: [header.top - (boxDate.previousElementSibling?.getBoundingClientRect().bottom ?? 0),
+        archived.getBoundingClientRect().top - (archived.previousElementSibling?.getBoundingClientRect().bottom ?? 0)], centre: centre(inbox) - centre(field),
+      olderTitle: get(`${row('title:dddddddd')} .ko-thread-time`).textContent,
+      olderMessage: olderClock.toString(),
+      timeLines: [...get('#items').querySelectorAll('.ko-thread-time, [data-preview] > .message-time')].map(cell => {
+        const range = document.createRange(); range.selectNodeContents(cell.querySelector('.ko-time') ?? cell);
+        return [...range.getClientRects()].filter(rect => rect.width > 0).length;
+      }),
     };
-    await web.route('**/attachments', route => route.fulfill({ json: { id: 'reply-notes' } }));
-    await web.route('**/attachments/reply-notes/0', route => route.fulfill({ json: { received: 5, attachment: { id: 'reply-notes', name: 'review-notes.md', path: '/tmp/review-notes.md', kind: 'file', size: 5 } } }));
-    await web.route('**/attachments/reply-notes/delete', route => route.fulfill({ json: {} }));
-    const empty = await height();
-    await reply.click();
-    near(await height(), empty, 0, 'Reply height does not change on focus without chips');
-    await editor.fill('Please include the updated count.');
-    await editor.evaluate(el => {
-      const clipboardData = new DataTransfer();
-      clipboardData.items.add(new File(['notes'], 'review-notes.md'));
-      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-    });
-    await context.until(web, `!!document.querySelector(${JSON.stringify(selector + ' .chips .ko-chip')})&&!document.querySelector(${JSON.stringify(selector + ' .koa-chip-uploading')})`);
-    const focused = await height();
-    require(focused > empty, 'The chips add height to the reply');
-    await bottom.click();
-    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})&&${gap}===0`);
-    near(await height(), focused, 0, 'Reply height does not change on blur with chips');
-    near(await reply.locator('.chips').evaluate(chips => chips.getBoundingClientRect().left), await reply.locator('.ko-reply-rest').evaluate(rest => rest.getBoundingClientRect().left), 0, 'Chips and reply text share a left edge');
-    await take('rest');
-    await reply.locator('.ko-reply-rest').click();
-    near(await reply.locator('.chips').evaluate(chips => chips.getBoundingClientRect().left), await editor.evaluate(field => field.getBoundingClientRect().left), 0, 'Chips and the editor share a left edge');
-    await take('focus');
-
-    await editor.fill('Please include the updated count in the example, and check that all affected cases show the same result. '.repeat(3));
-    await bottom.click();
-    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})&&${gap}===0`);
-    const before = await rows();
-    const drag = (target: string, type: string) => js(web, `(()=>{const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['x'],'other.md'));document.querySelector(${JSON.stringify(target)}).dispatchEvent(new DragEvent(${JSON.stringify(type)},{bubbles:true,cancelable:true,dataTransfer}));return true})()`);
-    await drag(selector, 'dragover');
-    await context.until(web, `!!document.querySelector(${JSON.stringify(selector + '.ko-reply-drop')})&&!document.querySelector('.koa-drop')`);
-    await ready(web);
-    equal(await rows(), before, 'A reply hover does not move or resize transcript rows');
-    context.captured.add('reply-attachments-geometry');
-    await take('hover');
-    await drag('#dock', 'dragover');
-    await context.until(web, "!document.querySelector('.ko-reply-drop')&&!!document.querySelector('.koa-drop')");
-    await take('dock');
-    await drag('#dock', 'dragleave');
-    await reply.locator('.ko-reply-rest').click();
-    await editor.fill('! pwd');
-    await context.until(web, `document.querySelector(${JSON.stringify(selector + ' .attach-notice')})?.textContent==='a command takes no attachments'`);
-    await take('command');
-    const command = await height();
-    await bottom.click();
-    await context.until(web, `!document.querySelector(${JSON.stringify(selector + ' .cm-content')})`);
-    near(await height(), command, 0, 'Command refusal has the same height with and without focus');
-    await reply.getByRole('button', { name: 'Remove review-notes.md' }).click();
-    await context.until(web, `document.querySelector(${JSON.stringify(selector + ' .chips')}).hidden&&!document.querySelector(${JSON.stringify(selector + ' .cm-content')})`);
-    if (context.selection && [...context.selection].every(name => name.startsWith('reply-attachments-'))) return;
-    await reply.locator('.ko-reply-rest').click();
-    await editor.fill('');
-    await bottom.click();
-  }
-  await js(web, "(()=>{const scroll=document.querySelector('#scroll');scroll.scrollTop=0;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));return true})()"); await ready(web);
-  await capture('all');
-  await push("window.allWorkingState=topicsState;push({...topicsState,turn:undefined})");
-  await capture('reply-rest');
-  await push("push(allWorkingState)");
-  const field = web.locator('#items [data-seq="7"] .ko-reply');
-  await field.click();
-  await context.until(web, "document.activeElement?.closest('.ko-reply')!==null");
-  const content = web.locator('#items [data-seq="7"] .ko-reply .cm-content');
-  const replyHeight = await content.evaluate(element => element.closest('.ko-reply')?.getBoundingClientRect().height ?? 0);
-  const rowHeight = await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().height ?? 0);
-  const rowTop = await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().top ?? 0);
-  await web.keyboard.press('Shift+Enter');
-  await web.keyboard.insertText('A second paragraph');
-  await ready(web);
-  require(await content.evaluate(element => element.closest('.ko-reply')?.getBoundingClientRect().height ?? 0) > replyHeight, 'An inline reply grows after Shift-Enter');
-  require(await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().height ?? 0) > rowHeight, 'The reply row extent grows with its editor');
-  near(await content.evaluate(element => element.closest('#items>[data-seq]')?.getBoundingClientRect().top ?? 0), rowTop, 1, 'Reply growth holds the content above the field');
-  await content.fill('A long reply that wraps across the available width. '.repeat(60));
-  await ready(web);
-  require(await content.evaluate(element => { const scroller = element.closest('.cm-scroller'); return !!scroller && scroller.scrollWidth <= scroller.clientWidth + 1 && scroller.scrollHeight > scroller.clientHeight; }), 'A long inline reply wraps and scrolls inside its height limit');
-  equal(await content.evaluate(element => { const scroller = element.closest('.cm-scroller'); return scroller ? getComputedStyle(scroller).maxHeight : ''; }), await web.locator('#prompt .cm-scroller').evaluate(element => getComputedStyle(element).maxHeight), 'Both composers share their height limit');
-  await content.fill('Yes, show the count in the example');
-  await ready(web);
-  await context.until(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),gap=Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom);return gap>=0&&gap<Math.round(parseFloat(getComputedStyle(document.querySelector('#gauge')).marginTop)||0)})()");
-  await push("push({type:'unread',epoch:topicsReset.epoch,topics:[]})");
-  await capture('reply-focus');
-  const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
-  await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
-  equal(await js(web, "document.activeElement.closest('[data-seq]').dataset.seq"), focused, 'Resize retains the focused reply');
-  context.captured.add('focused-resize'); await capture('reply-resize');
-  await web.setViewportSize({ width: 1080, height: 700 });
-  await web.locator('#topics .ko-topic[data-topic-colour="2"]').click();
-  await push("push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'cccccccc',post:{call:'release-unread'},blocks:[{type:'text',text:'The release notes include the refusal.'}],stop:'stop',error:''}});push({type:'unread',epoch:'all-topics',topics:[{topic:'cccccccc',at:1700000011999,count:1,first:11}]})");
-  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-unread')!==null");
-  await capture('topic');
-  const topicLine = await js(web, "[!!document.querySelector('#items>[data-key^=\"r10\"]'),document.querySelector('.koa-work-name')?.textContent,!!document.querySelector('.koa-work-topic')]");
-  await web.locator('#topics .ko-topic-all').click();
-  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-topic-group')!==null");
-  const allLine = await js(web, "[!!document.querySelector('#items>[data-key^=\"r10\"]'),document.querySelector('.koa-work-name')?.textContent,!!document.querySelector('.koa-work-topic')]");
-  equal(JSON.stringify(topicLine), JSON.stringify([true, 'output', false]), 'A post closed the segment: its row is in the chat and its live step stays in the work line');
-  equal(JSON.stringify(allLine), JSON.stringify([true, 'output', true]), 'On all topics the work line also names the working topic');
-  await capture('middle-unread');
-  const unread = await js<{ height: number; above: number; middle: number; below: number }>(web, "(()=>{const row=document.querySelector('#items>[data-key=\"new\"]'),rows=[...document.querySelectorAll('#items>.row')].filter(other=>other!==row).map(other=>other.getBoundingClientRect()).sort((a,b)=>a.top-b.top),box=row.getBoundingClientRect(),line=row.firstElementChild.getBoundingClientRect(),above=rows.filter(other=>other.bottom<=box.top+.5).at(-1),below=rows.find(other=>other.top>=box.top-.5);return {height:box.height,above:above.bottom,middle:(line.top+line.bottom)/2,below:below.top}})()");
-  equal(unread.height, 0, 'The new-messages line has no height');
-  near(unread.middle, (unread.above + unread.below) / 2, 1, 'The new-messages line is drawn in the middle of the gap');
-  await web.route('**/prompt', async route => {
-    const request = JSON.parse(route.request().postData() ?? '{}');
-    require(typeof request.topic === 'string' && typeof request.sendId === 'string');
-    equal(request.sessionId, 'topics-session', 'The send belongs to the shown session');
-    await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},sendId:${JSON.stringify(request.sendId)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
-    await route.fulfill({ json: { disposition: 'started' } });
   });
-  await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
-  await web.locator('#prompt .cm-content').press('Enter');
-  await context.until(web, "document.querySelector('#items>[data-seq=\"12\"]')?.textContent.includes('client_reconnect')&&document.querySelectorAll('#items>.user').length===document.querySelectorAll('#items>.user[data-seq]').length&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
-  await capture('sent'); await web.unroute('**/prompt');
-  await web.setViewportSize({ width: 460, height: 700 }); await ready(web); await capture('narrow');
-  equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"]').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The sent message stays below the pinned header');
-  await web.setViewportSize({ width: 1080, height: 700 });
-  await web.locator('#topics .ko-topic-all').click();
-  await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
-  await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'all-long',more:false,items:rows})`);
-  await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
-  await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
-  try {
-    await js(web, `new Promise((resolve, reject) => {
-      let stable = 0;
-      const timer = setTimeout(() => { cancelAnimationFrame(frame); reject(Error('Long history did not reach its end')); }, 5000);
-      let frame = requestAnimationFrame(check);
-      function check() {
-        const scroll = document.querySelector('#scroll');
-        const atEnd = !!document.querySelector('#items>[data-seq="399"]') && !document.querySelector('#latest').classList.contains('show') && scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
-        stable = atEnd ? stable + 1 : 0;
-        if (stable === 3) { clearTimeout(timer); resolve(true); }
-        else frame = requestAnimationFrame(check);
-      }
-    })`);
-    await ready(web);
-  } finally {
-    context.log('AllTopics long position', await js(web, "(()=>{const s=document.querySelector('#scroll');return JSON.stringify({top:s.scrollTop,height:s.scrollHeight,clientHeight:s.clientHeight,last:[...document.querySelectorAll('#items>[data-seq]')].at(-1)?.dataset.seq,at:new URLSearchParams(location.search).get('at'),latest:document.querySelector('#latest').classList.contains('show')})})()"));
-  }
-  equal(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), true, 'Long all history stays windowed');
+  context.log('Inbox alignment', JSON.stringify(aligned));
+  for (const distance of [...aligned.left, ...aligned.bands, ...aligned.timeEdges, aligned.centre]) near(distance, 0, .6, 'The main and widget edges align');
+  for (const gap of aligned.wrap) near(gap, 16, .6, 'Body text stops at the reserved time column');
+  near(aligned.timeWidth, 64, .6);
+  equal(JSON.stringify(aligned.dot), JSON.stringify([6, 10, 0]), 'The unread dot centres on the first line and sits in the gutter');
+  require(aligned.bullet[0].includes('list-item') && aligned.bullet[1] !== 'none', 'The first reply bullet is still visible');
+  for (const [at, gap] of [6, 10, 10, 10, 28, 28, 0].entries()) near(aligned.gaps[at], gap, .6, 'Thread gaps');
+  equal(JSON.stringify(aligned.padding), JSON.stringify([['6px', '6px'], ['6px', '6px']]), 'Reply and user bands share padding');
+  for (const left of aligned.widgetLeft) near(left, aligned.widgetLeft[0], .6, 'Widget text shares its left edge');
+  for (const right of aligned.widgetRight) near(right, aligned.widgetRight[0], .6, 'Widget marks share their right edge');
+  for (const height of aligned.widgetRows) near(height, 22, .6, 'Widget row height');
+  for (const gap of aligned.widgetGaps) near(gap, 8, .6, 'Widget header gaps');
+  equal(aligned.olderTitle, 'Yesterday', 'The older title shows only the day');
+  equal(aligned.olderMessage, 'Yesterday', 'The older message shows only the day');
+  require(aligned.timeLines.every(lines => lines === 1), 'Each time cell fits on one line');
+  context.captured.add('alignment');
+  await capture('wide');
+
+  await more.click();
+  await context.until(web, "document.querySelector('#items .ko-inbox-expanded')!==null");
+  equal(await js(web, "inboxRequests.some(([path])=>path==='/seen')"), false, 'Opening more does not mark a post read');
+  await capture('more');
+  await web.locator('#items>[data-key="t7.0"] .ko-option').first().click({ timeout: 5000 });
+  const releaseReply = web.locator('#items>[data-key="reply:bbbbbbbb"] .cm-content');
+  require((await releaseReply.textContent())?.includes('Include the checks in the notes?'), 'An option below the cut works after more');
+  await releaseReply.fill('');
+
+  await web.locator(c + ' .ko-reply').click();
+  await web.locator(c + ' .cm-content').fill('Review the other test, too.');
+  await capture('focused');
+  const option = web.locator('#items>[data-key="t3.0"] .ko-option').first();
+  await option.click();
+  await context.until(web, `document.querySelector('${c} .cm-content')?.textContent.includes('Yes')`);
+  equal(await js(web, "inboxRequests.some(([path])=>path==='/prompt')"), false, 'An option fills the field without sending');
+  await capture('options');
+
+  await push("push({...topicsState,queue:{steering:[],followUp:[{id:'queued',topic:'aaaaaaaa',text:'Also check the floating sidebar.',attachments:[]}]}})");
+  await context.until(web, "document.querySelector('#items .waiting')?.textContent.includes('Also check')");
+  await web.locator(a + ' .ko-reply').click();
+  await web.locator(a + ' .cm-content').fill('Here is how it looks.');
+  await js(web, `(()=>{const dataTransfer=new DataTransfer();for(const name of ['drag.mov','notes.txt'])dataTransfer.items.add(new File(['x'],name));
+    document.querySelector('${a} .cm-content').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer}));return true})()`);
+  await context.until(web, `document.querySelector('${a} .chips')?.textContent.includes('notes.txt')`);
+  const waiting = await web.evaluate(() => {
+    const row = document.querySelector('#items .waiting'), stamp = row?.querySelector('.message-time'), before = row?.previousElementSibling;
+    const after = row?.nextElementSibling, user = document.querySelector('#items>[data-key="u8"]>.message-time');
+    if (!row || !stamp || !before || !after || !user) throw Error('Missing waiting alignment target');
+    return [stamp.getBoundingClientRect().right - user.getBoundingClientRect().right,
+      row.getBoundingClientRect().top - before.getBoundingClientRect().bottom,
+      after.getBoundingClientRect().top - row.getBoundingClientRect().bottom];
+  });
+  waiting.forEach((value, index) => near(value, index ? 10 : 0, .6, 'The waiting row shares the time column and row gaps'));
+  await capture('queued');
+  await push("push({...topicsState,queue:{steering:[],followUp:[]}})");
+  await web.setViewportSize({ width: 1080, height: 620 });
+  await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=180;s.dispatchEvent(new Event('scroll'));return true})()");
+  await context.until(web, `(()=>{const title=document.querySelector('#items .ko-topic-stuck .ko-topic-group');
+    return title?.textContent.startsWith('Release 0.32')&&getComputedStyle(title,'::after').opacity==='1'})()`);
+  await capture('sticky');
+
+  await web.setViewportSize({ width: 420, height: 640 });
+  await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");
+  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Inbox'");
+  await capture('narrow');
+  await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
+  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Release 0.32'");
+  await capture('narrow-reading');
+  await web.locator('#topics .ko-topics-line').click();
+  const date = web.locator('#topics .ko-popup .ko-topic-date').first();
+  await date.hover();
+  await capture('popup');
+  await date.getByRole('button', { name: 'archive all' }).click();
+  equal(await js(web, "inboxRequests.filter(([path])=>path==='/topics/archive').map(([,body])=>body.topic).join()"), 'dddddddd');
+  await web.keyboard.press('Escape');
+
+  await web.setViewportSize({ width: 1080, height: 580 });
+  await push(`const extra=Array.from({length:140},(_,at)=>({id:(at+1).toString(16).padStart(8,'0'),name:'Extra topic '+(at+1),colour:at%6,archived:false,at:1700000000000-at}));
+    push({...topicsState,topics:[...topicsState.topics,...extra],dialogs:[],turn:undefined});
+    for(const [at,topic] of extra.entries())push({type:'item',item:{kind:'user',topic:topic.id,seq:20+at,at:topic.at,revision:0,final:true,text:'Check the next context.',images:[],attachments:[]}})`);
+  await context.until(web, "document.querySelector('#scroll').scrollHeight>4000");
+  require(await js(web, "document.querySelectorAll('#items>[data-key^=title]').length<50"), 'Inbox mounts a window of the thread list');
   await capture('long');
-  await replyGrowth();
-  await push("push({...topicsState,sessionId:'empty-session',sessionFile:'/tmp/empty.jsonl',topics:[],turn:undefined,held:[],queue:{steering:[],followUp:[]}});push({type:'reset',epoch:'all-empty',more:false,items:[]})");
-  await web.setViewportSize({ width: 1080, height: 260 }); await ready(web);
-  await js(web, "document.querySelector('#latest').click()"); await ready(web);
-  equal(await js(web, "document.querySelector('.ko-topics-line')===null"), true, 'An empty session has no pinned title');
-  require(await js(web, "document.activeElement?.closest('#prompt')!==null"), 'Removing the focused reply returns focus to the bottom composer');
+  await js(web, "(window.koaFocused=true,window.dispatchEvent(new Event('focus')),document.querySelector('#scroll').scrollTop=0)");
+  await web.locator(firstExtra + ' .ko-reply').click({ timeout: 5000 });
+  const field = web.locator(firstExtra + ' .cm-content');
+  await field.fill('Account for the new flag');
+  const top = () => field.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await push("push({type:'item',item:{kind:'assistant',seq:160,revision:0,at:1700000012000,final:true,topic:'00000001',post:{call:'arrival'},blocks:[{type:'text',text:'The flag is in the command reference.'}],stop:'stop',error:''}});push({type:'unread',epoch:'inbox',topics:[{topic:'00000001',at:1700000009999,count:1,first:160}]})");
+  await context.until(web, "document.querySelector('#items').textContent.includes('The flag is in the command reference.')");
+  near(await top(), before, 1, 'A reply arrival does not move the focused field');
+  await web.setViewportSize({ width: 850, height: 580 });
+  await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+  equal(await field.textContent(), 'Account for the new flag', 'Resizing preserves the reply draft');
+  near(await top(), before, 1, 'Resizing keeps the focused field offset');
+  await capture('resize');
+  context.captured.add('no-shift');
+
+  await push("push({...topicsState,sessionId:'empty-inbox',sessionFile:'/saved/empty.jsonl',topics:[],dialogs:[],turn:undefined});push({type:'reset',epoch:'empty-inbox',more:false,items:[]})");
+  await context.until(web, "document.querySelector('#items').children.length===0");
   await capture('empty');
-  if (showLatest) {
-    await web.setViewportSize({ width: 1080, height: 700 });
-    await push(`window.koaFocused=false;window.dispatchEvent(new Event('blur'));push({...latestExample.state,turn:undefined});push({...latestExample.reset,epoch:'all-latest'})`);
-    await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
-    await js(web, `(()=>{const scroll=document.querySelector('#scroll');scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));scroll.scrollTop=0;scroll.dispatchEvent(new Event('scroll'));return true})()`);
-    await push(`push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'aaaaaaaa',post:{call:'latest-unread'},blocks:[{type:'text',text:'The refusal also covers attached clients.'}],stop:'stop',error:''}});
-      push({type:'unread',epoch:'all-latest',topics:[{topic:'aaaaaaaa',at:1700000011999,count:1,first:11}]})`);
-    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&document.querySelector('#latest.show')?.textContent==='↓ 1 new'");
-    await capture('latest-new');
-  }
   return;
 }
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
@@ -664,9 +380,12 @@ if (context.fixture === 'ChildWidget') {
       name.textContent, name.getBoundingClientRect().left - list.getBoundingClientRect().left,
       name.parentElement?.getBoundingClientRect().height,
     ]));
-  equal(JSON.stringify(childGeometry), JSON.stringify([['@planner', 24, 22], ['@explore-router', 36, 22], ['make e2e', 24, 22], ['@unfiled', 12, 22]]), 'Child rows indent from the rail by depth');
+  equal(JSON.stringify(childGeometry), JSON.stringify([['@planner', 24, 22], ['@explore-router', 36, 22], ['make e2e', 24, 22], ['@unfiled', 12, 22]]), 'Child rows indent from the name edge by depth');
+  const band = await web.locator('#topics>.ko-topics .ko-topic-current, #topics>.ko-topics .ko-topic-kids:not(.ko-topic-unfiled) .ko-topic-kid').evaluateAll(rows =>
+    rows.map(row => { const paint = getComputedStyle(row, '::before'); return [paint.left, paint.backgroundSize.split(',')[0]]; }));
+  equal(band.every(([left, stripe]) => left === '4px' && stripe === '2px 100%'), true, 'Shown topic and child bars share the same 8 px hang');
   await advanceReplay(web);
-  await context.until(web, "document.querySelector('#topics .ko-topic-all .ko-count')?.textContent==='3'");
+  await context.until(web, `document.querySelector('#topics .ko-topic[data-topic-colour="1"] .ko-count')?.textContent==='3'`);
   const markWeights = await web.locator('#topics>.ko-topics .ko-topic-mark').evaluateAll(marks =>
     marks.filter(mark => mark.textContent?.trim()).map(mark => getComputedStyle(mark.querySelector('.ko-count') ?? mark).fontWeight));
   equal(JSON.stringify([...new Set(markWeights)]), JSON.stringify(['600', '400']), 'Unread counts are semibold and times are regular');
@@ -733,7 +452,7 @@ if (context.fixture === 'ArchivedTopics') {
         return [range.getBoundingClientRect().left - start, element.closest('.ko-topic')?.getBoundingClientRect().height ?? element.getBoundingClientRect().height];
       });
     });
-    equal(JSON.stringify(geometry), JSON.stringify([[0, 26], [0, 26], [12, 22], [12, 22]]), `${label} headings and rows align to the rail`);
+    equal(JSON.stringify(geometry), JSON.stringify([[12, 26], [12, 26], [12, 22], [12, 22]]), `${label} headings and rows share a left edge`);
   };
   await context.until(web, "document.querySelectorAll('#topics > .ko-topics .ko-topic-archived').length===6");
   equal(await wide.locator('.ko-topic-archive-control').count(), 0);
@@ -745,8 +464,10 @@ if (context.fixture === 'ArchivedTopics') {
   await web.locator('#prompt .cm-content').focus();
   await web.keyboard.press('Control+Shift+Tab');
   await context.until(web, "document.querySelector('#topics .ko-topic-current .ko-topic-name')?.textContent==='New topic'&&!document.querySelector('#presentation')");
-  await web.keyboard.press('Control+Tab');
+  await wide.locator('.ko-topic-all').click();
   await context.until(web, "!!document.querySelector('#topics .ko-topic-all.ko-topic-current')&&!document.querySelector('#presentation')");
+  await web.mouse.move(8, 8);
+  await wide.focus();
   await key('End'); await mark('show 3 more');
   await key('ArrowUp'); await mark('Window titles');
   await key('ArrowDown'); await mark('show 3 more');
@@ -912,7 +633,7 @@ if (context.fixture === 'TopicsWidget') {
     }
     return;
   }
-  await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')");
+  await advance(); await context.until(web, `!!document.querySelector('#topics .ko-topic[data-topic-colour="1"] .ko-dots')`);
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The wide transcript starts 14 px below the 40 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===40&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),row=document.querySelector('#topics>.ko-topics .ko-topic').getBoundingClientRect();return Math.abs(title.top+title.height/2-row.top-row.height/2)<=1})()"),true,'The title and first widget row share a centre line');
@@ -949,7 +670,7 @@ if (context.fixture === 'TopicsWidget') {
     await heading.and(web.locator('[aria-selected=true]')).waitFor(); await capture('heading-marked');
     await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
   }
-  equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
+  equal(await js(web, "document.querySelector('#dock').parentElement.id==='transcript'"), true, 'Inbox keeps the composer in flow');
   await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
   await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
   await js(web, "window.composer.setText('/resume')"); await web.locator('#prompt .cm-content').press('Enter');
@@ -959,7 +680,7 @@ if (context.fixture === 'TopicsWidget') {
   await context.until(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect();return Math.abs(parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))-dock.height)<1})()");
   equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect(),list=document.querySelector('#sessions').getBoundingClientRect(),height=parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'));return Math.abs(dock.bottom-innerHeight)<1&&Math.abs(height-dock.height)<1&&Math.abs(list.bottom-dock.top)<1})()"), true, 'Sessions puts the empty-topic dock at the bottom and measures the list above it '+JSON.stringify(await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect(),s=document.querySelector('#sessions').getBoundingClientRect();return {dock:d.toJSON(),list:s.toJSON(),height:getComputedStyle(document.body).getPropertyValue('--dock-h'),viewport:innerHeight}})()")));
   await web.keyboard.press('Escape'); await context.until(web, "document.querySelector('#sessions').hidden&&document.querySelector('#dock').dataset.selection==='all'"); await ready(web);
-  equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'Closing Sessions keeps the all-topics composer at the bottom');
+  equal(await js(web, "document.querySelector('#dock').parentElement.id==='transcript'"), true, 'Closing Sessions restores the Inbox composer');
   await web.unroute('**/sessions/list'); await web.unroute('**/prompt');
   await show('5');await js(web,`window.composer.setText("Can the sidebar show a job's log in a float?")`);await web.locator('#prompt .cm-content').press('Enter');await context.until(web,"document.querySelector('#items').textContent.includes('sidebar show')");await capture('unnamed');
   await web.locator('#topics .ko-topic[data-topic-colour="5"] .ko-topic-name').dblclick();await context.until(web,"!!document.querySelector('#topics input')");await capture('rename');await web.locator('#topics input').press('Escape');
@@ -969,7 +690,7 @@ if (context.fixture === 'TopicsWidget') {
   await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");await show('0');await js(web,"(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");await ready(web);
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-all)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
   await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
-  await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items .waiting')?.textContent.includes('Use the short form')");equal(await js(web,"document.querySelector('#topics .ko-dots,#topics .ko-dot-waiting')===null&&!document.querySelector('#dock').textContent.includes('Use the short form')"),true,'The queue belongs to this chat and the widget has no run status');await capture('waiting');
+  await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items .waiting')?.textContent.includes('Use the short form')");equal(await js(web,"!document.querySelector('#dock').textContent.includes('Use the short form')"),true,'The queue belongs to this chat');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The narrow transcript uses the same title spacing');await capture('narrow');
   await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-name').hover();
@@ -1369,7 +1090,7 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const initialScroll = top || aboveBottom ? "0" : scenario == "latest" ? "scroll.scrollTop" : "scroll.scrollHeight"
         const stopFollowing = top || aboveBottom
         await webviewJS(web, `(()=>{if(!document.querySelector('.lightbox')&&!document.querySelector('.koa-question')&&!document.querySelector('#exited:not([hidden])')&&document.querySelector('#picker').hidden)window.composer.focus();const scroll=document.querySelector('#scroll');if(${stopFollowing}){window.koaFollowEnabled=false;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));}scroll.scrollTop=${initialScroll};if(${ordered})document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true})()`)
-        await webviewUntil(web, "(()=>{const dock=document.querySelector('#dock');return Number.parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))===dock.getBoundingClientRect().height})()")
+        await webviewUntil(web, "(()=>{const dock=document.querySelector('#dock'),height=dock.getBoundingClientRect().height;return height>0&&Number.parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))===(dock.parentElement.id==='transcript'?0:height)})()")
         const latestAtTop = top || scenario == "latest" && name.endsWith("new")
         const scrollPosition = latestAtTop ? "0" : scenario == "latest" ? "scroll.scrollTop" : aboveBottom ? "0" : "scroll.scrollHeight"
         const dispatchScroll = scenario == "latest" || aboveBottom ? "scroll.dispatchEvent(new Event('scroll'));" : ""
@@ -1387,8 +1108,12 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const latestLabel = JSON.stringify(latestText)
         const contentReady = scenario == "latest" ? `document.querySelector('#latest').textContent===${latestLabel}` : scenario == "jobs" ? "document.querySelectorAll('#jobv .ln').length>0&&document.querySelector('#latest').textContent==='↓ Latest'" : "true"
         await webviewUntil(web, `(()=>{const scroll=document.querySelector('#scroll');if(${ordered}){document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true}scroll.scrollTop=${scrollPosition};${dispatchScroll}return ${scrollReady}})()&&${contentReady}`)
-        const lastAboveDock = await webviewJS(web, "(()=>{const last=document.querySelector('#items').lastElementChild;return !last||last.getBoundingClientRect().bottom<=document.querySelector('#dock').getBoundingClientRect().top})()")
-        if (!top && scenario != "latest") { equal(lastAboveDock, true, "dock space keeps the last message above the composer") }
+        if (!top && scenario != "latest") {
+            const separated = await webviewJS(web, `(()=>{const dock=document.querySelector('#dock'),items=document.querySelector('#items');
+                if(dock.parentElement.id==='transcript')return dock.getBoundingClientRect().bottom<=items.getBoundingClientRect().top;
+                const last=items.lastElementChild;return !last||last.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top})()`)
+            equal(separated, true, 'The composer does not cover transcript messages')
+        }
         if (name.endsWith("queue")) {
             const order = await webviewJS(web, "(()=>{const queue=Array.from(document.querySelectorAll('#items .waiting')).at(-1),attachments=document.querySelector('#attachments'),field=document.querySelector('#field');return queue.getBoundingClientRect().bottom<=(attachments.hidden?field:attachments).getBoundingClientRect().top+.5})()")
             equal(order, true, "The queue precedes the attachment chips or draft")
@@ -1583,10 +1308,6 @@ async function assertMessageTime(web: Page) {
         })()`);
         equal(result, true, "Message times share the first line's baseline at the measure edge and do not overlap a scroll box");
     }
-async function pinComposerCaret(web: Page, visible: boolean) {
-  await webviewJS(web, `document.querySelector('.cm-cursorLayer').style.setProperty('opacity','${visible ? 1 : 0}','important')`);
-  await webviewUntil(web, `getComputedStyle(document.querySelector('.cm-cursorLayer')).opacity==='${visible ? 1 : 0}'`);
-}
 async function testKoaWebviewRevealTail() {
   const web=await scrollPage('dots','RevealTail','',true);
   await web.emulateMedia({reducedMotion:'reduce'});
@@ -1640,7 +1361,6 @@ async function testKoaWebviewTranscript() {
         await webviewUntil(web, "document.querySelector('.ko-option[aria-pressed=true]')!==null&&window.composer.text().startsWith('> Should I push now, or wait for CI?')");
       }
       await webviewUntil(web, "document.querySelector('.transcript-run .names.worked .dur')?.textContent==='2s'&&!document.querySelector('.hold,.grow')");
-      await pinComposerCaret(web, false);
       await context.pageSnapshot(mode + appearance, 'testKoaWebviewTranscript()');
     }
   }
@@ -1661,7 +1381,6 @@ async function testKoaWebviewWorkedRun() {
       await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(resolve))");
       const expected = mode === 'moment' ? 'Worked for 1s' : mode === 'aborted' ? 'Worked for 1h 12m · aborted' : mode === 'long' ? 'Worked for 1h 12m' : 'Worked for 12s';
       await webviewUntil(web, `document.querySelector('#items .transcript-run>.ko-run-line').textContent===${JSON.stringify('›' + expected)}&&document.querySelectorAll('#items .ko-dots').length===0`);
-      await pinComposerCaret(web, false);
       await context.pageSnapshot(mode + appearance, 'testKoaWebviewWorkedRun()');
     }
   }
@@ -1685,29 +1404,23 @@ async function testKoaSendSlide() {
   const web = await scrollPage('scroll-follow', 'SendSlide');
   const push = pushFollow.bind(undefined, web);
   const newTopicFaults: string[] = [];
-  for (const kind of ['new-large', 'new', 'new-feed', 'new-queued', 'idle', 'working', 'inline', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip',
+  for (const kind of ['new', 'new-feed', 'new-queued', 'idle', 'working', 'short', 'far', 'reduce', 'wheel', 'reset', 'far-strip',
     'short-strip', 'handled', 'slash', 'new-refused']) {
     await web.emulateMedia({ reducedMotion: kind === 'reduce' ? 'reduce' : 'no-preference' });
-    const newTopic = kind.startsWith('new'), child = kind !== 'inline' && !newTopic, strip = kind.endsWith('-strip'), far = kind.startsWith('far');
+    const newTopic = kind.startsWith('new'), child = !newTopic, strip = kind.endsWith('-strip'), far = kind.startsWith('far');
     const queuedTopic = kind === 'new-queued';
-    const large = kind === 'new-large';
-    const count = large ? 2000 : kind.startsWith('short') ? 1 : far ? 160 : 20;
-    const start = large ? 1000 : 0;
+    const count = kind.startsWith('short') ? 1 : far ? 160 : 20;
     const text = kind === 'slash' ? '/unknown-slide-check' : 'Slide check: ' + kind;
     const firstSlide = !['slash', 'reduce'].includes(kind);
     const state = child
       ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
       : `view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
         ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}})`;
-    const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:${start}+i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
-    if (large) await web.route('**/items?before=1000&topic=all&sessionId=s1', route =>
-      route.fulfill({ json: { epoch: 'slide-new-large', from: 0, more: false, items: [] } }), { times: 1 });
-    await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:${large},items:${history}})`);
+    const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
+    await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:false,items:${history}})`);
     await webviewUntil(web, `document.querySelector('#items').textContent.includes('History ${kind} ${far ? '' : count - 1}')&&` +
-      (kind === 'working' || queuedTopic ? "!document.querySelector('#field').inert&&!document.querySelector('#work').hidden" : koaIdle));
-    const field = kind === 'inline' ? '#items .ko-reply' : '#prompt';
-    const editor = web.locator(field + ' .cm-content');
-    if (kind === 'inline') await web.locator(field).click({ timeout: 5000 });
+      (kind === 'working' ? "!document.querySelector('#field').inert&&!document.querySelector('#work').hidden" : koaIdle));
+    const field = '#prompt', editor = web.locator(field + ' .cm-content');
     if (kind === 'slash') await web.route('**/complete', route => route.fulfill({ json: { type: 'prompt', from: 0, to: text.length, options: [] } }));
     await editor.fill(text, { timeout: 5000 });
     if (far) {
@@ -1733,14 +1446,14 @@ async function testKoaSendSlide() {
         await route.fulfill({ json: { disposition: 'started' } });
         await webviewUntil(web, 'window.promptAnswered');
       }
-      const item = JSON.stringify({ kind: 'user', seq: start + count, revision: 0, at: 1700000012020, final: true, text, topic, sendId, images: [], attachments: [] });
+      const item = JSON.stringify({ kind: 'user', seq: count, revision: 0, at: 1700000012020, final: true, text, topic, sendId, images: [], attachments: [] });
       if (kind === 'reset') await push(`push({type:'reset',epoch:'slide-rebuilt',more:false,items:[...${history},${item}]})`);
       else {
         if (kind === 'working') await webviewUntil(web, 'window.slideFrames.length>=2');
         await push(`${newTopic ? `push(${sentState});` : ''}push({type:'item',item:${item}})`);
       }
       if (kind === 'new') return;
-      if (kind === 'new-feed' || large) await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
+      if (kind === 'new-feed') await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');
       else await webviewUntil(web, 'window.slideFrames.length>=2');
       await route.fulfill({ json: { disposition: kind === 'working' ? 'queued' : 'started' } });
     }, { times: 1 });
@@ -1868,7 +1581,7 @@ async function testKoaSendSlide() {
       continue;
     }
     const settled = kind === 'reduce' ? 'window.slideFrames.length>=3'
-      : kind === 'reset' ? `window.slideFrames.some(frame=>frame.seq==='${start + count}'&&!frame.marker)`
+      : kind === 'reset' ? `window.slideFrames.some(frame=>frame.seq==='${count}'&&!frame.marker)`
       : 'window.slideFinished&&window.slideFrames.at(-1)?.left===0';
     await webviewUntil(web, settled + (newTopic ? "&&window.slideFrames.at(-1).selection==='topic'" : ''));
     const frames = await webviewJS<{ scroll: number; underline?: string; height: number; row: number[]; before?: number[]; seq?: string; rect: number[];
@@ -1879,11 +1592,11 @@ async function testKoaSendSlide() {
     const distance = offset(first.row);
     equal(first.draft, '', kind + ': the first frame clears the submitting editor');
     if (kind === 'reset') {
-      for (const frame of frames.filter(frame => frame.seq === String(start + count))) near(offset(frame.row), 0, 1, 'reset does not restart the slide');
+      for (const frame of frames.filter(frame => frame.seq === String(count))) near(offset(frame.row), 0, 1, 'reset does not restart the slide');
       continue;
     }
-    if (kind === 'idle' || kind === 'new' || kind === 'new-feed' || large) {
-      const delivered = requireValue(frames.find(frame => frame.seq === String(start + count)));
+    if (kind === 'idle' || kind === 'new' || kind === 'new-feed') {
+      const delivered = requireValue(frames.find(frame => frame.seq === String(count)));
       equal(first.seq, undefined, kind + ': starts with the local user row');
       for (const [i, edge] of first.rect.entries()) near(delivered.rect[i], edge, .5, kind + ': replacement keeps the row rect');
       near(delivered.row[0], first.row[0], .5, kind + ': replacement keeps the row layout top');
@@ -1900,10 +1613,6 @@ async function testKoaSendSlide() {
         equal(first.selection, 'topic', kind + ': first paint is in the new topic');
         equal(await webviewJS(web, 'window.emptyNewTopic'), false, kind + ': no frame shows an empty new topic');
         equal(first.waiting, queuedTopic, kind + ': switch paints the sent row');
-        if (large) {
-          require(old.scroll > 5 * first.height, kind + ': starts deep in All topics');
-          equal(frames.map(frame => frame.scroll).filter(top => top !== 0), [], kind + ': the first and later frames have the final scroll position');
-        }
         near(first.row[2], first.edge, 1, kind + ': starts above the new topic composer');
         require(frames.findIndex(frame => !frame.marker && frame.count === 0) > 0, kind + ': animation ends');
         let moved = false;
@@ -1937,10 +1646,7 @@ async function testKoaSendSlide() {
       continue;
     }
     require(distance > 12, kind + ': first frame needs a slide: ' + JSON.stringify({ old, first, last }));
-    if (kind === 'inline') {
-      near(requireValue(first.reply), requireValue(old.field), 1, 'inline: the reply field starts at its old top');
-      near(requireValue(first.reply) - first.row[2], requireValue(last.reply) - last.row[2], 1, 'inline: the final gap stays above the field');
-    } else near(first.row[2], first.edge, 1, kind + ': starts above the sending editor');
+    near(first.row[2], first.edge, 1, kind + ': starts above the sending editor');
     if (kind !== 'new' && !queuedTopic) {
       const glide = Math.min(distance, first.scroll - old.scroll);
       near(offset(requireValue(first.before)), glide, 1, kind + ': previous row glides');
@@ -1967,7 +1673,7 @@ async function testKoaSendSlide() {
 async function testKoaWebviewPending() {
   const web = await scrollPage('dots', 'Pending');
   await web.emulateMedia({ reducedMotion: 'reduce' });
-  const a = 'aaaaaaaa', b = 'bbbbbbbb', at = 1700000012000;
+  const at = 1700000012000;
   const note = (seq: number, text: string, topic?: string) => ({ seq, at, revision: 0, kind: 'assistant', final: true, stop: 'stop', error: '',
     blocks: [{ type: 'text', text }], topic });
   const user = (seq: number, text: string, sendId?: string, topic?: string) => ({ seq, at, revision: 0, kind: 'user', final: true, text, sendId, topic,
@@ -1994,7 +1700,6 @@ async function testKoaWebviewPending() {
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
       await stable();
-      await pinComposerCaret(web, true);
       await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewPending()');
     }
   };
@@ -2007,17 +1712,17 @@ async function testKoaWebviewPending() {
   const atLead = (key: string) => `(()=>{const row=document.querySelector('#items>[data-key="${key}"]'),s=document.querySelector('#scroll'),
     lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);
     return row&&Math.abs(row.getBoundingClientRect().top-s.getBoundingClientRect().top-lead)<=1})()`;
-  const submit = async (text: string, field = '#prompt .cm-content', group = false) => {
+  const submit = async (text: string) => {
     const request = web.waitForRequest(req => new URL(req.url()).pathname === '/prompt');
     const check = await watchSentPaint(web, `[...document.querySelectorAll('#items>.waiting')]
-      .find(row=>!oldKeys.has(row.dataset.key))${group ? '?.previousElementSibling' : ''}`);
-    const editor = web.locator(field);
+      .find(row=>!oldKeys.has(row.dataset.key))`);
+    const editor = web.locator('#prompt .cm-content');
     await editor.fill(text);
     await editor.press('Enter');
     const id: unknown = (await request).postDataJSON().sendId;
     if (typeof id !== 'string') throw Error('Missing local send id');
     await check();
-    await webviewUntil(web, atLead((group ? 'pending:s' : 's') + id));
+    await webviewUntil(web, atLead('s' + id));
     await stable();
     return id;
   };
@@ -2089,30 +1794,6 @@ async function testKoaWebviewPending() {
   await adjacent(secondKey, 't3.0');
   await capture('interleaved');
 
-  await web.setViewportSize({ width: 680, height: 620 });
-  const topics = [{ id: a, name: 'Release notes', colour: 0, archived: false }, { id: b, name: 'Protocol', colour: 1, archived: false }];
-  const raw = 'record=>scrollSource.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(record)}))';
-  const allState = (steering: readonly object[] = []) => `send(view(root,[root],{topics:${JSON.stringify(topics)},
-    turn:{since:${at},from:99},queue:{steering:${JSON.stringify(steering)},followUp:[]}}))`;
-  await push(`const send=${raw};${allState()};send({type:'reset',epoch:'pending-all',more:false,items:${JSON.stringify([
-    user(0, 'Start with the changelog.', undefined, a), user(1, 'Check the protocol.', undefined, b),
-  ])}});pick(root.id);window.fixtureView=undefined;`);
-  await box('f0').locator('.ko-reply').click();
-  const otherText = '> Update the changelog wording.';
-  const other = await submit(otherText, '#items .ko-reply .cm-content', true), otherKey = 's' + other;
-  await web.locator('#prompt .cm-content').focus();
-  await push(`const send=${raw};${allState([prompt(other, otherText, a)])};send({type:'item',item:${JSON.stringify({ ...note(2, 'The protocol is ready.', b), post: { call: 'protocol-ready' } })}});send({type:'unread',epoch:'pending-all',topics:[{topic:${JSON.stringify(b)},at:${at - 1},count:1,first:2}]})`);
-  await box('t2.0').waitFor();
-  await stable();
-  const otherTitle = 'pending:s' + other;
-  await webviewUntil(web, atLead(otherTitle));
-  await adjacent(otherTitle, otherKey);
-  await assertMessageTime(web);
-  if ((await rect(otherKey)).y >= (await rect('t2.0')).y) throw Error('The other topic output is not below the waiting row');
-  await capture('all');
-  await delivery(other, ['u0', 'u1', otherTitle, otherKey, 't2.0', 'end'], () => push(`const send=${raw};send({type:'item',item:${JSON.stringify(
-    user(3, otherText, other, a))}});${allState()}`));
-  await assertMessageTime(web);
   await web.unroute('**/prompt');
 }
 
@@ -2166,7 +1847,6 @@ async function testKoaWebviewWorkLine() {
       await setTheme(appearance);
       await webviewUntil(web, ready + "&&!document.querySelector('#presentation')");
       await frames(2);
-      await pinComposerCaret(web, false);
       await context.pageSnapshot(name + '-' + appearance, 'testKoaWebviewWorkLine()');
     }
   };
@@ -2240,7 +1920,6 @@ async function testKoaWebviewWorkLine() {
   };
   for (const appearance of ['light', 'dark'] as const) {
     await setTheme(appearance);
-    await pinComposerCaret(web, false);
     await chrome('.koa-work-line', []);
     assertHeadline(await measures());
     await captureInk('closed-' + appearance, 'end');
@@ -2432,6 +2111,9 @@ async function testKoaWebviewWorkLine() {
   const topics = [{ id: target, name: 'Protocol', colour: 1, archived: false }];
   const posted = [{ ...items[3], seq: 0, topic: target }, item(1, [postStep], { final: false, stop: '' })];
   await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},turn:{since:${start},from:0}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
+  const narrow = web.locator('#topics > button.ko-topics-line');
+  if (await narrow.count()) await narrow.click({ timeout: 5000 });
+  await web.locator('#topics .ko-topic', { hasText: 'Protocol' }).click({ timeout: 5000 });
   await capture('post', "document.querySelector('.koa-work-line .koa-work-summary')?.textContent==='Protocol'");
 }
 async function testKoaWebviewQuoteSelection() {
@@ -2577,7 +2259,7 @@ async function testKoaWebviewSendFollows() {
     return row&&Math.abs(row.getBoundingClientRect().top-s.getBoundingClientRect().top-inset)<1})()`;
   const capture = async (name: string, ready: string) => {
     for (const theme of ['light', 'dark'] as const) {
-      await setTheme(theme); await pinComposerCaret(web, false);
+      await setTheme(theme);
       await webviewUntil(web, ready + '&&' + koaIdle);
       await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewSendFollows()');
     }
@@ -2689,19 +2371,22 @@ async function testKoaWebviewPaintAtomic() {
     push(view(root,[root],{topics}));reset(false);await frames(gap);choose('0');
     await frames(gap);document.querySelector('#latest').click();await frames(gap);
     choose('all');
-    check('title removal while following',await frames(()=>[document.querySelector('#dock').dataset.selection,gap(),!!document.querySelector('#topics>.ko-topics-line')]),
-      x=>x[0]==='all'&&(x[1]>1||x[2]),x=>x[0]==='all');
+    check('Inbox switches the composer into the transcript at the top',await frames(()=>[document.querySelector('#dock').dataset.selection,s.scrollTop,document.querySelector('#dock').parentElement.id]),
+      x=>x[0]==='all'&&(x[1]!==0||x[2]!=='transcript'),x=>x[0]==='all');
+    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
     reset(true);
     check('earlier control while following',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>!x[0]&&x[1]>1,x=>!x[0]);
     reset(false);
     check('earlier control removal',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>x[0]&&x[1]>1,x=>x[0]);
-    const reply=document.querySelector('[data-key="f0"]');
+    choose('all');await frames(gap);
+    const reply=document.querySelector('[data-key="reply:aaaaaaaa"]');
     const next=reply?.nextElementSibling;
     if(!reply||!next)throw Error('Reply geometry fixture did not mount');
     const space=()=>next.getBoundingClientRect().top-reply.getBoundingClientRect().bottom;
     const before=space(), height=reply.getBoundingClientRect().height;
     reply.firstElementChild.style.minHeight='95px';
     check('reply resize',await frames(()=>[space(),reply.getBoundingClientRect().height]),x=>Math.abs(x[0]-before)>1,x=>x[1]>height+1);
+    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
     const old=getComputedStyle(document.querySelector('#items')).fontSize;
     let release;Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(resolve=>release=resolve)});
     document.documentElement.style.setProperty('--ko-font-size','17px');dispatchEvent(new Event('ko-theme'));
@@ -2710,13 +2395,6 @@ async function testKoaWebviewPaintAtomic() {
     if(committed.at(-1)[0]===old)faults.push('Ready font never committed: '+JSON.stringify(committed));
     check('font commit placement',committed,x=>x[0]!==old&&x[1]>1);
     const offset=key=>document.querySelector('#items>[data-key="'+key+'"]')?.getBoundingClientRect().top??null;
-    moveTo(s.scrollTop-210);await frames(gap);
-    const allKey=[...document.querySelectorAll('#items>[data-seq]')].find(row=>row.getBoundingClientRect().bottom>s.getBoundingClientRect().top)?.dataset.key;
-    const allOffset=offset(allKey);
-    choose('0');await frames(gap);
-    choose('all');
-    check('saved position without wide title',await frames(()=>[document.querySelector('#dock').dataset.selection,offset(allKey)]),
-      x=>x[0]==='all'&&(x[1]===null||Math.abs(x[1]-allOffset)>1),x=>x[0]==='all'&&x[1]!==null);
     choose('1');await frames(gap);moveTo(30);await frames(gap);
     const shortOffset=offset('u42');
     choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
@@ -3610,7 +3288,6 @@ echo release
                     equal(shadow, true, "The lightbox image has no shadow")
 
                     await settleKoa(web, measured)
-                    await pinComposerCaret(web, false);
                     await takeKoaSnapshot( "media-lightbox", "-light", scenario)
 
                     await setTheme("dark")
@@ -3870,9 +3547,7 @@ echo release
         await webviewJS(web, "(()=>{getSelection().removeAllRanges();return true})()")
         await advance()
         await webviewUntil(web, "!document.querySelector('#work').hidden&&!!document.querySelector('.koa-work-name')&&!document.querySelector('table')")
-        await pinComposerCaret(web, false);
         await capture("run-running")
-        await webviewJS(web, "document.querySelector('.cm-cursorLayer').style.removeProperty('opacity')");
         await advance()
         await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('three sweep tests pass')`)
         await capture("run-done")

@@ -15,7 +15,7 @@ import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { project, type Projection, type Row } from "./page/transcript/rows.ts";
 import { arrange, span, type Layout } from "./page/transcript/layout.ts";
-import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, sourceKey, type Source } from "./runs.ts";
+import { fileSegments, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, sourceKey, type Source } from "./runs.ts";
 import { exportParts, findSegments } from './page/find.ts';
 import { work } from './koa-run-feed.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
@@ -34,7 +34,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
-const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
 test('a seal replaces only its range and a sparse page cannot restore interior records', () => {
   const store = createStore();
   const item = (seq: number): WireItem => ({ kind: 'assistant', seq, at: seq, final: true, revision: 1, stop: 'toolUse', error: '',
@@ -94,7 +94,6 @@ test('standalone digests never open work but embedded digests follow its owner',
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
 const timedWork = (seq: number, start: number, end: number) => ({ kind: 'work', seq, through: seq, id: seq, revision: 1,
   at: start, final: true, role: 'terminal', summary: { span: { start, end }, failed: false, aborted: false } } satisfies Work);
-const allTopics = { type: 'root', selection: { type: 'all' } } as const;
 
 test('run timing stops at a later run and includes only its own closing post', () => {
   const topic = topicId('aaaaaaaa');
@@ -102,8 +101,8 @@ test('run timing stops at a later run and includes only its own closing post', (
   const later: FullItem = { kind: 'assistant', seq: 4, revision: 1, at: 12_000, ended: 13_000, final: true, stop: 'toolUse', error: '',
     blocks: [{ type: 'thinking', text: 'Work before the post', started: 12_000, ended: 13_000 }] };
   const post: FullItem = { ...later, seq: 5, at: 30_000, ended: 31_000, topic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
-  const view = agentView([timedWork(1, 100, 800), timedWork(2, 1000, 1800), input, later, post],
-    { scope: allTopics, listed: new Set([topic]), live: new Set([topic]), warnings: new Set([1]) });
+  const view = agentView([timedWork(1, 100, 800), { ...timedWork(2, 1000, 1800), role: 'input' }, input, later, post],
+    { scope: { type: 'topic', topic }, listed: new Set([topic]), first: true, warnings: new Set([1, 2]) });
   assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.summary.span]] : []), [
     ['r1', { start: 100, end: 800 }], ['r2', { start: 1000, end: 1800 }], ['r3', { start: 10_000, end: 30_000 }],
   ]);
@@ -118,32 +117,30 @@ test('projecting a closing post does not alter the stored work time', () => {
 });
 
 test('adjacent work rows share a key, sources, lazy refs and the union of their time', () => {
-  const failed = timedWork(2, 700, 1100), aborted = timedWork(3, 5000, 5400);
-  const first = timedWork(1, 100, 900), second: Work = { ...failed, role: 'input', summary: { ...failed.summary, failed: true } },
-    third = { ...aborted, summary: { ...aborted.summary, aborted: true } };
-  const view = agentView([first, second, third], { scope: allTopics });
+  const topic = topicId('aaaaaaaa'), other = topicId('bbbbbbbb');
+  const first: Work = { ...timedWork(1, 100, 900), topic, role: 'report' };
+  const failed = timedWork(3, 700, 1100), aborted = timedWork(5, 5000, 5400);
+  const second: Work = { ...failed, topic, role: 'report', summary: { ...failed.summary, failed: true } };
+  const third: Work = { ...aborted, topic, role: 'report', summary: { ...aborted.summary, aborted: true } };
+  const hidden = (seq: number): WireItem => ({ kind: 'user', seq, revision: 1, at: seq, final: true, topic: other, text: 'Other topic', images: [], attachments: [] });
+  const scope = { type: 'topic', topic } as const;
+  const listed = new Set([topic, other]);
+  const view = agentView([first, hidden(2), second, hidden(4), third], { scope, listed });
   assert.deepEqual(view.rows.map(row => row.key), ['r1', 'end']);
   const row = view.rows[0]; assert.equal(row.kind, 'run');
-  assert.deepEqual(row.steps.map(sourceKey), ['1:item', '2:item', '3:item']);
-  assert.deepEqual(row.refs, [1, 2, 3].map(seq => ({ seq, revision: 1 })));
+  assert.deepEqual(row.steps.map(sourceKey), ['1:item', '3:item', '5:item']);
+  assert.deepEqual(row.refs, [1, 3, 5].map(seq => ({ seq, revision: 1 })));
   assert.deepEqual(row.summary, { elapsed: 1400, failed: true, aborted: true });
   assert.deepEqual([...view.owners.values()].map(sourceKey), ['1:item', '1:item', '1:item']);
-  assert.deepEqual(agentView([first, second], { scope: allTopics, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r2', 'end']);
-  assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r3', 'end']);
-  const topic = topicId('aaaaaaaa');
-  const hidden: WireItem = { kind: 'user', seq: 2, at: 4000, revision: 1, final: true, topic: topicId('bbbbbbbb'),
-    text: 'Other topic', images: [], attachments: [] };
-  const topicView = agentView([{ ...first, role: 'report', topic }, hidden, { ...third, role: 'report', topic }],
-    { scope: { type: 'root', selection: { type: 'topic', topic } }, listed: new Set([topic]) });
-  assert.deepEqual(topicView.rows.map(row => row.key), ['r1', 'end']);
-  assert.equal(topicView.rows.find(row => row.kind === 'run')?.summary.elapsed, 1200);
+  assert.deepEqual(agentView([first, hidden(2), second], { scope, listed, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r3', 'end']);
+  assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r5', 'end']);
 });
 
 test('eleven unfiled work records fold into one row before the final prose', () => {
   const records = Array.from({ length: 11 }, (_, i) => timedWork(i + 1, i * 1000, i * 1000 + 500));
   const prose: FullItem = { kind: 'assistant', seq: 12, revision: 1, at: 12_000, final: true, stop: 'stop', error: '',
     blocks: [{ type: 'text', text: 'Done' }] };
-  assert.deepEqual(agentView([...records, prose], { scope: allTopics }).rows.map(row => row.key), ['r1', 't12.0', 'end']);
+  assert.deepEqual(agentView([...records, prose]).rows.map(row => row.key), ['r1', 't12.0', 'end']);
 });
 
 test('post buckets open work only in projections that hide their destination', () => {
@@ -236,7 +233,6 @@ for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as 
     assert.deepEqual(runOwner(rows, { kind: 'block', seq: trailing.seq, index: 0 }, new Set(), filing), kind === 'only' || kind === 'error' ? { kind: 'item', seq: 1 } : { kind: 'block', seq: 1, index: 0 });
     if (kind === 'two-posts') {
       assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
-      assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([trailingTopic, trailingOther])).groups, [{ topic: trailingTopic, first: 0, last: 2 }, { topic: trailingOther, first: 3, last: 3 }]);
     }
   }
 });
@@ -256,14 +252,7 @@ test('unit3 next-work metadata uses the last post while closed work stays with t
   const rows=[{seq:0,kind:'user' as const,topic:A},{seq:1,kind:'assistant' as const,blocks:[{type:'thinking' as const,text:'work'}]},{seq:2,kind:'assistant' as const,topic:A,blocks:[{type:'text' as const,text:'A post'}]},{seq:3,kind:'assistant' as const,topic:B,blocks:[{type:'text' as const,text:'B post'}]}];
   const filing=fileSegments(rows,row=>row);
   assert.deepEqual(filing.nextWork,{seq:3,topic:B});
-  assert.deepEqual(projectRows(rows,row=>row,()=>undefined,{type:'all'},new Set([A,B]),undefined,filing).groups,[{topic:A,first:0,last:2},{topic:B,first:3,last:3}]);
-});
-test('unit3 decorations have independent row identities', () => {
-  const A = topicId('aaaaaaaa');
-  const items: WireItem[] = [{ kind: 'user', seq: 10, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] }];
-  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, turn: undefined, job: false });
-  assert.deepEqual(view.rows.map(row => row.kind + ':' + row.key), ['unread:new', 'title:g10', 'user:u10', 'reply:f10', 'ending:end']);
-  assert.equal(new Set(view.rows.map(row => row.key)).size, view.rows.length);
+
 });
 test('unit3 root selection defaults to all and survives topic changes', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
@@ -273,88 +262,29 @@ test('unit3 root selection defaults to all and survives topic changes', () => {
   topics.state('s', [{ id: B, colour: 1, archived: false, at: 2 }], [[A, B]]);
   assert.deepEqual(topics.shown(), { type: 'all' });
 });
-test('all projection preserves A/B/A groups across session notices', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const message = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: 0, final: true, text: 'message', images: [], attachments: [] });
-  const rows: WireItem[] = [message(0, A), message(1, B), message(2, A), { kind: 'notify', seq: 3, revision: 0, at: 0, final: true, level: 'info', text: { text: 'notice', cut: 0 } }, message(4, A)];
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
-  assert.deepEqual(projection.rows.map(row => row.seq), [0, 1, 2, 3, 4]);
-  assert.deepEqual([...projection.breaks], [0, 1, 2]);
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 1 }, { topic: A, first: 2, last: 4 }]);
-  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 2, 3, 4]);
+test('Inbox projects one thread per live topic with only its latest user and unread posts', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc'), D = topicId('dddddddd');
+  const user = (seq: number, topic?: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 1, at: seq, final: true, text: 'message', images: [], attachments: [] });
+  const reply = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, topic, revision: 1, at: seq, final: true, stop: 'stop', error: '', post: { call: 'p' + seq }, blocks: [{ type: 'text', text: 'post' }] });
+  const rows = [user(0, B), user(1, A), user(2, D), reply(3, A), reply(4, B), reply(5, A), user(6, A), reply(7, A), user(8), reply(9, B)];
+  const view = agentView(rows, { scope: { type: 'inbox', topics: [{ id: B, unread: 0 }, { id: C, unread: 0 }, { id: A, at: 2, unread: 2 }],
+    unread: item => item.seq === 5 || item.seq === 7, waiting: new Set() }, listed: new Set([A, B, C, D]), covered: 6, line: 5 });
+  assert.deepEqual(view.rows.map(row => row.key), [
+    'title:' + B, 'u0', 't9.0', 'reply:' + B,
+    'title:' + C, 'reply:' + C,
+    'title:' + A, 't5.0', 'u6', 't7.0', 'reply:' + A,
+  ]);
+  assert.deepEqual([...view.items.keys()], [0, 9, 5, 6, 7]);
+  const title = view.rows.find(row => row.kind === 'title' && row.topic === A);
+  assert.equal(title?.kind === 'title' && title.at, 7, 'A stale activity mark cannot put the title before its messages');
+  const read = agentView(rows.slice(0, 7), { scope: { type: 'inbox', topics: [A, B].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() },
+    listed: new Set([A, B]) });
+  assert.deepEqual(read.rows.map(row => row.key), [
+    'title:' + A, 'u6', 'reply:' + A,
+    'title:' + B, 'u0', 't4.0', 'reply:' + B,
+  ], 'Only a read reply newer than its last user message remains');
 });
-test('all projection keeps another topic report in the current group until a message', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'agent' as const, topic: B }];
-  const topics = new Set([A, B]);
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 1 }]);
-  assert.deepEqual([...projection.breaks], [0]);
-  const post = { seq: 2, kind: 'assistant' as const, topic: B, blocks: [{ type: 'text' as const, text: 'B post' }] };
-  assert.deepEqual(projectRows([...rows, post], row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 2 }]);
-  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'topic', topic: B }, topics), { rows: [rows[1]], groups: [], breaks: new Set() });
-  const work = { seq: 2, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'A work' }] };
-  const joined = projectRows([...rows, work], row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(joined.groups, [{ topic: A, first: 0, last: 2 }]);
-  assert.deepEqual([...joined.breaks], [0]);
-  const reportOnly = projectRows(rows.slice(1), row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(reportOnly.groups, []);
-  assert.deepEqual([...reportOnly.breaks], [1]);
-  const firstWork = { ...work, seq: 0, topic: B }, message = { ...rows[0], seq: 1 };
-  const initial = projectRows([firstWork, message], row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(initial.rows, [firstWork, message]);
-  assert.deepEqual(initial.groups, [{ topic: A, first: 1, last: 1 }]);
-  assert.deepEqual([...initial.breaks], [0, 1]);
-  const notice = { seq: 1, kind: 'notify' as const };
-  const afterNotice = projectRows([rows[0], notice, { ...firstWork, seq: 2 }], row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(afterNotice.groups, [{ topic: A, first: 0, last: 2 }]);
-  assert.deepEqual([...afterNotice.breaks], [0]);
-});
-test('all projection keeps session notices inside work without moving a trailing reply', () => {
-  const A = topicId('aaaaaaaa');
-  const message: WireItem = { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] };
-  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, topic: A, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
-  const notice: WireItem = { kind: 'notify', seq: 2, revision: 0, at: 0, final: true, level: 'info', text: { text: 'warning', cut: 0 } };
-  const rows = [message, work(1), notice, work(3)];
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 3 }]);
-  assert.deepEqual([...projection.breaks], [0]);
-  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 3, index: 0 }, projection.breaks), { kind: 'block', seq: 1, index: 0 });
-  assert.deepEqual(projectRows(rows.slice(0, 3), row => row, () => undefined, { type: 'all' }, new Set([A])).groups, [{ topic: A, first: 0, last: 1 }]);
-});
-test('all projection keeps an initial session notice outside the first group', () => {
-  const A = topicId('aaaaaaaa');
-  const rows = [{ seq: 0, kind: 'notify' as const }, { seq: 1, kind: 'user' as const, topic: A }];
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
-  assert.deepEqual(projection.rows, rows);
-  assert.deepEqual(projection.groups, [{ topic: A, first: 1, last: 1 }]);
-  assert.deepEqual([...projection.breaks], [0, 1]);
-});
-test('all projection splits work at a session-wide inbound message', () => {
-  const A = topicId('aaaaaaaa');
-  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'work' }] }, { seq: 2, kind: 'agent' as const, inbound: { form: 'message' } }, { seq: 3, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'more work' }] }];
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 1 }]);
-  assert.deepEqual([...projection.breaks], [0, 2, 3]);
-});
-test('all projection splits groups at a session-wide bash row', () => {
-  const A = topicId('aaaaaaaa');
-  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'bash' as const }, { seq: 2, kind: 'user' as const, topic: A }];
-  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: A, first: 2, last: 2 }]);
-  assert.deepEqual([...projection.breaks], [0, 1, 2]);
-});
-test('all work belongs once to its first closing post, or its open start', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const user: WireItem = { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] };
-  const work: WireItem = { kind: 'assistant', seq: 1, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] };
-  const post = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, topic, revision: 0, at: 0, final: true, stop: 'stop', error: '', post: { call: 'p' + seq }, blocks: [{ type: 'text', text: 'post' }] });
-  const topics = new Set([A, B]);
-  assert.deepEqual(projectRows([user, work], row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 1 }]);
-  const rows = [user, work, post(2, B), post(3, A)];
-  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 2 }, { topic: A, first: 3, last: 3 }]);
-  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 3]);
-});
+
 test('root history selections have distinct all and topic codecs', () => {
   const A = topicId('aaaaaaaa');
   assert.deepEqual(parseRootSelection('all'), { type: 'all' });
@@ -362,50 +292,47 @@ test('root history selections have distinct all and topic codecs', () => {
   assert.equal(parseTopicId('all'), undefined);
   assert.equal(parseRootSelection('invalid'), undefined);
 });
-test('all run ownership continues across another topic report', () => {
+test('Inbox history hydrates below the reset without moving the topic cursor, and ignores a canceled reply', async t => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, topic: A, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
-  const rows: WireItem[] = [
-    { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] },
-    work(1),
-    { kind: 'agent', seq: 2, topic: B, revision: 0, at: 0, final: true, direction: 'in', from: { name: 'kid' }, text: { text: 'done', cut: 0 }, inbound: { form: 'report', relation: 'child' } },
-    work(3),
-  ];
-  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
-  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 3, index: 0 }, breaks), { kind: 'block', seq: 1, index: 0 });
+  let scope: RootSelection = { type: 'all' };
+  const user = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 1, at: seq, final: true, text: topic, images: [], attachments: [] });
+  const loaded: number[] = [], requests: URL[] = [];
+  let release: (response: Response) => void = () => {};
+  t.mock.method(globalThis, 'fetch', (url: string) => {
+    requests.push(new URL(url, 'http://koa'));
+    return new Promise<Response>(resolve => { release = resolve; });
+  });
+  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => scope,
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => loaded.includes(seq), accept: rows => loaded.push(...rows.map(row => row.seq)),
+    apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [user(200, A)] }));
+  const canceled = history.fill(); history.cancel(); scope = { type: 'topic', topic: A };
+  release(Response.json({ epoch: 'e', from: 200, more: false, items: [user(50, B)] }));
+  await canceled; assert.deepEqual(loaded, []);
+  scope = { type: 'all' };
+  const sparse = history.fill();
+  release(Response.json({ epoch: 'e', from: 200, more: false, items: [user(50, B)] }));
+  await sparse; await history.fill(); assert.deepEqual(loaded, [50]); assert.equal(history.more, false);
+  scope = { type: 'topic', topic: A }; assert.equal(history.covered, 200); assert.equal(history.more, true);
+  assert.deepEqual(requests.map(url => [url.searchParams.get('topic'), url.searchParams.get('inbox'), url.searchParams.get('before')]), [['all', '1', '200'], ['all', '1', '200']]);
 });
-test('all run boundaries isolate shared notices and invalidate changed edges', () => {
-  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
-  const rows: WireItem[] = [work(0), { kind: 'notify', seq: 1, revision: 0, at: 0, final: true, level: 'info', text: { text: 'shared', cut: 0 } }, work(2)];
-  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set());
-  assert.equal(ownerOf(rows, { kind: 'item', seq: 1 }, breaks), undefined);
-  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, breaks), { kind: 'block', seq: 2, index: 0 });
-  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, new Set()), { kind: 'block', seq: 0, index: 0 });
-});
-test('all and topic history retain independent coverage and reopen together', async t => {
-  const A = topicId('aaaaaaaa'); let selection: RootSelection = { type: 'topic', topic: A };
-  const requests: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); return Response.json({ epoch: 'e', from: selection.type === 'all' ? 100 : 10, more: false, items: [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
-  history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ kind: 'user', seq: 200, revision: 0, at: 0, final: true, topic: A, text: 'latest', images: [], attachments: [] }] }));
-  await history.earlier(); assert.equal(history.covered, 10);
-  selection = { type: 'all' }; assert.equal(history.covered, 200);
-  await history.earlier(); assert.equal(history.covered, 100); assert.equal(history.more, false);
-  history.reopen(A); assert.equal(history.more, true);
-  selection = { type: 'topic', topic: A }; assert.equal(history.covered, 200); assert.equal(history.more, true);
-  assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('topic')), [A, 'all']);
-});
-test('restoring archived history rescans the raw reset boundary after all coverage is exhausted', async t => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let restored = false;
-  const row = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: seq, final: true, text: topic, images: [], attachments: [] });
-  const store = new Map<number, WireItem>(), requests: number[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => { const before = Number(new URL(url, 'http://koa').searchParams.get('before')); requests.push(before); return Response.json({ epoch: 'e', from: 0, more: false, items: before > 0 ? [row(100, A), ...(restored ? [row(50, B)] : [])] : [] }); });
-  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
-  history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [row(200, A)] }));
-  await history.earlier(); assert.equal(history.covered, 0); assert.equal(history.more, false); assert.equal(store.has(50), false);
-  restored = true; history.reopen(); await history.earlier();
-  assert.equal(store.has(50), true); assert.deepEqual(requests, [200, 200]);
-  history.reopen(B); assert.equal(history.covered, 200);
+test('a failed sparse request waits for the next Inbox visit', async t => {
+  let calls = 0, failures = 0, scope: RootSelection = { type: 'all' };
+  const coverage = historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [
+    { kind: 'user', seq: 10, revision: 1, at: 1, final: true, text: 'recent', images: [], attachments: [] },
+  ] });
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1 ? new Response(null, { status: 500 })
+    : Response.json({ epoch: 'e', from: 10, more: false, items: [] }));
+  const history = createTranscriptHistory({ epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => scope,
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {},
+    rendered: async () => {}, error() { failures++; }, changed() {}, failed() {} });
+  history.use(coverage);
+  await history.fill(); await history.fill();
+  assert.deepEqual([calls, failures, coverage.inboxLoaded], [1, 1, false]);
+  history.cancel(); scope = { type: 'topic', topic: topicId('aaaaaaaa') };
+  history.cancel(); scope = { type: 'all' };
+  await history.fill(); await history.fill();
+  assert.deepEqual([calls, failures, coverage.inboxLoaded], [2, 1, true]);
 });
 test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
@@ -498,6 +425,17 @@ test('topic child rows put live subtrees first in sibling order', () => {
     ['live', 0], ['parent', 0], ['live-child', 1], ['ended-child', 1], ...ended.map(child => [child.id, 0]),
   ]);
   assert.deepEqual(groups.get(undefined)?.map(row => row.id), ['unfiled-live', 'unfiled-ended']);
+});
+
+test('Inbox holds live topic order until the next visit', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc');
+  const topics = createTopics({ changed() {} });
+  const row = (id: TopicId, at: number, archived = false) => ({ id, at, archived, colour: 0 as const });
+  assert.deepEqual(topics.inbox([row(A, 1), row(B, 2)]), [B, A]);
+  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2), row(C, 3)]), [C, B, A]);
+  assert.deepEqual(topics.inbox([row(A, 5), row(B, 6), row(C, 3, true)]), [B, A]);
+  topics.leaveInbox();
+  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2)]), [A, B]);
 });
 
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
@@ -920,20 +858,16 @@ test('local sends stay in display order when pi delivers them out of order', () 
   const items = [user(0, b), user(1, b)];
   const placements = new Map([['follow', { after: 0, work: [] }], ['steer', { after: 0, work: [] }]]);
   const queue = { steering: [prompt('steer')], followUp: [prompt('follow')] };
-  const root: Partial<Projection> = { scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([a, b]), live: new Set([a, b]),
+  const root: Partial<Projection> = { scope: { type: 'inbox', topics: [a, b].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() }, listed: new Set([a, b]),
     placements, queue };
   const waiting = agentView(items, root);
-  const keys = ['g0', 'u0', 'f0', 'pending:sfollow', 'sfollow', 'ssteer', 'pending:ffollow', 'g1', 'u1', 'f1', 'end'];
-  assert.deepEqual(waiting.rows.map(row => row.key), keys);
-  assert.deepEqual(waiting.rows.flatMap(row => row.kind === 'reply' ? [[row.key, row.newest]] : []),
-    [['f0', false], ['pending:ffollow', true], ['f1', true]]);
-  assert.deepEqual([...waiting.messages.keys()], [0, 1]);
-  const delivered = agentView([...items, user(2, a, 'steer'), user(3, a, 'follow')], root);
-  assert.deepEqual(delivered.rows.map(row => row.key), keys);
-  assert.deepEqual([...delivered.messages], [[0, ['u0']], [3, ['sfollow']], [2, ['ssteer']], [1, ['u1']]]);
+  assert.deepEqual(waiting.rows.map(row => row.key), ['title:' + a, 'sfollow', 'ssteer', 'reply:' + a, 'title:' + b, 'u1', 'reply:' + b]);
+  const delivered = agentView([...items, user(2, a, 'steer'), user(3, a, 'follow')], { ...root,
+    scope: { type: 'inbox', topics: [a, b].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() } });
+  assert.deepEqual([...delivered.messages], [[2, ['ssteer']], [1, ['u1']]]);
   const without = agentView(items, { ...root, queue: { steering: [prompt('steer')], followUp: [] } });
   assert.deepEqual(without.rows.filter(row => row.kind === 'waiting').map(row => row.key), ['ssteer']);
-  const onlyA = agentView(items, { ...root, scope: { type: 'root', selection: { type: 'topic', topic: a } } });
+  const onlyA = agentView(items, { ...root, scope: { type: 'topic', topic: a } });
   assert.deepEqual(onlyA.rows.map(row => row.key), ['sfollow', 'ssteer', 'end']);
   assert.deepEqual(agentView([], { queue, job: true }).rows, []);
 });
@@ -949,12 +883,12 @@ test('a run that closes after a send appears below it', () => {
 test('closed work goes with its filed topic after a send to another topic', () => {
   const [user, work, post] = trailingRows('work');
   const view = agentView([user, work, post], {
-    scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([trailingTopic, trailingOther]), live: new Set([trailingTopic, trailingOther]),
+    scope: { type: 'topic', topic: trailingTopic }, listed: new Set([trailingTopic, trailingOther]),
     placements: new Map([['placed', { after: 1, work: [{ kind: 'block', seq: 1, index: 0 }] }]]),
     queue: { steering: [{ id: 'placed', topic: trailingOther, text: 'Also check the logs', attachments: [] }], followUp: [] },
   });
   const keys = view.rows.map(row => row.key);
-  assert.deepEqual(keys.slice(keys.indexOf('splaced')), ['splaced', 'pending:fplaced', 'g1', 'r1', 't2.0', 'f1', 'end']);
+  assert.deepEqual(keys, ['u0', 'r1', 't2.0', 'end']);
 });
 test('the projection gives every item kind its rows', () => {
   const cases: [string, WireItem, string[]][] = [
@@ -1209,7 +1143,7 @@ test('a notice inside the open segment goes to the work line with its steps', ()
 test('the new-messages line has no height and sits in the middle of the gap', () => {
   const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
-  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'root' as const, selection: { type: 'topic' as const, topic: A } }, listed: new Set([A]), live: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
+  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, listed: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
   const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
   const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
   assert.equal(layout.total, plain.total);

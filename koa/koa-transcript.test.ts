@@ -11,7 +11,7 @@ import type { ToolCall } from '@earendil-works/pi-ai';
 import { ToolCallArgumentsStream } from '@earendil-works/pi-ai/utils/streaming-json';
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import { through, type FullItem, type PageRecord, type Ref, type WireItem } from "./koa-records.ts";
-import { projectRows, shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
+import { shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
 import { topicList, BASH, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { referenceWindow } from './testdata/reference-window.ts';
@@ -443,8 +443,10 @@ test('posts to a new name and a known topic have equal placement live and after 
   }
   const order = () => view.items().flatMap(item => item.kind === 'assistant' && item.post ? [item.post.call] : []);
   const live = order().sort(); assert.deepEqual(live, ['known', 'new']);
-  const projection = () => { const rows: WireItem[] = JSON.parse(request(view, '/items?topic=all&before=999').join('')).items; const projected = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B])); return { topics: projected.groups.map(group => group.topic).sort(), rows: projected.rows.map(row => ({ kind: row.kind, call: row.kind === 'assistant' ? row.post?.call : undefined, topic: 'topic' in row ? row.topic : undefined })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) }; };
+  const projection = () => { const rows: WireItem[] = JSON.parse(request(view, '/items?topic=all&inbox=1&before=999').join('')).items;
+    return rows.flatMap(row => row.kind === 'assistant' && row.post ? [[row.topic, row.post.call]] : []).sort(); };
   const before = projection();
+  assert.deepEqual(before, [[A, 'known'], [B, 'new']]);
   view.rebuild(entries, 'session');
   assert.deepEqual(order().sort(), live);
   assert.deepEqual(projection(), before);
@@ -648,6 +650,37 @@ test('failed and aborted posts empty their streamed text and are absent after re
     assert.equal(view.items().some(row => row.kind === 'assistant' && row.post), false);
     assert.equal(view.items().some(countedMessage), false);
   }
+});
+
+test('Inbox history fills only older winners, including unread posts across the reset', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const entry = (customType: string, data: unknown): SessionEntry => ({ type: 'custom', id: String(next++).padStart(8, '0'), parentId: null,
+    timestamp: new Date(1).toISOString(), customType, data });
+  let next = 0;
+  const topics = foldTopics([A, B].map(topic => entry(TOPIC, { topic, change: { type: 'made' } })));
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics, topicSeenAt: () => 3 }); t.after(() => view.close());
+  const user = (topic: typeof A, at: number) => {
+    stepTopics(topics, entry(MESSAGE, { type: 'user', topic, at, index: 0 }));
+    view.message({ role: 'user', content: 'User ' + at, timestamp: at }, 'end');
+  };
+  const post = (topic: typeof A, at: number) => {
+    const call = 'post-' + at;
+    stepTopics(topics, entry(MESSAGE, { type: 'post', call, topic, at }));
+    view.post(call, topic, 'Post ' + at, at);
+    view.toolDone(call, [{ type: 'text', text: 'Posted' }], false, at);
+  };
+  user(A, 1); user(B, 2); post(B, 3); post(A, 4); user(A, 5);
+  for (let at = 6; at < 112; at++) user(A, at);
+  post(A, 112);
+  const reset = request(view, '/events').map(record).find(record => record.type === 'reset');
+  assert.equal(reset.more, true);
+  const before = reset.items[0].seq;
+  const inbox = () => JSON.parse(request(view, '/items?topic=all&inbox=1&before=' + before).join(''));
+  assert.deepEqual(inbox().items.map((item: WireItem) => [item.kind, item.at]), [['user', 2], ['assistant', 3], ['assistant', 4]]);
+  stepTopics(topics, entry(MESSAGE, { type: 'user', topic: A, at: 2, index: 0 })); view.retopic(1, A);
+  const moved = inbox();
+  assert.deepEqual(moved.items.map((item: WireItem) => [item.kind, item.at]), [['assistant', 3], ['assistant', 4]]);
+  assert.deepEqual([moved.from, moved.more, moved.epoch], [before, false, reset.epoch]);
 });
 
 test('a message move changes one user row and rebuild keeps the same projection', t => {
@@ -1586,5 +1619,6 @@ test('a page that ends between work and its closing post still holds that post',
   const all = JSON.parse(request(view, '/items?topic=all&before=2').join(''));
   assert.equal(all.from, 0); assert.equal(all.more, false);
   assert.deepEqual(all.items.map((row: WireItem) => row.seq), [0, 1, 2]);
-  assert.deepEqual(projectRows<WireItem>(all.items, row => row, () => undefined, { type: 'all' }, new Set([A, C])).groups, [{ topic: A, first: 0, last: 0 }, { topic: C, first: 1, last: 2 }]);
+  const inbox = JSON.parse(request(view, '/items?topic=all&inbox=1&before=2').join(''));
+  assert.deepEqual(inbox.items.map((row: WireItem) => row.seq), [0], 'Only direct winners below the cursor belong in the sparse reply');
 });

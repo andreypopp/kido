@@ -7,7 +7,7 @@ import { firstTopic, topicListing, type TopicChange, type Topics } from './koa-t
 export type HistoryMetrics = { nodes: number; members: number; contexts: number; steps: number; entryReads: number };
 type Rows = { direct: Order; segments: Order };
 type Chat = { own: Rows; replies: Order };
-type Facts = { kind: Item['kind']; owner?: TopicId; topic?: TopicId; role: Role; counted: boolean; startsRun: boolean; reply?: number; activity?: number };
+type Facts = { kind: Item['kind']; owner?: TopicId; topic?: TopicId; role: Role; counted: boolean; startsRun: boolean; reply?: number; activity?: number; postAt?: number };
 type Entry = Facts & { segment?: Filed; replies?: Set<number> };
 type Filed = { segment: Segment; members: number[]; counted: Order; topics: Set<TopicId>; folded: Set<number>; replies: Set<number> };
 export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
@@ -315,6 +315,27 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     const from = firstRetained < end ? firstRetained : before;
     return { rows, from, more: !!selectedChat && hasBefore(selectedChat.own, from) || primary && hasBefore(wide, from) };
   };
+  const inbox = (before: number, unread: ReadonlyMap<TopicId, { at: number; first: number }>) => {
+    const retained: number[] = [];
+    for (const [topic, { own }] of chats) {
+      if (!live(topic)) continue;
+      const unseen = unread.get(topic);
+      let user = false, post = false;
+      for (let seq = seek(own.direct, entries.length, 'previous'); seq !== undefined; seq = seek(own.direct, seq, 'previous')) {
+        const entry = entries[seq];
+        if (entry.kind === 'user' && !user) { user = true; if (seq < before) retained.push(seq); }
+        if (entry.postAt !== undefined) {
+          if ((!post || unseen && entry.postAt > unseen.at) && seq < before) {
+            retained.push(seq);
+            for (const reply of entry.replies ?? []) if (reply < before) retained.push(reply);
+          }
+          post = true;
+        }
+        if (user && post && (!unseen || seq <= unseen.first)) break;
+      }
+    }
+    return retained.sort((a, b) => a - b);
+  };
   const foldChanged = (changes: readonly TopicChange[], lookup: (key: Extract<TopicChange, { type: 'message' }>['key']) => number | undefined, classify: (seq: number) => Facts, before: Map<TopicId, number | undefined>) => {
     const affected = new Set<number>(), owners = new Set<TopicId>();
     for (const change of changes) switch (change.type) {
@@ -339,7 +360,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   return { get length() { return entries.length; }, messageBoundary: (seq: number) => isFilingMessage(entries[seq].role),
     owner(seq: number) { const entry = entries[seq]; return entry && allOwner(entry.topic, entry.segment?.segment); },
     topicRows: (topic: TopicId): Iterable<number> => byTopic.get(topic) ?? [],
-    maxima: activityMaxima, build, update, foldChanged, window };
+    maxima: activityMaxima, build, update, foldChanged, window, inbox };
 }
 
 export function historyFacts(item: Item, owner: TopicId | undefined, topics: Topics, transient: boolean): Facts {
@@ -348,5 +369,6 @@ export function historyFacts(item: Item, owner: TopicId | undefined, topics: Top
   const counted = !!countedMessage(item);
   const first = firstRunPart(item, final);
   return { kind: item.kind, owner, topic: place.topic, role: filingRole(place), counted, startsRun: !!first && first.kind !== 'boundary', reply: item.kind === 'annotations' ? item.reply.seq : undefined,
+    postAt: item.kind === 'assistant' && item.post && counted && !transient ? item.at : undefined,
     activity: owner && (item.kind === 'notify' || item.kind === 'command' || transient && counted && !final) ? item.at : undefined };
 }

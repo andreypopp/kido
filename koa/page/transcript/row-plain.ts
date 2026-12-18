@@ -1,14 +1,12 @@
 import { noticeOf, noticeText, sessionFields, type NoticeData } from '../steps.ts';
 import { dots } from '../working.ts';
 import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
-import { node, setText, type Ctx, type RowView } from './dom.ts';
+import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timestamp } from './row-text.ts';
 import { fold, bareRun, thumbnails } from './row-run.ts';
 import type { Done, Row } from './rows.ts';
 
 type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
-const colour = (ctx: Ctx, topic: string | undefined) => { const state = ctx.host.state(); return String('topics' in state ? state.topics.find(row =>
-  row.id === topic)?.colour ?? (topic === undefined ? 0 : 'new') : 0); };
 
 export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?: (handle: ReturnType<typeof fold>) => void): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
@@ -106,10 +104,10 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
 }
 
 function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }> | QueuedPrompt,
-  slots: Map<string, HTMLButtonElement>, time: number | HTMLElement) {
+  slots: Map<string, HTMLButtonElement>, time: number | HTMLElement, preview: boolean) {
   const sent = 'seq' in item ? item : undefined;
   band.className = 'row msg user ko-band ko-band-width-measure ' + (typeof time === 'number' ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
-  band.dataset.topicColour = colour(ctx, item.topic);
+  if (!preview) band.dataset.topicColour = ctx.host.topicColour(item.topic);
   const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
   const text = node('div', undefined, 't');
   let first = message.firstElementChild ? message : undefined;
@@ -131,12 +129,14 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
     attached.append(fragment); text.append(attached);
   }
   if (!first) { first = message; text.append(message); }
-  messageTime(first, time);
+  if (preview) message.querySelector('.message-time')?.remove();
+  else messageTime(first, time);
   band.replaceChildren(text);
+  if (preview) messageTime(band, time, true);
 }
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {
-  const el = node('div'), slots = new Map<string, HTMLButtonElement>();
+  const el = node('div'), slots = new Map<string, HTMLButtonElement>(), inbox = inboxRow(ctx, el);
   let source: unknown, signature = '', card: ReturnType<typeof commandRun> | undefined, notice: ReturnType<typeof fold> | undefined;
   if (row.kind === 'ending') el.id = 'tail-slot';
   const fresh = (value: unknown, key = '') => { if (value === source && key === signature) return false; source = value; signature = key;
@@ -146,17 +146,18 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     switch (row.kind) {
       case 'user': {
         const item = ctx.item(row.seq);
-        if (item?.kind !== 'user' || !fresh(item, [colour(ctx, item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId].join())) return false;
-        userRow(ctx, el, item, slots, item.at);
+        if (item?.kind !== 'user' || !fresh(item, [ctx.host.topicColour(item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId,
+          row.preview && timestamp(item.at, undefined, 'thread')].join())) return false;
+        userRow(ctx, el, item, slots, item.at, !!row.preview);
         return true;
       }
       case 'local-user': {
-        if (!fresh(row.prompt, colour(ctx, row.prompt.topic))) return false;
-        userRow(ctx, el, row.prompt, slots, row.at);
+        if (!fresh(row.prompt, ctx.host.topicColour(row.prompt.topic))) return false;
+        userRow(ctx, el, row.prompt, slots, row.at, false);
         return true;
       }
       case 'waiting': {
-        if (!fresh(row.prompt, row.mode)) return false;
+        if (!fresh(row.prompt, row.mode + !!row.preview)) return false;
         const { prompt, mode } = row, stamp = node('span', mode, 'waiting-mode'), remove = node('button', '×', 'waiting-remove');
         remove.type = 'button'; remove.tabIndex = 0;
         remove.setAttribute('aria-label', 'Remove from the queue');
@@ -175,7 +176,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
           wait(request);
         };
         stamp.append(remove);
-        userRow(ctx, el, prompt, slots, stamp);
+        userRow(ctx, el, prompt, slots, stamp, !!row.preview);
         return true;
       }
       case 'notice': {
@@ -196,11 +197,12 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         return true;
       }
       case 'title': {
-        const name = ctx.host.topicName(row.topic), paint = colour(ctx, row.topic), topic = row.topic;
-        if (!fresh(topic, name + paint)) return false;
+        const name = ctx.host.topicName(row.topic), topic = row.topic, stamp = row.at === undefined ? undefined : timestamp(row.at, undefined, 'thread');
+        if (!fresh(topic, JSON.stringify([name, stamp, row.unread]))) return false;
         const carrier = node('div', undefined, 'ko-topic-carrier'), title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
-        title.dataset.topicColour = paint;
         button.onclick = () => ctx.host.showTopic(topic); title.append(button);
+        if (row.unread) title.append(node('span', String(row.unread), 'ko-thread-count'));
+        if (stamp !== undefined) title.append(node('time', stamp, 'ko-thread-time'));
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }
@@ -217,7 +219,9 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       row = next;
       if (row.seq !== undefined) el.dataset.seq = String(row.seq);
       if (render()) ctx.mark(el);
+      inbox.paint(row, el.firstElementChild instanceof HTMLElement ? el.firstElementChild : undefined);
     },
+    measure: inbox.measure,
     dispose() { notice?.dispose(); },
   };
 }

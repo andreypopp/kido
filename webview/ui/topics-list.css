@@ -1,23 +1,19 @@
 .ko-topics { --ko-kid-start: calc(2 * var(--s-5)); outline: 0; font: var(--fs-small)/var(--lh-ui) var(--prose); text-indent: 0; }
-.ko-topic-rail { position: relative; }
-.ko-topic-rail::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: var(--line-color);
-  pointer-events: none;
-}
 .ko-topic, .ko-popup .ko-topic {
   height: var(--h-row);
   padding: 0 var(--s-4) 0 var(--s-5);
   cursor: pointer;
   white-space: nowrap;
 }
-.ko-topics .ko-topic-rail [aria-current="true"] {
-  position: relative;
+.ko-topic-current:not(.ko-topic-all) { position: relative; isolation: isolate; }
+.ko-topic-current:not(.ko-topic-all)::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--s-2);
+  z-index: -1;
   background: linear-gradient(var(--ko-topic), var(--ko-topic)) left / 2px 100% no-repeat,
     color-mix(in srgb, var(--ko-topic) 12%, var(--ko-bg));
+  pointer-events: none;
 }
 .ko-topic-name {
   flex: 1;
@@ -25,9 +21,10 @@
   overflow: hidden;
   color: color-mix(in srgb, var(--ko-topic-ink) 85%, var(--ko-bg));
   text-overflow: ellipsis;
+  font-weight: 600;
 }
 .ko-topic-all > .ko-topic-name { color: var(--secondary); }
-.ko-topic-current > .ko-topic-name { color: var(--ko-fg); }
+.ko-topic-all.ko-topic-current > .ko-topic-name { color: var(--ko-fg); }
 .ko-topic-archived:not(.ko-topic-current) > .ko-topic-name { opacity: 0.45; }
 .ko-topic-edit {
   padding: 0;
@@ -84,10 +81,20 @@
   display: flex;
   align-items: center;
   height: var(--h-path);
-  padding: 0 var(--s-4) 0 0;
+  padding: 0 var(--s-4) 0 var(--s-5);
   font: 600 var(--ko-font-size)/var(--lh-ui) var(--prose);
 }
-.ko-topic-label { margin-top: var(--s-5); color: var(--faint-text); }
+.ko-topic-label { margin-top: var(--s-4); color: var(--faint-text); }
+.ko-topic-date {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--h-row);
+  margin-top: var(--s-4);
+  padding: 0 var(--s-4) 0 var(--s-5);
+  color: var(--faint-text);
+}
+.ko-topic-date:hover .ko-topic-act { display: inline; }
 .ko-topics-line {
   display: flex;
   align-items: center;
@@ -105,7 +112,7 @@
   position: relative;
 }
 .ko-topics-line-child { width: auto; height: var(--h-path); }
-.ko-topics-line-child::before, .ko-topics-line-child::after { display: none; }
+.ko-topics-line-all:not(.ko-topics-line-reading)::before, .ko-topics-line-child::before, .ko-topics-line-child::after { display: none; }
 .ko-topics-line::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--ko-topic); }
 .ko-topics-line::after { content: ""; position: absolute; inset: auto 0 0 0; height: 1px; background: var(--line-color); opacity: 0; transition: opacity 120ms ease-out; pointer-events: none; }
 .ko-topics-scrolled .ko-topics-line::after { opacity: 1; }
@@ -139,7 +146,24 @@
 }
 .ko-topic-kid { color: var(--secondary); }
 .ko-topic-kid-more { color: var(--faint-text); font-variant-numeric: tabular-nums; }
+.ko-topic-kids:not(.ko-topic-unfiled) > :is(.ko-topic-kid, .ko-topic-kid-more), .ko-topic-kid[aria-current="true"] {
+  position: relative;
+  isolation: isolate;
+}
+.ko-topic-kids:not(.ko-topic-unfiled) > :is(.ko-topic-kid, .ko-topic-kid-more)::before, .ko-topic-kid[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--s-2);
+  z-index: -1;
+  background: linear-gradient(color-mix(in srgb, var(--ko-topic) 35%, var(--ko-bg)), color-mix(in srgb, var(--ko-topic) 35%, var(--ko-bg))) left / 2px 100% no-repeat,
+    color-mix(in srgb, var(--ko-topic) 5%, var(--ko-bg));
+  pointer-events: none;
+}
 .ko-topic-kid[aria-current="true"] { color: var(--ko-fg); cursor: default; }
+.ko-topics .ko-topic-kid[aria-current="true"]::before {
+  background: linear-gradient(var(--secondary), var(--secondary)) left / 2px 100% no-repeat,
+    color-mix(in srgb, var(--ko-fg) 12%, var(--ko-bg));
+}
 .ko-topic-kid-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ko-topic-kid-failed > .ko-topic-kid-name { color: var(--error); }
 .ko-topic-kid-ended > .ko-topic-kid-name { color: var(--faint-text); }

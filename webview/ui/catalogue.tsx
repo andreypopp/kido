@@ -16,14 +16,14 @@ import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
 import { createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
-const day = new Date().setHours(14, 1, 0, 0);
+const day = new Date().setHours(14, 1, 0, 0), yesterday = new Date(day); yesterday.setDate(yesterday.getDate() - 1);
 type ListedTopic = Extract<TopicRow, { type: 'listed' }>;
 const topicRows: ListedTopic[] = [
   { type: 'listed', id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
   { type: 'listed', id: 'docs', name: 'Protocol docs, section 4', colour: 1, archived: false, working: false, waiting: true, queued: false, unread: 0, at: day, kids: [] },
   { type: 'listed', id: 'release', name: 'Release 0.32', colour: 2, archived: false, working: false, waiting: false, queued: false, unread: 3, at: day, kids: [] },
   { type: 'listed', id: 'queue', name: undefined, colour: 3, archived: false, working: false, waiting: false, queued: true, unread: 0, at: day, kids: [] },
-  { type: 'listed', id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [] },
+  { type: 'listed', id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: yesterday.getTime(), kids: [] },
   { type: 'listed', id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000, kids: [] },
 ];
 const archiveRows: ListedTopic[] = ['Socket cleanup', 'Menu layout', 'Shell status', 'Window titles', 'Build notes', 'Test plan'].map((name, index) => ({
@@ -70,27 +70,10 @@ function Topics(): ReactNode {
     <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><Band tint="neutral" bar="accent" width="measure">The composer in that topic.</Band></div>
   </section>;
 }
-function AllTopics(): ReactNode {
+function InboxWidget(): ReactNode {
   const [current, setCurrent] = useState('all');
   const rows = topicRows.map(row => ({ ...row, unread: row.id === 'stop' ? 2 : row.archived ? 9 : row.unread }));
   return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} all="all" form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
-}
-function TopicGroups(): ReactNode {
-  const reply = useRef<HTMLDivElement>(null);
-  return <section className="ko-catalogue-turn" data-component="topic-groups">
-    <div className="ko-unread">new messages</div>
-    <div data-topic-colour="2">
-      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Release 0.32">Release 0.32</button></div>
-      <Band tint="accent" bar="accent" width="measure">Prepare the release notes for 0.32.</Band>
-      <div className="ko-reply"><div className="ko-draft"><span className="ko-catalogue-faint">Reply</span></div></div>
-    </div>
-    <div data-topic-colour="1">
-      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Protocol docs, section 4">Protocol docs, section 4</button></div>
-      <Band tint="accent" bar="accent" width="measure">Update section 4 for the refusal.</Band>
-      <div className="ko-reply"><div ref={reply} className="ko-draft ko-catalogue-reply" tabIndex={-1}>Yes, show the count in the example</div></div>
-    </div>
-    <div className="ko-catalogue-controls"><button type="button" onClick={() => reply.current?.focus({ preventScroll: true })}>Focus reply</button></div>
-  </section>;
 }
 function Theme(): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
@@ -184,10 +167,8 @@ function Parts(): ReactNode {
     </section>
     <h2>Topics</h2>
     <Topics />
-    <h2>All topics</h2>
-    <AllTopics />
-    <h2>Topic groups</h2>
-    <TopicGroups />
+    <h2>Inbox</h2>
+    <InboxWidget />
     <h2>Topics with subagents and jobs</h2>
     <TopicChildren />
     <h2>PathRow</h2>

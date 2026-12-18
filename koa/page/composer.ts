@@ -250,7 +250,6 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     insert(text: string) { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.type' }); },
     readonly(value: boolean) { if (value !== view.state.readOnly) view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(value)) }); },
     focus: () => view.focus(),
-    keepScroll: () => view.dispatch({ effects: view.scrollSnapshot() }),
     hasFocus: () => view.hasFocus,
     composing: () => view.compositionStarted,
     placeholder(text: string) { if (text !== label) { label = text; view.dispatch({ effects: hint.reconfigure(placeholder(text)) }); } },

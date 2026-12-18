@@ -7,7 +7,7 @@ import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
 import { createTopicOrder, type TopicRow, type TopicCurrent, type TopicKid } from '../../webview/ui/topic-row.ts';
 import type { TopicId } from '../records.ts';
 
-type Model = { rows: TopicRow[]; current: TopicCurrent; reading?: TopicId; unfiled: readonly TopicKid[]; form: 'wide' | 'narrow'; walking: boolean; clocks?(): void; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
+type Model = { rows: TopicRow[]; current: TopicCurrent; reading?: TopicId; unfiled: readonly TopicKid[]; form: 'wide' | 'narrow'; walking: boolean; clocks?(): void; onDayChange(): void; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
 function TopicsView({ model, host, slot, register, order }: { model: Model; host: HTMLElement; slot: HTMLElement; register(close: () => boolean): void; order: ReturnType<typeof createTopicOrder> }) {
   const [menu, setMenu] = useState<{ word: HTMLElement; anchor: Anchor }>();
   const child = typeof model.current !== 'string';
@@ -59,9 +59,9 @@ export function mountTopics(host: HTMLElement, slot: HTMLElement) {
   const paint = () => flushSync(() => root.render(current ? <TopicsView model={current} host={host} slot={slot} register={register} order={order} /> : null));
   return {
     render(model: Omit<Model, 'reading'> | undefined) { current = model && { ...model, reading: current?.reading }; paint(); },
-    reading(topic: TopicId | undefined) {
-      if (!current || current.reading === topic) return;
-      current = { ...current, reading: topic }; paint();
+    reading(reading: TopicId | undefined) {
+      if (!current || current.reading === reading) return;
+      current = { ...current, reading }; paint();
     },
     closeMenu: () => close(), current: () => current?.current, order: () => current ? ['all', ...order.ids()] : [],
   };

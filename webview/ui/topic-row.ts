@@ -11,8 +11,19 @@ export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: n
   const live = kids.filter(kid => kid.status !== 'ended').map(kid => kid.status).sort((a, b) => urgency[a] - urgency[b]);
   return { dots: live.slice(0, KID_LIMIT), more: Math.max(0, live.length - KID_LIMIT) };
 }
-export type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
+type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dayAndMonth = (date: Date) => date.getDate() + ' ' + months[date.getMonth()];
+const localDay = (at: number) => { const date = new Date(at); return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(); };
+const topicDay = (row: TopicRow, now: Date) => row.type === 'listed' && !row.archived ? localDay(row.at ?? now.getTime()) : undefined;
+export function dateLabel(at: number | undefined, now: Date): string | undefined {
+  if (at === undefined) return;
+  const day = localDay(at);
+  if (day === localDay(now.getTime())) return;
+  if (day === new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'Yesterday';
+  return dayAndMonth(new Date(day));
+}
+export const canArchive = (row: TopicRow): row is Extract<TopicRow, { type: 'listed' }> => row.type === 'listed' && !row.working && !row.waiting;
 export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   if (row.type === 'provisional') return;
   if (row.waiting) return { type: 'waiting' };
@@ -22,7 +33,7 @@ export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   if (row.at === undefined) return;
   const at = new Date(row.at);
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-  return { type: 'time', text: today ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : months[at.getMonth()] + ' ' + at.getDate() };
+  return { type: 'time', text: today || !row.archived ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : dayAndMonth(at) };
 }
 export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | undefined): TopicRow[] {
   const places = new Map(held?.map((id, index) => [id, index]));
@@ -37,26 +48,42 @@ export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | 
   const end = known.findLastIndex(row => row.type === 'provisional' || !row.archived) + 1;
   return [...provisional, ...known.slice(0, end), ...active, ...known.slice(end), ...archived];
 }
+type OrderedTopic = { row: TopicRow; day?: number; at?: number };
 export function createTopicOrder() {
-  let ids: readonly string[] | undefined;
-  let folded: ReadonlySet<string> | undefined, shown: readonly TopicRow[] = [];
-  let open = false;
+  let ordered: readonly OrderedTopic[] = [], shown: readonly OrderedTopic[] = [], dateNow: Date | undefined;
+  let folded: ReadonlySet<string> | undefined, open = false;
   const holds = new Set<object>(), listeners = new Set<() => void>();
   return {
     hold(owner: object, active: boolean) { if (active) holds.add(owner); else holds.delete(owner); },
-    rows(rows: readonly TopicRow[], current?: string, marked?: string, editing?: string) {
-      const ordered = topicOrder(rows, holds.size ? ids : undefined);
-      ids = ordered.map(row => row.id);
-      const held = holds.size ? folded : undefined;
-      const hidden = ordered.filter(row => row.type === 'listed' && row.archived).slice(held ? 0 : 5).filter(row =>
-        row.type === 'listed' && !held?.has(row.id) && row.id !== current && row.id !== marked && row.id !== editing && row.unread === 0);
-      const excluded = new Set(hidden.length >= 2 ? hidden.map(row => row.id) : []);
-      const foldedRows = excluded.size ? ordered.filter(row => !excluded.has(row.id)) : ordered;
-      if (!held) folded = new Set(foldedRows.map(row => row.id));
+    rows(rows: readonly TopicRow[], current?: string, marked?: string, editing?: string, now = new Date()) {
+      if (!holds.size || !dateNow) dateNow = now;
+      const today = localDay(dateNow.getTime()), punctual: TopicRow[] = [], rest: TopicRow[] = [];
+      const held = holds.size > 0, prior = held ? new Map(ordered.map(entry => [entry.row.id, entry])) : undefined;
+      const entries = new Map<string, OrderedTopic>();
+      for (const row of rows) {
+        const day = topicDay(row, now), old = prior?.get(row.id), at = row.type === 'listed' ? row.at : undefined;
+        entries.set(row.id, old && day !== old.day ? { ...old, row } : { row, day, at });
+        (row.type === 'provisional' || day === today ? punctual : rest).push(row);
+      }
+      ordered = topicOrder([...punctual, ...rest], held ? ordered.map(entry => entry.row.id) : undefined).flatMap(row => {
+        const entry = entries.get(row.id); return entry ? [entry] : [];
+      });
+      const keep = held ? folded : undefined;
+      const hidden = ordered.filter(({ row }) => row.type === 'listed' && row.archived).slice(keep ? 0 : 5).filter(({ row }) =>
+        row.type === 'listed' && !keep?.has(row.id) && row.id !== current && row.id !== marked && row.id !== editing && row.unread === 0);
+      const excluded = new Set(hidden.length >= 2 ? hidden.map(entry => entry.row.id) : []);
+      const foldedRows = excluded.size ? ordered.filter(entry => !excluded.has(entry.row.id)) : ordered;
+      if (!keep) folded = new Set(foldedRows.map(entry => entry.row.id));
       shown = open ? ordered : foldedRows;
-      return { shown, hidden: excluded.size ? hidden : [] };
+      const archive = topicLabel(shown.map(entry => entry.row)), groups: { day?: number; title?: string; members: OrderedTopic[] }[] = [];
+      for (const entry of shown.slice(0, archive < 0 ? shown.length : archive)) {
+        const previous = groups.at(-1);
+        if (previous && previous.day === entry.day) previous.members.push(entry);
+        else groups.push({ day: entry.day, title: dateLabel(entry.day, dateNow), members: [entry] });
+      }
+      return { shown, hidden: excluded.size ? hidden : [], groups, archive, dateNow };
     },
-    ids: () => shown.map(row => row.id),
+    ids: () => shown.map(entry => entry.row.id),
     archiveOpen: () => open,
     setArchiveOpen(next: boolean) {
       if (open === next) return;

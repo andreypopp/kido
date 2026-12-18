@@ -57,6 +57,7 @@ export type Host = {
   editor(key: string | undefined): { text(): string; setText(text: string): void; focus(): void } | undefined;
   epoch(): string;
   topicName(id: TopicId): string;
+  topicColour(id: TopicId | undefined): string;
   showTopic(id: TopicId): void;
   openPath(code: HTMLElement, seq: number, attachment?: { seq: number; index: number }): Promise<void>;
   openJob(id: string): void;
@@ -84,10 +85,49 @@ export type Ctx = {
   fenceOpeners: Map<string, { view: HTMLElement; open(): void }>;
   texts: Map<string, TextMemo>;
   mark(target: Element): void;
+  previewExpanded(key: string): boolean;
+  expandPreview(key: string): void;
   toggle(line: HTMLElement, change: () => void): void;
   trailing(post: number, open: boolean): void;
   tails: Set<HTMLElement>;
   removals: Map<string, Promise<boolean>>;
   schedule(): void;
 };
-export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; dispose(): void };
+export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; dispose(): void };
+
+export function inboxRow(ctx: Ctx, el: HTMLElement) {
+  let content: HTMLElement | undefined, more: HTMLButtonElement | undefined;
+  return {
+    paint(row: Row, body?: HTMLElement) {
+      const preview = 'preview' in row ? row.preview : undefined, topic = preview?.topic ?? ('topic' in row ? row.topic : undefined);
+      if (topic) {
+        if (el.dataset.inboxTopic !== topic) el.dataset.inboxTopic = topic;
+        const colour = ctx.host.topicColour(topic);
+        if (el.dataset.topicColour !== colour) el.dataset.topicColour = colour;
+      } else if (el.dataset.inboxTopic !== undefined) delete el.dataset.inboxTopic;
+      if (preview && body) {
+        if (el.dataset.preview !== preview.type) el.dataset.preview = preview.type;
+        const expanded = ctx.previewExpanded(row.key);
+        el.classList.toggle('ko-inbox-expanded', expanded);
+        if (preview.type === 'unread' && !expanded) {
+          content = body;
+          if (!more) {
+            more = node('button', 'more', 'ko-inbox-more');
+            more.type = 'button'; more.hidden = true; more.setAttribute('aria-label', 'Show full reply');
+          }
+          more.onclick = () => ctx.expandPreview(row.key);
+          if (more.parentElement !== el) el.append(more);
+        } else { more?.remove(); content = undefined; }
+        ctx.mark(el);
+      } else if (el.dataset.preview !== undefined) {
+        delete el.dataset.preview; el.classList.remove('ko-inbox-expanded'); more?.remove(); content = undefined; ctx.mark(el);
+      }
+    },
+    measure() {
+      const button = more;
+      if (!button || !content) return;
+      const hidden = content.scrollHeight <= content.clientHeight + 1;
+      if (button.hidden !== hidden) return () => { button.hidden = hidden; };
+    },
+  };
+}

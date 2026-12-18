@@ -15,7 +15,7 @@ const reply = (seq: number, text = 'answer ' + seq): WireItem => ({ kind: 'assis
 const agent: Scope = { view: 'v', sessionId: 's', type: 'view' };
 type World = { view: View; layout: Layout; heights: Map<string, Height> };
 function world(items: WireItem[], heights = new Map<string, Height>(), size: (key: string) => number = key => key.startsWith('u') ? 40 : 100): World {
-  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false });
   for (const row of view.rows) if (!heights.has(row.key)) heights.set(row.key, { px: size(row.key), exact: true });
   return { view, layout: arrange(view, heights, () => 50, spacing, () => false), heights };
 }
@@ -156,7 +156,7 @@ test('a removed anchor skips a delivered message moved ahead of its old position
 
 
 test('each scope keeps its position, another session starts at the end, and a replaced epoch drops the other saved positions', () => {
-  const all: Scope = { view: 'v', sessionId: 's', type: 'root', selection: { type: 'all' } }, alpha: Scope = { ...all, selection: { type: 'topic', topic: A } };
+  const all: Scope = { view: 'v', sessionId: 's', type: 'root', selection: { type: 'topic', topic: topic('bbbbbbbb') } }, alpha: Scope = { ...all, selection: { type: 'topic', topic: A } };
   let scroll: Scroll = { ...scrollInitial(all), epoch: 'e', mode: { kind: 'reader', anchor: { key: 'u2', seq: 2, offset: 7 } } };
   scroll = reduce(scroll, [{ type: 'scope', scope: alpha }], { top: 0, max: 0 }).scroll;
   assert.deepEqual(scroll.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } });
@@ -166,41 +166,40 @@ test('each scope keeps its position, another session starts at the end, and a re
   assert.deepEqual(other.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } });
   const replaced = reduce(scroll, [{ type: 'reset', epoch: 'new' }], { top: 0, max: 0 }).scroll;
   assert.deepEqual(replaced.mode, scroll.mode, 'the landing in flight keeps its anchor through a new epoch');
-  assert.equal(remember(replaced).some(saved => saved.scope.type === 'root' && saved.scope.selection.type === 'topic'), false, 'saved positions of the replaced epoch go');
+  assert.equal(remember(replaced).some(saved => scopeKey(saved.scope) === scopeKey(alpha)), false, 'saved positions of the replaced epoch go');
 });
 
+test('a new epoch keeps the current reader anchor', () => {
+  const anchor = { key: 'title:aaaaaaaa', offset: -7 };
+  for (const scope of [agent, { ...agent, type: 'root', selection: { type: 'all' } } as const]) {
+    const current: Scroll = { ...scrollInitial(scope), mode: { kind: 'reader', anchor }, epoch: 'old' };
+    const reset = reduce(current, [{ type: 'reset', epoch: 'new' }], { top: 100, max: 200 }).scroll;
+    assert.deepEqual(reset.mode, { kind: 'landing', target: { at: 'row', anchor, align: 'anchor' } });
+  }
+});
 test('the unread landing takes the line row at the lead and otherwise its fallback', () => {
   const w = world(items(10));
   const root: Scroll = { ...scrollInitial(agent), mode: { kind: 'landing', target: { at: 'unread', otherwise: { at: 'end' } } } };
   const at = w.view.index.get('u6') ?? 0;
-  const placed = place(root, geometry(w, 0, { unread: { key: 'u6', seq: 6, offset: 0 }, settled: false }));
+  const unread = { key: 'u6', seq: 6, offset: 0 };
+  const loading = place(root, geometry(w, 0, { unread, unloaded: seq => seq === 6 }));
+  assert.deepEqual([loading.load, loading.top, loading.scroll.mode], [6, 0, root.mode], 'a sparse row is not chat coverage');
+  const placed = place(root, geometry(w, 0, { unread, settled: false }));
   assert.equal(placed.top, w.layout.tops[at] - lead);
   assert.equal(placed.scroll.mode.kind, 'landing');
   assert.equal(place(root, geometry(w, 0)).scroll.mode.kind, 'following');
 });
 
-test('wide group landings reserve the title and its flow gap, but a restore keeps its offset', () => {
+test('Inbox opens at the top and stays a reader even at the bottom', () => {
   const scope: Scope = { ...agent, type: 'root', selection: { type: 'all' } };
-  const rows = items(20).map(item => ({ ...item, topic: A }));
-  const view = project({ items: rows, queue: { steering: [], followUp: [] }, scope, listed: new Set([A]), live: new Set([A]), first: false, covered: 0,
-    cards: [], line: 7, warnings: new Set(), open: () => false, turn: undefined, job: false });
-  const heights = new Map<string, Height>([['u0', { px: 40, exact: true }]]);
-  const layout = arrange(view, heights, row => row.kind === 'title' ? 36 : 40, spacing, () => false);
-  const stickyInset = 9, at = view.index.get('t7.0'), line = view.index.get('new');
-  assert.ok(at !== undefined && line !== undefined);
-  const g = { ...geometry({ view, layout, heights }, 0), stickyInset };
-  const anchor = { key: 't7.0', seq: 7, offset: 4 };
-  const start = scrollInitial(scope);
-  const navigate = reduce(start, [{ type: 'navigate', anchor, align: 'find' }], { top: 0, max: 0 }).scroll;
-  const restore = reduce(start, [{ type: 'restore', saved: { scope, anchor } }], { top: 0, max: 0 }).scroll;
-  const room = { sendId: 'message', after: 7 };
-  const send = reduce(start, [{ type: 'sent', room }], { top: 0, max: 0 }).scroll;
-  assert.deepEqual([
-    layout.tops[at] - place(navigate, g).top,
-    layout.tops[line] - place(restore, { ...g, unread: { key: 'new', seq: 7, offset: 0, height: 16 } }).top,
-    layout.tops[at] - place(send, { ...g, sent: { at, lead: at, exact: true } }).top,
-    layout.tops[at] - place(restore, g).top,
-  ], [45, 53, 45, anchor.offset]);
+  const w = world(items(20)), end = w.layout.total - viewport;
+  const initial = place(scrollInitial(scope), geometry(w, end, { unread: { key: 't7.0', seq: 7, offset: 0 } }));
+  assert.deepEqual([initial.top, initial.scroll.mode.kind], [0, 'reader']);
+  const bottom = frame(initial.scroll, w, end, [{ type: 'input', direction: 'down' }]);
+  assert.deepEqual([bottom.scroll.mode.kind, bottom.follow], ['reader', false]);
+  const entered = reduce(bottom.scroll, [{ type: 'scope', scope: { ...scope, selection: { type: 'topic', topic: A } } },
+    { type: 'scope', scope }], { top: end, max: end }).scroll;
+  assert.equal(place(entered, geometry(w, end)).top, 0);
 });
 
 test('Latest follows, a toggle reads at its anchor', () => {
@@ -264,8 +263,8 @@ test('switching away and back retains a pending send landing', () => {
 });
 
 test('an anchor never names the unread line, live or saved', () => {
-  const list = items(10);
-  const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const list = items(10).map(item => ({ ...item, topic: A }));
+  const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic: A }, listed: new Set([A]), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, turn: undefined, job: false });
   const heights = new Map<string, Height>(view.rows.map(row => [row.key, { px: 40, exact: true }])), layout = arrange(view, heights, () => 40, spacing, () => false);
   const line = view.index.get('new') ?? -1;
   assert.ok(line >= 0);
@@ -276,7 +275,7 @@ test('an anchor never names the unread line, live or saved', () => {
 });
 
 test('a hidden unread message wins over the saved anchor of a topic', () => {
-  const w = world(items(10)), all: Scope = { view: 'v', sessionId: 's', type: 'root', selection: { type: 'all' } };
+  const w = world(items(10)), all: Scope = { view: 'v', sessionId: 's', type: 'root', selection: { type: 'topic', topic: topic('bbbbbbbb') } };
   const saved = { scope: all, anchor: { key: 'u2', seq: 2, offset: 0 }, epoch: 'e' };
   const scroll = reduce({ ...scrollInitial({ ...all, selection: { type: 'topic', topic: A } }, { positions: [saved] }), epoch: 'e' }, [{ type: 'scope', scope: all }], zero).scroll;
   const placed = place(scroll, geometry(w, 0, { unread: { key: 'u6', seq: 6, offset: 0 }, settled: false }));

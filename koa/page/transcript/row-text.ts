@@ -2,9 +2,10 @@ import { FOLD, markdown, type Tail } from '../markdown.ts';
 import { unitsOf } from '../reveal.ts';
 import { annotations } from '../annotations.ts';
 import { pathToken } from '../../path-token.ts';
-import { disclosure, node, type Ctx, type RowView } from './dom.ts';
+import { disclosure, inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { indexedProse, type Row } from './rows.ts';
 import type { WireItem } from '../../koa-records.ts';
+import { dateLabel } from '../../../webview/ui/topic-row.ts';
 
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
@@ -128,16 +129,21 @@ function revealTail(memo: TextMemo) {
   tail.view.classList.toggle('dormant', shown === 0);
 }
 
-export function messageTime(message: HTMLElement, at: number | HTMLElement) {
-  let time = message.querySelector<HTMLElement>('.message-time');
+export function messageTime(message: HTMLElement, at: number | HTMLElement, column = false) {
+  let time = message.querySelector<HTMLElement>(column ? ':scope>.message-time' : '.message-time');
   if (!time) {
     if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
     else {
       const stamp = node('time', undefined, 'message-time');
-      stamp.append(node('span', timestamp(at), 'ko-time'));
+      stamp.append(node('span', timestamp(at, undefined, column ? 'thread' : 'message'), 'ko-time'));
       stamp.dateTime = new Date(at).toISOString();
       time = stamp;
     }
+  }
+  if (column) {
+    if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) setText(time.firstElementChild, timestamp(at, undefined, 'thread'));
+    if (time.parentElement !== message) message.append(time);
+    return;
   }
   let container: Element = message;
   for (;;) {
@@ -165,16 +171,17 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement) {
   if (time.parentElement !== container) container.prepend(time);
 }
 
-export function timestamp(at: number, today = new Date(), kind: 'message' | 'session' = 'message') {
+export function timestamp(at: number, today = new Date(), kind: 'message' | 'session' | 'thread' = 'message') {
   const date = new Date(at);
   const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  if (kind === 'thread') return dateLabel(at, today) ?? time;
   if (date.toDateString() === today.toDateString()) return time;
   return (date.getFullYear() === today.getFullYear() ? '' : date.getFullYear() + ' ') + date.toLocaleDateString('en-US', { month: 'short',
     day: 'numeric' }) + (kind === 'session' ? '' : ' ' + time);
 }
 
 export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView {
-  const el = node('div', undefined, 'assistant');
+  const el = node('div', undefined, 'assistant'), inbox = inboxRow(ctx, el);
   let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
   let reader: ReturnType<typeof disclosure> | undefined;
   return {
@@ -190,7 +197,8 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       shown?.mark?.remove();
       const earlier = item.kind === 'assistant' ? item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())
         : item.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text' && part.index < row.index);
-      if (!earlier) messageTime(message, item.at);
+      if (row.preview) message.querySelector('.message-time')?.remove();
+      else if (!earlier) messageTime(message, item.at);
       message.classList.toggle('ko-trailing-post', !!row.trail);
       message.classList.toggle('ko-trailing-open', !!row.trail?.open);
       let mark = shown?.mark;
@@ -214,10 +222,14 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       } else { reader?.cancel(); reader = undefined; mark?.remove(); }
       shown = { message, mark: row.trail ? mark : undefined };
       if (el.firstChild !== message) el.replaceChildren(message);
+      if (row.preview && !earlier) messageTime(el, item.at, true);
+      else el.querySelector(':scope>.message-time')?.remove();
       el.dataset.seq = String(row.seq);
       const memo = ctx.texts.get(key);
       if (memo) revealTail(memo);
+      inbox.paint(row, message);
     },
+    measure: inbox.measure,
     dispose() { reader?.cancel(); },
   };
 }
