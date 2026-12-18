@@ -1,0 +1,670 @@
+# Writing an app with `ko:app` and `koapp`
+
+An app is a small TypeScript program with a page. The page shows in
+a Kido.app pane, or in a browser. The app can also have server code,
+which runs in Node. The page calls the server code as plain async
+functions.
+
+`koapp` builds, checks and starts an app. `ko:app` is the module that
+an app imports. This guide is for a person who writes an app.
+[docs/design-node-app.md](../../docs/design-node-app.md) is for a
+person who changes the runtime: it gives the transport, the wire and
+the reasons.
+
+- [Setup](#setup)
+- [What an app is](#what-an-app-is)
+- [A walkthrough](#a-walkthrough)
+- [Server functions](#server-functions)
+- [The lifecycle](#the-lifecycle)
+- [Files and packages](#files-and-packages)
+- [Running, checking and building](#running-checking-and-building)
+
+## Setup
+
+`koapp` is `webview/app/bin/koapp` in a checkout of this repository.
+It is a development tool and is not installed with ko or Kido.app.
+It needs:
+
+- Node 24 or later on `PATH`.
+- Its packages, esbuild and TypeScript. Install them once:
+
+  ```sh
+  (cd webview/app && npm ci)
+  ```
+
+The examples below write `koapp` for that file. Put
+`webview/app/bin` on your `PATH`, or write the full path.
+
+## What an app is
+
+An app is a directory with these files:
+
+- **The page.** One `.ts` or `.tsx` file is the entry. It runs in
+  the pane's WebKit view, or in the browser. It has the DOM, and it
+  cannot import `node:` modules.
+- **Server modules.** A module whose first statement is the
+  directive `"use server"` runs in Node. It has all of Node. A module
+  that a server module imports also runs in Node.
+- **An HTML file and CSS**, which are optional. The HTML file has the
+  page's name: `page.html` for `page.ts`. It contains the two
+  comments `<!-- style -->` and `<!-- script -->`; the build puts the
+  styles and the script there. Without the file, the build uses a
+  default document with one element, `<div id="root">` (`defaultHtml`
+  in `build.ts`). The page imports its CSS: `import "./page.css"`.
+
+No configuration file exists, and an app needs no `package.json`.
+
+The page imports the functions of a server module and calls them:
+
+```ts
+// notes.ts
+"use server";
+import { readFile } from "node:fs/promises";
+
+export async function read(path: string): Promise<{ text: string }> {
+  return { text: await readFile(path, "utf8") };
+}
+```
+
+```ts
+// page.ts
+import { read } from "./notes.ts";
+
+const { text } = await read("/tmp/a.md");
+```
+
+The build does not put `notes.ts` into the page. It replaces the
+module with stubs that send each call to the server. The function
+body, and all that it imports, stay in Node.
+
+Both sides import the runtime under the one name `ko:app`. The build
+gives each side its own half:
+
+- In the page, `ko:app` is `client.ts`: `url`, `onProgress`,
+  `RpcError` and the type `Upload`.
+- In a server module, `ko:app` is `app.ts`, which lists every name
+  that server code can import.
+
+`ko:app` is not an npm package. Only `koapp` resolves the name, so
+an app installs nothing to use it.
+
+`examples/shelf/` is a complete app that uses every form of the API.
+
+## A walkthrough
+
+This section makes an app from nothing. Each step was checked with
+`koapp check`.
+
+**1. The page.** Make a directory with one file:
+
+```ts
+// hello/page.ts
+const root = document.querySelector<HTMLDivElement>("#root")!;
+root.textContent = "Hello from the page";
+```
+
+Start it in watch mode:
+
+```sh
+koapp run hello/page.ts --ko-watch
+```
+
+In a shell of a Kido.app pane, the page shows over the terminal.
+Outside a pane, `koapp` opens the page in your browser and prints its
+URL. Edit the text and save: the page reloads.
+
+**2. A server function.** Add a server module beside the page:
+
+```ts
+// hello/clock.ts
+"use server";
+
+export async function greet(from: string): Promise<{ text: string }> {
+  return { text: `Hello, ${from}, from Node ${process.version}` };
+}
+```
+
+Call it from the page:
+
+```ts
+// hello/page.ts
+import { greet } from "./clock.ts";
+
+const root = document.querySelector<HTMLDivElement>("#root")!;
+root.textContent = (await greet("page")).text;
+```
+
+When you save, the watch restarts the server, because the server
+code changed, and the page loads again.
+
+**3. A stream.** An exported async generator is a stream. Add one to
+`clock.ts`:
+
+```ts
+import { setTimeout as sleep } from "node:timers/promises";
+
+export async function* ticks(ms: number, signal?: AbortSignal): AsyncGenerator<{ time: string }> {
+  try {
+    while (!signal?.aborted) {
+      yield { time: new Date().toLocaleTimeString() };
+      await sleep(ms, undefined, { signal });
+    }
+  } catch (error) {
+    if (!signal?.aborted) throw error;
+  }
+}
+```
+
+Read it in the page with `for await`. The page's own signal stops
+the stream:
+
+```ts
+// hello/page.ts
+import { greet, ticks } from "./clock.ts";
+
+const root = document.querySelector<HTMLDivElement>("#root")!;
+root.textContent = (await greet("page")).text;
+
+const stop = new AbortController();
+const clock = document.createElement("p");
+const button = document.createElement("button");
+button.textContent = "Stop";
+button.onclick = () => stop.abort();
+root.after(clock, button);
+for await (const { time } of ticks(1000, stop.signal)) clock.textContent = time;
+clock.textContent += " (stopped)";
+```
+
+**4. An option.** `onInit` declares the app's command line and runs
+at the start. Add this to `clock.ts`, and use `owner` in `greet`:
+
+```ts
+import { onInit } from "ko:app";
+
+let owner = "nobody";
+
+onInit({
+  options: { owner: { type: "value", short: "o", value: "NAME", help: "The name in the greeting" } },
+}, async args => {
+  owner = args.owner ?? owner;
+});
+```
+
+```sh
+koapp run hello/page.ts --ko-watch --owner Ada
+```
+
+**5. Check and install.**
+
+```sh
+koapp check hello/page.ts
+koapp build hello/page.ts --out ~/.local --name hello
+hello --owner Ada
+```
+
+The last line needs `~/.local/bin` on `PATH`.
+
+## Server functions
+
+Each value export of a server module is one of three forms. The
+build reads the form from the declaration:
+
+| The export | The form | The page gets |
+| --- | --- | --- |
+| `async function` with a `Promise` result | a call | a `Promise` of the result |
+| `async function*` | a stream | an async iterable |
+| `async function` with a `Promise<Blob>` or `Promise<File>` result | a byte call | a `Promise<Blob>`, or a URL through `url` |
+
+An export must be a named `async function` or `async function*`
+declaration. A default export, `export const`, `export *` and a
+re-export are build errors. Type exports are permitted.
+
+Server modules are in one bundle, so they share their state. The
+state is lost when the app restarts.
+
+### Arguments and results are JSON
+
+Arguments, results and the values of a stream cross as JSON.
+`koapp check` refuses a signature that is not JSON; the rule is the
+type `Json` in `json.d.ts`. In short:
+
+- Strings, numbers, booleans, `null`, arrays, tuples and objects of
+  these are JSON. An interface is permitted.
+- `any`, `unknown`, `bigint`, functions and types with methods
+  (`Date`, `Map`, `Buffer`, a class) are refused.
+- An object property can be optional or `undefined`. An array
+  element cannot.
+- A parameter cannot be optional, and a rest parameter is refused.
+  Use `null` for a value that is absent.
+- A call can return nothing (`Promise<void>`).
+
+The check is static. Nothing validates a value at run time: a value
+whose real type differs from its declared type arrives as
+`JSON.stringify` writes it. A server function must also validate
+its arguments itself, as `imageDir` does in
+`examples/shelf/shelf.ts`.
+
+The runtime has two size limits, both in `client.ts`: the arguments
+of a call are at most 1 MiB of JSON (`MAX_BODY`), and the URL of a
+stream or a byte call, which holds its arguments, is at most 8 KiB
+(`MAX_TARGET`). A larger request fails in the page before it is
+sent.
+
+### Cancel
+
+A function of any form can declare an `AbortSignal` as its last
+parameter. The page passes its own signal in that position. The
+server function gets a signal of the server, which aborts when the
+page aborts or when the request closes. In `examples/shelf/`:
+
+```ts
+// shelf.ts
+export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: string }> { … }
+```
+
+```ts
+// page.ts
+const stop = new AbortController();
+await add(file, stop.signal);
+```
+
+### Streams
+
+A stream is the only way for the server to push to the page.
+
+- The request starts when the iteration starts, not when the page
+  calls the function.
+- A `break` out of the loop, or the page's signal, cancels the
+  stream. On the server, the generator's `finally` runs, so it can
+  release what it holds; `changes` in `examples/shelf/shelf.ts`
+  closes its file watcher there.
+- The server takes the next value only when the page can receive
+  it.
+- A document can have at most four open streams (`MAX_STREAMS` in
+  `client.ts`). The fifth fails at once. An app that needs more
+  kinds of events sends tagged records on one stream.
+- The runtime does not reconnect a stream that fails. An app that
+  must resume passes its own cursor as an argument.
+
+### Uploads
+
+A parameter of the type `Upload` takes bytes from the page. The page
+passes a `Blob` or a `File`; the server reads `stream()`. `types.ts`
+defines `Upload`.
+
+```ts
+// server
+import type { Upload } from "ko:app";
+
+export async function save(source: Upload): Promise<number> {
+  let bytes = 0;
+  for await (const chunk of source.stream()) bytes += chunk.length;
+  return bytes;
+}
+```
+
+```ts
+// page
+import { onProgress } from "ko:app";
+
+onProgress(file, sent => { bar.value = sent; });
+await save(file);
+```
+
+- `Upload` is permitted only as a required parameter of a call. A
+  stream and a byte call cannot take one, and an `Upload` inside an
+  object is refused.
+- `onProgress(blob, callback)` reports the bytes of that blob that
+  the server took. Call it before the upload call.
+- An upload has no size limit of the runtime. The app sets its own:
+  `source.size` is the size that the page declared, and the stream
+  fails if the bytes do not agree with it.
+- A function that does not read gets no bytes. With more than one
+  `Upload`, the function reads them in any order.
+- One upload call runs at a time for each document (`MAX_UPLOADS` in
+  `client.ts`). The next one waits in the page until the active one
+  ends.
+- The page's signal cancels an upload, also one that waits. The
+  server function's signal also aborts when the page sends no request
+  for the call for 30 s, for example because the page is gone.
+
+`add` in `examples/shelf/shelf.ts` and `upload` in
+`examples/shelf/page.ts` show an upload with progress and cancel.
+
+### Byte calls and `url`
+
+A function that returns a `Blob` or a `File` is a byte call. The
+bytes go to the page as they are, with the blob's type.
+
+```ts
+// server
+import { openAsBlob } from "node:fs";
+
+export async function image(id: string): Promise<Blob> {
+  return openAsBlob(pathOf(id), { type: "image/png" });
+}
+```
+
+```ts
+// page
+import { url } from "ko:app";
+
+img.src = url(image, id);      // the element loads the bytes
+const blob = await image(id);  // or the script gets them
+```
+
+- Use `url(fn, ...args)` for an element. A `blob:` URL does not work
+  as an image source in a pane.
+- A byte call takes only JSON parameters.
+- A byte call is a GET that an element can repeat. Its function must
+  only read, with no other effect. The types cannot check this.
+
+### Errors
+
+An error that a server function throws arrives in the page as an
+`RpcError` with the message and no stack. To send data with it,
+throw the server's `RpcError`:
+
+```ts
+// server
+import { RpcError } from "ko:app";
+
+throw new RpcError("A name is necessary", { field: "from" });
+```
+
+In the page, `error.cause.type` gives the case (`RpcError` in
+`client.ts`):
+
+- `server`: the function threw. `cause.data` is the data of the
+  server's `RpcError`, if any.
+- `transport`: the request failed: a lost connection, a refused
+  size, the fifth stream, or an app that stops. `cause.status` is
+  the HTTP status, if one exists. Only this case is safe to try
+  again.
+- `reload`: the page is from an older build than the server. The
+  runtime reloads the page itself.
+
+```ts
+// page
+import { RpcError } from "ko:app";
+
+try { await greet(""); }
+catch (error) {
+  if (error instanceof RpcError && error.cause.type === "server") show(error.message, error.cause.data);
+  else throw error;
+}
+```
+
+The two `RpcError` classes are different on purpose: the server's
+takes data, the page's carries a case.
+
+## The lifecycle
+
+### `onInit` and the arguments
+
+A server module registers its start with `onInit` at its top level,
+while the module loads. A later call of `onInit` throws. The
+callback gets the parsed arguments and a context, and can return a
+teardown function:
+
+```ts
+"use server";
+import { onInit } from "ko:app";
+
+onInit({
+  options: {
+    verbose: { type: "flag", short: "v", help: "Print more" },
+    port: { type: "value", value: "PORT", help: "The port of the service" },
+    tag: { type: "values", value: "TAG", help: "A tag; can repeat" },
+  },
+  positionals: [{ type: "one", name: "dir", help: "The directory to show" }],
+}, async (args, { view, argv }) => {
+  // args.verbose: boolean, args.port: string | undefined,
+  // args.tag: string[], args.dir: string
+  const db = await open(args.dir);
+  return async reason => { await db.close(); };
+});
+```
+
+`args.ts` defines the specification (`ArgSpec`) and the type of the
+parsed arguments (`Args`). The rules that a user of the app sees:
+
+- A value is `--port 80` or `--port=80`. A value that starts with
+  `-` needs the `=` form. Short options do not combine and take no
+  attached value.
+- An unknown option, a missing value or a missing positional is a
+  usage error: the app prints the fault and exits with 124, and no
+  page opens.
+- `--help` and `-h` print the options of all specifications and exit
+  with 0.
+- The names `help` and each name that starts with `ko-` are
+  reserved. The runtime owns `--ko-browser`, which opens the app in
+  a browser also inside a pane.
+- A module can call `onInit` with no specification. More than one
+  module can call `onInit`; their options make one command line. Two
+  specifications with the same name, or with positionals in both,
+  are a fault of the app: it exits with 1 at the start.
+- For a rule between options that a specification cannot give, throw
+  `UsageError` from the callback: the app exits with 124.
+
+The context (`Init` in `lifecycle.ts`):
+
+- `view` is the `Webview` of the webview SDK (`webview/index.ts`).
+  `view.status(…)` reports the pane's status record, with its
+  title (`RootStatus` there). `view.url` exists only in a browser.
+- `argv` is the app's arguments without the runtime's own options.
+
+### The order of the start
+
+1. The runtime parses the arguments.
+2. It serves the page and shows it.
+3. It runs each `onInit` callback, one after the other.
+
+Calls and streams wait until the last callback ends, so a function
+never runs in an app that has not fully started. The page does not
+wait: it shows its own starting state. Thus keep a callback short,
+and move long work to the background.
+
+If a callback throws, the start fails: the teardowns of the earlier
+callbacks run with the reason `failed`, and the app exits with 1.
+
+### The stop and the teardowns
+
+The runtime owns `SIGTERM`, `SIGINT`, `SIGHUP` and the end of the
+view. An app installs no signal handler. To stop itself, an app
+calls `stop("user")` or `stop("shutdown")`.
+
+At a stop, new calls and streams are refused, and the teardowns run
+in reverse order with the reason (`StopReason` in `lifecycle.ts`).
+All teardowns together have 5 s. After that the app exits, also if a
+teardown has not ended.
+
+### Restart
+
+An app can start itself again, for example after an upgrade:
+
+```ts
+import { onInit, onRestart, prepareRestart } from "ko:app";
+
+onInit(spec, async args => {
+  onRestart(() => ({ args: [args.dir], env: {} }));
+});
+
+export async function restart(): Promise<void> {
+  const go = prepareRestart();
+  setImmediate(go);
+}
+```
+
+- `prepareRestart()` finds the command of the new start, and throws
+  if it finds none, while the app still runs. The function that it
+  returns stops the app with the reason `restart` and replaces the
+  process. The pane and the process id stay.
+- The command depends on how the app started: `koapp run` again for
+  an app from source, the watch again under `--ko-watch`, and the
+  launcher of the app's name on `PATH` for a built app.
+- `onRestart` is optional. Call it at most once, inside an `onInit`
+  callback. Its answer gives the arguments and the added environment
+  of the new process. Without it, the new process gets the arguments
+  of the start. The watch's restart after a server edit uses the
+  same answer.
+- A restart loses the state of the server. Keep the state that must
+  survive in files.
+
+### `refresh`
+
+`refresh()` takes a newer build of the page without a restart, for
+an app with its own reload command. It answers:
+
+- `current`: the served page is the newest.
+- `page`: the server now serves the new page. A page of the old
+  build reloads at its next call or stream.
+- `server`: the server code also changed. Nothing changes; only a
+  restart takes the new build.
+
+## Files and packages
+
+**The root.** The app's root is the directory of the nearest
+`package.json` at or above the page, or the page's directory when no
+`package.json` exists. `koapp` reads nothing from that file. Each
+server module must be inside the root.
+
+**Files of the app.** An app reads a file of its own through an
+import attribute, so the file is in the bundle and no file must
+stand beside an installed app:
+
+```ts
+import greeting from "./greeting.txt" with { type: "text" };
+import config from "./config.json" with { type: "json" };
+```
+
+The check knows text imports of `.md`, `.sh` and `.txt`
+(`text.d.ts`). For another extension, declare it in a declaration
+file, and select that file in the `tsconfig.json` of the app's root:
+
+```ts
+// text.d.ts
+declare module "*.data" { const text: string; export default text; }
+```
+
+```json
+{ "files": ["text.d.ts"] }
+```
+
+**TypeScript settings.** A `tsconfig.json` in the app's root applies
+to both sides. A `tsconfig.json` beside the page applies to the page
+only. `compilerOptions` in `build.ts` gives the defaults.
+
+**Packages.** Both sides import npm packages; the build puts them
+into the bundles. They resolve from `node_modules` in the usual
+way. Two flags of `koapp build`, `check` and `run` change this:
+
+- `--ko-node-path DIR` adds a directory in which the page's bundle
+  looks for packages. koa uses it, and gives the types of those
+  packages to the check through `paths` in its page's
+  `tsconfig.json` (`koa/Makefile`, `koa/page/tsconfig.json`).
+- `--ko-external PKG` keeps a package out of the server bundle, for
+  a package that cannot be bundled. Under `koapp run`, the package
+  resolves from the app's root. A built app imports it by its name,
+  so Node must find it from the installed bundle.
+
+Both flags can repeat.
+
+**A `.tsx` page.** The default JSX setting is `react-jsx`; the app
+supplies the package. koa's page is an example.
+
+**Shared modules.** A module that both the page and a server module
+import is in both bundles. Each side has its own copy, so the module
+must not hold state, and it can use neither Node nor the DOM.
+
+**The sandbox.** The page runs in the sandbox of a pane
+([docs/design-webview.md](../../docs/design-webview.md), "Sandbox
+boundary"), which gives it no general network access. Server
+functions do such work.
+
+## Running, checking and building
+
+`cli.ts` defines the command line.
+
+### `koapp run PAGE [args…]`
+
+`koapp run` builds the app and starts it. The words after the page
+go to the app, except for `--ko-watch`, `--ko-node-path` and
+`--ko-external`, which `koapp` takes. After `--`, all words go to
+the app.
+
+Where the page shows:
+
+- In a terminal pane of Kido.app, the page shows over the terminal
+  while the app runs. When the app ends, the terminal is back.
+- As the program of a page pane
+  ([docs/design-webview.md](../../docs/design-webview.md), "Page
+  panes"), the page is the whole pane.
+- Outside a pane, or with `--ko-browser`, the app opens the page in
+  the system browser and prints its URL.
+
+The build is in a cache, `$XDG_CACHE_HOME/koapp` (`~/.cache/koapp`
+without the variable), not in the app's directory:
+
+- The first start builds. It does not run the type check.
+- A later start with unchanged sources runs the cached build and
+  loads no build tool.
+- A changed source builds again. A build that fails exits with 1;
+  `koapp` never starts an older build in its place.
+- Many starts at the same time are safe, also of the same page.
+- `koapp` removes a cached build that was not used for 30 days.
+
+### `koapp run PAGE --ko-watch`
+
+The watch mode is for development. `koapp` stays as the program,
+watches each file of the app and builds after each change:
+
+- A change of the page only, with its CSS and HTML, reloads the
+  page.
+- A change of the server code runs the teardowns with the reason
+  `restart` and restarts the app in place. The server's state is
+  lost.
+- The type check runs after each build. It never delays a reload.
+- Build errors and type errors print to the output of `koapp`. The
+  page also shows them in a panel at its bottom, because a pane
+  hides that output. The panel goes when the errors are fixed. With
+  a build error, the last good page continues to run.
+- If the first build fails, the watch shows only the panel and
+  starts the app at the first good build.
+
+In a browser, a restart takes a new port, so the old tab is dead.
+
+### `koapp check PAGE`
+
+`koapp check` builds and runs the type check, and installs nothing.
+It checks the page with the DOM types and no Node types, the server
+code with Node's types, and each signature against the JSON rule. An
+error names its export:
+
+```
+… "s.when parameter 0.getDate: not JSON (function)" …
+```
+
+Run it before a commit; `koapp run` without `--ko-watch` does not
+check types.
+
+### `koapp build PAGE --out DIR [--name N]`
+
+`koapp build` runs the same check and then installs the app. A
+failed check installs nothing. It writes:
+
+- `DIR/bin/N`, the launcher;
+- `DIR/share/N/`, the page as one document and the server as one
+  bundle, with its source map.
+
+Without `--name`, the name is the page's file name without its
+extension.
+
+An installed app needs no `koapp`, no `node_modules` (except for
+`--ko-external` packages) and no source. It needs Node 24 or later
+on `PATH`; in a pane, that is the `PATH` of the ko server, not of
+your login shell. The launcher takes the app's arguments and
+`--ko-browser`. It refuses `--ko-watch`.
+
+A build over a running app does not change that app until it
+restarts or calls `refresh()`.

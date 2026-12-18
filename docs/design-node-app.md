@@ -26,6 +26,10 @@ The rules of the boundary:
   crosses as
   `JSON.stringify` gives it: a `Date` arrives as a string.
 
+This file is for a developer of the runtime. The guide for a person
+who writes an app is
+[webview/app/README.md](../webview/app/README.md).
+
 koa uses the runtime for its feed stream ("koa's measured slice");
 the port of the rest of koa and of kodiff is plans/node-app.md.
 

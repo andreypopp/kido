@@ -189,6 +189,11 @@ to the server, `ko prompt`, `ko panes`, `ko layout`,
 `ko shell`, `ko ssh`, and `ko webview`, with which a program in a pane
 shows its own HTML page in Kido.app (docs/design-webview.md).
 
+`koapp` (`webview/app/bin/koapp`, a development tool of this
+checkout) builds and starts a TypeScript app whose page shows in a
+pane and calls its own Node functions; see
+[webview/app/README.md](webview/app/README.md).
+
 ## Development
 
 ko is a Rust cargo workspace. It needs:
