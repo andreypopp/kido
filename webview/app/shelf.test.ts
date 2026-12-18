@@ -36,7 +36,7 @@ test("the installed shelf lists, watches and transfers an image", async t => {
   try {
     assert.equal(await stream.frame(), 'data: {"count":0}');
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=", "base64");
-    const added = await upload(module, "add", [0])(new File([png], "one.png", { type: "image/png" })) as { id: string };
+    const added = await upload(module, "add", [0])(new File([png], "one.png", { type: "image/png" }), AbortSignal.timeout(5000)) as { id: string };
     assert.equal(await stream.frame(), 'data: {"count":1}');
     assert.deepEqual(await list(), [{ id: added.id, name: "one.png", size: png.length }]);
     const blob = await bytes(module, "image")(added.id);

@@ -1,4 +1,4 @@
-import { RpcError } from '../webview/app/server.ts';
+import { RpcError } from '../webview/app/types.ts';
 import type { Subscriber } from './koa-feed.ts';
 import type { FeedCursor, Refusal, Session } from './koa-records.ts';
 

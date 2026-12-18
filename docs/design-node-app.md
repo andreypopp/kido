@@ -39,17 +39,17 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
 (`webview/index.ts`), which it uses. It is not published.
 
 - `client.ts`: the browser runtime: the stub factories, `url`,
-  `onProgress` and `RpcError`.
+  `onProgress` and `TransportError`.
 - `server.ts`: the Node runtime: the dispatcher, the served page,
-  `encoded`, `RpcError`, and the registration and dev hooks of the
+  `encoded`, and the registration and dev hooks of the
   runner.
-- `lifecycle.ts`: `onInit`, `stop`, and the runtime's start and
-  stop.
+- `lifecycle.ts`: `onInit`, `stop`, `restart`, and the runtime's
+  start and stop.
 - `args.ts`: the argument spec, its types and the runtime's parser.
 - `app.ts`: the server side of `ko:app`, with only the names that
   an app uses. The runner's hooks are not in it, so `ko:app`
   gives an app no way to enable the dev route.
-- `types.ts`: `Upload`, the one type that both halves export. It
+- `types.ts`: `Upload` and `RpcError`, which both halves export. It
   has no imports.
 - `build.ts`: the esbuild plugin, the two bundles, the document, the
   build identity, the install and the type check.
@@ -67,9 +67,8 @@ scheme says so, as `node:` does, and no npm package can take the
 name. The
 plugin maps the name to `client.ts` in the browser bundle and to
 `app.ts` in the server bundle, and each generated tsconfig has
-the same mapping in `paths`. A module that both halves import and
-that imports `RpcError` gets the browser class in the page and the
-Node class on the server; the two differ on purpose.
+the same mapping in `paths`. `RpcError` is one class on both
+sides, so a shared module can throw and test it alike.
 
 ## Transport
 
@@ -275,7 +274,15 @@ the entry; no configuration file exists. The app's root, for the
 bundles' module ids, is the directory of the nearest `package.json`
 at or above the page, or the page's directory without one; koapp
 reads nothing from that file. The HTML file with the page's name
-beside it and a `tsconfig.json` beside it apply when they exist.
+beside it applies when it exists. The root's `tsconfig.json` is the
+one configuration of both sides, the bundles and the check: the build
+parses it once and carries its `paths` and declaration files in the
+graph; koapp sets only the module options, `lib`, `types` and the
+check's own flags, and its defaults apply where the root sets
+nothing. `paths` is the one way to map a package, because esbuild
+and TypeScript read it alike: a package with separate types maps to
+its types first and its code second, since TypeScript takes the
+first target and esbuild passes over a target with no code.
 The build options are the `--ko-` flags of `build`, `check` and
 `run`; `run` removes them before the app's arguments, which reach
 the app unchanged. An app reads a file of its own through a text or
@@ -283,11 +290,12 @@ JSON import attribute (`with { type: "text" }`), so the build puts
 the file into the bundle and no file stands beside it; the imported
 file is a graph input of the stamp and the watch. Node needs
 `--experimental-import-text` (Node 24.19 or 26.5 and later) only for
-sources that run outside the build, such as an app's tests. The
-checks declare text imports of `.md`, `.sh` and `.txt`; an app
-declares another extension in a declaration file that its root's
-`tsconfig.json` selects, which both checks read (one that only the
-page's `tsconfig.json` selects applies to the browser check).
+sources that run outside the build, such as an app's tests. A text
+import is a string: the build records the extension of each, and the
+check generates their declarations. A text import of a source file
+(`.ts`, `.tsx`, `.js`, `.json`, `.css`) or of a file with no
+extension, which a wildcard declaration cannot name, is a build
+error.
 
 The build of a start is cached, not stored: it can be made again
 from the source, so it lives under `$XDG_CACHE_HOME/koapp` on macOS
@@ -323,20 +331,23 @@ in memory.
 A slot's tree is a source install: `refresh()` reads `current`
 once and takes another tree's page when its server hash equals the
 running one, so `/reload` takes a page that another start of the
-same page published. An app says once how it starts again: `onRestart` returns the
-arguments and the environment of the new process, and serves both
-the app's own restart and the watcher's, so a restart under watch
-keeps what the app would keep. The runtime asks it before the stop,
-so a teardown that runs out of time cannot lose it; the environment
-reaches only the new process, so no child of the app sees it.
-Without it, a restart takes the start's arguments. `prepareRestart()`
-finds the command of a new start before anything stops, so a missing
-command is an error that the app reports while it keeps running: a
-slot's tree runs `koapp run` again with the page and flags of
-`current`, a watch runs the watch again, and a built app runs the
-launcher of its name on `PATH`. The returned function stops with the
-reason `restart`, adds the runtime's own `--ko-` options again and
-replaces the process. A package that
+same page published. `onInit` is the one registration: its callback
+returns the app's `stop` and `restart`, and only one `onInit` may
+return a `restart`. That `restart` returns the arguments and the
+environment of the new process, and serves both the app's own
+restart and the watcher's, so a restart under watch keeps what the
+app would keep. The runtime asks it before the stop, so a teardown
+that runs out of time cannot lose it; the environment reaches only
+the new process, so no child of the app sees it. Without it, a
+restart takes the start's arguments. `restart(after?)` finds the
+command of a new start at the call, so a missing command throws
+while the app keeps running and before anything stops: a slot's tree
+runs `koapp run` again with the page and flags of `current`, a watch
+runs the watch again, and a built app runs the launcher of its name
+on `PATH`. Then it waits for `after`, so the app can answer the
+caller first; a rejected `after` cancels the restart. The stop has
+the reason `restart`, adds the runtime's own `--ko-` options again
+and replaces the process. A package that
 `--ko-external` names resolves
 from the app's root, because a cache tree is outside the app.
 
@@ -378,11 +389,16 @@ An error names the export and the parameter or the result.
   A type with the same members as `Upload`, or an `Upload` inside a
   value, fails `Json`.
   A byte call takes JSON parameters only.
-- The last parameter may be an `AbortSignal`. Every other parameter
-  is required and does not include `undefined`, and there is no rest
-  parameter: the server appends its signal after the page's
-  arguments, so an optional parameter that the page leaves out would
-  receive the signal. A missing value is `null`.
+- Every parameter is required and does not include `undefined`, and
+  there is no rest parameter: the dispatcher maps arguments by
+  position, and a skipped optional one would still arrive as `null`.
+  A cancellable function ends with `signal: AbortSignal`, which the
+  caller passes as every other argument. A missing value is `null`.
+- A signature that is not JSON reports one line for each fault, with
+  the export's place, the value's path and the reason, not the
+  generated check's TS2344: the check reads the faults from the
+  generated check's type through the checker, and passes every other
+  diagnostic unchanged.
 - A result is `Promise` of JSON or `void`, a stream's yields are
   JSON, and a byte call's result is exactly `Blob` or `File`.
 
@@ -394,9 +410,7 @@ modules reach the server runtime's declarations, which import
 `node:http`, and a check of declaration files would fail every app.
 The page's own sources are checked in full, and no accepted
 signature can name a Node type, because the server project refuses
-it. An app's own page tsconfig is the `tsconfig.json` beside the page, which the
-browser project extends with its roots and options; koa does this
-for its page (docs/dev-koa.md, "Source layout and types").
+it.
 
 **The shared pass.** tsc gives a referencing project the
 declaration of a file that is a root of the referenced project. So
@@ -417,7 +431,7 @@ functions and calls them.
 "use server";
 import type { Upload } from "ko:app";
 export async function read(path: string): Promise<{ text: string }> { … }
-export async function* watch(path: string, signal?: AbortSignal): AsyncGenerator<{ text: string }> { … }
+export async function* watch(path: string, signal: AbortSignal): AsyncGenerator<{ text: string }> { … }
 export async function attach(name: string, file: Upload): Promise<{ bytes: number }> { … }
 export async function image(id: string): Promise<Blob> { return openAsBlob(pathOf(id), { type: "image/png" }); }
 ```
@@ -449,18 +463,21 @@ img.src = url(image, id);
   not a member `fn.url`, because the page sees the server function's
   own type, which has no such member. The proxy's CSP has no `blob:`
   image source (`ko_wire/src/http.rs`), so an element needs the URL.
-- **Cancel.** A function that declares an `AbortSignal` as its last
-  parameter can be cancelled in every form; a `break` out of a
+- **Cancel.** A function that ends with `signal: AbortSignal` can be
+  cancelled in every form; a `break` out of a
   stream's loop also cancels. The page passes its signal; the server
   function gets the server's own signal, aborted when the request
   closes, and a stream's `finally` runs.
 - **Errors.** A thrown error crosses as `{ message, data? }` without
   a stack; `data` is the JSON that the server gave to `new
-  RpcError(message, data)`. The page gets an `RpcError` whose case
-  is a server error, a transport failure (a status of the proxy, a
-  lost connection, a refused size) or `reload`, so a caller can
-  retry only a transport failure. On `reload` the client runtime
-  reloads the page.
+  RpcError(message, data)`, and `undefined` for any other error. The
+  page gets the same `RpcError` with that `data`. A failure that the
+  function did not throw is a `TransportError`: `failed` with the
+  proxy's status if any (a lost connection, a refused size or limit,
+  an invalid frame) or `reload` (another build), so a caller can
+  retry only `failed`. On `reload` the client runtime reloads the
+  page. The wire does not tell a generic error from an `RpcError`
+  without data.
 - **Push.** A stream is the only push. An app that needs push holds
   one stream and sends tagged records on it, as koa's feed does.
 - **`encoded(json)`** yields or returns a value that is already JSON
@@ -574,7 +591,7 @@ diagnostics at once.
 
 - After each rebuild the outputs decide. A changed server bundle
   stops the app with the reason `restart` and restarts the process
-  in place (`process.execve`) with the app's `onRestart` answer,
+  in place (`process.execve`) with the answer of the app's `restart`,
   because Node's module cache has no eviction. The watch stops
   scheduling builds at the handoff, and the new process finds the
   edits made during the teardown. The

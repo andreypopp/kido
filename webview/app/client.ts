@@ -1,14 +1,16 @@
-export type { Upload } from "./types.ts";
+import { RpcError } from "./types.ts";
+
+export { RpcError, type Upload } from "./types.ts";
 
 declare const __APP_BUILD__: string;
 
 const MAX_STREAMS = 4;
 let active = 0;
 
-export class RpcError extends Error {
-  readonly cause: { type: "server"; data?: unknown } | { type: "transport"; status?: number } | { type: "reload" };
+export class TransportError extends Error {
+  readonly cause: { type: "failed"; status: number | undefined } | { type: "reload" };
 
-  constructor(message: string, cause: RpcError["cause"]) {
+  constructor(message: string, cause: TransportError["cause"] = { type: "failed", status: undefined }) {
     super(message, { cause });
     this.cause = cause;
   }
@@ -23,12 +25,19 @@ function path(module: string, name: string) {
   return `/@rpc/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(name)}`;
 }
 
-function serverError({ message, data }: { message: string; data?: unknown }) {
-  return new RpcError(message, { type: "server", data });
+function serverError(value: unknown, status?: number): RpcError | TransportError {
+  if (typeof value !== "object" || value === null || !("message" in value) || typeof value.message !== "string") {
+    return new TransportError("Invalid RPC failure", status === undefined ? undefined : { type: "failed", status });
+  }
+  return new RpcError(value.message, "data" in value ? value.data : undefined);
+}
+
+function callError(error: unknown) {
+  return error instanceof RpcError || error instanceof TransportError ? error : new TransportError("RPC request failed");
 }
 
 function reloadError() {
-  return new RpcError("App build changed", { type: "reload" });
+  return new TransportError("App build changed", { type: "reload" });
 }
 
 const MAX_TARGET = 8192;
@@ -44,7 +53,7 @@ function post(target: string, signal?: AbortSignal, payload?: { json: unknown } 
   const raw = payload && "bytes" in payload;
   const body = raw ? payload.bytes : payload ? JSON.stringify(payload.json) : undefined;
   if (typeof body === "string" && new TextEncoder().encode(body).length > MAX_BODY) {
-    throw new RpcError("RPC body exceeds 1 MiB", { type: "transport" });
+    throw new TransportError("RPC body exceeds 1 MiB");
   }
   return fetch(target, {
     method: "POST",
@@ -55,18 +64,18 @@ function post(target: string, signal?: AbortSignal, payload?: { json: unknown } 
 
 function getTarget(target: string, args: unknown[]) {
   const address = `${target}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(__APP_BUILD__)}`;
-  if (address.length > MAX_TARGET) throw new RpcError("RPC target exceeds 8 KiB", { type: "transport" });
+  if (address.length > MAX_TARGET) throw new TransportError("RPC target exceeds 8 KiB");
   return address;
 }
 
 async function checkResponse(response: Response, expected: number): Promise<void> {
   if (response.status === expected) return;
-  if (response.status === 500) throw serverError(await response.json());
+  if (response.status === 500) throw serverError(await response.json().catch(() => undefined), response.status);
   if (response.status === 409 && (await response.json().catch(() => undefined))?.reload === true) {
     location.reload();
     throw reloadError();
   }
-  throw new RpcError("RPC request failed", { type: "transport", status: response.status });
+  throw new TransportError("RPC request failed", { type: "failed", status: response.status });
 }
 
 async function readResult(response: Response): Promise<unknown> {
@@ -81,8 +90,7 @@ export function call(module: string, name: string): (...args: unknown[]) => Prom
     try {
       return await readResult(await post(path(module, name), signal, { json: args }));
     } catch (error) {
-      if (error instanceof RpcError) throw error;
-      throw new RpcError("RPC request failed", { type: "transport" });
+      throw callError(error);
     }
   };
 }
@@ -141,7 +149,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
           return await readResult(result);
         }
         const part = blobs.get(step.next);
-        if (!part) throw new RpcError("Invalid upload position", { type: "transport" });
+        if (!part) throw new TransportError("Invalid upload position");
         const { blob } = part;
         const read = blob.slice(part.offset, part.offset + UPLOAD_CHUNK).arrayBuffer();
         const cancelled = Promise.withResolvers<never>();
@@ -160,8 +168,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
       }
     } catch (error) {
       cancel();
-      if (error instanceof RpcError) throw error;
-      throw new RpcError("RPC request failed", { type: "transport" });
+      throw callError(error);
     } finally {
       signal?.removeEventListener("abort", cancel);
       if (acquired) {
@@ -186,18 +193,16 @@ export function bytes(module: string, name: string): (...args: unknown[]) => Pro
       await checkResponse(response, 200);
       return await response.blob();
     } catch (error) {
-      if (error instanceof RpcError) throw error;
-      throw new RpcError("RPC request failed", { type: "transport" });
+      throw callError(error);
     }
   };
   bytePaths.set(fn, target);
   return fn;
 }
 
-export function url<A extends unknown[]>(fn: (...args: A) => Promise<Blob>, ...args: A): string {
+export function url<A extends unknown[]>(fn: (...args: A) => Promise<Blob>, ...args: A extends [...infer P, AbortSignal] ? P : A): string {
   const target = bytePaths.get(fn);
-  if (!target) throw new RpcError("Expected a byte call", { type: "transport" });
-  splitSignal(args);
+  if (!target) throw new TransportError("Expected a byte call");
   return getTarget(target, args);
 }
 
@@ -208,10 +213,10 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
       [Symbol.asyncIterator]() {
         let source: EventSource | undefined;
         let done = false;
-        let failure: RpcError | undefined;
+        let failure: RpcError | TransportError | undefined;
         const records: unknown[] = [];
-        const readers: { resolve(result: IteratorResult<unknown>): void; reject(error: RpcError): void }[] = [];
-        function close(error?: RpcError) {
+        const readers: { resolve(result: IteratorResult<unknown>): void; reject(error: RpcError | TransportError): void }[] = [];
+        function close(error?: RpcError | TransportError) {
           if (done) return;
           done = true;
           failure = error;
@@ -236,7 +241,7 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
               else {
                 try {
                   const target = getTarget(path(module, name), args);
-                  if (active >= MAX_STREAMS) throw new RpcError("Too many RPC streams", { type: "transport" });
+                  if (active >= MAX_STREAMS) throw new TransportError("Too many RPC streams");
                   source = new EventSource(target);
                   active++;
                   signal?.addEventListener("abort", cancel, { once: true });
@@ -244,7 +249,7 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
                     if (done) return;
                     let value: unknown;
                     try { value = JSON.parse(data); }
-                    catch { close(new RpcError("Invalid RPC event", { type: "transport" })); return; }
+                    catch { close(new TransportError("Invalid RPC event")); return; }
                     const reader = readers.shift();
                     if (reader) reader.resolve({ done: false, value });
                     else records.push(value);
@@ -252,16 +257,16 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
                   source.addEventListener("end", () => close());
                   source.addEventListener("fail", ({ data }: MessageEvent<string>) => {
                     try { close(serverError(JSON.parse(data))); }
-                    catch { close(new RpcError("Invalid RPC failure", { type: "transport" })); }
+                    catch { close(serverError(undefined)); }
                   });
                   source.addEventListener("reload", () => {
                     if (done) return;
                     close(reloadError());
                     location.reload();
                   });
-                  source.onerror = () => close(new RpcError("RPC stream closed", { type: "transport" }));
+                  source.onerror = () => close(new TransportError("RPC stream closed"));
                 } catch (error) {
-                  close(error instanceof RpcError ? error : new RpcError("RPC stream failed", { type: "transport" }));
+                  close(callError(error));
                 }
               }
             }

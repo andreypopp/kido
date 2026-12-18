@@ -81,7 +81,7 @@ Both sides import the runtime under the one name `ko:app`. The build
 gives each side its own half:
 
 - In the page, `ko:app` is `client.ts`: `url`, `onProgress`,
-  `RpcError` and the type `Upload`.
+  `RpcError`, `TransportError` and the type `Upload`.
 - In a server module, `ko:app` is `app.ts`, which lists every name
   that server code can import.
 
@@ -143,14 +143,14 @@ code changed, and the page loads again.
 ```ts
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function* ticks(ms: number, signal?: AbortSignal): AsyncGenerator<{ time: string }> {
+export async function* ticks(ms: number, signal: AbortSignal): AsyncGenerator<{ time: string }> {
   try {
-    while (!signal?.aborted) {
+    while (!signal.aborted) {
       yield { time: new Date().toLocaleTimeString() };
       await sleep(ms, undefined, { signal });
     }
   } catch (error) {
-    if (!signal?.aborted) throw error;
+    if (!signal.aborted) throw error;
   }
 }
 ```
@@ -234,8 +234,9 @@ type `Json` in `json.d.ts`. In short:
   (`Date`, `Map`, `Buffer`, a class) are refused.
 - An object property can be optional or `undefined`. An array
   element cannot.
-- A parameter cannot be optional, and a rest parameter is refused.
-  Use `null` for a value that is absent.
+- Every parameter is required: a parameter cannot be optional, and
+  a rest parameter is refused. Use `null` for a value that is
+  absent.
 - A call can return nothing (`Promise<void>`).
 
 The check is static. Nothing validates a value at run time: a value
@@ -252,14 +253,16 @@ sent.
 
 ### Cancel
 
-A function of any form can declare an `AbortSignal` as its last
-parameter. The page passes its own signal in that position. The
+A function of any form can end with the parameter
+`signal: AbortSignal`. As every parameter, it is required: the page
+passes its own signal in that position. `url(fn, …)` takes the
+arguments without the signal. The
 server function gets a signal of the server, which aborts when the
 page aborts or when the request closes. In `examples/shelf/`:
 
 ```ts
 // shelf.ts
-export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: string }> { … }
+export async function add(file: Upload, signal: AbortSignal): Promise<{ id: string }> { … }
 ```
 
 ```ts
@@ -363,7 +366,7 @@ const blob = await image(id);  // or the script gets them
 
 An error that a server function throws arrives in the page as an
 `RpcError` with the message and no stack. To send data with it,
-throw the server's `RpcError`:
+throw an `RpcError` with data:
 
 ```ts
 // server
@@ -372,17 +375,17 @@ import { RpcError } from "ko:app";
 throw new RpcError("A name is necessary", { field: "from" });
 ```
 
-In the page, `error.cause.type` gives the case (`RpcError` in
-`client.ts`):
+`RpcError` is one class on both sides (`types.ts`): `data` is the
+data that the server gave, and `undefined` for any other error that
+the function threw.
 
-- `server`: the function threw. `cause.data` is the data of the
-  server's `RpcError`, if any.
-- `transport`: the request failed: a lost connection, a refused
-  size, the fifth stream, or an app that stops. `cause.status` is
-  the HTTP status, if one exists. Only this case is safe to try
-  again.
-- `reload`: the page is from an older build than the server. The
-  runtime reloads the page itself.
+A failure that the function did not throw is a `TransportError`
+(`client.ts`): a lost connection, a refused size or limit, the
+fifth stream, an invalid frame, or an app that stops. Its
+`cause.type` is `failed`, with the HTTP `status` if one exists, or
+`reload`: the page is from an older build than the server, and the
+runtime reloads the page itself. Only a `failed` call is safe to try
+again.
 
 ```ts
 // page
@@ -390,22 +393,20 @@ import { RpcError } from "ko:app";
 
 try { await greet(""); }
 catch (error) {
-  if (error instanceof RpcError && error.cause.type === "server") show(error.message, error.cause.data);
+  if (error instanceof RpcError) show(error.message, error.data);
   else throw error;
 }
 ```
-
-The two `RpcError` classes are different on purpose: the server's
-takes data, the page's carries a case.
 
 ## The lifecycle
 
 ### `onInit` and the arguments
 
 A server module registers its start with `onInit` at its top level,
-while the module loads. A later call of `onInit` throws. The
-callback gets the parsed arguments and a context, and can return a
-teardown function:
+while the module loads. A later call of `onInit` throws. `onInit`
+is the only registration: the callback gets the parsed arguments and
+a context, and can return what the app does at its stop and its
+restart (`Lifecycle` in `lifecycle.ts`):
 
 ```ts
 "use server";
@@ -422,7 +423,7 @@ onInit({
   // args.verbose: boolean, args.port: string | undefined,
   // args.tag: string[], args.dir: string
   const db = await open(args.dir);
-  return async reason => { await db.close(); };
+  return { stop: async reason => { await db.close(); } };
 });
 ```
 
@@ -484,30 +485,32 @@ teardown has not ended.
 An app can start itself again, for example after an upgrade:
 
 ```ts
-import { onInit, onRestart, prepareRestart } from "ko:app";
+import { onInit, restart } from "ko:app";
 
-onInit(spec, async args => {
-  onRestart(() => ({ args: [args.dir], env: {} }));
-});
+onInit(spec, async args => ({
+  restart: () => ({ args: [args.dir], env: {} }),
+}));
 
-export async function restart(): Promise<void> {
-  const go = prepareRestart();
-  setImmediate(go);
+export async function upgrade(): Promise<void> {
+  restart();
 }
 ```
 
-- `prepareRestart()` finds the command of the new start, and throws
-  if it finds none, while the app still runs. The function that it
-  returns stops the app with the reason `restart` and replaces the
-  process. The pane and the process id stay.
+- `restart()` finds the command of the new start at the call, and
+  throws if it finds none, while the app still runs and before
+  anything stops. Then it stops the app with the reason `restart` and
+  replaces the process. The pane and the process id stay.
+- `restart(after)` stops only when the promise `after` resolves, for
+  example after the page has the answer of the call; if `after`
+  rejects, nothing stops.
 - The command depends on how the app started: `koapp run` again for
   an app from source, the watch again under `--ko-watch`, and the
   launcher of the app's name on `PATH` for a built app.
-- `onRestart` is optional. Call it at most once, inside an `onInit`
-  callback. Its answer gives the arguments and the added environment
-  of the new process. Without it, the new process gets the arguments
-  of the start. The watch's restart after a server edit uses the
-  same answer.
+- The `restart` function of an `onInit` result is optional, and only
+  one `onInit` can return one. Its answer gives the arguments and
+  the added environment of the new process. Without it, the new
+  process gets the arguments of the start. The watch's restart after
+  a server edit uses the same answer.
 - A restart loses the state of the server. Keep the state that must
   survive in files.
 
@@ -538,37 +541,32 @@ import greeting from "./greeting.txt" with { type: "text" };
 import config from "./config.json" with { type: "json" };
 ```
 
-The check knows text imports of `.md`, `.sh` and `.txt`
-(`text.d.ts`). For another extension, declare it in a declaration
-file, and select that file in the `tsconfig.json` of the app's root:
+An import `with { type: "text" }` is a string, of any file with an
+extension that is not a source (`.ts`, `.tsx`, `.js`, `.json`,
+`.css`); the check declares it, so an app declares nothing.
 
-```ts
-// text.d.ts
-declare module "*.data" { const text: string; export default text; }
-```
-
-```json
-{ "files": ["text.d.ts"] }
-```
-
-**TypeScript settings.** A `tsconfig.json` in the app's root applies
-to both sides. A `tsconfig.json` beside the page applies to the page
-only. `compilerOptions` in `build.ts` gives the defaults.
+**TypeScript settings.** The `tsconfig.json` of the app's root is the
+one configuration, for both sides, the bundles and the check. koapp
+sets only what differs between the sides (the module options, `lib`
+and `types`); `compilerOptions` in `build.ts` gives the defaults.
 
 **Packages.** Both sides import npm packages; the build puts them
 into the bundles. They resolve from `node_modules` in the usual
-way. Two flags of `koapp build`, `check` and `run` change this:
+way, or from the root `tsconfig.json`'s `paths`, which the bundles
+and the check read alike. For a package with separate types, give
+the types first and the code second; the check takes the first
+target and the bundle the first with code:
 
-- `--ko-node-path DIR` adds a directory in which the page's bundle
-  looks for packages. koa uses it, and gives the types of those
-  packages to the check through `paths` in its page's
-  `tsconfig.json` (`koa/Makefile`, `koa/page/tsconfig.json`).
-- `--ko-external PKG` keeps a package out of the server bundle, for
-  a package that cannot be bundled. Under `koapp run`, the package
-  resolves from the app's root. A built app imports it by its name,
-  so Node must find it from the installed bundle.
+```json
+{ "compilerOptions": { "paths": { "react": ["../ui/node_modules/@types/react", "../ui/node_modules/react"] } } }
+```
 
-Both flags can repeat.
+koa's `tsconfig.json` is an example. `--ko-external PKG` of
+`koapp build`, `check` and `run` keeps a package out of the server
+bundle, for a package that cannot be bundled; it can repeat. Under
+`koapp run`, the package resolves from the app's root. A built app
+imports it by its name, so Node must find it from the installed
+bundle.
 
 **A `.tsx` page.** The default JSX setting is `react-jsx`; the app
 supplies the package. koa's page is an example.
@@ -584,13 +582,14 @@ functions do such work.
 
 ## Running, checking and building
 
-`cli.ts` defines the command line.
+`cli.ts` defines the command line. As for an app, a usage error of
+`koapp` exits with 124, and `koapp --help` exits with 0.
 
 ### `koapp run PAGE [args…]`
 
 `koapp run` builds the app and starts it. The words after the page
-go to the app, except for `--ko-watch`, `--ko-node-path` and
-`--ko-external`, which `koapp` takes. After `--`, all words go to
+go to the app, except for `--ko-watch` and `--ko-external`, which
+`koapp` takes. After `--`, all words go to
 the app.
 
 Where the page shows:
@@ -638,11 +637,13 @@ In a browser, a restart takes a new port, so the old tab is dead.
 
 `koapp check` builds and runs the type check, and installs nothing.
 It checks the page with the DOM types and no Node types, the server
-code with Node's types, and each signature against the JSON rule. An
-error names its export:
+code with Node's types, and each signature against the JSON rule. A
+signature that is not JSON gives one line for each fault, with the
+file and line of the export, its module and name, the path of the
+value and the reason:
 
 ```
-… "s.when parameter 0.getDate: not JSON (function)" …
+notes.ts(2): error: notes.created result.created: not JSON (an object with methods)
 ```
 
 Run it before a commit; `koapp run` without `--ko-watch` does not

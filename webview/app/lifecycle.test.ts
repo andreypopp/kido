@@ -15,7 +15,7 @@ test("the runtime starts and stops an app", { timeout: 20000, concurrency: 2 }, 
   const out = await scratch(t);
   const options = { root, entry: "testdata/app/lifecycle-page.ts", external: [], runtime: "bundled" } satisfies AppOptions;
   const built = await buildApp(options);
-  await checkApp(options, built);
+  assert.deepEqual(await checkApp(options, built), []);
   const build = await installApp({ out, name: "lifecycle" }, await assemble(options, built));
   const command = join(out, "bin/lifecycle");
   const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: out, PATH: `${out}:${fakeBrowserPath(out)}` };
@@ -60,8 +60,8 @@ syncBuiltinESMExports();
     }
     return { child, closed, wait, output: () => output, errors: () => errors };
   }
+  await writeFile(join(out, 'lifecycle'), '#!/bin/sh\nprintf "replacement: %s %s\\n" "$1" "$APP_REPLACEMENT"\n', { mode: 0o755 });
   const deadline = t.test("restart survives the teardown deadline without leaving webview mode", async t => {
-    await writeFile(join(out, 'lifecycle'), '#!/bin/sh\nprintf "replacement: %s %s\\n" "$1" "$APP_REPLACEMENT"\n', { mode: 0o755 });
     const app = start(t, ['--mode=restart', 'first'], { surface: 'terminal' });
     await app.wait(/first restart/);
     app.child.kill("SIGINT");
@@ -93,6 +93,10 @@ syncBuiltinESMExports();
   assert.doesNotMatch(help.stdout, /http:\/\/|init-only|first init/);
   assert.equal((await exec(command, ["-h"], { env, timeout: 2000 })).stdout, help.stdout);
 
+  const call = (url: string, name: string, args: string[] = []) => fetch(`${url}@rpc/testdata/app/lifecycle/${name}`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build },
+    body: JSON.stringify(args), signal: AbortSignal.timeout(2000),
+  });
   await t.test("shows the page before initializing and holds RPCs", async t => {
     const argv = ["--mode=wait", "--text=-x", "-f", "-a", "--a", "--list", "a", "-l", "b", "first", "--", "-next", "tail"];
     const app = start(t, ["--ko-browser", ...argv], { surface: "page", openLog: join(out, "opened") });
@@ -100,17 +104,15 @@ syncBuiltinESMExports();
     const request = (path: string, init?: RequestInit) => fetch(new URL(path, url), { ...init, signal: AbortSignal.timeout(2000) });
     await app.wait(/second init/);
     assert.equal(buildId(await (await request("/")).text()), build);
-    const call = (name: string) => request(`/@rpc/testdata/app/lifecycle/${name}`, { method: "POST",
-      headers: { "Content-Type": "application/json", "X-App-Build": build }, body: "[]" });
-    const pending = call("read");
+    const pending = call(url, "read");
     const stream = request(`/@rpc/testdata/app/lifecycle/events?a=[]&b=${build}`);
     await Promise.all([app.wait(/arrived read/), app.wait(/arrived events/)]);
     app.child.stdin.write("ready\n");
     const expected = { flag: true, a: true, text: "-x", list: ["a", "b"], first: "first", next: "-next", tail: ["tail"], argv };
     assert.deepEqual(JSON.parse(await (await pending).json()), expected);
     assert.equal(await (await stream).text(), `data: ${JSON.stringify(JSON.stringify(expected))}\n\nevent: end\ndata:\n\n`);
-    assert.match(await (await call("late")).text(), /onInit/);
-    await call("quit");
+    assert.match(await (await call(url, "late")).text(), /onInit/);
+    await call(url, "quit");
     assert.deepEqual(await app.closed, [0, null]);
     assert.deepEqual(app.output().split("\n").filter(line => /^(init-only|first |second )/.test(line)),
       ["init-only", "first init", "second init", "second user", "first user"]);
@@ -125,11 +127,38 @@ syncBuiltinESMExports();
       if (event !== "end") assert.match(app.output(), /webview leave/);
     });
   }
-  await t.test('rejects a second onRestart registration', async t => {
+  await t.test('rejects a second init with a restart callback', async t => {
     const app = start(t, ['--mode=duplicate', 'first'], { surface: 'terminal' });
     assert.deepEqual(await app.closed, [1, null]);
-    assert.match(app.errors(), /onRestart.*already registered/i);
-    assert.doesNotMatch(app.output(), /second init|replacement:/);
+    assert.match(app.errors(), /restart.*already registered/i);
+    assert.match(app.output(), /second init\nfirst failed/);
+    assert.doesNotMatch(app.output(), /second failed|restart answer|replacement:/);
+  });
+  await t.test("restart checks the command before waiting and cancels on rejection", async t => {
+    const app = start(t, ["first"]);
+    const url = await app.wait(/http:\/\/127\.0\.0\.1:\d+\//);
+    assert.match(await (await call(url, "requestRestart", ["missing"])).json(), /lifecycle was not found on PATH/);
+    assert.equal(await (await call(url, "requestRestart", ["cancel"])).json(), "queued");
+    const read = await call(url, "read");
+    assert.equal(read.status, 200);
+    assert.equal(await (await call(url, "requestRestart", ["go"])).json(), "queued");
+    assert.equal((await call(url, "read")).status, 200);
+    assert.doesNotMatch(app.output(), /restart answer|first restart/);
+    await call(url, "releaseRestart");
+    assert.deepEqual(await app.closed, [0, null], app.errors());
+    assert.match(app.output(), /restart answer\nsecond restart\nfirst restart\nreplacement: first exec only/);
+  });
+  await t.test("reports a throwing restart callback without stopping", async t => {
+    const app = start(t, ["--mode=throw-restart", "first"]);
+    const url = await app.wait(/http:\/\/127\.0\.0\.1:\d+\//);
+    const error = once(app.child.stderr, "data", { signal: AbortSignal.timeout(2000) });
+    await call(url, "restartReady");
+    await error;
+    assert.equal(app.errors(), "Restart callback failed\n");
+    assert.equal((await call(url, "read")).status, 200);
+    await call(url, "quit");
+    assert.deepEqual(await app.closed, [0, null], app.errors());
+    assert.match(app.output(), /second user\nfirst user/);
   });
   for (const [mode, code, error] of [["fail", 1, /Init failed/], ["usage", 124, /Invalid combination/]] as const) {
     await t.test(`init rejects: ${mode}`, async t => {
@@ -148,8 +177,7 @@ syncBuiltinESMExports();
       app.child.kill("SIGTERM");
       await app.wait(/first shutdown/);
     }
-    const response = fetch(`${url}@rpc/testdata/app/lifecycle/read`, { method: "POST",
-      headers: { "Content-Type": "application/json", "X-App-Build": build }, body: "[]", signal: AbortSignal.timeout(2000) });
+    const response = call(url, "read");
     await app.wait(/arrived read/);
     if (mode === "held-fail") app.child.stdin.write("fail\n");
     assert.equal((await response).status, 503);

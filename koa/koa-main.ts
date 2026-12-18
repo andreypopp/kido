@@ -18,7 +18,7 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type PickerScope, type Program, type Scope } from "./koa-program.ts";
-import { onInit, onRestart, prepareRestart, refresh, stop, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -415,14 +415,11 @@ onInit({ options: {
       agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic, sendId);
       return true;
     };
-    onRestart(() => ({
-      args: restartArgs(rootView.state.sessionFile),
-      env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
-        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
-    }));
     const restartKoa = (agent: Agent, topic?: TopicId, sendId?: string): PromptResult => {
       try {
-        return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(prepareRestart()) };
+        const left = Promise.withResolvers<void>();
+        restart(left.promise);
+        return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(left.resolve) };
       } catch (error) {
         agent.view.feed.notify(`/restart: ${errorText(error)}`, "error", topic, sendId);
         return { disposition: "handled", action: { type: "none" }, row: true };
@@ -984,5 +981,9 @@ onInit({ options: {
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return shutdown;
+    return { stop: shutdown, restart: () => ({
+      args: restartArgs(rootView.state.sessionFile),
+      env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
+        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
+    }) };
 });

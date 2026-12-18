@@ -15,8 +15,8 @@ test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');
   const root = fileURLToPath(new URL('.', import.meta.url));
   const result = await build({ absWorkingDir: root, entryPoints: ['page/page.ts'], outdir: 'page', bundle: true, format: 'esm', platform: 'browser', target: 'safari26', jsx: 'automatic', write: false, metafile: true,
-    define: { 'process.env.NODE_ENV': '"production"' }, nodePaths: ['../webview/ui/node_modules'],
-    plugins: [appPlugin({ root, typescript, tsconfig: fileURLToPath(new URL('page/tsconfig.json', import.meta.url)) })],
+    define: { 'process.env.NODE_ENV': '"production"' }, tsconfig: join(root, 'tsconfig.json'),
+    plugins: [appPlugin({ root, typescript, tsconfig: join(root, 'tsconfig.json') })],
   });
   let bytes = 0;
   for (const output of Object.values(result.metafile.outputs)) {

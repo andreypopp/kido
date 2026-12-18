@@ -36,13 +36,15 @@ export async function refreshBuild() {
   const { build } = JSON.parse(await readFile(new URL("./build.json", import.meta.url), "utf8")) as { build: string };
   return { build, result: await refresh() };
 }
-import { onInit, onRestart } from ${JSON.stringify(app)};
+import { onInit } from ${JSON.stringify(app)};
 onInit({ options: { resume: { type: "flag", help: "Resume" }, resumed: { type: "flag", help: "Resumed" } } }, async (args, { argv }) => {
   if (!args.resume || args.resumed !== ${text === "after"} || argv.join() !== (args.resumed ? "--resume,--resumed" : "--resume")) throw new Error("Wrong app arguments");
   if (process.env.APP_WATCH_RESTART !== (args.resumed ? "yes" : undefined)) throw new Error("Wrong app environment");
-  onRestart(() => ({ args: ["--resume", "--resumed"], env: { APP_WATCH_RESTART: "yes" } }));
   text = ${JSON.stringify(text)};
-  return reason => { process.stdout.write(reason + " teardown\\n"); };
+  return {
+    restart: () => ({ args: ["--resume", "--resumed"], env: { APP_WATCH_RESTART: "yes" } }),
+    stop(reason) { process.stdout.write(reason + " teardown\\n"); },
+  };
 });
 `;
   const browser = (text: string) => `import { read } from "./notes.ts"; document.title = ${JSON.stringify(text)} + (await read()).text;`;
@@ -129,7 +131,8 @@ syncBuiltinESMExports();
   const typeReport = await diagnostics(syntaxStream) ?? await diagnostics(syntaxStream);
   assert.equal(typeReport?.source, "type check");
   assert.match(typeReport?.items[0]?.location ?? "", /^page\.ts\(1,\d+\)$/);
-  assert.match(typeReport?.items[0]?.message ?? "", /^TS2304: Cannot find name 'missingPageExport'/);
+  assert.equal(typeReport?.items[0]?.code, 2304);
+  assert.match(typeReport?.items[0]?.message ?? "", /^Cannot find name 'missingPageExport'/);
   const fresh = sse(await events(thirdBuild));
   assert.deepEqual(await diagnostics(fresh), typeReport);
   await fresh.close();
@@ -205,15 +208,15 @@ process.execve = (...args) => {
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
 import label from './label.txt' with { type: 'text' };
-import { onInit, prepareRestart } from 'ko:app';
-onInit(async () => async reason => {
+import { onInit, restart } from 'ko:app';
+onInit(async () => ({ async stop(reason) {
   if (reason !== 'restart') return;
   const socket = createConnection('gate');
   await once(socket, 'end');
-});
+} }));
 export async function read() { return label; }
 export async function preflight() {
-  try { prepareRestart(); return 'found'; } catch (error) { return (error as Error).message; }
+  try { restart(); return 'found'; } catch (error) { return (error as Error).message; }
 }`;
   await Promise.all([writeFile(notes, server), writeFile(page, `import { read, preflight } from './notes.ts'; void read(); void preflight();`),
     writeFile(label, 'original')]);

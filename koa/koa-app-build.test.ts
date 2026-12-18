@@ -26,7 +26,7 @@ test('the app plugin identifies upload positions and byte results', async t => {
   const config = join(dir, 'tsconfig.json');
   await writeFile(config, JSON.stringify({ compilerOptions: { target: 'ES2024', strict: true } }));
   const file = join(dir, 'bytes.ts');
-  const header = `"use server"; import type { Upload as Input } from ${JSON.stringify(join(root, '../webview/app/server.ts'))};`;
+  const header = `"use server"; import type { Upload as Input } from ${JSON.stringify(join(root, '../webview/app/types.ts'))};`;
   await writeFile(file, `${header}
     interface File { id: string }
     export async function put(this: void, name: string, file: Input, thumbnail: Input) { return file.size + thumbnail.size; }

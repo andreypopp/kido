@@ -75,7 +75,7 @@ only builds.
 ```ts
 import { onInit } from "ko:app";
 onInit(async (args, ctx) => { … });
-onInit(spec, async (args, ctx) => { …; return reason => { … }; });
+onInit(spec, async (args, ctx) => { …; return { stop: reason => { … } }; });
 ```
 
 - **The name.** `@kido/app` becomes `ko:app`. The name resolves only
@@ -92,8 +92,10 @@ onInit(spec, async (args, ctx) => { …; return reason => { … }; });
   call throws. Any module of the server graph can call it, also one
   without the directive that a server module imports. `serve`
   leaves the API, and `--main` goes.
-- `f: (args: Args<Spec>, ctx: Init) => Promise<void | Teardown>`,
-  with `Teardown = (reason: StopReason) => void | Promise<void>`.
+- `f: (args: Args<Spec>, ctx: Init) => Promise<void | Lifecycle>`,
+  with `Lifecycle = { stop?: Teardown; restart?: … }` ("Eight
+  simplifications", 4) and `Teardown = (reason: StopReason) => void
+  | Promise<void>`.
 - `Init = { view: Webview; argv: readonly string[] }`. `view` is the
   SDK's (the surface with the reopened page's path, `supported`,
   `status`, `show`); `argv` is the raw arguments without koapp's own
@@ -159,7 +161,7 @@ type Args<S extends ArgSpec> =
   & { [P in NonNullable<S["positionals"]>[number] as P["name"]]: P extends { type: "one" } ? string
       : P extends { type: "rest" } ? string[] : string | undefined };
 
-function onInit<const S extends ArgSpec>(spec: S, f: (args: Args<S>, ctx: Init) => Promise<void | Teardown>): void;
+function onInit<const S extends ArgSpec>(spec: S, f: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle>): void;
 ```
 
 A key of `options` is the long name; `value` is the placeholder of
@@ -209,7 +211,7 @@ onInit({ options: {
   and keeps it, because the runtime starts its helpers when it
   serves, before the init. **The init** binds the program, publishes
   `life: starting` and starts the background start (pi's package,
-  the SDK, the root). It returns koa's shutdown as the teardown. So
+  the SDK, the root). It returns koa's shutdown as `stop`. So
   the feed answers within milliseconds, and koa starts with no page:
   a spawned or restored agent that no client shows runs.
 - **Before the SDK.** The root's view exists from the init, made
@@ -224,10 +226,10 @@ onInit({ options: {
   goes.
 - **`--metrics` stays koa's**: its records are the stamps of koa's
   page for koa's feed, through koa's own call.
-- **`/restart`** calls `prepareRestart()` before its reply: without
-  a command koa notifies the error, the reply has no reload action
-  and koa keeps running. After the page's `leave`, koa's pending
-  stop calls the returned function. koa's `onRestart` gives
+- **`/restart`** calls `restart(after)` in the request ("Eight
+  simplifications", 5): without a command koa notifies the error,
+  the reply has no reload action and koa keeps running. `after`
+  resolves at the page's `leave`. The `restart` of koa's init gives
   `ctx.argv`, where `--session=FILE` replaces the session options
   when the root has a file, and `KOA_RELOAD` and the token as `env`.
   The OSC 7577 report uses the same arguments.
@@ -307,17 +309,14 @@ options are defaults and `--ko-` flags, which `koapp build`, `check`
 and `run` take; `run` removes them before the app's arguments.
 
 - The HTML is the file with the page's name and `.html` beside it,
-  when it exists; the browser tsconfig is `tsconfig.json` beside the
-  page, when it exists. koa needs no flag for these.
-- `--ko-node-path DIR` and `--ko-external PKG` repeat. A flag's
-  path is relative to the working directory. A `--ko-external`
+  when it exists. The tsconfig is the root's ("Eight
+  simplifications", 1 and 2).
+- `--ko-external PKG` repeats. A `--ko-external`
   package stays a bare import in `koapp build`'s tree, where the
   install supplies it; in a tree of the cache, which has no
   `node_modules`, the build writes the import as the absolute path
   that the name has from the app's root, and a name that does not
-  resolve there is a build error. koa holds its flags in two places:
-  `koa/Makefile`, which its check script inherits, and the launcher
-  `koa/koa`.
+  resolve there is a build error. koa has no flag.
 - **No files beside the bundle** (user): `--ko-file` goes. An app
   imports a file that it reads with an import attribute, `with {
   type: "text" }` or `with { type: "json" }`, and the build puts it
@@ -355,8 +354,8 @@ and `run` take; `run` removes them before the app's arguments.
    imported text and JSON files, the tsconfigs,
    `node_modules/.package-lock.json` of each `node_modules` that a
    graph read, and koapp's build sources with its own lock marker.
-   The tsconfigs are the ones the build read and each file that
-   they extend by a path. A lock marker that does not exist is
+   The tsconfigs are the root's and each file that it extends by a
+   path. A lock marker that does not exist is
    recorded as absent, and a hit needs it absent still; a change in
    that `node_modules` is then not seen. A new file that changes a
    resolution and no input is not seen either; removing the slot
@@ -412,28 +411,19 @@ and nothing changes for it.
   A tree does not change, so the read needs no second look at the
   manifest. So `/reload` reloads the pi sessions and takes a page
   that is already published by another `koapp run` of the page.
-- **`onRestart(f)`** is new in `ko:app`, with `f: () => { args:
-  string[]; env: Record<string, string> }`. It is the app's answer
-  to "how does this app start again", for every restart: the app's
-  own and the watcher's. The runtime calls it once, synchronously,
-  before the stop, so the stop's deadline cannot lose the answer.
-  `env` is added to the new process's environment only, never to
-  this process's, so no child of the app sees it. Without a
-  registration the answer is `ctx.argv` and no `env`. An app
-  registers at most one, in its init.
-- **`prepareRestart()`** is new in `ko:app`. It finds the command
-  of a new start now and throws when there is none; it returns `()
-  => void`, which asks `onRestart`, stops with the reason `restart`
-  and then replaces the process with that command. Two steps,
-  because an app answers its page between them, and a restart that
-  cannot run must fail before that answer. A source install runs
-  `koapp run PAGE` with the page and flags of `current` and the
-  arguments, which builds on a miss; a built app runs the launcher
-  of its name that `PATH` names at the preparation
-  (docs/design-koa.md, "Reload, restart and failure"). The runtime
-  adds its own `--ko-` options again. An `execve` that fails after
-  the stop is printed, and the process exits 1. `KOA_CHECKOUT` and
-  koa's own `execve` go.
+- **A restart** ("Eight simplifications", 4 and 5) asks the init's
+  `restart` for the arguments and the environment once,
+  synchronously, before the stop, so the stop's deadline cannot
+  lose the answer. It is the app's one answer for every restart:
+  its own and the watcher's. `env` is added to the new process's
+  environment only, never to this process's, so no child of the app
+  sees it. A source install runs `koapp run PAGE` with the page and
+  flags of `current` and the arguments, which builds on a miss; a
+  built app runs the launcher of its name that `PATH` names at the
+  call of `restart` (docs/design-koa.md, "Reload, restart and
+  failure"). The runtime adds its own `--ko-` options again. An
+  `execve` that fails after the stop is printed, and the process
+  exits 1. `KOA_CHECKOUT` and koa's own `execve` go.
 
 **Watch.** `koapp run PAGE --ko-watch` replaces `koapp dev` (user):
 `dev.ts` becomes the watch mode of `run`, with its process model
@@ -447,9 +437,9 @@ writes in place and removes at its stop; it publishes no tree and
 does not replace `current`, so two watches and a plain run of one
 page do not meet. The restart in place gives the directory with the
 prepared bundle to the new process as `--ko-watch-restart=DIR`,
-which starts from it without a build. A prepared restart under watch runs
+which starts from it without a build. An app's `restart()` under watch runs
 `koapp run PAGE --ko-watch` without that option, so it builds. Both
-ask `onRestart`, so a server edit keeps koa's session and token. The
+ask the init's `restart`, so a server edit keeps koa's session and token. The
 sweep takes a watch directory that was left, by the rule of a
 tree. Under watch an edit of koa's program ends
 the running work at once, so watch is for page work. `koapp build
@@ -537,10 +527,219 @@ of `make -C koa build`. Unit 2 changes ko with koa.
    picker's two.
 5. **Watch and restart; koa moves.** `dev` becomes `--ko-watch`; its
    tests move with it, and one passes `--resume` to the app.
-   A prepared restart runs `koapp run` again with the flags of `current`, and in a
+   `restart()` runs `koapp run` again with the flags of `current`, and in a
    built app the launcher on `PATH`; `refresh()` takes a page that
    another run published. koa's reload and restart tests move from
    `KOA_CHECKOUT` to these; `koa/koa` starts koa in a browser.
+
+## Eight simplifications
+
+Status: design, approved by the user as a unit. Line numbers are of
+commit 2cecac035.
+
+### 1 and 2. One tsconfig, and no `--ko-node-path`
+
+**The rule.** koapp reads one `tsconfig.json`, the one in the app's
+root: its `compilerOptions`, its `paths` and the declaration files
+that it lists apply to both sides, in the bundles and in the check.
+koapp sets `lib`, `types` and the module options of each side
+itself. A file imported `with { type: "text" }` is a string, with
+any extension that is not source code.
+
+- `paths` is the one mechanism for a package outside the usual
+  `node_modules`: esbuild and TypeScript both read it, with the same
+  priority. A fallback directory (`nodePaths`) has no equal in
+  TypeScript, so the flag cannot feed the check truly.
+- `webview/app/build.ts`: `AppInput` (199) loses `tsconfig`;
+  `buildApp` (219-230) reads the root config once through
+  `parseConfigFile`, makes its `paths` absolute and writes them,
+  with `ko:app`, into the generated graph config, which both
+  bundles use; `nodePaths` and `browserConfig` go. `checkApp`
+  (351-405): `base`, `browserRoots` and `browserPaths` go; the
+  server and browser projects get the same absolute `paths`; the
+  browser project's roots are the browser graph only.
+- Text: `AppGraph` gets `text: string[]`, the extensions of the
+  files that either graph imports with `type: "text"`, recorded in
+  the plugin's resolve hook (95). `checkApp` writes a generated
+  declaration file with one `declare module "*.EXT"` for each and
+  gives it to both projects. A text import of `.ts`, `.tsx`, `.js`,
+  `.json` or `.css`, or of a file with no extension, is a build
+  error.
+- `webview/app/cli.ts` (6, 16, 33, 46-51) and `slot.ts` (7, 39-40):
+  `--ko-node-path`, `nodePaths`, the page's `tsconfig` candidate
+  and `BuildFlags.nodePaths` go. `run.ts` (58) and `dev.ts` (36-38)
+  lose the page tsconfig.
+- **Delete:** `webview/app/text.d.ts`; the flag; the tsconfig beside
+  the page as an input.
+- **Tests that fail first:** a `paths` entry of the root config
+  resolves a package for the page's bundle, the server's bundle and
+  both projects of the check; `--ko-node-path` is a usage error; a
+  `tsconfig.json` beside the page has no effect; `import x from
+  "./a.data" with { type: "text" }` passes the check with no
+  declaration of the app; a text import of `.json` is a build error.
+- **A package with separate types** has two targets in `paths`:
+  its `@types` package first, then the package. TypeScript takes
+  the first target that resolves and never goes on (measured:
+  with the package first, TypeScript 7.0.2 stops there with TS7016).
+  The bundler finds no code in a declaration package and goes on to
+  the second. A package with its own declarations has one target.
+- **koa.** `koa/tsconfig.json` gets `react`, `react/jsx-runtime`,
+  `react-dom` and `react-dom/client`, each as those two targets in
+  `../webview/ui/node_modules`. `KOAPP_FLAGS` of `koa/Makefile` (5)
+  and the flag in `koa/koa` (6) go. `koa/page/tsconfig.json` goes
+  when nothing else reads it. koa's own `tsc` gets its text
+  declarations from a file of koa.
+- **To verify first:** with the types first, that TypeScript takes
+  the declarations and that esbuild bundles React from the second
+  target, for all four names. The present build is the evidence
+  that esbuild passes over a declaration target: koa's page
+  tsconfig maps these names to `@types` now. If it fails, stop and
+  report.
+
+### 3. `RpcError` has `data` on both sides
+
+**The rule.** `throw new RpcError(message, data)` in a server
+function arrives in the page as an `RpcError` with that `message`
+and `data`. Any other error that the function throws arrives as an
+`RpcError` with its message and no `data`; the wire does not
+change. A failure that the function did not throw (the proxy, the
+connection, a limit, another build) is a `TransportError`.
+
+- `webview/app/types.ts`: `export class RpcError extends Error {
+  readonly data: unknown; constructor(message: string, data?:
+  unknown) }`. It is one class in one shared file, so a module that
+  both halves import has one `RpcError`.
+- `webview/app/client.ts` (8-15): `export class TransportError
+  extends Error { readonly cause: { type: "failed"; status: number |
+  undefined } | { type: "reload" } }`. Line 27 makes `new
+  RpcError(message, data)`; every site that now makes `transport` or
+  `reload` (31, 47, 58, 69, 85, 144, 164, 190, 199, 239-264) makes a
+  `TransportError`; the `instanceof` tests that pass an error on
+  (84, 163, 189, 264) accept both classes.
+- `webview/app/server.ts` (27-34): the class goes; `app.ts` and
+  `client.ts` export the shared one.
+- **Delete:** both present classes and `cause.type: "server"`.
+- **Tests that fail first:** a thrown `RpcError("no", { code: 1 })`
+  gives `error.data` equal to `{ code: 1 }` in the page, for a call,
+  a stream, an upload call and a byte call; a status of the proxy
+  gives a `TransportError` with that status; a server with another
+  build gives `cause.type` `reload`.
+- **koa.** `koa/page/call.ts` (10-11) reads `error.data` of an
+  `RpcError`.
+
+### 4. `onInit` is the one registration
+
+**The rule.** `onInit` is the only registration. What its callback
+returns says how the app stops and how it starts again.
+
+- `webview/app/lifecycle.ts` (7-9, 25-29): `export type Lifecycle =
+  { stop?: Teardown; restart?: () => { args: string[]; env:
+  Record<string, string> } }`; the callback is `(args, ctx) =>
+  Promise<void | Lifecycle>`. The separate restart registration
+  (25-29) and `initialising` go. `start` (119-123) keeps `stop` of
+  each result and the one `restart`; a second init that returns
+  `restart` fails the start as a rejected init does.
+- A restart before the inits have resolved uses `ctx.argv` and no
+  `env`, as an app without `restart`.
+- **Delete:** that registration and its export in `app.ts`; the
+  bare function as a return value.
+- **Tests that fail first:** `restart` of the returned record gives
+  the arguments and the environment of a restart, also under watch,
+  and runs before the first `stop`; two inits with `restart` exit 1
+  after the first one's `stop`; `ko:app` has no other registration.
+- **koa.** The init of `koa/koa-main.ts` returns `{ stop: shutdown,
+  restart }`, with the body of its present registration (418).
+
+### 5. `restart()`
+
+**The rule.** `restart()` starts the app again. It throws, with
+nothing stopped, when there is no command for the new start. With a
+promise, `restart(after)`, the stop waits for it, for an app that
+answers its page first; a rejection cancels the restart.
+
+- `webview/app/lifecycle.ts` (36-43, 62-72): `export function
+  restart(after?: Promise<void>): void`. It finds the command now
+  (`restartCommand`) and throws; then, after `after`, it asks the
+  init's `restart` and stops with the reason `restart`. The watcher
+  keeps its internal entry for the prepared mode.
+- **Delete:** the function that returns a function (36-43).
+- **Tests that fail first:** without a launcher on `PATH`,
+  `restart()` throws, no `stop` runs and the app serves on;
+  `restart(after)` runs no `stop` before `after` resolves, and the
+  command is the one found at the call; a rejected `after` leaves
+  the app running.
+- **koa.** `/restart` (`koa/koa-main.ts` 425) makes `const left =
+  Promise.withResolvers<void>()`, calls `restart(left.promise)` in
+  the request, where a throw is the present error notice with no
+  reload action, and gives `left.resolve` to `prepareStop`.
+
+### 6. Every parameter is required
+
+**The rule.** No parameter is optional. A function that can be
+cancelled declares `signal: AbortSignal` as its last parameter: the
+caller passes its signal there, and the function gets the server's.
+
+- The cost: a caller of such a function always passes a signal. In
+  return the page's argument count is fixed, so no argument can
+  land in the signal's place, and the rule has no exception.
+  Optional trailing parameters for all were rejected: the registry
+  would need each function's arity, and `f(a, undefined, c)` would
+  still arrive as `null`.
+- `webview/app/json.d.ts` (19-27): `Last` and `Values` lose
+  `Required`; the optional test of `ParametersCheck` covers every
+  parameter, the signal too, with the message `parameter N:
+  optional`.
+- **Delete:** nothing else; `url(fn, …)` keeps its form without the
+  signal.
+- **Tests that fail first:** `signal?: AbortSignal` fails the check
+  for a call, a stream and a byte call, with the one-line message of
+  item 8.
+- **koa.** `pathPreview` of `koa/koa-files.ts` (13) takes `signal:
+  AbortSignal`, and its `await` callers pass one. The shelf example
+  (`shelf.ts` 46, 60) and its page change the same way.
+
+### 7. A usage error of `koapp` exits 124
+
+**The rule.** A usage error exits 124, of `koapp` and of an app;
+`--help` prints the usage and exits 0.
+
+- `webview/app/cli.ts` (8-44, 78-81): each `throw new Error(usage)`
+  is `throw new UsageError(usage)` of `args.ts`; the catch sets 124
+  for it and 1 otherwise. `koapp --help` and `koapp -h` print the
+  usage on stdout and exit 0.
+- **Tests that fail first:** `koapp`, `koapp run`, `koapp build PAGE`
+  without `--out` and an unknown `--ko-` flag of `build` exit 124
+  with the usage on stderr; `koapp --help` exits 0; a build error
+  still exits 1.
+- **koa.** Nothing.
+
+### 8. One line for each value that is not JSON
+
+**The rule.** `koapp check` prints one line for each offending
+value: the file and line of the function, then `MODULE.NAME PATH:
+REASON`, such as `notes.ts(12): error: notes.read result.created:
+not JSON (an object with methods)`.
+
+- `webview/app/json.d.ts` (7-15): the object case of `Json` first
+  asks whether a property is a function; then it gives the one
+  message `${Path}: not JSON (an object with methods)` and does not
+  go into the members, so a `Date` is one line and not forty.
+  `bigint` and `symbol` get their names as the reason.
+- `webview/app/build.ts`: `ServerExport` (15) gets `line`, from the
+  declaration in the plugin. `checkApp` reads the failures through
+  the TypeScript API, not from the checker's text: for each line of
+  the generated `check.ts` it takes the type of the check and
+  prints one line for each string-literal member, in the form
+  above. TypeScript 7 prints an alias and not the messages when a
+  function has several faults, so the text is no source. The
+  TS2344 diagnostics of `check.ts` do not print; other diagnostics
+  pass as they are. One route for one fault and for many.
+- **Tests that fail first:** a `Date` in a result, a function in a
+  nested array of a parameter, an `any`, and an optional parameter
+  each give exactly one line with the file, the line and the path;
+  the output has no `TS2344`; two faults in one function give two
+  lines.
+- **koa.** Nothing.
 
 ## The command
 

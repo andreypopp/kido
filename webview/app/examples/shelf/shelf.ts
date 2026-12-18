@@ -43,7 +43,7 @@ export async function remove(id: string): Promise<void> {
   await rm(imageDir(id), { recursive: true, force: true });
 }
 
-export async function* changes(signal?: AbortSignal): AsyncGenerator<{ count: number }> {
+export async function* changes(signal: AbortSignal): AsyncGenerator<{ count: number }> {
   const watcher = watch(dir, { signal });
   const events = on(watcher, "change", { signal, close: ["close"] });
   try {
@@ -57,7 +57,7 @@ export async function* changes(signal?: AbortSignal): AsyncGenerator<{ count: nu
   }
 }
 
-export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: string }> {
+export async function add(file: Upload, signal: AbortSignal): Promise<{ id: string }> {
   if (!imageType.test(file.type)) throw new Error("Choose a PNG, JPEG, GIF, WebP or AVIF image");
   const id = randomUUID();
   const staging = join(dir, `.${id}`);
@@ -70,7 +70,7 @@ export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: str
       }
     }, createWriteStream(join(staging, "image")), { signal });
     await writeFile(join(staging, "file.json"), JSON.stringify({ name: file.name || "Image", type: file.type }), { signal });
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     await rename(staging, imageDir(id));
     return { id };
   } finally {

@@ -32,7 +32,9 @@ async function hit(dir: string) {
   } catch (error) { missing(error as NodeJS.ErrnoException); }
 }
 
-export async function run(o: AppInput & { candidates: readonly string[] }, args: string[], watch?: {
+export type RunInput = AppInput & { candidateHtml: string };
+
+export async function run(o: RunInput, args: string[], watch?: {
   prepared?: string; report(error: unknown): string;
 }) {
   if (watch) {
@@ -49,13 +51,12 @@ export async function run(o: AppInput & { candidates: readonly string[] }, args:
     try {
       const started = BigInt(Date.now()) * 1_000_000n + 999_999n;
       const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources]);
-      const optional = new Set([...o.candidates, join(import.meta.dirname, "node_modules/.package-lock.json")]);
+      const optional = new Set([o.candidateHtml, join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
       const tracked = new Set<string>();
       const source = { ...o, runtime: "source", dir: temporary, inputs: tracked } as const;
       const result = await buildApp(source);
       const assembled = await assemble(source, result);
       if (o.html) inputs.add(o.html);
-      if (o.tsconfig) inputs.add(o.tsconfig);
       for (const input of tracked) {
         const parts = input.split(sep);
         const index = parts.indexOf("node_modules");

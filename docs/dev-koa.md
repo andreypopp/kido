@@ -41,10 +41,10 @@ the Node side with `koa/tsconfig.json`. `koapp check` checks the
 whole server program through the server modules, which reach
 `koa-main.ts`, so an exported value of koa's program needs a type
 that TypeScript can name (design-node-app.md, "The static checks").
-The page goes through `koapp check`, which takes
-`koa/page/tsconfig.json` beside the page, so its options stay in
-that file, and `--ko-node-path` for the UI packages of
-`webview/ui/`. The page check
+The page goes through `koapp check` with the same
+`koa/tsconfig.json`, whose `paths` map the UI packages of
+`webview/ui/` to their `@types` first and their code second, for the
+check and the bundles alike. The page check
 has DOM globals only, and it gets the types of the server modules
 from the server declarations that the check emits, with no
 hand-written copy. Like every app's

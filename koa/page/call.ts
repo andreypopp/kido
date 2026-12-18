@@ -7,8 +7,8 @@ export function callSignal(signal?: AbortSignal): AbortSignal {
 }
 
 export function refusal(error: unknown): Refusal | undefined {
-  if (!(error instanceof RpcError) || error.cause.type !== 'server') return;
-  const data = error.cause.data;
+  if (!(error instanceof RpcError)) return;
+  const data = error.data;
   if (isRefusal(data)) return data;
 }
 

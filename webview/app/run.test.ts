@@ -33,8 +33,8 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   await Promise.all([
     writeFile(join(root, "package.json"), '{"type":"module"}'), writeFile(page, browser), writeFile(server, rpc),
     writeFile(html, '<title>Fixture HTML</title><!-- style --><!-- script -->'), writeFile(file, "first"),
-    writeFile(join(pages, "tsconfig.json"), '{"extends":"./base.json"}'), writeFile(base, config),
-    writeFile(join(pages, "label.ts"), 'export const title = "resolved by page config";'),
+    writeFile(join(root, "tsconfig.json"), '{"extends":"./pages/base.json"}'), writeFile(base, config),
+    writeFile(join(pages, "label.ts"), 'export const title = "resolved by root config";'),
     writeFile(join(packages, "fixture-pkg", "index.js"), 'globalThis.fixturePackage = true;'),
   ]);
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache };
@@ -50,7 +50,7 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   const initialTree = await tree();
   const document = async () => readFile(join(await tree(), "index.html"), "utf8");
   assert.match(await document(), /Fixture HTML/);
-  assert.match(await document(), /resolved by page config/);
+  assert.match(await document(), /resolved by root config/);
   const child = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture", "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
   const [url, started] = await Promise.all([child.address(), child.stdout(/^pid=/)]);
   assert.equal(started, `pid=${child.pid} fixture --name fixture`);
@@ -183,15 +183,21 @@ test("source restart builds again after an imported text edit", { timeout: 15000
   await writeFile(page, 'import { read, again } from "./rpc.ts"; document.title = await read(); document.onclick = () => void again();');
   await writeFile(support, "old");
   await writeFile(server, `"use server";
-import { onInit, onRestart, prepareRestart } from "ko:app";
+import { onInit, restart } from "ko:app";
 import label from "./support.txt" with { type: "text" };
 export async function read() { return label; }
 onInit(async () => {
   if (process.env.APP_RESTARTED) console.log("support=" + await read());
-  onRestart(() => ({ args: [], env: { APP_RESTARTED: "yes" } }));
-  return reason => { console.log(reason, process.env.APP_RESTARTED); };
+  return {
+    restart: () => ({ args: [], env: { APP_RESTARTED: "yes" } }),
+    stop(reason) { console.log(reason, process.env.APP_RESTARTED); },
+  };
 });
-export async function again(): Promise<void> { setImmediate(prepareRestart()); }
+export async function again(): Promise<void> {
+  const reply = Promise.withResolvers<void>();
+  restart(reply.promise);
+  setImmediate(reply.resolve);
+}
 `);
   const child = browserChild(t, process.execPath, [cli, "run", page], { cwd, env: { XDG_CACHE_HOME: cwd } });
   const url = await child.address();

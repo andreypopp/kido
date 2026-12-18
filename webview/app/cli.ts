@@ -1,11 +1,14 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
+import { formatCheck } from "./dev-diagnostics.ts";
+
+const flags = "[--ko-external PKG]…";
+const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
 function parseArgs([command, page, ...options]: string[]) {
-  const flags = "[--ko-node-path DIR]… [--ko-external PKG]…";
-  const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
-  if ((command !== "build" && command !== "check" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new Error(usage);
+  if ((command !== "build" && command !== "check" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new UsageError(usage);
   const entry = resolve(page), pageDir = dirname(entry);
   let root = pageDir;
   while (!existsSync(join(root, "package.json"))) {
@@ -13,7 +16,7 @@ function parseArgs([command, page, ...options]: string[]) {
     if (parent === root) { root = pageDir; break; }
     root = parent;
   }
-  const external: string[] = [], nodePaths: string[] = [], args: string[] = [];
+  const external: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
@@ -21,39 +24,37 @@ function parseArgs([command, page, ...options]: string[]) {
     if (command === "run" && option === "--") { args.push(...options.slice(i)); break; }
     const [flag, inline] = option.split(/=(.*)/s, 2);
     if (command === "run" && flag === "--ko-watch") {
-      if (watch || inline !== undefined) throw new Error(usage);
+      if (watch || inline !== undefined) throw new UsageError(usage);
       watch = true;
       continue;
     }
     if (command === "run" && flag === "--ko-watch-restart") {
-      if (prepared || !inline) throw new Error(usage);
+      if (prepared || !inline) throw new UsageError(usage);
       prepared = inline;
       continue;
     }
-    const list = flag === "--ko-external" ? external : flag === "--ko-node-path" ? nodePaths : undefined;
-    if (list) {
+    if (flag === "--ko-external") {
       const value = inline ?? options[++i];
-      if (!value || inline === undefined && value.startsWith("-")) throw new Error(usage);
-      list.push(flag === "--ko-external" ? value : resolve(value));
+      if (!value || inline === undefined && value.startsWith("-")) throw new UsageError(usage);
+      external.push(value);
     } else if (command === "run") args.push(option);
     else if (command === "build" && (option === "--out" || option === "--name") && !values.has(option)) {
       const value = options[++i];
-      if (!value || value.startsWith("-")) throw new Error(usage);
+      if (!value || value.startsWith("-")) throw new UsageError(usage);
       values.set(option, value);
-    } else throw new Error(usage);
+    } else throw new UsageError(usage);
   }
   const name = basename(entry, extname(entry));
-  const html = join(pageDir, `${name}.html`), tsconfig = join(pageDir, "tsconfig.json");
-  const app = { root, entry, html: existsSync(html) ? html : undefined, tsconfig: existsSync(tsconfig) ? tsconfig : undefined,
-    external, nodePaths } satisfies AppInput;
+  const html = join(pageDir, `${name}.html`);
+  const app = { root, entry, html: existsSync(html) ? html : undefined, external } satisfies AppInput;
   if (command === "run") {
-    if (prepared && !watch) throw new Error(usage);
-    return { command, app: { ...app, candidates: [html, tsconfig, join(root, "tsconfig.json")] }, args, watch, prepared } as const;
+    if (prepared && !watch) throw new UsageError(usage);
+    return { command, app: { ...app, candidateHtml: html }, args, watch, prepared } as const;
   }
   const bundled = { ...app, runtime: "bundled" } as const;
   if (command === "build") {
     const out = values.get("--out");
-    if (!out) throw new Error(usage);
+    if (!out) throw new UsageError(usage);
     return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name } as const;
   }
   return { command, app: bundled } as const;
@@ -66,17 +67,23 @@ function report(error: unknown): string {
 }
 
 try {
-  const options = parseArgs(process.argv.slice(2));
-  if (options.command === "run") {
-    const { run } = await import("./run.ts");
-    await run(options.app, options.args, options.watch ? { prepared: options.prepared, report } : undefined);
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    process.stdout.write(`${usage}\n`);
   } else {
-    const { assemble, buildApp, checkApp, installApp } = await import("./build.ts");
-    const result = await buildApp(options.app);
-    await checkApp(options.app, result);
-    if (options.command === "build") await installApp(options, await assemble(options.app, result));
+    const options = parseArgs(args);
+    if (options.command === "run") {
+      const { run } = await import("./run.ts");
+      await run(options.app, options.args, options.watch ? { prepared: options.prepared, report } : undefined);
+    } else {
+      const { assemble, buildApp, checkApp, installApp } = await import("./build.ts");
+      const result = await buildApp(options.app);
+      const diagnostics = await checkApp(options.app, result);
+      if (diagnostics.length) throw new Error(formatCheck(diagnostics));
+      if (options.command === "build") await installApp(options, await assemble(options.app, result));
+    }
   }
 } catch (error) {
   report(error);
-  process.exitCode = 1;
+  process.exitCode = error instanceof UsageError ? 124 : 1;
 }

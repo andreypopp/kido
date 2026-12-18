@@ -163,7 +163,7 @@ async function checkout(t: TestContext) {
     .map(name => cp(join(import.meta.dirname, name), join(source, name), { recursive: true })));
   await symlink(web, join(dir, 'webview'));
   await symlink(join(import.meta.dirname, 'node_modules'), join(source, 'node_modules'));
-  const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts'), '--ko-node-path', join(web, 'ui/node_modules')];
+  const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts')];
   return { source, program, cache: join(dir, 'cache'), scope: { after(hook: () => unknown) { hooks.push(hook); } } };
 }
 

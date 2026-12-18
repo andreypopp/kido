@@ -18,7 +18,7 @@ import { bytesUrl } from './koa-program-fixture.ts';
 import type { Attachment } from './koa-records.ts';
 import { RpcError } from '../webview/app/client.ts';
 
-const rpcFailure = ({ error, message, data }: { error?: string; message?: string; data?: unknown }) => new RpcError(message ?? error ?? 'Request failed', { type: 'server', data });
+const rpcFailure = ({ error, message, data }: { error?: string; message?: string; data?: unknown }) => new RpcError(message ?? error ?? 'Request failed', data);
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -1114,7 +1114,7 @@ const stateRecord=applyState;applyState=(record,...args)=>{if(record.view.type==
 let callApi = (path, body, signal) => {
   const reply=topicHost.request(path,body);
   if(!reply)return invoke(path,body,signal);
-  if(reply.status!==200)return Promise.reject(new RpcError('pi session changed',{type:'server',data:{kind:'stale'}}));
+  if(reply.status!==200)return Promise.reject(new RpcError('pi session changed',{kind:'stale'}));
   for(const record of reply.records)apply(record);
   return Promise.resolve({});
 };

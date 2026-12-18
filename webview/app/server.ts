@@ -11,7 +11,7 @@ import { webview, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
-import type { Upload } from "./types.ts";
+import { RpcError, type Upload } from "./types.ts";
 
 const MAX_TARGET = 8192;
 const MAX_BODY = 1024 * 1024;
@@ -21,17 +21,6 @@ export type Module = {
   streams: Record<string, (...args: never[]) => AsyncGenerator<unknown>>;
   bytes: Record<string, (...args: never[]) => Promise<Blob>>;
 };
-
-export type { Upload } from "./types.ts";
-
-export class RpcError extends Error {
-  readonly data?: unknown;
-
-  constructor(message: string, data?: unknown) {
-    super(message);
-    this.data = data;
-  }
-}
 
 export const frame = (json: string): string => `data: ${json}\n\n`;
 

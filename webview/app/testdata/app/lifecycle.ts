@@ -1,6 +1,9 @@
 "use server";
 import { readFile } from "node:fs/promises";
-import { onInit, onRestart, prepareRestart, stop, UsageError } from "ko:app";
+import * as app from "ko:app";
+
+const { onInit, restart, stop, UsageError } = app;
+if (Object.hasOwn(app, "onRestart") || Object.hasOwn(app, "prepareRestart")) throw new Error("Old lifecycle exports");
 
 let value: unknown;
 let initialized = false;
@@ -23,18 +26,19 @@ onInit({ options: {
   console.log("first init");
   const { mode: _, ...values } = args;
   value = { ...values, argv };
-  if (args.mode === 'restart' || args.mode === 'duplicate') {
-    const answer = () => { console.log('restart answer'); return { args: [args.first], env: { APP_REPLACEMENT: 'exec only' } }; };
-    onRestart(answer);
-    if (args.mode === 'duplicate') onRestart(answer);
-    const restart = prepareRestart();
-    setImmediate(restart);
-  }
-  return async reason => {
-    console.log(`first ${reason}`);
-    if (args.mode === 'restart' && process.env.APP_REPLACEMENT) console.log('replacement environment leaked');
-    if (args.mode === "restart") await new Promise(() => {});
-    if (args.mode === "teardown") await new Promise<void>(resolve => process.stdin.once("data", () => resolve()));
+  if (args.mode === "restart") setImmediate(() => restart());
+  return {
+    restart() {
+      if (args.mode === "throw-restart") throw new Error("Restart callback failed");
+      console.log("restart answer");
+      return { args: [args.first], env: { APP_REPLACEMENT: "exec only" } };
+    },
+    async stop(reason) {
+      console.log(`first ${reason}`);
+      if (args.mode === "restart" && process.env.APP_REPLACEMENT) console.log("replacement environment leaked");
+      if (args.mode === "restart") await new Promise(() => {});
+      if (args.mode === "teardown") await new Promise<void>(resolve => process.stdin.once("data", () => resolve()));
+    },
   };
 });
 onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args, { argv }) => {
@@ -45,7 +49,10 @@ onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args
   if (argv.includes("--mode=wait") || argv.includes("--mode=held-fail")) await new Promise<void>(resolve => process.stdin.once("data", () => resolve()));
   if (argv.includes("--mode=held-fail")) throw new Error("Held init failed");
   initialized = true;
-  return reason => { console.log(`second ${reason}`); };
+  return {
+    stop(reason) { console.log(`second ${reason}`); },
+    restart: argv.includes("--mode=duplicate") ? () => ({ args: [], env: {} }) : undefined,
+  };
 });
 const conflict = process.env.APP_CONFLICT;
 if (conflict === "flag" || conflict === "help" || conflict === "ko-reserved" || conflict === "first") {
@@ -63,3 +70,22 @@ export async function read(): Promise<string> {
 export async function* events() { yield await read(); }
 export async function late() { onInit(async () => {}); }
 export async function quit() { setImmediate(() => stop("user")); }
+
+let pending: PromiseWithResolvers<void>;
+export async function requestRestart(mode: "missing" | "cancel" | "go") {
+  const path = process.env.PATH;
+  try {
+    if (mode === "missing") process.env.PATH = "";
+    pending = Promise.withResolvers<void>();
+    restart(pending.promise);
+    if (mode === "cancel") pending.reject(new Error("Canceled"));
+    if (mode === "go") process.env.PATH = "";
+    return "queued";
+  } catch (error) {
+    return (error as Error).message;
+  } finally {
+    if (mode !== "go") process.env.PATH = path;
+  }
+}
+export async function releaseRestart() { setImmediate(pending.resolve); }
+export async function restartReady() { restart(Promise.resolve()); }

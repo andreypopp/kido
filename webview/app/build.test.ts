@@ -13,6 +13,50 @@ import { checkDir } from "./slot.ts";
 const root = import.meta.dirname;
 const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(root, "cli.ts"), ...args], { cwd: root, timeout: 8000 });
 
+test("koapp distinguishes usage errors, help and build errors", async () => {
+  for (const args of [[], ["run"], ["build", "page.ts"], ["build", "page.ts", "--ko-unknown"]]) {
+    await assert.rejects(cli(args), { code: 124, stderr: /Usage: koapp/, stdout: "" });
+  }
+  for (const flag of ["--help", "-h"]) {
+    const { stdout, stderr } = await cli([flag]);
+    assert.match(stdout, /^Usage: koapp/);
+    assert.equal(stderr, "");
+  }
+  await assert.rejects(cli(["build", "missing-page.ts", "--out", "unused"]), { code: 1 });
+});
+
+test("koapp reports one line for each invalid RPC value", async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page.ts");
+  await writeFile(join(dir, "package.json"), "{}");
+  await writeFile(page, 'export * from "./notes.ts";\n');
+  await writeFile(join(dir, "notes.ts"), `"use server";
+export async function created() { return { created: new Date() }; }
+export async function nested(value: { callbacks: (() => void)[] }) { return value.callbacks.length; }
+export async function both(value: any, other?: string) { return ""; }
+export async function call(signal?: AbortSignal) {}
+export async function* stream(signal?: AbortSignal) { yield 1; }
+export async function bytes(signal?: AbortSignal): Promise<Blob> { return new Blob([]); }
+export async function dictionary(): Promise<Record<string, bigint>> { return { value: 1n }; }
+const wrong: string = 42;
+`);
+  await assert.rejects(cli(["check", page]), (error: unknown) => {
+    assert(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
+    assert.deepEqual(error.stderr.trim().replace(/^koapp: /, "").split("\n").sort(), [
+      "notes.ts(2): error: notes.created result.created: not JSON (an object with methods)",
+      "notes.ts(3): error: notes.nested parameter 0.callbacks[]: not JSON (function)",
+      "notes.ts(4): error: notes.both parameter 0: not JSON (any)",
+      "notes.ts(4): error: notes.both parameter 1: optional",
+      "notes.ts(5): error: notes.call parameter 0: optional",
+      "notes.ts(6): error: notes.stream parameter 0: optional",
+      "notes.ts(7): error: notes.bytes parameter 0: optional",
+      "notes.ts(8): error: notes.dictionary result[*]: not JSON (bigint)",
+      "notes.ts(9,7): error TS2322: Type 'number' is not assignable to type 'string'.",
+    ]);
+    return true;
+  });
+});
+
 test("koapp installs one build and serves its document and RPCs", async t => {
   const out = await scratch(t);
   await cli(["build", "testdata/app/page.ts", "--name", "fixture", "--out", out]);
@@ -155,7 +199,7 @@ export async function imitation(value: UploadLike) { return value.size; }
     return true;
   });
   await assert.rejects(readFile(join(out, "share/page/server.js")), { code: "ENOENT" });
-  await assert.rejects(cli(["check", page, "--out", out]), { code: 1, message: /Usage: koapp/ });
+  await assert.rejects(cli(["check", page, "--out", out]), { code: 124, message: /Usage: koapp/ });
 });
 
 test("koapp refuses an upload parameter on a byte call", async t => {
@@ -197,12 +241,12 @@ test("koapp checks with the app's own Node types", async t => {
   await Promise.all([
     cp(join(root, "node_modules/@types/node"), join(packages, "@types/node"), { recursive: true }),
     cp(join(root, "node_modules/undici-types"), join(packages, "undici-types"), { recursive: true }),
-    writeFile(join(dir, "page.ts"), 'import { read } from "./rpc.ts"; void read();\n'),
-    writeFile(join(dir, "rpc.ts"), '"use server";\nimport "./private.ts";\nexport async function read(signal?: AbortSignal): Promise<string> { return String(signal?.aborted); }\n'),
+    writeFile(join(dir, "page.ts"), 'import { read } from "./rpc.ts"; void read(new AbortController().signal);\n'),
+    writeFile(join(dir, "rpc.ts"), '"use server";\nimport "./private.ts";\nexport async function read(signal: AbortSignal): Promise<string> { return String(signal.aborted); }\n'),
     writeFile(join(dir, "private.ts"), 'export function session(): { signal: AbortSignal } { return { signal: new AbortController().signal }; }\n'),
   ]);
   const options = { root: dir, entry: "page.ts", external: [], runtime: "bundled" } as const satisfies AppOptions;
-  await checkApp(options, await buildApp(options));
+  assert.deepEqual(await checkApp(options, await buildApp(options)), []);
   const check = checkDir(options);
   const { fileNames } = JSON.parse(await readFile(join(check, "server.tsbuildinfo"), "utf8")) as { fileNames: string[] };
   const nodeTypes = fileNames.filter(file => file.endsWith("/node_modules/@types/node/index.d.ts"));
@@ -210,35 +254,55 @@ test("koapp checks with the app's own Node types", async t => {
   assert.equal((await stat(join(check, nodeTypes[0]))).ino, (await stat(join(packages, "@types/node/index.d.ts"))).ino);
 });
 
-test("koapp checks the browser base project's roots and paths", async t => {
+test("koapp uses root paths for both bundles and both projects", async t => {
   const dir = await scratch(t);
-  const page = join(dir, "page.ts"), config = join(dir, "tsconfig.json");
-  await writeFile(page, 'document.title = "page";\n');
-  await writeFile(config, JSON.stringify({ compilerOptions: { noUnusedLocals: true, paths: { shape: ["./shape.ts"] } }, include: ["*.ts"] }));
-  await writeFile(join(dir, "shape.ts"), 'export type Shape = { text: string };\n');
-  const extra = join(dir, "extra.ts");
-  await writeFile(extra, 'import type { Shape } from "shape"; const extra: Shape = { text: "ready" };\n');
-  const args = ["check", page];
-  await assert.rejects(cli(args), { code: 1, message: /extra\.ts.*'extra' is declared but its value is never read/ });
-  await writeFile(extra, 'import type { Shape } from "shape"; export const extra: Shape = { text: "ready" };\n');
-  await cli(args);
+  const page = join(dir, "page", "page.ts");
+  await mkdir(join(dir, "page"));
+  await mkdir(join(dir, "vendor"));
+  await Promise.all([
+    writeFile(join(dir, "package.json"), '{"type":"module"}'),
+    writeFile(join(dir, "tsconfig.json"), '{"compilerOptions":{"paths":{"outside":["./vendor"]}}}'),
+    writeFile(join(dir, "vendor", "package.json"), '{"main":"index.js","types":"index.d.ts"}'),
+    writeFile(join(dir, "vendor", "index.js"), 'export const label = "mapped vendor";'),
+    writeFile(join(dir, "vendor", "index.d.ts"), 'export const label: string;'),
+    writeFile(join(dir, "rpc.ts"), '"use server"; import { label } from "outside"; export async function read() { return label; }'),
+    writeFile(page, 'import { read } from "../rpc.ts"; import { label } from "outside"; document.title = label; void read();'),
+  ]);
+  const out = join(dir, "out");
+  await cli(["build", page, "--out", out]);
+  assert.match(await readFile(join(out, "share/page/index.html"), "utf8"), /mapped vendor/);
+  assert.match(await readFile(join(out, "share/page/server.js"), "utf8"), /mapped vendor/);
+  await assert.rejects(cli(["check", page, "--ko-node-path", dir]), { code: 124, stderr: /Usage: koapp/ });
 });
 
-test("koapp checks text imports with a declaration from the app root config", async t => {
+test("koapp ignores a tsconfig beside the page", async t => {
   const dir = await scratch(t);
   const page = join(dir, "page", "page.ts");
   await mkdir(join(dir, "page"));
   await Promise.all([
-    writeFile(join(dir, "package.json"), '{"type":"module"}'),
-    writeFile(join(dir, "tsconfig.json"), '{"files":["text.d.ts"]}'),
-    writeFile(join(dir, "text.d.ts"), 'declare module "*.data" { const text: string; export default text; }'),
+    writeFile(join(dir, "package.json"), "{}"),
+    writeFile(join(dir, "page", "tsconfig.json"), '{"compilerOptions":{"noUnusedLocals":true},"files":["extra.ts"]}'),
+    writeFile(join(dir, "page", "extra.ts"), 'export const value: number = "wrong";'),
+    writeFile(page, 'const unused = 1; export const ready = true;'),
+  ]);
+  await cli(["check", page]);
+});
+
+test("koapp declares text imports on both sides and refuses text of a source type", async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page.ts");
+  await Promise.all([
+    writeFile(join(dir, "package.json"), '{}'),
     writeFile(join(dir, "label.data"), "ready"),
     writeFile(join(dir, "label.ts"), 'export { default as label } from "./label.data" with { type: "text" };'),
     writeFile(join(dir, "rpc.ts"), '"use server"; import { label } from "./label.ts"; export async function read(): Promise<string> { return label; }'),
-    writeFile(join(dir, "page", "tsconfig.json"), '{"files":["page.ts"]}'),
-    writeFile(page, 'import { read } from "../rpc.ts"; import { label } from "../label.ts"; document.title = label; void read();'),
+    writeFile(page, 'import { read } from "./rpc.ts"; import { label } from "./label.ts"; document.title = label; void read();'),
   ]);
   await cli(["check", page]);
+  await writeFile(join(dir, "label.json"), "{}");
+  await writeFile(join(dir, "rpc.ts"), '"use server"; import label from "./label.json" with { type: "text" }; export async function read(): Promise<string> { return label; }');
+  const app = { root: dir, entry: page, external: [], runtime: "bundled" } satisfies AppOptions;
+  await assert.rejects(buildApp(app), /Cannot import .+\.json as text/);
 });
 
 test("koapp checks server modules and their private imports", async t => {

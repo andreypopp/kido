@@ -3,17 +3,18 @@ import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentHash, inlineDocument } from "../document.ts";
-import { assemble, buildApp, checkApp, writeApp, type AppInput } from "./build.ts";
+import { assemble, buildApp, checkApp, writeApp } from "./build.ts";
 import { prepareAppRestart, start } from "./lifecycle.ts";
+import type { RunInput } from "./run.ts";
 import { buildFlags, slot, sweep, watchDirectory } from "./slot.ts";
-import type { Diagnostic } from "./dev-diagnostics.ts";
+import { formatCheck, type Diagnostic } from "./dev-diagnostics.ts";
 import { devOverlay } from "./dev-page.ts";
 import { devRuntime, register, type RestartMode } from "./server.ts";
 import { buildErrors, failedInputs, inputsChanged, watchApp } from "./watch.ts";
 
-type State = Parameters<typeof checkApp>[1] & { build: string; server: string; tsconfig?: string };
+type State = Parameters<typeof checkApp>[1] & { build: string; server: string };
 
-export async function watchRun(o: AppInput & { candidates: readonly string[] }, args: string[],
+export async function watchRun(o: RunInput, args: string[],
   prepared: string | undefined, report: (error: unknown) => string): Promise<void> {
   const appSlot = resolve(slot(o));
   const work = await watchDirectory(appSlot, prepared);
@@ -32,15 +33,15 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
   let builtGeneration = 0;
   const entry = resolve(o.root, o.entry);
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
-  const inputs = ({ browserInputs, serverInputs }: State) => [...browserInputs, ...serverInputs];
-  const updateInputs = [...o.candidates];
+  const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs, ...config.declarations];
+  const { candidateHtml } = o;
+  const updateInputs = [candidateHtml, join(o.root, "tsconfig.json")];
   async function build() {
-    const [html, tsconfig] = await Promise.all(o.candidates.slice(0, 2).map(async file => await stat(file).then(() => file, () => undefined)));
-    const app = { ...options, html, tsconfig };
-    const result = await buildApp(app);
-    const { modules, browserInputs, serverInputs } = result;
-    const assembled = await assemble(app, { ...result, script: script + result.script });
-    const newer: State = { modules, browserInputs, serverInputs, build: assembled.build, server: assembled.server, tsconfig };
+    const html = await stat(candidateHtml).then(() => candidateHtml, () => undefined);
+    const app = { ...options, html };
+    const { script: page, style, code, serverMap, dir, ...graph } = await buildApp(app);
+    const assembled = await assemble(app, { ...graph, style, code, serverMap, dir, script: script + page });
+    const newer: State = { ...graph, build: assembled.build, server: assembled.server };
     return { assembled, newer };
   }
   function buildError(error: unknown) {
@@ -64,21 +65,15 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
         while (state && !stop.signal.aborted && builtGeneration === watcher.generation && checked !== watcher.generation) {
           checked = watcher.generation;
           try {
-            await checkApp({ ...options, tsconfig: state.tsconfig }, state, stop.signal);
-            if (checked === watcher.generation) runtime.diagnostics();
+            const items = await checkApp(options, state, stop.signal);
+            if (checked === watcher.generation) {
+              if (items.length) report(new Error(formatCheck(items)));
+              runtime.diagnostics(items.length ? { source: "type check", items } : undefined);
+            }
           } catch (error) {
             if (stop.signal.aborted) { if (error !== stop.signal.reason) throw error; }
             else if (checked === watcher.generation) {
-              const items: Diagnostic[] = [];
-              for (const line of report(error).trimEnd().split("\n")) {
-                const match = /^(?:(.*?)\((\d+,\s*\d+)\):\s*)?error (TS\d+):\s*(.*)$/.exec(line);
-                if (match) {
-                  const location = match[1] ? `${appPath(match[1])}(${match[2]})` : appPath(entry);
-                  items.push({ location, message: `${match[3]}: ${match[4]}` });
-                } else if (items.length) items.at(-1)!.message += `\n${line}`;
-                else items.push({ location: appPath(entry), message: line });
-              }
-              runtime.diagnostics({ source: "type check", items });
+              runtime.diagnostics({ source: "type check", items: [{ location: appPath(entry), message: report(error) }] });
             }
           }
         }

@@ -121,7 +121,7 @@ export function devOverlay(build: string) {
       location.append(path);
       const message = document.createElement("div");
       message.className = "message";
-      message.textContent = item.message;
+      message.textContent = item.code === undefined ? item.message : `TS${item.code}: ${item.message}`;
       block.append(location, message);
       if (item.excerpt !== undefined) {
         const excerpt = document.createElement("pre");

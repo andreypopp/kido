@@ -6,26 +6,18 @@ export { UsageError, type Args, type ArgSpec };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
 export type Init = { view: Webview; argv: readonly string[] };
 export type Teardown = (reason: StopReason) => void | Promise<void>;
-type Callback = (args: never, ctx: Init) => Promise<void | Teardown>;
+export type Lifecycle = { stop?: Teardown; restart?: () => { args: string[]; env: Record<string, string> } };
+type Callback = (args: never, ctx: Init) => Promise<void | Lifecycle>;
 const inits: { spec: ArgSpec; run: Callback }[] = [];
 let registering = true;
 type Halt = { reason: Exclude<StopReason, "restart"> } | { reason: "restart"; mode: RestartMode; command: string[]; env: NodeJS.ProcessEnv };
 let shutdown: ((halt: Halt) => Promise<void>) | undefined;
 let prepare: ((mode: RestartMode) => () => void) | undefined;
-let initialising = false;
-let restartAnswer: (() => { args: string[]; env: Record<string, string> }) | undefined;
-
-export function onInit(run: (args: Args<{}>, ctx: Init) => Promise<void | Teardown>): void;
-export function onInit<const S extends ArgSpec>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Teardown>): void;
+export function onInit(run: (args: Args<{}>, ctx: Init) => Promise<void | Lifecycle>): void;
+export function onInit<const S extends ArgSpec>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle>): void;
 export function onInit(spec: ArgSpec | Callback, run?: Callback): void {
   if (!registering) throw new Error("onInit must run while the server bundle evaluates");
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
-}
-
-export function onRestart(answer: () => { args: string[]; env: Record<string, string> }): void {
-  if (!initialising) throw new Error("onRestart must run in onInit");
-  if (restartAnswer) throw new Error("onRestart is already registered");
-  restartAnswer = answer;
 }
 
 export function stop(reason: "user" | "shutdown"): void {
@@ -33,8 +25,15 @@ export function stop(reason: "user" | "shutdown"): void {
   void shutdown({ reason });
 }
 
-export function prepareRestart() {
-  return prepareAppRestart("fresh");
+const report = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+
+export function restart(after?: Promise<void>): void {
+  const run = prepareAppRestart("fresh");
+  if (after) void after.then(() => {
+    try { run(); }
+    catch (error) { report(error); }
+  }, () => {});
+  else run();
 }
 
 export function prepareAppRestart(mode: RestartMode) {
@@ -44,7 +43,6 @@ export function prepareAppRestart(mode: RestartMode) {
 
 export async function start(raw = process.argv.slice(2), presentation: "app" | "placeholder" = "app"): Promise<void> {
   registering = false;
-  const report = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   const drain = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => stream.write("", () => resolve()))));
   let parsed: ReturnType<typeof parse>;
   try { parsed = parse(inits.map(({ spec }) => spec), presentation === "app" ? raw : usesBrowser(raw) ? ["--ko-browser"] : []); }
@@ -60,6 +58,7 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
     process.exit(0);
   }
   let stopping = false;
+  let restartAnswer: Lifecycle["restart"];
   prepare = mode => {
     if (!process.execve) throw new Error("Node does not support restarting this app in place");
     const command = restartCommand(mode);
@@ -120,17 +119,22 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
       process.stdout.write(`${view.url}\n`);
     }
     const ctx: Init = { view, argv: parsed.argv };
-    initialising = true;
+    let answer: Lifecycle["restart"];
     for (const [i, init] of inits.entries()) {
-      const teardown = await init.run(parsed.args[i] as never, ctx);
+      const lifecycle = await init.run(parsed.args[i] as never, ctx);
       if (stopping) return;
-      if (teardown) teardowns.push(teardown);
+      if (lifecycle?.restart) {
+        if (answer) throw new Error("A restart callback is already registered");
+        answer = lifecycle.restart;
+      }
+      if (lifecycle?.stop) teardowns.push(lifecycle.stop);
     }
+    restartAnswer = answer;
     admission.ready();
   } catch (error) {
     if (stopping) return;
     process.exitCode = error instanceof UsageError ? 124 : 1;
     report(error);
     await shutdown({ reason: "failed" });
-  } finally { initialising = false; inits.length = 0; }
+  } finally { inits.length = 0; }
 }

@@ -6,8 +6,9 @@ import { createServer, request } from "node:http";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bytes, call, onProgress, RpcError as ClientError, stream, upload, url } from "./client.ts";
-import { dispatcher, encoded, refresh, register, serve, RpcError, type Module, type Upload } from "./server.ts";
+import { bytes, call, onProgress, RpcError as ClientError, TransportError, stream, upload, url } from "./client.ts";
+import { dispatcher, encoded, refresh, register, serve, type Module } from "./server.ts";
+import { RpcError, type Upload } from "./types.ts";
 
 const build = "test";
 const maxBody = 'é'.repeat(((1 << 20) - 4) / 2);
@@ -176,18 +177,18 @@ test("client stream slots return on end, break, native error and abort", async (
       const next = reader.next();
       const source = opened.at(-1)!;
       assert.equal(source.url, '/@rpc/fixture/values?a=%5Bnull%5D&b=test');
-      await assert.rejects(events()[Symbol.asyncIterator]().next(), { cause: { type: 'transport' } });
+      await assert.rejects(events()[Symbol.asyncIterator]().next(), { cause: { type: 'failed', status: undefined } });
       if (reason === 'break') {
         source.onmessage?.(new MessageEvent('message', { data: '3' }));
         assert.deepEqual(await next, { done: false, value: 3 });
         await reader.return?.();
       } else if (reason === 'fail') {
         source.dispatchEvent(new MessageEvent('fail', { data: '{"message":"failed","data":7}' }));
-        await assert.rejects(next, { cause: { type: 'server', data: 7 } });
+        await assert.rejects(next, (error: unknown) => error instanceof ClientError && error.message === "failed" && error.data === 7);
       } else if (reason === 'error') {
         const count = opened.length;
         source.onerror?.();
-        await assert.rejects(next, { cause: { type: 'transport' } });
+        await assert.rejects(next, { cause: { type: 'failed', status: undefined } });
         assert.equal(opened.length, count);
       } else if (reason === 'reload') {
         let reloaded = false;
@@ -204,7 +205,7 @@ test("client stream slots return on end, break, native error and abort", async (
       assert.equal(source.closed, true);
     }
     const count = opened.length;
-    await assert.rejects(events(maxTarget + 'x')[Symbol.asyncIterator]().next(), { cause: { type: 'transport' } });
+    await assert.rejects(events(maxTarget + 'x')[Symbol.asyncIterator]().next(), { cause: { type: 'failed', status: undefined } });
     assert.equal(opened.length, count);
     const exact = events(maxTarget)[Symbol.asyncIterator]();
     const next = exact.next();
@@ -228,7 +229,7 @@ test("client call sends the signal outside the JSON arguments and reloads for a 
     assert.equal(options.body, "[2]");
     return Response.json({ reload: true }, { status: 409 });
   });
-  await assert.rejects(call("fixture", "value")(2, controller.signal), (error) => error instanceof ClientError && error.cause.type === "reload");
+  await assert.rejects(call("fixture", "value")(2, controller.signal), (error) => error instanceof TransportError && error.cause.type === "reload");
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(reloaded, true);
   fetch.mock.restore();
@@ -237,8 +238,25 @@ test("client call sends the signal outside the JSON arguments and reloads for a 
     return new Response(null, { status: 204 });
   });
   assert.equal(await call('fixture', 'value')(maxBody), undefined);
-  await assert.rejects(call('fixture', 'value')(maxBody + 'é'), { cause: { type: 'transport' } });
+  await assert.rejects(call('fixture', 'value')(maxBody + 'é'), { cause: { type: 'failed', status: undefined } });
   assert.equal(sized.mock.callCount(), 1);
+  sized.mock.restore();
+  t.mock.method(globalThis, "fetch", async (url: string) => url.endsWith("/fail")
+    ? Response.json({ message: "no", data: { code: 1 } }, { status: 500 })
+    : new Response(null, { status: url.endsWith("/proxy500") ? 500 : 502 }));
+  await assert.rejects(call("fixture", "fail")(), (error: unknown) => {
+    assert(error instanceof ClientError);
+    assert.equal(error.message, "no");
+    assert.deepEqual(error.data, { code: 1 });
+    return true;
+  });
+  for (const [name, status] of [["proxy500", 500], ["proxy502", 502]] as const) {
+    await assert.rejects(call("fixture", name)(), (error: unknown) => {
+      assert(error instanceof TransportError);
+      assert.deepEqual(error.cause, { type: "failed", status });
+      return true;
+    });
+  }
 });
 
 async function rpcFixture(t: import('node:test').TestContext, modules: Record<string, Module>, dir: string, idleMs?: number) {
@@ -334,7 +352,7 @@ test('only one upload call uses the two slots left by open streams', { timeout: 
   const waiter = upload('fixture', 'waiter', [0]);
   const b = waiter(new File(['b'], 'b'), signal);
   const queued = new AbortController();
-  const skipped = assert.rejects(waiter(new Blob(['skipped']), queued.signal), { cause: { type: 'transport' } });
+  const skipped = assert.rejects(waiter(new Blob(['skipped']), queued.signal), { cause: { type: 'failed', status: undefined } });
   const c = waiter(new File(['c'], 'c'), signal);
   queued.abort();
   try { await skipped; }
@@ -422,7 +440,7 @@ test('upload sends only requested bytes, reports progress, and handles concurren
     '/@rpc/fixture/partial', '/@rpc/@upload/0', '/@rpc/@upload/result',
   ]);
   assert.equal((await send(sent.at(-1)!, { method: 'POST', headers: { 'X-App-Build': build } })).status, 410);
-  await assert.rejects(upload('fixture', 'error', [0])(first), { message: 'upload failed', cause: { type: 'server', data: 9 } });
+  await assert.rejects(upload('fixture', 'error', [0])(first), (error: unknown) => error instanceof ClientError && error.message === "upload failed" && error.data === 9);
 });
 
 test('the client cancels an in-flight request and posts abort before a stalled slice resolves', { timeout: 5000 }, async t => {
@@ -452,7 +470,7 @@ test('the client cancels an in-flight request and posts abort before a stalled s
     }
   });
   const first = new AbortController();
-  const cancelled = assert.rejects(upload('fixture', 'wait', [0])(new Blob(['x']), first.signal), { cause: { type: 'transport' } });
+  const cancelled = assert.rejects(upload('fixture', 'wait', [0])(new Blob(['x']), first.signal), { cause: { type: 'failed', status: undefined } });
   await entered.promise;
   first.abort();
   await Promise.all([cancelled, launchedAbort[0]!.promise, networkAborted.promise, serverAborted[0]!.promise]);
@@ -470,7 +488,7 @@ test('the client cancels an in-flight request and posts abort before a stalled s
   }(['x']);
   const before = sent.length;
   const second = new AbortController();
-  const stopped = assert.rejects(upload('fixture', 'receive', [0])(blob, second.signal), { cause: { type: 'transport' } });
+  const stopped = assert.rejects(upload('fixture', 'receive', [0])(blob, second.signal), { cause: { type: 'failed', status: undefined } });
   await sliceStarted.promise;
   second.abort();
   try { await Promise.all([launchedAbort[1]!.promise, serverAborted[1]!.promise, stopped]); }
@@ -614,7 +632,7 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
   assert.equal((await send('/@rpc/fixture/json?a=[]&b=test')).status, 405);
   assert.equal((await send('/@rpc/fixture/data?a=bad&b=test')).status, 400);
   assert.equal((await send('/@rpc/fixture/data?a=[]&b=old')).status, 409);
-  await assert.rejects(bytes('fixture', 'error')(), { cause: { type: 'server', data: 3 } });
+  await assert.rejects(bytes('fixture', 'error')(), (error: unknown) => error instanceof ClientError && error.message === "no file" && error.data === 3);
   const unreadable = await send(url(bytes('fixture', 'unreadable')));
   assert.equal(unreadable.status, 500);
   assert.deepEqual(await unreadable.json(), { message: 'cannot read file', data: 4 });

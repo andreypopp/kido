@@ -241,7 +241,7 @@ identity or idleness. It ends running work and replaces koa on the
 root session file when one exists, or on the original startup
 arguments otherwise.
 
-The new process comes from the runtime's `prepareRestart()`
+The new process comes from the runtime's `restart()`
 (design-node-app.md, "Run and the cache"). An installed koa runs the
 `koa` that koa's own `PATH` names at the restart, not the running
 bundle, so a `brew upgrade` or a `make install` takes effect. A koa
@@ -252,19 +252,20 @@ inherits koa's environment, so a lookup on that same `PATH` finds
 the program that a later `koa` in it would run. A host pane got
 that `PATH` from the login shell at its start (design.md, "Starting
 a koa agent"), and a koa in a runtime has the runtime's `PATH`,
-where the host's login files do not apply. koa prepares the restart
-in the `/restart` request, before its reply: when no command
+where the host's login files do not apply. koa calls `restart()` in
+the `/restart` request, before its reply, so the command is found
+first: when no command
 exists, `/restart` reports the error and koa keeps running, and the
 page never enters its reloading state. Both commands
 are root-view commands. They are not an alternative HTTP access path
 for a session that is unavailable.
 
-A process replacement answers the request first. After the page's
-`leave`, koa's pending stop calls the function that
-`prepareRestart()` returned, which owns the sequence: the stop with
+A process replacement answers the request first: koa passes the
+promise of its pending stop as `after`, which resolves at the page's
+`leave`. The runtime then owns the sequence: the stop with
 the reason `restart`, the drain of stdout and stderr, the close
-without leaving webview mode, and `process.execve`. koa's one
-`onRestart` gives the arguments and the environment that only the
+without leaving webview mode, and `process.execve`. The `restart` of koa's
+`onInit` result gives the arguments and the environment that only the
 new process gets: `KOA_RELOAD`, the resume token and the child
 count. The watcher's restart takes the same answer, so a server
 edit under `--ko-watch` keeps the root's session.
