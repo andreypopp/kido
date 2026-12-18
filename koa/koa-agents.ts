@@ -104,6 +104,7 @@ export type AgentHost = {
   readonly facts: HostFacts;
   readonly browser: boolean;
   readonly pathEditor: boolean;
+  readonly skillPath: string;
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
@@ -149,6 +150,7 @@ type TreeOptions = {
   agentDir: string;
   browser: boolean;
   pathEditor: boolean;
+  skillPath: string;
   jobOutput(job: BackgroundJob): void;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   facts: HostFacts;
@@ -441,7 +443,7 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs(pi, { changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,

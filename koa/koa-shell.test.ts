@@ -61,7 +61,7 @@ test('registered Bash functions control quoting, nospace, empty answers, separat
     const env = { ...process.env, XDG_DATA_HOME: data, HOME: cwd };
     if (!await functionCompletion(t, cwd, env)) return;
     const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const context={type:'host',cwd:${JSON.stringify(cwd)}};const signal=new AbortController().signal;const results=[];for(const line of ['widget he','widget \"he','cat x; widget he','empty hel','unicode 😀 he','directory he','cat ~/hel','newline li'])results.push(await shellComplete(line,line.length,context,'ko',signal));process.stdout.write(JSON.stringify(results));`;
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env, timeout: 5000 });
+    const { stdout } = await promisify(execFile)(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', code], { env, timeout: 5000 });
     const results = JSON.parse(stdout);
     assert.equal(results[0].options[0]?.insert, "\'hello world\'");
     assert.equal(results[1].from, 7); assert.equal(results[1].options[0]?.insert, "\'hello world\'");
@@ -97,7 +97,7 @@ _utfvalid() { COMPREPLY=(préé préê); }; complete -F _utfvalid utfvalid
     const env = { ...process.env, XDG_DATA_HOME: data, HOME: cwd };
     if (!await functionCompletion(t, cwd, env)) return;
     const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const results=[];for(const line of ${JSON.stringify(lines)})results.push(await shellComplete(line,line.length,{type:'host',cwd:${JSON.stringify(cwd)}},'ko',new AbortController().signal));process.stdout.write(JSON.stringify(results));`;
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env, timeout: 5000 });
+    const { stdout } = await promisify(execFile)(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', code], { env, timeout: 5000 });
     const results = JSON.parse(stdout);
     await t.test('Git-style acceptance suffix', () => { assert.equal(results[0].options[0]?.insert, 'checkout '); assert.equal(results[0].common, 'che'); });
     await t.test('UTF-8 boundary', () => assert.equal(results[1].common, ''));

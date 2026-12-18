@@ -150,7 +150,11 @@ test("/restart runs koa on PATH even while a job runs", async t => {
 
 async function checkout(t: TestContext) {
   const dir = await realpath(await mkdtemp('/tmp/koa-source-reload-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hooks: (() => unknown)[] = [];
+  t.after(async () => {
+    for (const hook of hooks.reverse()) await hook();
+    await rm(dir, { recursive: true, force: true });
+  });
   const source = join(dir, 'koa'), web = join(import.meta.dirname, '../webview');
   await mkdir(source);
   const modules = (await readdir(import.meta.dirname, { withFileTypes: true }))
@@ -159,16 +163,15 @@ async function checkout(t: TestContext) {
     .map(name => cp(join(import.meta.dirname, name), join(source, name), { recursive: true })));
   await symlink(web, join(dir, 'webview'));
   await symlink(join(import.meta.dirname, 'node_modules'), join(source, 'node_modules'));
-  const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts'), '--ko-node-path', join(web, 'ui/node_modules'),
-    ...['koa-shell.sh', 'package.json', 'skills'].flatMap(file => ['--ko-file', join(source, file)])];
-  return { source, program, cache: join(dir, 'cache') };
+  const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts'), '--ko-node-path', join(web, 'ui/node_modules')];
+  return { source, program, cache: join(dir, 'cache'), scope: { after(hook: () => unknown) { hooks.push(hook); } } };
 }
 
 test('source /reload takes a published page, and /restart builds the next edit', async t => {
-  const { source, program, cache } = await checkout(t);
+  const { source, program, cache, scope } = await checkout(t);
   const html = join(source, 'page/page.html');
   const original = await readFile(html, 'utf8');
-  const app = await realFixture(t, { replies: [], program, setup: saved, env: { XDG_CACHE_HOME: cache } });
+  const app = await realFixture(scope, { replies: [], program, setup: saved, env: { XDG_CACHE_HOME: cache } });
   const document = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
   await writeFile(html, original.replace('<title>koa</title>', '<title>PUBLISHED</title>'));
   await promisify(execFile)(process.execPath, [...program, '--help'], { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 8000 });
@@ -185,8 +188,8 @@ test('source /reload takes a published page, and /restart builds the next edit',
 });
 
 test('watch restarts koa on the current session after a server edit', async t => {
-  const { source, program, cache } = await checkout(t);
-  const app = await realFixture(t, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
+  const { source, program, cache, scope } = await checkout(t);
+  const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
   assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
   const replied = await app.until(ofType('item', record => record.item.kind === 'assistant' && JSON.stringify(record.item.blocks).includes('watch response')));
   const ready = await app.until(ofType('state', record => record.life?.type === 'ready' && !record.turn), app.records().indexOf(replied) + 1);
@@ -205,6 +208,16 @@ test('watch restarts koa on the current session after a server edit', async t =>
   const stream = sse(Readable.from(response.body));
   const after = await stream.until(ofType('state', record => record.life?.type === 'ready'));
   assert.equal(after.sessionId, ready.sessionId);
+  app.signal('SIGTERM');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`watch process ${app.pid} did not exit`)), 5000);
+  });
+  assert.deepEqual(await Promise.race([app.close, deadline]).finally(() => clearTimeout(timer)), [0, null]);
+  const slots = join(cache, 'koapp');
+  const [key] = await readdir(slots);
+  assert.ok(key);
+  assert.deepEqual(await readdir(join(slots, key, 'watch')), []);
 });
 
 test("/restart without koa on PATH keeps serving", async t => {

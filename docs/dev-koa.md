@@ -73,8 +73,9 @@ make -C koa install PREFIX=/path/to/prefix
 `make -C koa build` runs `koapp build`
 (design-node-app.md, "The build"). Its output in `build/koa/` is
 koapp's launcher and a share tree with the server bundle
-`server.js` and its map, the document, the manifest `build.json`,
-the shell script and the skill. The release
+`server.js` and its map, the document and the manifest
+`build.json`; the shell script, the skill and `package.json` are
+text and JSON imports inside the bundle. The release
 ships this tree prebuilt, so an installed host runs no npm. The
 bundle is unminified for WebKit inspection and is not committed.
 `make -C koa install` copies the tree under `PREFIX`, default
@@ -84,7 +85,10 @@ bundle is unminified for WebKit inspection and is not committed.
 three `node_modules` directories up to date through make, then runs
 `koapp run page/page.ts` with koa's flags (design-node-app.md, "Run
 and the cache"). The flags are in two places, `koa/Makefile` for
-the build and the check, and `koa/koa`. A warm start reuses the
+the build and the check, and `koa/koa`. koa's tests and scripts run
+the sources outside the build, so they pass
+`--experimental-import-text` and need Node 24.19 or 26.5 or newer;
+an installed koa needs only Node 24. A warm start reuses the
 cached build; an edit rebuilds at the next start. The server bundle
 runs with source maps, so a stack names koa's sources. Run it in a
 pane for the native page. Outside a pane, use browser mode. Select

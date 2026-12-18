@@ -28,7 +28,7 @@ async function start(t: TestContext, name: string, module = 'selftest') {
   let shutdown: (() => unknown) | undefined;
   t.after(async () => { try { await shutdown?.(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const scope = { after(hook: () => unknown) { shutdown = hook; } };
-  const { base } = await serveChild(scope, dir, [replay, "--ko-browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
+  const { base } = await serveChild(scope, dir, ["--experimental-import-text", replay, "--ko-browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
     const isCall = body !== undefined && !path.includes('/');
     const response = isCall ? await rpc(base, 'koa-api/' + path, body)

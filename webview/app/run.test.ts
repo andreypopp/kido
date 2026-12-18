@@ -28,7 +28,7 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   const packages = join(root, "node_modules"), lock = join(packages, ".package-lock.json");
   const browser = 'import { read } from "../rpc.ts"; import { title } from "label"; import "fixture-pkg"; document.title = title; const unchecked: number = "unchecked"; void read;';
   const base = join(pages, "base.json"), config = '{"compilerOptions":{"paths":{"label":["./label.ts"]}}}';
-  const rpc = '"use server"; import { onInit, refresh } from "ko:app"; export async function update() { return await refresh(); } if (process.env.FIXTURE_MAP_FAILURE) throw new Error("map check"); onInit({ options: { name: { type: "value", value: "NAME", help: "Set the name" } } }, async (args, ctx) => { process.stdout.write(`pid=${process.pid} ${args.name} ${ctx.argv.join(" ")}\\n`); }); export async function read() { return "first"; }';
+  const rpc = '"use server"; import label from "./support.txt" with { type: "text" }; import { onInit, refresh } from "ko:app"; export async function update() { return await refresh(); } if (process.env.FIXTURE_MAP_FAILURE) throw new Error("map check"); onInit({ options: { name: { type: "value", value: "NAME", help: "Set the name" } } }, async (args, ctx) => { process.stdout.write(`pid=${process.pid} ${args.name} ${ctx.argv.join(" ")}\\n`); }); export async function read() { return label; }';
   await Promise.all([mkdir(pages, { recursive: true }), mkdir(join(packages, "fixture-pkg"), { recursive: true })]);
   await Promise.all([
     writeFile(join(root, "package.json"), '{"type":"module"}'), writeFile(page, browser), writeFile(server, rpc),
@@ -40,8 +40,7 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache };
   delete env.KO_PANE;
   delete env.KO_PANE_TOKEN;
-  const flags = ["--ko-file", file];
-  const run = (entry = page, build = flags, node: string[] = []) => promisify(execFile)(process.execPath,
+  const run = (entry = page, build: string[] = [], node: string[] = []) => promisify(execFile)(process.execPath,
     [...node, cli, "run", entry, ...build, "--help"], { cwd, env, timeout: 8000 });
   await run();
   const keys = await readdir(slots);
@@ -52,8 +51,7 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   const document = async () => readFile(join(await tree(), "index.html"), "utf8");
   assert.match(await document(), /Fixture HTML/);
   assert.match(await document(), /resolved by page config/);
-  assert.equal(await readFile(join(initialTree, "support.txt"), "utf8"), "first");
-  const child = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture", ...flags, "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  const child = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture", "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
   const [url, started] = await Promise.all([child.address(), child.stdout(/^pid=/)]);
   assert.equal(started, `pid=${child.pid} fixture --name fixture`);
   const served = await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
@@ -75,11 +73,11 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });`);
   await writeFile(join(tooling, "dev-page.ts"), "throw new Error('not part of the build');");
-  await run(page, flags, ["--import", hook]);
+  await run(page, [], ["--import", hook]);
   assert.equal(await identity(), initial);
   assert.ok((await stat(initialTree)).mtimeMs > 1000);
   await utimes(page, 1, 1);
-  await run(page, flags, ["--import", hook]);
+  await run(page, [], ["--import", hook]);
   assert.notEqual(await identity(), initial);
   assert.equal(await tree(), initialTree);
   await writeFile(page, browser + ' document.body.id = "changed";');
@@ -99,26 +97,34 @@ registerHooks({ resolve(specifier, context, next) {
   await writeFile(page, browser + ' document.body.id = "changed";');
   await run();
   assert.equal(await call("update", served), "page");
-  const mapFailure = () => promisify(execFile)(process.execPath, [cli, "run", page, ...flags, "--help"],
+  const mapFailure = () => promisify(execFile)(process.execPath, [cli, "run", page, "--help"],
     { cwd, env: { ...env, FIXTURE_MAP_FAILURE: "1" }, timeout: 8000 });
   await assert.rejects(mapFailure(), { code: 1, stderr: /map check[\s\S]*rpc\.ts:1:\d+/ });
   await writeFile(server, `\n${rpc}`);
   await assert.rejects(mapFailure(), { code: 1, stderr: /map check[\s\S]*rpc\.ts:2:\d+/ });
   assert.notEqual(await tree(), newer);
   assert.equal(await document(), refreshed);
-  await writeFile(server, rpc.replace("first", "second"));
+  await writeFile(server, rpc.replace("return label", 'return label + "!"'));
   await run();
   assert.equal(await call("update", refreshed), "server");
   assert.equal(await call("read", refreshed), "first");
   const intermediate = await tree();
+  await writeFile(file, "second");
+  await run();
+  assert.notEqual(await tree(), intermediate);
+  assert.equal(await call("update", refreshed), "server");
+  const rebuilt = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  const rebuiltUrl = await rebuilt.address();
+  const rebuiltReply = await fetch(new URL("/@rpc/rpc/read", rebuiltUrl), { method: "POST", body: "[]", signal: AbortSignal.timeout(2000),
+    headers: { "Content-Type": "application/json", "X-App-Build": buildId(await document()) } });
+  assert.equal(await rebuiltReply.json(), "second!");
   for (const [path, content] of [
-    [file, "second"], [html, '<title>New HTML</title><!-- style --><!-- script -->'], [lock, '{}'], [lock, '{"changed":true}'], [base, config + "\n"]]) {
+    [html, '<title>New HTML</title><!-- style --><!-- script -->'], [lock, '{}'], [lock, '{"changed":true}'], [base, config + "\n"]]) {
     const before = await identity();
     await writeFile(path, content);
     await run();
     assert.notEqual(await identity(), before, path);
   }
-  assert.equal(await readFile(join(await tree(), "support.txt"), "utf8"), "second");
   assert.match(await document(), /New HTML/);
   const before = await identity();
   await writeFile(page, "export {");
@@ -126,8 +132,8 @@ registerHooks({ resolve(specifier, context, next) {
   assert.equal(await identity(), before);
   await writeFile(page, browser);
   await writeFile(join(packages, "fixture-pkg", "index.js"), 'module.exports = "external";');
-  await writeFile(server, rpc.replace('return "first"', 'return dependency').replace('"use server";', '"use server"; import dependency from "fixture-pkg";'));
-  const externalFlags = [...flags, "--ko-external", "fixture-pkg"];
+  await writeFile(server, rpc.replace('import label from "./support.txt" with { type: "text" };', 'import label from "fixture-pkg";'));
+  const externalFlags = ["--ko-external", "fixture-pkg"];
   await run(page, externalFlags);
   const other = (await readdir(slots)).find(key => key !== keys[0]);
   assert.ok(other);
@@ -142,9 +148,8 @@ registerHooks({ resolve(specifier, context, next) {
   await utimes(externalTree, old, old);
   const checkout = join(cwd, "checkout"), copy = join(checkout, "pages/page.ts");
   await cp(root, checkout, { recursive: true });
-  const copyFlags = ["--ko-file", join(checkout, "support.txt"), "--ko-external", "fixture-pkg"];
-  await Promise.all(Array.from({ length: 4 }, () => run(copy, copyFlags)));
-  await Promise.all(Array.from({ length: 4 }, () => run(copy, copyFlags, ["--import", hook])));
+  await Promise.all(Array.from({ length: 4 }, () => run(copy, externalFlags)));
+  await Promise.all(Array.from({ length: 4 }, () => run(copy, externalFlags, ["--import", hook])));
   const remaining = await readdir(slots);
   assert.equal(remaining.includes(keys[0]), true);
   assert.equal(remaining.includes(other), false);
@@ -156,7 +161,7 @@ registerHooks({ resolve(specifier, context, next) {
   assert.ok((await stat(currentTree)).isDirectory());
   const published = await tree(join(slots, concurrent));
   assert.deepEqual(await readdir(join(slots, concurrent, "trees")), [published.split("/").at(-1)]);
-  assert.deepEqual((await readdir(published)).sort(), ["build.json", "index.html", "server.js", "server.js.map", "support.txt"]);
+  assert.deepEqual((await readdir(published)).sort(), ["build.json", "index.html", "server.js", "server.js.map"]);
   const manifest = JSON.parse(await readFile(join(published, "build.json"), "utf8"));
   assert.equal(manifest.build, buildId(await readFile(join(published, "index.html"), "utf8")));
   assert.ok((await readFile(join(published, "server.js"), "utf8")).startsWith(`const __APP_SERVER__ = "${manifest.server}";`));
@@ -171,7 +176,7 @@ registerHooks({ resolve(specifier, context, next) {
   await assert.rejects(run(), { code: 1, stderr: /Server module outside app root/ });
 });
 
-test("source restart builds again with the current stamp's flags", { timeout: 15000 }, async t => {
+test("source restart builds again after an imported text edit", { timeout: 15000 }, async t => {
   const cwd = await scratch(t);
   const page = join(cwd, "page.ts"), server = join(cwd, "rpc.ts"), support = join(cwd, "support.txt");
   await writeFile(join(cwd, "package.json"), '{"type":"module"}');
@@ -179,8 +184,8 @@ test("source restart builds again with the current stamp's flags", { timeout: 15
   await writeFile(support, "old");
   await writeFile(server, `"use server";
 import { onInit, onRestart, prepareRestart } from "ko:app";
-import { readFile } from "node:fs/promises";
-export async function read() { return readFile(new URL("./support.txt", import.meta.url), "utf8"); }
+import label from "./support.txt" with { type: "text" };
+export async function read() { return label; }
 onInit(async () => {
   if (process.env.APP_RESTARTED) console.log("support=" + await read());
   onRestart(() => ({ args: [], env: { APP_RESTARTED: "yes" } }));
@@ -188,7 +193,7 @@ onInit(async () => {
 });
 export async function again(): Promise<void> { setImmediate(prepareRestart()); }
 `);
-  const child = browserChild(t, process.execPath, [cli, "run", page, "--ko-file", support], { cwd, env: { XDG_CACHE_HOME: cwd } });
+  const child = browserChild(t, process.execPath, [cli, "run", page], { cwd, env: { XDG_CACHE_HOME: cwd } });
   const url = await child.address();
   const build = buildId(await (await fetch(url)).text());
   await writeFile(support, "new");

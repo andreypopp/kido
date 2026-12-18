@@ -1,11 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import script from './koa-shell.sh' with { type: 'text' };
 import { runtimeExec } from './runtime-exec.ts';
 import type { CompletionContext } from './completion-context.ts';
 import type { ShellCompletion } from './koa-records.ts';
 import type { bashCommand } from './prompt.ts';
 import { output } from './koa-complete.ts';
-
-const script = await readFile(new URL('./koa-shell.sh', import.meta.url), 'utf8');
 
 export async function shellComplete(text: string, caret: number, context: CompletionContext, ko: string, signal: AbortSignal, bang?: ReturnType<typeof bashCommand>): Promise<ShellCompletion> {
   const empty: ShellCompletion = { type: 'shell', from: caret, to: caret, options: [], common: '', more: 0 };

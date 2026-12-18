@@ -9,7 +9,6 @@ import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-age
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiArgs, KO_TIMEOUT_MS, type Reply, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
 import { dirname, delimiter, extname, join, posix, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import type { components } from "../webview/ko-api.d.ts";
 import { isAgentFailure, jobEndText, parseTopicId, type TopicId, type InProcessMessage, type AgentEnd, type Relation, type AgentRef, type AgentOutcome, type MessageDetails, type SteerDetails, type NoticeDetails, type StreamDetails, type JobRef, type JobEnd, type JobPlace, type JobSnapshot } from "./records.ts";
@@ -654,7 +653,6 @@ async function routedJob(registry: JobRegistry, r: Routed, command: string, cwd:
 }
 
 
-const extensionPath = fileURLToPath(import.meta.url);
 const KO_SKILL_RULE = "The user runs the ko terminal multiplexer, and this pi runs in one of its panes. When the user talks about windows, tabs, panes, sessions, splits, floats or the sidebar, read the ko skill first.";
 
 function normalizeAddress(to: string): { wanted: string; mention: boolean } {
@@ -2548,7 +2546,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   };
 
   pi.on("resources_discover", () => {
-    if (offersSkill()) return { skillPaths: [join(dirname(extensionPath), "skills")] };
+    if (offersSkill()) return { skillPaths: [host.skillPath] };
   });
 
   pi.on('context', event => {

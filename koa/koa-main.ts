@@ -3,7 +3,7 @@ import { enableCompileCache } from "node:module";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, stat, writeFile } from "node:fs/promises";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
@@ -29,6 +29,7 @@ import { shownInTopic, type Source } from './runs.ts';
 import { piPackage } from "./koa-child.ts";
 import { loadSdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
+import koSkill from "./skills/ko/SKILL.md" with { type: "text" };
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
@@ -164,6 +165,9 @@ onInit({ options: {
   const removeDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } };
   process.once("exit", removeDir);
   teardown.push(() => { removeDir(); process.off("exit", removeDir); });
+  const skillPath = join(dir, "skills");
+  mkdirSync(join(skillPath, "ko"), { recursive: true });
+  writeFileSync(join(skillPath, "ko/SKILL.md"), koSkill);
   const lifetime = new AbortController();
   const stopping = () => lifetime.signal.aborted;
   const shutdown = async (reason: StopReason) => {
@@ -355,7 +359,7 @@ onInit({ options: {
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = (pi: Awaited<ReturnType<typeof loadPi>>) => createTree({
-      ...pi, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), facts, browser, pathEditor, rootView,
+      ...pi, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), facts, browser, pathEditor, skillPath, rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {

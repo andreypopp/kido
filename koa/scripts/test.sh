@@ -8,7 +8,7 @@ shift
 failed=0
 if [ "$mode" = lint ]; then python3 scripts/lint.py || failed=1; fi
 . ./scripts/node.sh
-if node_ok; then
+if node_ok text-imports; then
 	:
 else
 	status=$?
@@ -26,7 +26,7 @@ typecheck)
 lint|prompts)
 	scratch=$(mktemp)
 	trap 'rm -f "$scratch"' EXIT
-	if ! ../scripts/quiet-limit 180 -- node scripts/dump-prompts.ts > "$scratch"; then
+	if ! ../scripts/quiet-limit 180 -- node --experimental-import-text scripts/dump-prompts.ts > "$scratch"; then
 		failed=1
 	elif [ "$mode" = prompts ]; then
 		cp "$scratch" testdata/ko-prompts.txt
@@ -41,7 +41,7 @@ lint|prompts)
 	;;
 visual)
 	./node_modules/.bin/playwright install webkit
-	exec node visual/main.ts
+	exec node --experimental-import-text visual/main.ts
 	;;
 test|measure) ;;
 *) echo "unknown check: $mode" >&2; exit 1 ;;
@@ -53,13 +53,13 @@ export KO_FAKE_KO
 make --no-print-directory build
 if [ "$mode" = measure ]; then
 	./node_modules/.bin/playwright install webkit
-	exec node scripts/measure-feed.ts --out ../build/koa-measure
+	exec node --experimental-import-text scripts/measure-feed.ts --out ../build/koa-measure
 fi
 if [ "$#" -gt 0 ]; then
-	exec ../scripts/quiet-limit 180 -- node --test --test-timeout=60000 --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./testdata/start-reporter.mjs --test-reporter-destination=stdout "$@"
+	exec ../scripts/quiet-limit 180 -- node --experimental-import-text --test --test-timeout=60000 --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./testdata/start-reporter.mjs --test-reporter-destination=stdout "$@"
 fi
 set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts ../webview/app/app.test.ts ../webview/app/build.test.ts ../webview/app/dev.test.ts ../webview/app/dev-page.test.ts ../webview/app/lifecycle.test.ts ../webview/app/shelf.test.ts visual/pixels.test.ts
 for file in koa-*.test.ts agents.test.ts; do
 	case " $* " in *" $file "*) ;; *) set -- "$@" "$file" ;; esac
 done
-exec ../scripts/quiet-limit 180 -- node ./testdata/run-tests.mjs "$@"
+exec ../scripts/quiet-limit 180 -- node --experimental-import-text ./testdata/run-tests.mjs "$@"

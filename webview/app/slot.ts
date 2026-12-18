@@ -4,7 +4,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, ut
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-export type BuildFlags = { external: string[]; nodePaths?: string[]; files?: string[] };
+export type BuildFlags = { external: string[]; nodePaths?: string[] };
 export type Stamp = { tree: string; cli: string; page: string; flags: string[];
   inputs: Record<string, { size: string; mtime: string; hash: string } | null> };
 
@@ -37,7 +37,7 @@ export function missing(error: NodeJS.ErrnoException) {
 }
 
 export function buildFlags(o: BuildFlags) {
-  return ([["--ko-node-path", o.nodePaths ?? []], ["--ko-external", o.external], ["--ko-file", o.files ?? []]] as const)
+  return ([["--ko-node-path", o.nodePaths ?? []], ["--ko-external", o.external]] as const)
     .flatMap(([flag, values]) => values.map(value => `${flag}=${value}`));
 }
 

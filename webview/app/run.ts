@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
 import type { AppInput } from "./build.ts";
 import { buildFlags, missing, publishTree, readCurrent, replaceCurrent, slot, sweep, touchTree, treePath, treesPath, type Stamp } from "./slot.ts";
 
@@ -13,7 +13,7 @@ async function fingerprint(path: string, before?: Input | null, started?: bigint
   if (started !== undefined && info.ctimeNs > started) throw new Error(`App input changed during build: ${path}`);
   const size = info.size.toString(), mtime = info.mtimeNs.toString();
   if (before && before.size === size && before.mtime === mtime) return before;
-  const data = info.isDirectory() ? JSON.stringify((await readdir(path)).sort()) : await readFile(path);
+  const data = await readFile(path);
   return { size, mtime, hash: createHash("sha256").update(data).digest("hex") };
 }
 
@@ -44,7 +44,6 @@ export async function run(o: AppInput & { candidates: readonly string[] }, args:
   let tree = await hit(dir);
   if (!tree) {
     const { assemble, buildApp, buildSources, writeApp } = await import("./build.ts");
-    const files = o.files ?? [];
     await mkdir(treesPath(dir), { recursive: true });
     const temporary = await mkdtemp(join(dir, ".build-")), stage = join(temporary, "app");
     try {
@@ -66,29 +65,14 @@ export async function run(o: AppInput & { candidates: readonly string[] }, args:
         }
       }
       await mkdir(stage);
-      const { document, map } = await writeApp(stage, assembled, { type: "app", files });
-      const support = new Map<string, { name: string; hash: string }>();
-      for (const file of [...files].sort()) {
-        const copied = join(stage, basename(file));
-        const names = ["", ...((await stat(copied)).isDirectory() ? (await readdir(copied, { recursive: true })).sort() : [])];
-        for (let i = 0; i < names.length; i += 32) {
-          const records = await Promise.all(names.slice(i, i + 32).map(async item => {
-            const copy = join(copied, item), record = await fingerprint(copy);
-            if (!record) throw new Error(`Missing staged app file: ${copy}`);
-            return [join(file, item), { name: relative(stage, copy), hash: record.hash }] as const;
-          }));
-          for (const [path, record] of records) { inputs.add(path); support.set(path, record); }
-        }
-      }
-      const key = createHash("sha256").update(JSON.stringify([assembled.build, document, map, [...support.values()]])).digest("hex");
+      const { document, map } = await writeApp(stage, assembled, { type: "app" });
+      const key = createHash("sha256").update(JSON.stringify([assembled.build, document, map])).digest("hex");
       const records: [string, Input | null][] = [];
       const paths = [...new Set([...inputs, ...optional])].sort();
       for (let i = 0; i < paths.length; i += 32) {
         records.push(...await Promise.all(paths.slice(i, i + 32).map(async path => {
           const record = await fingerprint(path, undefined, started);
           if (!record && inputs.has(path)) throw new Error(`Missing app input: ${path}`);
-          const copied = support.get(path);
-          if (copied && copied.hash !== record?.hash) throw new Error(`App file changed during build: ${path}`);
           return [path, record] as [string, Input | null];
         })));
       }

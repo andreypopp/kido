@@ -1,5 +1,5 @@
 import { accessSync, constants } from "node:fs";
-import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentHash, inlineDocument } from "../document.ts";
@@ -11,17 +11,7 @@ import { devOverlay } from "./dev-page.ts";
 import { devRuntime, register, type RestartMode } from "./server.ts";
 import { buildErrors, failedInputs, inputsChanged, watchApp } from "./watch.ts";
 
-async function supportInputs(files: string[]) {
-  const paths = await Promise.all(files.map(async file => (await stat(file)).isDirectory()
-    ? [file, ...(await readdir(file, { recursive: true })).sort().map(path => join(file, path))] : [file]));
-  const entries = await Promise.all(paths.flat().map(async path => {
-    const info = await stat(path, { bigint: true });
-    return { path, directory: info.isDirectory(), revision: [info.ctimeNs.toString(), info.mtimeNs.toString()] };
-  }));
-  return { paths: entries.map(entry => entry.path), dirs: entries.filter(entry => entry.directory).map(entry => entry.path), revision: JSON.stringify(entries) };
-}
-
-type State = Parameters<typeof checkApp>[1] & { build: string; server: string; tsconfig?: string; support: Awaited<ReturnType<typeof supportInputs>> };
+type State = Parameters<typeof checkApp>[1] & { build: string; server: string; tsconfig?: string };
 
 export async function watchRun(o: AppInput & { candidates: readonly string[] }, args: string[],
   prepared: string | undefined, report: (error: unknown) => string): Promise<void> {
@@ -42,16 +32,15 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
   let builtGeneration = 0;
   const entry = resolve(o.root, o.entry);
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
-  const inputs = ({ browserInputs, serverInputs, support }: State) => [...browserInputs, ...serverInputs, ...support.paths];
-  const supportFiles = o.files ?? [];
-  const updateInputs = [...o.candidates, ...supportFiles];
+  const inputs = ({ browserInputs, serverInputs }: State) => [...browserInputs, ...serverInputs];
+  const updateInputs = [...o.candidates];
   async function build() {
     const [html, tsconfig] = await Promise.all(o.candidates.slice(0, 2).map(async file => await stat(file).then(() => file, () => undefined)));
     const app = { ...options, html, tsconfig };
-    const [result, support] = await Promise.all([buildApp(app), supportInputs(supportFiles)]);
+    const result = await buildApp(app);
     const { modules, browserInputs, serverInputs } = result;
     const assembled = await assemble(app, { ...result, script: script + result.script });
-    const newer: State = { modules, browserInputs, serverInputs, build: assembled.build, server: assembled.server, tsconfig, support };
+    const newer: State = { modules, browserInputs, serverInputs, build: assembled.build, server: assembled.server, tsconfig };
     return { assembled, newer };
   }
   function buildError(error: unknown) {
@@ -102,18 +91,17 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
     const started = Date.now();
     try {
       const { assembled, newer } = await build();
-      const added = watcher.update([...inputs(newer), ...updateInputs], "replace", newer.support.dirs);
+      const added = watcher.update([...inputs(newer), ...updateInputs], "replace");
       if (await inputsChanged(added, started, false)) watcher.changed();
       if (!state || newer.server !== state.server) {
         const restart = prepareAppRestart("prepared");
         if (checking) { checking.stop.abort(); await checking.task; }
-        await writeApp(dir, assembled, { type: "app", files: supportFiles });
+        await writeApp(dir, assembled, { type: "app" });
         await writeFile(saved, JSON.stringify(newer));
         await utimes(saved, started / 1000, started / 1000);
         restart();
         return;
       }
-      if (newer.support.revision !== state.support.revision) await writeApp(dir, assembled, { type: "support", files: supportFiles });
       if (newer.build !== state.build) {
         await writeApp(dir, assembled, { type: "page" });
         runtime.replace(assembled.build, assembled.document);
@@ -135,7 +123,7 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
       try {
         const { assembled, newer } = await build();
         await mkdir(dir, { recursive: true });
-        await writeApp(dir, assembled, { type: "app", files: supportFiles });
+        await writeApp(dir, assembled, { type: "app" });
         state = newer;
         files = inputs(state);
       } catch (error) {
@@ -143,7 +131,7 @@ export async function watchRun(o: AppInput & { candidates: readonly string[] }, 
       }
     }
     await sweeping;
-    watcher.update([...files, ...updateInputs], "replace", state?.support.dirs);
+    watcher.update([...files, ...updateInputs], "replace");
     const watching = {
       stop() { watcher.close(); checking?.stop.abort(); runtime.close(); },
       remove: work.remove,

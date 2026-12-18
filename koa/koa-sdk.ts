@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import pkg from './package.json' with { type: 'json' };
 
 export type Sdk = {
   pi: typeof import('@earendil-works/pi-coding-agent');
@@ -11,7 +12,7 @@ export type Sdk = {
 };
 
 export function checkPiVersion(version: string, root: string): void {
-  const required: string = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).devDependencies['@earendil-works/pi-coding-agent'];
+  const required = pkg.devDependencies['@earendil-works/pi-coding-agent'];
   const actual = version.split('.').map(Number), minimum = required.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     if (actual[i] > minimum[i]) return;

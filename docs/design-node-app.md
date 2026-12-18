@@ -274,9 +274,16 @@ reads nothing from that file. The HTML file with the page's name
 beside it and a `tsconfig.json` beside it apply when they exist.
 The build options are the `--ko-` flags of `build`, `check` and
 `run`; `run` removes them before the app's arguments, which reach
-the app unchanged. A `--ko-file` is copied beside the bundle under
-its last path component, because an app reads it relative to its
-bundle.
+the app unchanged. An app reads a file of its own through a text or
+JSON import attribute (`with { type: "text" }`), so the build puts
+the file into the bundle and no file stands beside it; the imported
+file is a graph input of the stamp and the watch. Node needs
+`--experimental-import-text` (Node 24.19 or 26.5 and later) only for
+sources that run outside the build, such as an app's tests. The
+checks declare text imports of `.md`, `.sh` and `.txt`; an app
+declares another extension in a declaration file that its root's
+`tsconfig.json` selects, which both checks read (one that only the
+page's `tsconfig.json` selects applies to the browser check).
 
 The build of a start is cached, not stored: it can be made again
 from the source, so it lives under `$XDG_CACHE_HOME/koapp` on macOS

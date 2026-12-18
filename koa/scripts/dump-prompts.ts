@@ -5,7 +5,7 @@
 // ExtensionAPI, the same way the test suite does, so what it prints is what
 // pi registers.
 //
-//   node --experimental-strip-types koa/scripts/dump-prompts.ts > prompts.txt
+//   node --experimental-import-text koa/scripts/dump-prompts.ts > prompts.txt
 //
 // The texts the extension injects as messages at runtime (a task, an inbound
 // message, a steer, a notice, a stream batch, an ending) are built inside

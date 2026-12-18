@@ -224,6 +224,23 @@ test("koapp checks the browser base project's roots and paths", async t => {
   await cli(args);
 });
 
+test("koapp checks text imports with a declaration from the app root config", async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page", "page.ts");
+  await mkdir(join(dir, "page"));
+  await Promise.all([
+    writeFile(join(dir, "package.json"), '{"type":"module"}'),
+    writeFile(join(dir, "tsconfig.json"), '{"files":["text.d.ts"]}'),
+    writeFile(join(dir, "text.d.ts"), 'declare module "*.data" { const text: string; export default text; }'),
+    writeFile(join(dir, "label.data"), "ready"),
+    writeFile(join(dir, "label.ts"), 'export { default as label } from "./label.data" with { type: "text" };'),
+    writeFile(join(dir, "rpc.ts"), '"use server"; import { label } from "./label.ts"; export async function read(): Promise<string> { return label; }'),
+    writeFile(join(dir, "page", "tsconfig.json"), '{"files":["page.ts"]}'),
+    writeFile(page, 'import { read } from "../rpc.ts"; import { label } from "../label.ts"; document.title = label; void read();'),
+  ]);
+  await cli(["check", page]);
+});
+
 test("koapp checks server modules and their private imports", async t => {
   const dir = await scratch(t);
   const page = join(dir, "page.ts"), rpc = join(dir, "rpc.ts");

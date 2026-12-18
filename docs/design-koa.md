@@ -2951,8 +2951,10 @@ model's text, such as `pi-infer-questions`, does not see it
 otherwise. The contract is in
 [reply-annotations.md](reply-annotations.md#posts).
 
-The ko skill is discovered only where the extension's host tools can
-use it. A routed session does not advertise the host skill path.
+The ko skill is a text import of the bundle; koa writes it to
+`skills/ko/SKILL.md` in its own temporary directory, which goes at
+its teardown, and gives pi that directory. It is discovered only
+where the extension's host tools can use it. A routed session does not advertise the host skill path.
 The skill adds guidance, not a new tool or server route.
 
 ### Addressing and messages

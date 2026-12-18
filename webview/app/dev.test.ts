@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join, relative } from "node:path";
@@ -176,7 +176,7 @@ syncBuiltinESMExports();
   assert.deepEqual(await read(await document("recovered")), { text: "after", count: 2, pid });
 });
 
-test("a watch freezes its handoff and keeps support files beside the bundle", async t => {
+test("a watch rebuilds on an imported text edit and freezes its handoff", async t => {
   const dir = await realpath(await mkdtemp("/tmp/koapp-watch-handoff-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const gate = createServer();
@@ -185,7 +185,7 @@ test("a watch freezes its handoff and keeps support files beside the bundle", as
   t.after(() => gate.close());
   const cli = join(import.meta.dirname, "cli.ts");
   await writeFile(join(dir, "cli.mjs"), `import ${JSON.stringify(cli)};`);
-  await writeFile(join(dir, "hook.mjs"), `import fs from 'node:fs'; import promises from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+  await writeFile(join(dir, "hook.mjs"), `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
 let count = 0;
 const watch = fs.watch;
 fs.watch = (...args) => {
@@ -194,38 +194,30 @@ fs.watch = (...args) => {
   handle.close = () => { count--; close(); };
   return handle;
 };
-const rename = promises.rename;
-promises.rename = async (from, to) => {
-  await rename(from, to);
-  if (to.endsWith('/app/support')) console.log('support copied');
-};
 syncBuiltinESMExports();
 const execve = process.execve;
 process.execve = (...args) => {
   if (count) throw new Error('Watch still active at exec: ' + count);
   execve(...args);
 };`);
-  const notes = join(dir, "notes.ts"), page = join(dir, "page.ts");
-  const server = (value: string) => `"use server";
+  const notes = join(dir, "notes.ts"), page = join(dir, "page.ts"), label = join(dir, "label.txt");
+  const server = `"use server";
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { readFile } from 'node:fs/promises';
+import label from './label.txt' with { type: 'text' };
 import { onInit, prepareRestart } from 'ko:app';
 onInit(async () => async reason => {
   if (reason !== 'restart') return;
   const socket = createConnection('gate');
   await once(socket, 'end');
 });
-export async function read() {
-  return [${JSON.stringify(value)}, ...await Promise.all(['dev.json','support/deep/data'].map(file => readFile(new URL(file, import.meta.url), 'utf8')))];
-}
+export async function read() { return label; }
 export async function preflight() {
   try { prepareRestart(); return 'found'; } catch (error) { return (error as Error).message; }
 }`;
-  await mkdir(join(dir, 'support/deep'), { recursive: true });
-  await Promise.all([writeFile(notes, server('original')), writeFile(page, `import { read, preflight } from './notes.ts'; void read(); void preflight();`),
-    writeFile(join(dir, 'dev.json'), 'support file'), writeFile(join(dir, 'support/deep/data'), 'initial')]);
-  const child = browserChild(t, process.execPath, ['--import', './hook.mjs', './cli.mjs', 'run', page, '--ko-watch', '--ko-file', 'dev.json', '--ko-file', 'support'],
+  await Promise.all([writeFile(notes, server), writeFile(page, `import { read, preflight } from './notes.ts'; void read(); void preflight();`),
+    writeFile(label, 'original')]);
+  const child = browserChild(t, process.execPath, ['--import', './hook.mjs', './cli.mjs', 'run', page, '--ko-watch'],
     { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   let url = await child.address();
   const call = async (name: string) => {
@@ -236,24 +228,21 @@ export async function preflight() {
   await rename(join(dir, 'cli.mjs'), join(dir, 'saved.mjs'));
   assert.match(await call('preflight'), /ENOENT/);
   await rename(join(dir, 'saved.mjs'), join(dir, 'cli.mjs'));
-  const copied = child.stdout(/^support copied$/);
-  await writeFile(join(dir, 'support/deep/data'), 'updated');
-  await copied;
-  assert.deepEqual(await call('read'), ['original', 'support file', 'updated']);
+  assert.equal(await call('read'), 'original');
   const stopped = once(gate, 'connection', { signal: AbortSignal.timeout(5000) });
   const prepared = child.address();
-  await writeFile(notes, server('prepared'));
+  await writeFile(label, 'prepared');
   const [first] = await stopped;
-  await writeFile(notes, server('after teardown edit'));
+  await writeFile(label, 'after teardown edit');
   first.end();
   const stoppedAgain = once(gate, 'connection', { signal: AbortSignal.timeout(5000) });
   url = await prepared;
-  assert.deepEqual(await call('read'), ['prepared', 'support file', 'updated']);
+  assert.equal(await call('read'), 'prepared');
   const [second] = await stoppedAgain;
   const newer = child.address();
   second.end();
   url = await newer;
-  assert.deepEqual(await call('read'), ['after teardown edit', 'support file', 'updated']);
+  assert.equal(await call('read'), 'after teardown edit');
 });
 
 test("koapp run --ko-watch serves a first-build error until the app builds", async t => {

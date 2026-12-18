@@ -309,19 +309,26 @@ and `run` take; `run` removes them before the app's arguments.
 - The HTML is the file with the page's name and `.html` beside it,
   when it exists; the browser tsconfig is `tsconfig.json` beside the
   page, when it exists. koa needs no flag for these.
-- `--ko-node-path DIR`, `--ko-external PKG` and `--ko-file PATH`
-  repeat. `--ko-file` names a file or directory that the app reads
-  beside its bundle (koa: the shell script, `package.json`,
-  `skills`); the build copies it beside the bundle under its last
-  name, and two with one name are an error. A flag's path is
-  relative to the working directory. A `--ko-external` package
-  stays a bare import in `koapp build`'s tree, where the install
-  supplies it; in a tree of the cache, which has no `node_modules`,
-  the build writes the import as the absolute path that the name
-  has from the app's root, and a name that does not resolve there
-  is a build error. koa holds its flags in two
-  places: `koa/Makefile`, which its check script inherits, and the
-  launcher `koa/koa`.
+- `--ko-node-path DIR` and `--ko-external PKG` repeat. A flag's
+  path is relative to the working directory. A `--ko-external`
+  package stays a bare import in `koapp build`'s tree, where the
+  install supplies it; in a tree of the cache, which has no
+  `node_modules`, the build writes the import as the absolute path
+  that the name has from the app's root, and a name that does not
+  resolve there is a build error. koa holds its flags in two places:
+  `koa/Makefile`, which its check script inherits, and the launcher
+  `koa/koa`.
+- **No files beside the bundle** (user): `--ko-file` goes. An app
+  imports a file that it reads with an import attribute, `with {
+  type: "text" }` or `with { type: "json" }`, and the build puts it
+  into the bundle; the check has a declaration for a text module. So
+  a built app does not need Node's support for the attribute. Only
+  an app's sources that run outside the build need Node's
+  `--experimental-import-text`: koa's tests, visual checks, measure
+  and prompt dump pass it. pi takes a skill as a path, so koa
+  imports `skills/ko/SKILL.md` as text, writes it at its start into
+  a temporary directory that the process owns, gives pi that
+  directory, and removes it in its teardown.
 
 1. **The slot** (user). `$XDG_CACHE_HOME/koapp/KEY/`, default
    `~/.cache/koapp`, on macOS and Linux alike, as ko's own paths: a
@@ -333,7 +340,7 @@ and `run` take; `run` removes them before the app's arguments.
 2. **Trees are immutable.** A build is `trees/TREE/` in the slot,
    with the layout of `koapp build`'s share tree. `TREE` is the hash
    of the build identity, the document as written, the server
-   bundle's map and the `--ko-file` files: the name names every byte of the tree. A tree
+   bundle's map: the name names every byte of the tree. A tree
    appears by one rename of a whole directory and no file in it
    changes after that. Only the sweep moves or removes a tree. Restoring a session starts many koa panes at once, so no
    start may fail because another start published.
@@ -345,7 +352,7 @@ and `run` take; `run` removes them before the app's arguments.
    build with the tree of another; a symbolic link with a stamp in
    the tree would need a file of the tree that changes. The inputs:
    the files of both graphs outside `node_modules`, the HTML, the
-   `--ko-file` files, the tsconfigs,
+   imported text and JSON files, the tsconfigs,
    `node_modules/.package-lock.json` of each `node_modules` that a
    graph read, and koapp's build sources with its own lock marker.
    The tsconfigs are the ones the build read and each file that
@@ -516,7 +523,7 @@ of `make -C koa build`. Unit 2 changes ko with koa.
    app: the root and the defaults from the page's place, with
    another working directory; a second `run` builds nothing; a
    touched input with equal content is a hit; an edit of the page,
-   of a server module, of a `--ko-file` file, of the HTML and of a
+   of a server module, of an imported text file, of the HTML and of a
    lock marker each rebuild; another flag or another checkout is
    another slot; the slot is under `XDG_CACHE_HOME`, given in the
    child's environment; a second build of other content leaves the

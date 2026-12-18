@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BuildResult, Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
@@ -274,8 +274,8 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
 type Output = { path: string; contents: string; mode?: number };
 
 export async function writeApp(dir: string, { build, server, document, code, serverMap, preamble, mapRoot }: Awaited<ReturnType<typeof assemble>>,
-  target: { type: "app"; launcher?: Output; files?: string[] } | { type: "page" } | { type: "support"; files: string[] }) {
-  const files: Output[] = target.type === "support" ? [] : [{ path: join(dir, "index.html"), contents: document }];
+  target: { type: "app"; launcher?: Output } | { type: "page" }) {
+  const files: Output[] = [{ path: join(dir, "index.html"), contents: document }];
   let mapHash: string | undefined;
   if (target.type === "app") {
     const map = JSON.parse(serverMap) as { sources: string[]; mappings: string };
@@ -287,13 +287,8 @@ export async function writeApp(dir: string, { build, server, document, code, ser
     if (target.launcher) files.push(target.launcher);
   }
   const manifest = join(dir, "build.json");
-  if (target.type !== "support") files.push({ path: manifest, contents: quote({ build, server }) });
+  files.push({ path: manifest, contents: quote({ build, server }) });
   const staged = files.map(file => ({ ...file, temporary: `${file.path}.${randomUUID()}.tmp` }));
-  const support = (target.type === "page" ? [] : target.files ?? []).map(source => {
-    const path = join(dir, basename(source));
-    if (path === dir || ["index.html", "build.json", "server.js", "server.js.map"].includes(basename(source)) || files.some(file => file.path === path)) throw new Error(`App file conflicts with bundle output: ${source}`);
-    return { source, path, temporary: `${path}.${randomUUID()}.tmp` };
-  });
   try {
     for (const { path, temporary, contents, mode } of staged) {
       const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -302,20 +297,15 @@ export async function writeApp(dir: string, { build, server, document, code, ser
       if (existing?.isDirectory()) throw new Error(`Cannot publish app file over directory: ${path}`);
       await writeFile(temporary, contents, { flag: "wx", mode });
     }
-    for (const { source, temporary } of support) await cp(source, temporary, { recursive: true, dereference: true });
-    if (target.type !== "support") await rm(manifest, { force: true });
-    for (const { path, temporary } of support) {
-      await rm(path, { recursive: true, force: true });
-      await rename(temporary, path);
-    }
+    await rm(manifest, { force: true });
     for (const { path, temporary } of staged) await rename(temporary, path);
   } finally {
-    await Promise.all([...staged, ...support].map(({ temporary }) => rm(temporary, { recursive: true, force: true })));
+    await Promise.all(staged.map(({ temporary }) => rm(temporary, { force: true })));
   }
   return { document: documentHash([document]), map: mapHash };
 }
 
-export async function installApp({ out, name, files }: { out: string; name: string; files?: string[] }, assembled: Awaited<ReturnType<typeof assemble>>) {
+export async function installApp({ out, name }: { out: string; name: string }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
   const launcher = `#!/bin/sh
@@ -331,7 +321,7 @@ exec node --enable-source-maps "\${0%/*}/../share/${name}/server.js" "$@"
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);
   await writeApp(share, { ...assembled, preamble: assembled.preamble + `const __APP_NAME__ = ${quote(name)};\n` },
-    { type: "app", files, launcher: { path: join(bin, name), contents: launcher, mode: 0o755 } });
+    { type: "app", launcher: { path: join(bin, name), contents: launcher, mode: 0o755 } });
   return assembled.build;
 }
 
@@ -360,15 +350,23 @@ export async function checkApp(o: AppOptions, { modules, browserInputs }: AppGra
   const generated = join(dir, "check.ts");
   const serverConfig = join(dir, "tsconfig.server.json");
   const browserConfig = join(dir, "tsconfig.browser.json");
-  const { DiagnosticCategory } = await import("typescript/unstable/sync");
+  const { API, DiagnosticCategory } = await import("typescript/unstable/sync");
   const source = (path: string) => /\.[cm]?tsx?$/.test(path);
+  const declaration = (path: string) => /\.d\.[cm]?ts$/.test(path);
+  const config = appConfig(o.root);
+  let declarations: string[] = [];
+  if (config.extends) {
+    const api = new API({ cwd: o.root });
+    try { declarations = api.parseConfigFile(config.extends).fileNames.filter(declaration); }
+    finally { api.close(); }
+  }
   const serverRoots = new Set(modules.map(({ path }) => path));
   const appTypes = join(o.root, "node_modules/@types");
-  const node = { ...appConfig(o.root), compilerOptions: { ...compilerOptions, lib: ["ES2024"], types: ["node"], paths: serverPaths,
+  const node = { ...config, compilerOptions: { ...compilerOptions, lib: ["ES2024"], types: ["node"], paths: serverPaths,
     skipLibCheck: true, noEmit: false,
     typeRoots: [existsSync(join(appTypes, "node")) ? appTypes : join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
     rootDir: resolve("/"), outDir: join(dir, "types"), tsBuildInfoFile: join(dir, "server.tsbuildinfo") },
-    files: [...serverRoots, generated], include: [] };
+    files: [...serverRoots, generated, join(runtime, "text.d.ts"), ...declarations], include: [] };
   const rules = quote(join(runtime, "json.d.ts"));
   const checks = modules.flatMap(({ id, path, exports }, i) => exports.map(({ name, kind }, j) => {
     const test = kind.type === "stream" ? "Stream" : kind.type === "bytes" ? "Bytes" : "Call";
@@ -379,13 +377,13 @@ export async function checkApp(o: AppOptions, { modules, browserInputs }: AppGra
   const discovery = join(dir, "discovery.json");
   await updateFile(discovery, quote({ ...node, compilerOptions: { ...node.compilerOptions, composite: false } }));
   const defaults = join(dir, "tsconfig.browser-defaults.json");
-  await updateFile(defaults, quote({ ...appConfig(o.root), compilerOptions: { ...compilerOptions, lib: ["ES2024", "DOM", "DOM.Iterable"] } }));
+  await updateFile(defaults, quote({ ...config, compilerOptions: { ...compilerOptions, lib: ["ES2024", "DOM", "DOM.Iterable"] } }));
   const base = o.tsconfig && resolve(o.root, o.tsconfig);
   signal?.throwIfAborted();
   const { serverFiles, browserRoots, browserPaths } = await withProjects(o.root, base ? [discovery, base] : [discovery], project => {
     const serverFiles = new Set(node.files);
     for (const path of project(discovery).program.getSourceFileNames()) {
-      if (!path.includes("/node_modules/") && source(path) && !/\.d\.[cm]?ts$/.test(path)) serverFiles.add(path);
+      if (!path.includes("/node_modules/") && (path.endsWith(".json") || source(path) && !declaration(path))) serverFiles.add(path);
     }
     const browserPaths: Record<string, string[]> = {};
     let browserRoots: readonly string[] = [];
@@ -403,7 +401,7 @@ export async function checkApp(o: AppOptions, { modules, browserInputs }: AppGra
     types: [], paths: { ...browserPaths, "ko:app": [client] }, skipLibCheck: true, noEmit: true, incremental: true,
     tsBuildInfoFile: join(dir, "browser.tsbuildinfo") }, include: [],
     files: [...new Set([...browserInputs, ...browserRoots].filter(path => !serverRoots.has(path) && source(path))
-      .concat(client, join(runtime, "css.d.ts")))] };
+      .concat(client, join(runtime, "css.d.ts"), join(runtime, "text.d.ts"), declarations))] };
   await updateFile(browserConfig, quote({ ...browser, references: [{ path: serverConfig }] }));
   signal?.throwIfAborted();
   const checked = Promise.withResolvers<void>();
@@ -426,10 +424,10 @@ export async function checkApp(o: AppOptions, { modules, browserInputs }: AppGra
   void checked.promise.catch(() => {});
   try { await closed.promise; signal?.throwIfAborted(); await checked.promise; }
   finally { clearTimeout(deadline); signal?.removeEventListener("abort", canceled); }
-  const shared = browser.files.filter(path => serverFiles.has(path));
+  const shared = browser.files.filter(path => serverFiles.has(path) && !declaration(path));
   if (!shared.length) return;
   const sharedConfig = join(dir, "tsconfig.shared.json");
-  await updateFile(sharedConfig, quote({ ...browser, files: shared }));
+  await updateFile(sharedConfig, quote({ ...browser, files: [...shared, ...browser.files.filter(declaration)] }));
   const errors = await withProjects(o.root, [sharedConfig], project => {
     const { program } = project(sharedConfig);
     return shared.flatMap(file => {

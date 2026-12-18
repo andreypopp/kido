@@ -18,7 +18,7 @@ export async function inputsChanged(files: string[], baseline: number, missing: 
 }
 
 export function watchApp(rebuild: (generation: number) => Promise<void>, report: (error: unknown) => void) {
-  const watchers = new Map<string, { watch: FSWatcher; names: Set<string> | null }>();
+  const watchers = new Map<string, { watch: FSWatcher; names: Set<string> }>();
   let running = true, dirty = false, closed = false, generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function schedule() {
@@ -45,28 +45,28 @@ export function watchApp(rebuild: (generation: number) => Promise<void>, report:
     changed,
     ready,
     get generation() { return generation; },
-    update(files: string[], mode: "replace" | "extend", recursiveDirs: string[] = []) {
+    update(files: string[], mode: "replace" | "extend") {
       if (closed) return [];
-      const dirs = new Map<string, Set<string> | null>(recursiveDirs.map(dir => [dir, null]));
+      const dirs = new Map<string, Set<string>>();
       const added: string[] = [];
       for (const file of files) {
         const directory = dirname(file);
         const names = dirs.get(directory);
         const name = basename(file), record = watchers.get(directory);
-        if (names !== null && !names?.has(name) && (!record || record.names !== null && !record.names.has(name))) added.push(file);
+        if (!names?.has(name) && !record?.names.has(name)) added.push(file);
         if (names) names.add(name);
-        else if (names === undefined) dirs.set(directory, new Set([name]));
+        else dirs.set(directory, new Set([name]));
       }
       for (const [directory, names] of dirs) {
         const record = watchers.get(directory);
         if (record) {
-          record.names = mode === "replace" ? names : names && record.names && new Set([...record.names, ...names]);
+          record.names = mode === "replace" ? names : new Set([...record.names, ...names]);
           continue;
         }
         try {
           const watcher = watch(directory, (_event, file) => {
             const names = watchers.get(directory)?.names;
-            if (file === null || names === null || names?.has(file)) changed();
+            if (file === null || names?.has(file)) changed();
           });
           watchers.set(directory, { watch: watcher, names });
           watcher.on("error", error => { watcher.close(); watchers.delete(directory); report(error); });

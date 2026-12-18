@@ -2,7 +2,7 @@
 OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
 KOAPP := ../webview/app/bin/koapp
-KOAPP_FLAGS := --ko-node-path ../webview/ui/node_modules --ko-file koa-shell.sh --ko-file package.json --ko-file skills
+KOAPP_FLAGS := --ko-node-path ../webview/ui/node_modules
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa
@@ -44,7 +44,8 @@ node_modules/.package-lock.json: package-lock.json package.json
 
 ifneq ($(MAKECMDGOALS),deps)
 SOURCES := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
-$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh package.json skills $(wildcard skills/* skills/*/*) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh package.json skills/ko/SKILL.md ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+	rm -rf "$(SHARE)"
 	$(KOAPP) build page/page.ts $(KOAPP_FLAGS) --out $(OUT) --name koa
 endif
 

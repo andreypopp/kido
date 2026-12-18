@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { pollUntil, ofType } from "./koa-agent-fixture.ts";
+import { pollUntil, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { fresh, posted, realFixture, writeSession } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -14,6 +14,26 @@ const state = (app: App) => {
   assert.ok(found);
   return found;
 };
+
+test("koa offers its bundled ko skill from a directory removed on exit", { timeout: 10000 }, async t => {
+  const app = await realFixture(t, {
+    panes: [selfPane()], replies: [],
+    extensions: { "skill-path.ts": `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  pi.registerCommand('skill-path', { description: 'Report the ko skill path', handler: async () => {
+    const skill = pi.getCommands().find(command => command.source === 'skill' && command.name === 'skill:ko');
+    writeFileSync('skill-path', skill.sourceInfo.path);
+  } });
+}` },
+  });
+  assert.equal((await send(app, '/skill-path')).status, 200);
+  const path = await readFile(join(app.cwd, 'skill-path'), 'utf8');
+  assert.match(path, new RegExp(`/koa-${app.pid}-[^/]+/skills/ko/SKILL\\.md$`));
+  assert.equal(await readFile(path, 'utf8'), await readFile(new URL('./skills/ko/SKILL.md', import.meta.url), 'utf8'));
+  assert.equal((await app.call('quit')).status, 200);
+  assert.deepEqual(await app.close, [0, null]);
+  await assert.rejects(stat(dirname(dirname(dirname(path)))), { code: 'ENOENT' });
+});
 
 test("a cancelled switch leaves the old session; a switch and a new session refresh the state; a stale body is refused", async t => {
   const app = await realFixture(t, {

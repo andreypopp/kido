@@ -3,7 +3,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { AppInput } from "./build.ts";
 
 function parseArgs([command, page, ...options]: string[]) {
-  const flags = "[--ko-node-path DIR]… [--ko-external PKG]… [--ko-file PATH]…";
+  const flags = "[--ko-node-path DIR]… [--ko-external PKG]…";
   const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
   if ((command !== "build" && command !== "check" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new Error(usage);
   const entry = resolve(page), pageDir = dirname(entry);
@@ -13,7 +13,7 @@ function parseArgs([command, page, ...options]: string[]) {
     if (parent === root) { root = pageDir; break; }
     root = parent;
   }
-  const external: string[] = [], nodePaths: string[] = [], files: string[] = [], args: string[] = [];
+  const external: string[] = [], nodePaths: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
@@ -30,7 +30,7 @@ function parseArgs([command, page, ...options]: string[]) {
       prepared = inline;
       continue;
     }
-    const list = flag === "--ko-external" ? external : flag === "--ko-node-path" ? nodePaths : flag === "--ko-file" ? files : undefined;
+    const list = flag === "--ko-external" ? external : flag === "--ko-node-path" ? nodePaths : undefined;
     if (list) {
       const value = inline ?? options[++i];
       if (!value || inline === undefined && value.startsWith("-")) throw new Error(usage);
@@ -42,11 +42,10 @@ function parseArgs([command, page, ...options]: string[]) {
       values.set(option, value);
     } else throw new Error(usage);
   }
-  if (new Set(files.map(file => basename(file))).size !== files.length) throw new Error("App files must have distinct names");
   const name = basename(entry, extname(entry));
   const html = join(pageDir, `${name}.html`), tsconfig = join(pageDir, "tsconfig.json");
   const app = { root, entry, html: existsSync(html) ? html : undefined, tsconfig: existsSync(tsconfig) ? tsconfig : undefined,
-    external, nodePaths, files } satisfies AppInput;
+    external, nodePaths } satisfies AppInput;
   if (command === "run") {
     if (prepared && !watch) throw new Error(usage);
     return { command, app: { ...app, candidates: [html, tsconfig, join(root, "tsconfig.json")] }, args, watch, prepared } as const;
@@ -75,7 +74,7 @@ try {
     const { assemble, buildApp, checkApp, installApp } = await import("./build.ts");
     const result = await buildApp(options.app);
     await checkApp(options.app, result);
-    if (options.command === "build") await installApp({ ...options, files: options.app.files }, await assemble(options.app, result));
+    if (options.command === "build") await installApp(options, await assemble(options.app, result));
   }
 } catch (error) {
   report(error);
