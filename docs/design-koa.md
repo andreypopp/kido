@@ -1897,8 +1897,16 @@ result stays in the owner's state until a page acknowledges it. A
 page applies and acknowledges a result only when its `opener` is
 that page's own token, into the draft that it opened the editor for,
 also when it shows another view meanwhile: it applies the result at
-its next state of the owner. A result with another token is ignored
-and not acknowledged. A result with no `opener` comes from pi
+its next state of the owner. The page keeps its token and that draft
+target with the session's stored drafts, so a new document of the
+same client (Kido.app releases the page on a session switch, a
+reload) restores them and still applies the result. The owner's
+state shows the editor (`edit`) from the open's start until its
+result is published or there is none, also before the float has a
+pane and while koa reads the closed file; so a state with neither
+`edit` nor a result of the page's token means the editor ended
+without one, and the page drops the stored target. A result with
+another token is ignored and not acknowledged. A result with no `opener` comes from pi
 (`setEditorText`, a tree navigation) and is for every client: each
 page that shows the agent applies it, and the first acknowledgement
 removes it. A view switch does not cancel the editor (the user's

@@ -57,6 +57,7 @@ declare global {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+type EditorTarget = { opener: string; key: string; start: number; text: string; combined: boolean; pane?: string };
 type DraftData = { text: string; selection: { anchor: number; head: number }; revision: number; attachments: Attachment[] };
 type DraftScope = { session: string | undefined; view: string; target: DraftTarget };
 type DraftRecord = Omit<DraftData, 'attachments'> & { scope: DraftScope; attachments: AttachmentState };
@@ -91,13 +92,19 @@ const draftPrefix = 'koa.drafts.', draftExpiry = 30 * 24 * 60 * 60 * 1000;
 const uploadLifetime = document.querySelector<HTMLMetaElement>('meta[name="koa-uploads"]')?.content;
 const drafts = new Map<string, DraftRecord>(), restoreStoredDrafts = new Set<string>();
 const isDraftData = (value: unknown): value is DraftData => isRecord(value) && typeof value.text === 'string' && Number.isSafeInteger(value.revision) && isRecord(value.selection) && Number.isSafeInteger(value.selection.anchor) && Number.isSafeInteger(value.selection.head) && isAttachmentFiles(value.attachments);
+function isEditorTarget(value: unknown): value is EditorTarget {
+  return isRecord(value) && typeof value.opener === 'string' && value.opener.length > 0 && typeof value.key === 'string'
+    && typeof value.start === 'number' && Number.isSafeInteger(value.start) && value.start >= 0 && typeof value.text === 'string'
+    && typeof value.combined === 'boolean' && (value.pane === undefined || typeof value.pane === 'string');
+}
 function readStoredDrafts(key: string) {
   const entries = new Map<string, DraftData>();
   let value: unknown;
   try { value = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch {}
-  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, dirty: true };
+  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, editorTarget: undefined, dirty: true };
   const session = key.slice(draftPrefix.length), uploads = uploadLifetime !== undefined && value.uploadLifetime === uploadLifetime;
-  let dirty = false;
+  const editorTarget = isEditorTarget(value.editorTarget) && decodeDraftKey(value.editorTarget.key)?.session === session ? value.editorTarget : undefined;
+  let dirty = value.editorTarget !== editorTarget;
   for (const entry of value.entries) {
     if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') { dirty = true; continue; }
     const [key, data] = entry;
@@ -109,24 +116,29 @@ function readStoredDrafts(key: string) {
     if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments });
     else dirty = true;
   }
-  return { seen: value.seen, entries, dirty };
+  return { seen: value.seen, entries, editorTarget, dirty };
 }
-function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number) {
-  if (entries.size) try {
-    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime, entries: [...entries] }));
+function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number, editorTarget: EditorTarget | undefined) {
+  if (entries.size || editorTarget) try {
+    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime, entries: [...entries], editorTarget }));
     return;
   } catch {}
   try { localStorage.removeItem(key); } catch {}
 }
 function persistDrafts(session: string | undefined, ...changed: string[]) {
   if (session === undefined) return;
-  const key = draftPrefix + session, { entries } = readStoredDrafts(key);
+  const key = draftPrefix + session, { entries, editorTarget } = readStoredDrafts(key);
   for (const id of changed) {
     const draft = drafts.get(id), attachments = draft ? attachmentFiles(draft.attachments) : [];
     if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments });
     else entries.delete(id);
   }
-  writeStoredDrafts(key, entries, Date.now());
+  writeStoredDrafts(key, entries, Date.now(), editorTarget);
+}
+function storeEditorTarget(session: string | undefined, opener: string, target?: EditorTarget) {
+  if (session === undefined) return;
+  const key = draftPrefix + session, { entries, editorTarget } = readStoredDrafts(key);
+  if (target || editorTarget?.opener === opener) writeStoredDrafts(key, entries, Date.now(), target);
 }
 try {
   const cutoff = Date.now() - draftExpiry, saved: ({ key: string } & ReturnType<typeof readStoredDrafts>)[] = [];
@@ -134,8 +146,11 @@ try {
     const key = localStorage.key(index);
     if (key?.startsWith(draftPrefix)) saved.push({ key, ...readStoredDrafts(key) });
   }
-  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, dirty }, index) => {
-    if (seen < cutoff || index >= 50) entries.clear();
+  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, editorTarget, dirty }, index) => {
+    if (seen < cutoff || index >= 50) {
+      writeStoredDrafts(key, new Map(), seen, undefined);
+      return;
+    }
     const session = key.slice(draftPrefix.length);
     for (const [id, data] of entries) {
       const scope = decodeDraftKey(id);
@@ -143,7 +158,8 @@ try {
       drafts.set(id, { ...data, scope, attachments: attachmentState(() => persistDrafts(session, id), data.attachments) });
       restoreStoredDrafts.add(session);
     }
-    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen);
+    if (editorTarget) { draftRecord(editorTarget.key); restoreStoredDrafts.add(session); }
+    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen, editorTarget);
   });
 } catch {}
 function draftRecord(key: string): DraftRecord {
@@ -303,10 +319,15 @@ function rescope() {
 let dockHeight = 0;
 function activeCursor() { return state.view.type === 'job' ? job.cursor() : transcript.store; }
 let escaped = false, dialogId: string | undefined;
-const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string; editorTarget?: { opener: string; key: string; start: number; text: string; combined: boolean; pane?: string } }>();
+const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string; editorTarget?: EditorTarget }>();
 function pendingSubmissions() {
   let owner = submissions.get(state.view.id);
-  if (!owner || owner.sessionId !== state.sessionId) { owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map() }; submissions.set(state.view.id, owner); }
+  if (!owner || owner.sessionId !== state.sessionId) {
+    const editorTarget = state.sessionId === undefined ? undefined : readStoredDrafts(draftPrefix + state.sessionId).editorTarget;
+    owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map(),
+      editorTarget: editorTarget && decodeDraftKey(editorTarget.key)?.view === state.view.id ? editorTarget : undefined };
+    submissions.set(state.view.id, owner);
+  }
   return owner;
 }
 function isSubmitting(binding = activeBinding()) {
@@ -780,7 +801,9 @@ function moveDraft(source: string, target: string) {
   } else if (edit?.key === target && moved) edit.combined = true;
   writeDraft(target, [before, moved].filter(Boolean).join('\n\n'));
   draft.move(source, target); drafts.delete(source);
-  persistDrafts(draftRecord(target).scope.session, source, target);
+  const session = draftRecord(target).scope.session;
+  persistDrafts(session, source, target);
+  if (edit?.key === target) storeEditorTarget(session, edit.opener, edit);
 }
 function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
   owner.submitting.delete(key);
@@ -983,9 +1006,13 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
       }
       if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
     }
-    if (external) delete owner.editorTarget;
+    if (external) { delete owner.editorTarget; storeEditorTarget(owner.sessionId, external.opener); }
     owner.editorId = result.id;
     void fetchJSON('/editor/ack', { ...sessionOf(state), id: result.id }).catch(reportError);
+  }
+  if (state.life.type === 'ready' && !editorOpening && !state.edit && target && result?.opener !== target.opener) {
+    delete owner.editorTarget;
+    storeEditorTarget(owner.sessionId, target.opener);
   }
   if (wasEditing && !state.edit) focusComposer();
   if (restoreChild) viewTo(restoreChild);
@@ -1466,7 +1493,7 @@ const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: a
   latest: () => transcript.input({ type: 'latest' }),
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
-  editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
+  editorPane: () => { if (state.edit?.pane) window.ko?.focus?.(state.edit.pane); },
   job: () => { if (state.view.type === 'job') void fetchJSON('/job/stop', { ...sessionOf(state), id: state.view.id }).catch(reportError); },
 });
 function renderDock(dock: Dock) { if (!localTopicPaint) { commitDock(dock); renderWork(); } }
@@ -1580,21 +1607,23 @@ function notice(text: string) {
 function editing() { return !!state.edit || editorOpening; }
 async function openEditor() {
   if (state.life.type !== 'ready' || state.dialogs.length || isSubmitting() || editorOpening) return;
-  if (state.edit) { window.ko?.focus?.(state.edit.pane); return; }
+  if (state.edit) { if (state.edit.pane) window.ko?.focus?.(state.edit.pane); return; }
   editorOpening = true; refreshComposer();
   const origin = state.view.id, binding = sessionOf(state), owner = pendingSubmissions();
   const prior = owner.editorTarget, text = activeBinding().editor.text(), key = draftKey(inputTarget());
-  const target = prior ?? { opener: crypto.randomUUID(), key, start: 0, text, combined: false, pane: undefined };
+  const target: EditorTarget = prior ?? { opener: crypto.randomUUID(), key, start: 0, text, combined: false };
   owner.editorTarget = target;
+  storeEditorTarget(owner.sessionId, target.opener, target);
   try {
     const { pane } = await fetchJSON('/editor/open', { ...binding, opener: target.opener, text });
     if (owner.editorTarget === target) {
       if (target.pane !== undefined && target.pane !== pane) Object.assign(target, { key, start: 0, text, combined: false });
       target.pane = pane;
+      storeEditorTarget(owner.sessionId, target.opener, target);
     }
     if (state.view.id === origin && state.sessionId === binding.sessionId) window.ko?.focus?.(pane);
   } catch (error) {
-    if (!prior && owner.editorTarget === target) delete owner.editorTarget;
+    if (!prior && owner.editorTarget === target) { delete owner.editorTarget; storeEditorTarget(owner.sessionId, target.opener); }
     notice(error instanceof Error ? error.message : String(error));
   }
   finally { editorOpening = false; refreshComposer(); }

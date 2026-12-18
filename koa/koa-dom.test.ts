@@ -4323,6 +4323,75 @@ test('a repeat before the edit state keeps the successful opener on refusal', as
   assert.equal(evaluate('editor.text()'), 'Edited');
 });
 
+test('after reload only the matching editor result replaces the original draft and is acknowledged', async () => {
+  const storage = new Map<string, string>();
+  const requests: { path: string; body: { opener?: string; id?: string } }[] = [];
+  const open = async (topic: string, editing = false) => {
+    const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic }]] }, 'raw', true, storage);
+    Object.assign(app.context, { records: idleTopicRecords(), edit: editing ? { editor: 'nano' } : undefined });
+    const evaluate = app.repl();
+    evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record.type==='state'?{...record,edit}:record)`);
+    app.context.fetch = async (path?: string, init?: { body: string }) => {
+      if (path === '/editor/open' || path === '/editor/ack') requests.push({ path, body: JSON.parse(init?.body ?? '') });
+      return { ok: true, json: async () => ({ pane: 'pane_10' }) };
+    };
+    return { app, evaluate };
+  };
+  const first = (await open(A)).evaluate;
+  first(`editor.setText('Original draft')`);
+  await first('openEditor()');
+  const opener = requests[0]?.body.opener;
+  assert.ok(opener);
+
+  const { app, evaluate } = await open(B, true);
+  Object.assign(app.context, { opener });
+  evaluate(`editor.setText('Other draft');apply({...state,editor:{id:'foreign',opener:'other-client',text:'Not mine'}});window.topicsShown.onShow('${A}')`);
+  assert.equal(evaluate('editor.text()'), 'Original draft');
+  assert.deepEqual(requests.map(({ path }) => path), ['/editor/open']);
+
+  evaluate(`window.topicsShown.onShow('${B}');apply({...state,edit:{pane:'pane_10',editor:'nano'},editor:undefined});apply({...state,edit:undefined,editor:{id:'done',opener,text:'Edited draft'}})`);
+  assert.equal(evaluate('editor.text()'), 'Other draft');
+  evaluate(`window.topicsShown.onShow('${A}')`);
+  assert.equal(evaluate('editor.text()'), 'Edited draft');
+  assert.deepEqual(requests.slice(1), [{ path: '/editor/ack', body: { sessionId: session, id: 'done' } }]);
+});
+
+test('after reload an editor that closed without a result does not own the next edit', async () => {
+  const storage = new Map<string, string>();
+  const open = async (topic: string) => {
+    const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic }]] }, 'raw', true, storage);
+    Object.assign(app.context, { records: idleTopicRecords() });
+    const evaluate = app.repl();
+    evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record)`);
+    return { app, evaluate };
+  };
+  const first = await open(A);
+  const abandoned = await new Promise<string>(resolve => {
+    first.app.context.fetch = async (path?: string, init?: { body: string }) => {
+      assert.equal(path, '/editor/open');
+      resolve(JSON.parse(init?.body ?? '').opener);
+      return new Promise(() => {});
+    };
+    first.evaluate(`editor.setText('Original draft');void openEditor()`);
+  });
+  assert.ok(abandoned);
+
+  const { app, evaluate } = await open(B);
+  let opener: string | undefined;
+  app.context.fetch = async (path?: string, init?: { body: string }) => {
+    if (path === '/editor/open') opener = JSON.parse(init?.body ?? '').opener;
+    return { ok: true, json: async () => ({ pane: 'pane_11' }) };
+  };
+  await evaluate(`editor.setText('New draft');openEditor()`);
+  assert.ok(opener);
+  assert.notEqual(opener, abandoned, 'the next edit must have a fresh opener');
+  Object.assign(app.context, { opener });
+  evaluate(`apply({...state,editor:{id:'done',opener,text:'Edited draft'}})`);
+  assert.equal(evaluate('editor.text()'), 'Edited draft');
+  evaluate(`window.topicsShown.onShow('${A}')`);
+  assert.equal(evaluate('editor.text()'), 'Original draft');
+});
+
 test('editor results apply once to the opener and the owning draft after a view switch', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
@@ -4338,8 +4407,9 @@ test('editor results apply once to the opener and the owning draft after a view 
   const values = evaluate(`const {child,deliver,calls}=window;
     const rootToken=calls[0][1].opener,childToken=calls[1][1].opener;
     const childResult={...child,editor:{id:'child-result',text:'Edited child',opener:childToken}};
-    deliver(childStream,{...child,editor:{id:'foreign',text:'Not mine',opener:rootToken}});const foreign=editor.text();
-    deliver(childStream,{...child,editor:{id:'pi',text:'From pi'}});const pi=editor.text();
+    const editingChild={...child,edit:{pane:'pane_10',editor:'nano'}};
+    deliver(childStream,{...editingChild,editor:{id:'foreign',text:'Not mine',opener:rootToken}});const foreign=editor.text();
+    deliver(childStream,{...editingChild,editor:{id:'pi',text:'From pi'}});const pi=editor.text();
     deliver(childStream,childResult);deliver(childStream,childResult);const editedChild=editor.text();
     hiddenRoot({...records[0],editor:{id:'root-result',text:'Edited root',opener:rootToken}});const hidden=editor.text();
     returnToRoot();JSON.stringify({different:rootToken!==childToken,foreign,pi,editedChild,hidden,root:editor.text(),acks:calls.filter(([path])=>path==='/editor/ack').map(([,body])=>body)});`);

@@ -933,7 +933,7 @@ Everything after -- is message text.
         }
         const { editor } = edit;
         const result = await editor.open(value.text);
-        if (edit?.editor === editor && !editor.busy()) edit = undefined;
+        if (edit?.editor === editor && !editor.busy()) { edit = undefined; agent.view.publish(); }
         respond(response, "error" in result ? 409 : 200, JSON.stringify(result));
       } },
       "/editor/ack": { method: "POST", access: "session", scope: "agent", handle: (value, response, { agent }) => {
