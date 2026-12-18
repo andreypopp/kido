@@ -29,7 +29,11 @@ export function rpcUrl(base: string, endpoint: string, args: unknown[], build = 
   return base + `@rpc/${endpoint}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(build)}`;
 }
 
-export const rpc = (base: string, name: string, ...args: unknown[]) => fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': buildId() }, body: JSON.stringify(args) });
+function rpcCall(base: string, name: string, build: string, args: unknown[]) {
+  return fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': build }, body: JSON.stringify(args) });
+}
+
+export const rpc = (base: string, name: string, ...args: unknown[]) => rpcCall(base, name, buildId(), args);
 
 export async function uploadOpen(base: string, file: { name: string; type: string; size: number }) {
   const id = randomUUID();
@@ -96,7 +100,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   });
   return { child, base, close, stdout: () => stdout, stderr: () => stderr, urls };
 }
-async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string, page = false) {
+async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string | string[], page = false) {
   const ready = page ? async (signal: AbortSignal) => {
     let socketPath = "";
     while (!socketPath) {
@@ -122,10 +126,15 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}/`;
   } : undefined;
-  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [program, ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
+  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(eventsUrl(base), { signal: controller.signal });
+  const activeBuild = async () => {
+    if (typeof program === 'string') return buildId();
+    const text = await (await fetch(base, { signal: AbortSignal.timeout(2000) })).text();
+    return (await import('../webview/app/app-fixture.ts')).buildId(text);
+  };
+  const response = await fetch(eventsUrl(base, null, null, await activeBuild()), { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
   const mintedTopic = randomUUID();
@@ -138,9 +147,9 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   };
   const post = (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-  const callUnacknowledged = (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, {
+  const callUnacknowledged = async (name: string, body: object = {}) => rpcCall(base, 'koa-api/' + name, await activeBuild(), [{
     sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
-  });
+  }]);
   const call = async (name: string, body: object = {}) => {
     const reply = await callUnacknowledged(name, body);
     if (reply.ok && (name === 'quit' || name === 'prompt' || name === 'dialog')) {
@@ -175,7 +184,7 @@ export const postTool = (topic: string, message: string) => ({ name: 'post_messa
 export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
 
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; pi?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; pi?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {

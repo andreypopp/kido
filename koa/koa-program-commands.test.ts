@@ -1,14 +1,14 @@
 import { test } from "node:test";
-import { fakeBrowserPath } from '../webview/app/app-fixture.ts';
+import { browserChild, buildId, fakeBrowserPath, sse } from '../webview/app/app-fixture.ts';
 import assert from "node:assert/strict";
 import { connect } from 'node:net';
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { posted, realFixture, realPi, bytesUrl, eventsUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { share } from './koa-build-fixture.ts';
 import { userParts } from "./koa-fake-provider.ts";
 test('a standalone installed bundle serves its own document', async t => {
@@ -48,21 +48,23 @@ test('the installed server maps an exception to its koa source', async t => {
   assert.match(stderr, /koa-main\.ts:\d+:\d+/);
 });
 
-test('the checkout build does not inherit server credentials or restart state', async t => {
+test('the checkout launcher serves koa in a browser', async t => {
   const dir = await mkdtemp('/tmp/koa-checkout-launch-'); t.after(() => rm(dir, { recursive: true, force: true }));
-  const bin = join(dir, 'bin'), source = join(dir, 'koa'), share = join(dir, 'build/koa/share/koa');
-  await Promise.all([bin, source, share].map(path => mkdir(path, { recursive: true })));
-  const launcher = join(source, 'koa.ts'), received = join(dir, 'make-env');
-  await cp(new URL('./koa.ts', import.meta.url), launcher);
-  const values = { OSC7577_TOKEN: 'test-secret', KOA_CHECKOUT: 'previous-checkout', KOA_RELOAD: '3' };
-  const env = "Object.fromEntries(['OSC7577_TOKEN','KOA_CHECKOUT','KOA_RELOAD'].map(key=>[key,process.env[key]]))";
-  await writeFile(join(bin, 'make'), `#!${process.execPath}\nimport {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(received)},JSON.stringify(${env}));\n`, { mode: 0o700 });
-  await writeFile(join(share, 'server.js'), `console.log(JSON.stringify({env:${env},args:process.argv.slice(2)}));\n`);
-  const child = spawn(process.execPath, [launcher, '--ko-browser'], { env: { ...values, PATH: bin } });
-  let stdout = ''; child.stdout.on('data', bytes => { stdout += bytes; });
-  assert.equal((await once(child, 'close'))[0], 0);
-  assert.deepEqual(JSON.parse(await readFile(received, 'utf8')), {});
-  assert.deepEqual(JSON.parse(stdout), { env: { ...values, KOA_CHECKOUT: await realpath(launcher) }, args: ['--ko-browser'] });
+  const log = join(dir, 'opened');
+  const child = browserChild(t, join(import.meta.dirname, 'koa'), ['--ko-browser', '--pi', realPi, '--resume'],
+    { cwd: dir, env: { XDG_CACHE_HOME: dir, APP_OPEN_LOG: log, PI_CODING_AGENT_DIR: join(dir, 'agent') } });
+  const url = await child.address();
+  assert.equal((await readFile(log, 'utf8')).trim(), url);
+  const html = await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+  assert.match(html, /<title>koa<\/title>/);
+  const stream = sse(await fetch(eventsUrl(url, null, null, buildId(html)), { signal: AbortSignal.timeout(5000) }));
+  try {
+    let frame: string;
+    do { frame = await stream.frame(); } while (!frame.includes('"type":"state"'));
+    assert.match(frame, /"life":\{"type":"picking"/);
+  } finally { await stream.close(); }
+  const [slot] = await readdir(join(dir, 'koapp'));
+  assert.ok((await readFile(join(dir, 'koapp', slot, 'current'), 'utf8')).includes('/page/page.ts'));
 });
 
 test('a malformed request target does not stop koa', async t => {

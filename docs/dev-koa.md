@@ -8,7 +8,7 @@ is in [design-koa.md](design-koa.md).
 Start at these owners rather than duplicating their contracts:
 
 - `koa/koa-main.ts`: program startup, the server functions' program
-  and view selection; `koa/koa.ts` is the checkout launcher.
+  and view selection; `koa/koa` is the checkout launcher.
 - `koa/koa-api.ts`, `koa/koa-files.ts`, `koa/koa-events.ts`: the
   server modules, the page's calls, byte calls and feed.
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: agent
@@ -65,9 +65,8 @@ brew install andreypopp/tap/koa
 A checkout needs Node 24 or newer with npm:
 
 ```sh
-make -C koa
-koa/koa.ts --help
-koa/koa.ts --ko-browser
+koa/koa --help
+koa/koa --ko-browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
@@ -81,28 +80,33 @@ bundle is unminified for WebKit inspection and is not committed.
 `make -C koa install` copies the tree under `PREFIX`, default
 `~/.local`.
 
-`koa/koa.ts` is the checkout's launcher: it runs `make -C koa build`
-and starts `build/koa/share/koa/server.js` with source maps, so a
-stack names koa's sources. Run it in a pane for the native page. Outside a pane,
-use browser mode. Select a different pi executable with koa's pi
-option. The program loads that executable's package, so a development
-pi and the test pin need not be the same installation. It must not
-be older than the pin: koa refuses to start on a pi older than the
-`devDependencies` version of `koa/package.json` (`checkPiVersion` in
+`koa/koa` is the checkout's launcher, a shell script: it brings the
+three `node_modules` directories up to date through make, then runs
+`koapp run page/page.ts` with koa's flags (design-node-app.md, "Run
+and the cache"). The flags are in two places, `koa/Makefile` for
+the build and the check, and `koa/koa`. A warm start reuses the
+cached build; an edit rebuilds at the next start. The server bundle
+runs with source maps, so a stack names koa's sources. Run it in a
+pane for the native page. Outside a pane, use browser mode. Select
+a different pi executable with koa's pi option. The program loads
+that executable's package, so a development pi and the test pin
+need not be the same installation. It must not be older than the
+pin: koa refuses to start on a pi older than the `devDependencies`
+version of `koa/package.json` (`checkPiVersion` in
 `koa/koa-sdk.ts`).
 
-For page-only iteration:
+For page work:
 
 ```sh
-make -C koa watch
+koa/koa --ko-watch
 ```
 
-It runs `koapp build --watch`, which builds, checks and installs on
-each change (about 1.7 s for a change of the page's CSS). In a pane,
-run `koa/koa.ts`. After a rebuild of only the page, `/reload` swaps
-the document in every open page of that koa, without a process
-restart. A program change makes `/reload` say that `/restart` is
-needed; `/restart` runs `koa/koa.ts` again.
+A page edit swaps the document in every open page of that koa,
+without a process restart. A program edit restarts koa in place at
+once and ends its running work, so watch is for page work. Without
+watch, `/reload` takes a page that another start of the same page
+published, and `/restart` runs `koapp run` again, which builds a
+program change.
 
 For an installed preview, install into a preview prefix and put its
 bin directory before Homebrew in the login shell's PATH. New Agent

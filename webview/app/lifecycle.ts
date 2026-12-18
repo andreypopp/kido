@@ -1,6 +1,6 @@
 import type { Webview } from "../index.ts";
-import { parse, UsageError, type Args, type ArgSpec } from "./args.ts";
-import { rpcAdmission, serve } from "./server.ts";
+import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
+import { restartCommand, rpcAdmission, serve, stopWatching, type RestartMode } from "./server.ts";
 
 export { UsageError, type Args, type ArgSpec };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
@@ -9,8 +9,11 @@ export type Teardown = (reason: StopReason) => void | Promise<void>;
 type Callback = (args: never, ctx: Init) => Promise<void | Teardown>;
 const inits: { spec: ArgSpec; run: Callback }[] = [];
 let registering = true;
-type Halt = { reason: Exclude<StopReason, 'restart'> } | { reason: 'restart'; file: string; args: readonly string[]; env: Record<string, string> };
+type Halt = { reason: Exclude<StopReason, "restart"> } | { reason: "restart"; mode: RestartMode; command: string[]; env: NodeJS.ProcessEnv };
 let shutdown: ((halt: Halt) => Promise<void>) | undefined;
+let prepare: ((mode: RestartMode) => () => void) | undefined;
+let initialising = false;
+let restartAnswer: (() => { args: string[]; env: Record<string, string> }) | undefined;
 
 export function onInit(run: (args: Args<{}>, ctx: Init) => Promise<void | Teardown>): void;
 export function onInit<const S extends ArgSpec>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Teardown>): void;
@@ -19,22 +22,32 @@ export function onInit(spec: ArgSpec | Callback, run?: Callback): void {
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
 }
 
+export function onRestart(answer: () => { args: string[]; env: Record<string, string> }): void {
+  if (!initialising) throw new Error("onRestart must run in onInit");
+  if (restartAnswer) throw new Error("onRestart is already registered");
+  restartAnswer = answer;
+}
+
 export function stop(reason: "user" | "shutdown"): void {
   if (!shutdown) throw new Error("App has not started");
   void shutdown({ reason });
 }
 
-export function restart(file: string, args: readonly string[], env: Record<string, string>): void {
-  if (!shutdown) throw new Error("App has not started");
-  void shutdown({ reason: 'restart', file, args, env });
+export function prepareRestart() {
+  return prepareAppRestart("fresh");
 }
 
-export async function start(raw = process.argv.slice(2)): Promise<void> {
+export function prepareAppRestart(mode: RestartMode) {
+  if (!prepare) throw new Error("App has not started");
+  return prepare(mode);
+}
+
+export async function start(raw = process.argv.slice(2), presentation: "app" | "placeholder" = "app"): Promise<void> {
   registering = false;
   const report = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   const drain = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => stream.write("", () => resolve()))));
   let parsed: ReturnType<typeof parse>;
-  try { parsed = parse(inits.map(({ spec }) => spec), raw); }
+  try { parsed = parse(inits.map(({ spec }) => spec), presentation === "app" ? raw : usesBrowser(raw) ? ["--ko-browser"] : []); }
   catch (error) {
     process.exitCode = error instanceof UsageError ? 124 : 1;
     report(error);
@@ -46,15 +59,26 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
     await drain();
     process.exit(0);
   }
+  let stopping = false;
+  prepare = mode => {
+    if (!process.execve) throw new Error("Node does not support restarting this app in place");
+    const command = restartCommand(mode);
+    return () => {
+      if (stopping) return;
+      const { args, env } = restartAnswer?.() ?? { args: presentation === "app" ? parsed.argv : raw, env: {} };
+      void shutdown?.({ reason: "restart", mode, command: [...command, ...(parsed.browser && !usesBrowser(args) ? ["--ko-browser"] : []), ...args],
+        env: { ...process.env, ...env } });
+    };
+  };
   const admission = rpcAdmission();
   const teardowns: Teardown[] = [];
-  let stopping = false;
   let opening: Promise<Webview>;
   shutdown = async halt => {
     if (stopping) return;
     const { reason } = halt;
     stopping = true;
     admission.stop();
+    const removeWatch = stopWatching();
     let expired = false;
     const deadline = Promise.withResolvers<void>();
     const timer = setTimeout(() => { expired = true; report(new Error("App teardown timed out")); deadline.resolve(); }, 5000);
@@ -69,15 +93,14 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
     } finally { clearTimeout(timer); }
     await drain();
     const view = await opening.catch(() => undefined);
+    if (halt.reason !== "restart" || halt.mode !== "prepared") {
+      try { removeWatch?.(); } catch (error) { report(error); await drain(); }
+    }
     try { await view?.close(reason !== "restart"); }
     catch (error) { report(error); await drain(); }
-    if (halt.reason === 'restart') {
+    if (halt.reason === "restart") {
       try {
-        if (!process.execve) throw Error('this node has no process.execve');
-        const args = [...halt.args];
-        const end = args.indexOf('--');
-        if (view?.url) args.splice(end === -1 ? args.length : end, 0, '--ko-browser');
-        process.execve(halt.file, [halt.file, ...args], { ...process.env, ...halt.env });
+        process.execve!(halt.command[0]!, halt.command, halt.env);
       } catch (error) { report(error); await drain(); process.exitCode = 1; }
     }
     process.exit();
@@ -97,6 +120,7 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
       process.stdout.write(`${view.url}\n`);
     }
     const ctx: Init = { view, argv: parsed.argv };
+    initialising = true;
     for (const [i, init] of inits.entries()) {
       const teardown = await init.run(parsed.args[i] as never, ctx);
       if (stopping) return;
@@ -108,5 +132,5 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
     process.exitCode = error instanceof UsageError ? 124 : 1;
     report(error);
     await shutdown({ reason: "failed" });
-  } finally { inits.length = 0; }
+  } finally { initialising = false; inits.length = 0; }
 }

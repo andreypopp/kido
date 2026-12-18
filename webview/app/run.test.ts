@@ -171,6 +171,33 @@ registerHooks({ resolve(specifier, context, next) {
   await assert.rejects(run(), { code: 1, stderr: /Server module outside app root/ });
 });
 
+test("source restart builds again with the current stamp's flags", { timeout: 15000 }, async t => {
+  const cwd = await scratch(t);
+  const page = join(cwd, "page.ts"), server = join(cwd, "rpc.ts"), support = join(cwd, "support.txt");
+  await writeFile(join(cwd, "package.json"), '{"type":"module"}');
+  await writeFile(page, 'import { read, again } from "./rpc.ts"; document.title = await read(); document.onclick = () => void again();');
+  await writeFile(support, "old");
+  await writeFile(server, `"use server";
+import { onInit, onRestart, prepareRestart } from "ko:app";
+import { readFile } from "node:fs/promises";
+export async function read() { return readFile(new URL("./support.txt", import.meta.url), "utf8"); }
+onInit(async () => {
+  if (process.env.APP_RESTARTED) console.log("support=" + await read());
+  onRestart(() => ({ args: [], env: { APP_RESTARTED: "yes" } }));
+  return reason => { console.log(reason, process.env.APP_RESTARTED); };
+});
+export async function again(): Promise<void> { setImmediate(prepareRestart()); }
+`);
+  const child = browserChild(t, process.execPath, [cli, "run", page, "--ko-file", support], { cwd, env: { XDG_CACHE_HOME: cwd } });
+  const url = await child.address();
+  const build = buildId(await (await fetch(url)).text());
+  await writeFile(support, "new");
+  const stopped = child.stdout(/^restart undefined$/), started = child.stdout(/^support=new$/);
+  const reply = await fetch(new URL("/@rpc/rpc/again", url), { method: "POST", body: "[]", headers: { "Content-Type": "application/json", "X-App-Build": build } });
+  assert.equal(reply.status, 204);
+  await Promise.all([stopped, started]);
+});
+
 test("publication keeps concurrent trees and rechecks an expired tree after retirement", { timeout: 15000 }, async t => {
   const cwd = await scratch(t), cache = join(cwd, "cache"), page = join(cwd, "page.ts");
   await writeFile(join(cwd, "package.json"), "{}");

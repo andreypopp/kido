@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { accessSync, constants } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename } from "node:path";
@@ -8,7 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { webview, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
-import { readCurrent, touchTree, treePath, treeSlot } from "./slot.ts";
+import { findOnPath } from "./path.ts";
+import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
 import type { Upload } from "./types.ts";
 
 const MAX_TARGET = 8192;
@@ -449,14 +451,42 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
 }
 
 type Build = { build: string; server: string };
-type Install = { type: "bundle"; server: string } | { type: "source"; server: string } | { type: "placeholder"; build: string };
+export type RestartMode = "fresh" | "prepared";
+type Watching = { command(mode: RestartMode): string[]; stop(): void; remove(): void };
+type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
+  | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
 let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
 
 export function register(modules: Record<string, Module>, install: Install, document: URL) {
   app = { modules, install, document };
 }
 
-let serving: { build: string; document: string; route: ReturnType<typeof routing>; admission?: RpcAdmission["wait"]; view?: Webview } | undefined;
+export function restartCommand(mode: RestartMode) {
+  if (!app) throw new Error("App is not registered");
+  const { install, document } = app;
+  switch (install.type) {
+    case "source": {
+      const { cli, page, flags } = readCurrentSync(treeSlot(fileURLToPath(new URL("./", document))));
+      accessSync(cli, constants.R_OK);
+      return [process.execPath, cli, "run", page, ...flags];
+    }
+    case "bundle": {
+      const file = findOnPath(install.name, process.env.PATH, "cwd");
+      if (!file) throw new Error(`${install.name} was not found on PATH`);
+      return [file];
+    }
+    case "watch": case "placeholder": return install.watching.command(mode);
+  }
+}
+
+export function stopWatching() {
+  const install = app?.install;
+  if (install?.type !== "watch" && install?.type !== "placeholder") return;
+  install.watching.stop();
+  return install.watching.remove;
+}
+
+let serving: { build: string; document: string; route: ReturnType<typeof routing>; admission?: RpcAdmission["wait"] } | undefined;
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
@@ -470,7 +500,7 @@ function replacePage(state: NonNullable<typeof serving>, modules: Record<string,
 
 async function publishedDocument(install: Exclude<Install, { type: "placeholder" }>, path: URL, manifest: URL, before: string): Promise<string> {
   const document = await readFile(path, "utf8");
-  if (install.type === "bundle" && before !== await readFile(manifest, "utf8")) throw new Error("App build changed while reading its page");
+  if (install.type !== "source" && before !== await readFile(manifest, "utf8")) throw new Error("App build changed while reading its page");
   return document;
 }
 
@@ -491,10 +521,9 @@ export function devRuntime() {
       for (const stream of streams) stream.end(reload);
       streams.clear();
     },
-    async close() {
+    close() {
       for (const stream of streams) stream.end();
       streams.clear();
-      await serving?.view?.close(false);
     },
   };
 }
@@ -576,10 +605,9 @@ export async function serve(options?: { target?: "pane" | "browser"; admission?:
   });
   const view = await webview(server, { target: options?.target ?? (process.env.KO_PANE ? "pane" : "browser") });
   if (!view) throw new Error("Webview is not available");
-  state.view = view;
   if (install.type === "source") {
     const tree = fileURLToPath(new URL("./", path));
-    setInterval(() => { void touchTree(tree).catch(() => {}); }, 86400 * 1000).unref();
+    keepUsed(tree);
   }
   if (view.surface?.type === "terminal") {
     view.on("supported", supported => { if (supported && !view.shown) void view.show(); });

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { appPlugin } from "../webview/app/build.ts";
 
 const typescript = await import('typescript/unstable/sync');
+const ast = await import('typescript/unstable/ast');
 const root = import.meta.dirname;
 
 test('the app plugin stubs call and stream names and permits type exports', async () => {
@@ -19,12 +21,12 @@ test('the app plugin stubs call and stream names and permits type exports', asyn
 });
 
 test('the app plugin identifies upload positions and byte results', async t => {
-  const dir = await mkdtemp(join(root, '.app-bytes-'));
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'koa-app-bytes-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const config = join(dir, 'tsconfig.json');
   await writeFile(config, JSON.stringify({ compilerOptions: { target: 'ES2024', strict: true } }));
   const file = join(dir, 'bytes.ts');
-  const header = '"use server"; import type { Upload as Input } from "../../webview/app/server.ts";';
+  const header = `"use server"; import type { Upload as Input } from ${JSON.stringify(join(root, '../webview/app/server.ts'))};`;
   await writeFile(file, `${header}
     interface File { id: string }
     export async function put(this: void, name: string, file: Input, thumbnail: Input) { return file.size + thumbnail.size; }
@@ -35,7 +37,7 @@ test('the app plugin identifies upload positions and byte results', async t => {
   const kinds: unknown[] = [];
   const compile = (bundle: boolean) => build({
     absWorkingDir: dir, entryPoints: [file], bundle, write: false, format: 'esm', logLevel: 'silent',
-    plugins: [appPlugin({ root: dir, tsconfig: config, typescript, build: 'test', found: ({ exports }) => kinds.push(...exports.map(({ name, kind }) => [name, kind])) })],
+    plugins: [appPlugin({ root: dir, tsconfig: config, typescript, ast, build: 'test', found: ({ exports }) => kinds.push(...exports.map(({ name, kind }) => [name, kind])) })],
   });
   const { outputFiles } = await compile(false);
   assert.deepEqual(kinds, [
@@ -56,8 +58,9 @@ test('the app plugin identifies upload positions and byte results', async t => {
 });
 
 test('the app plugin refuses late directives and unsupported value exports', async t => {
-  const dir = await mkdtemp(join(root, '.app-build-'));
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'koa-app-build-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal((await readdir(root)).some(name => /^\.app-(?:build|bytes)-/.test(name)), false);
   const config = join(dir, 'tsconfig.json');
   await writeFile(config, JSON.stringify({ compilerOptions: { target: 'ES2024' } }));
   for (const [filename, source, error] of [
@@ -72,7 +75,7 @@ test('the app plugin refuses late directives and unsupported value exports', asy
     await writeFile(join(dir, filename), source);
     await assert.rejects(build({
       absWorkingDir: dir, entryPoints: [filename], bundle: true, write: false, logLevel: 'silent',
-      plugins: [appPlugin({ root: dir, tsconfig: config, typescript, build: 'test' })],
+      plugins: [appPlugin({ root: dir, tsconfig: config, typescript, ast, build: 'test' })],
     }), error);
   }
 });

@@ -18,7 +18,7 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type PickerScope, type Program, type Scope } from "./koa-program.ts";
-import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, onRestart, prepareRestart, refresh, stop, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -36,7 +36,7 @@ import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
-import { findOnPath, apiArgs } from "./runtime-exec.ts";
+import { apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import { alive, clearPrompts, commandList, createTree, hostFacts, listSessions, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
@@ -99,8 +99,6 @@ onInit({ options: {
   });
   const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
   delete process.env.KOA_RELOAD;
-  const checkout = process.env.KOA_CHECKOUT;
-  delete process.env.KOA_CHECKOUT;
   if (args.session !== undefined && args.fork !== undefined) throw new UsageError("--session and --fork conflict");
   const browser = view.url !== undefined;
   const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
@@ -119,7 +117,7 @@ onInit({ options: {
   const uploadLifetime = randomUUID();
   if (process.stdout.isTTY) process.stdout.write('\x1b]0;koa\x1b\\');
   const restartArgs = (file: string | undefined) => {
-    if (file === undefined) return argv;
+    if (file === undefined) return [...argv];
     const kept: string[] = [];
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i];
@@ -413,19 +411,18 @@ onInit({ options: {
       agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic, sendId);
       return true;
     };
+    onRestart(() => ({
+      args: restartArgs(rootView.state.sessionFile),
+      env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
+        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
+    }));
     const restartKoa = (agent: Agent, topic?: TopicId, sendId?: string): PromptResult => {
-      const source = checkout !== undefined;
-      const found = source ? process.execPath : findOnPath("koa");
-      if (!found) {
-        agent.view.feed.notify("/restart: koa was not found on PATH", "error", topic, sendId);
+      try {
+        return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(prepareRestart()) };
+      } catch (error) {
+        agent.view.feed.notify(`/restart: ${errorText(error)}`, "error", topic, sendId);
         return { disposition: "handled", action: { type: "none" }, row: true };
       }
-      return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(() => {
-        const ended = active().tree.all().filter(member => member.parent).length;
-        restart(found, [...(source ? [checkout] : []), ...restartArgs(rootView.state.sessionFile)], {
-          KOA_RELOAD: String(ended), ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}),
-        });
-      }) };
     };
     const reloadBusy = () => active().tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
     let started = false;

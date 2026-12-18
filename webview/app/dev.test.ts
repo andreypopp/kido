@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { browserChild, buildId, sse } from "./app-fixture.ts";
@@ -14,7 +16,7 @@ async function diagnostics(stream: ReturnType<typeof sse>): Promise<Diagnostics 
   return match[1] ? JSON.parse(match[1]) : undefined;
 }
 
-test("koapp dev swaps documents, checks edits and restarts the server in place", async t => {
+test("koapp run --ko-watch swaps documents, checks edits and restarts the server in place", async t => {
   const dir = await mkdtemp("/tmp/koapp-dev-");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const app = relative(await realpath(dir), join(import.meta.dirname, "app.ts"));
@@ -34,10 +36,13 @@ export async function refreshBuild() {
   const { build } = JSON.parse(await readFile(new URL("./build.json", import.meta.url), "utf8")) as { build: string };
   return { build, result: await refresh() };
 }
-import { onInit } from ${JSON.stringify(app)};
-onInit(async (_, { argv }) => {
-  if (argv.length) throw new Error("Dev flags reached the app");
+import { onInit, onRestart } from ${JSON.stringify(app)};
+onInit({ options: { resume: { type: "flag", help: "Resume" }, resumed: { type: "flag", help: "Resumed" } } }, async (args, { argv }) => {
+  if (!args.resume || args.resumed !== ${text === "after"} || argv.join() !== (args.resumed ? "--resume,--resumed" : "--resume")) throw new Error("Wrong app arguments");
+  if (process.env.APP_WATCH_RESTART !== (args.resumed ? "yes" : undefined)) throw new Error("Wrong app environment");
+  onRestart(() => ({ args: ["--resume", "--resumed"], env: { APP_WATCH_RESTART: "yes" } }));
   text = ${JSON.stringify(text)};
+  return reason => { process.stdout.write(reason + " teardown\\n"); };
 });
 `;
   const browser = (text: string) => `import { read } from "./notes.ts"; document.title = ${JSON.stringify(text)} + (await read()).text;`;
@@ -79,7 +84,7 @@ childProcess.execFile = (file, args, options, done) => {
 syncBuiltinESMExports();
 `),
   ]);
-  const child = browserChild(t, process.execPath, ["--import", hook, join(import.meta.dirname, "cli.ts"), "dev", "page.ts"], { cwd: dir });
+  const child = browserChild(t, process.execPath, ["--import", hook, join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch", "--resume"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   let origin = await child.address();
   const pid = child.pid;
   function request(path: string, init?: RequestInit) {
@@ -158,7 +163,9 @@ syncBuiltinESMExports();
 
   const restarted = child.address();
   const resumeError = child.stderr(/page\.ts.*Expected identifier/i);
+  const teardown = child.stdout(/^restart teardown$/);
   await writeFile(notes, server("after"));
+  await teardown;
   origin = await restarted;
   await resumeError;
   const resumedBuild = await document("corrected");
@@ -169,13 +176,93 @@ syncBuiltinESMExports();
   assert.deepEqual(await read(await document("recovered")), { text: "after", count: 2, pid });
 });
 
-test("koapp dev serves a first-build error until the app builds", async t => {
+test("a watch freezes its handoff and keeps support files beside the bundle", async t => {
+  const dir = await realpath(await mkdtemp("/tmp/koapp-watch-handoff-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const gate = createServer();
+  gate.listen(join(dir, "gate"));
+  await once(gate, "listening");
+  t.after(() => gate.close());
+  const cli = join(import.meta.dirname, "cli.ts");
+  await writeFile(join(dir, "cli.mjs"), `import ${JSON.stringify(cli)};`);
+  await writeFile(join(dir, "hook.mjs"), `import fs from 'node:fs'; import promises from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+let count = 0;
+const watch = fs.watch;
+fs.watch = (...args) => {
+  const handle = watch(...args), close = handle.close.bind(handle);
+  count++;
+  handle.close = () => { count--; close(); };
+  return handle;
+};
+const rename = promises.rename;
+promises.rename = async (from, to) => {
+  await rename(from, to);
+  if (to.endsWith('/app/support')) console.log('support copied');
+};
+syncBuiltinESMExports();
+const execve = process.execve;
+process.execve = (...args) => {
+  if (count) throw new Error('Watch still active at exec: ' + count);
+  execve(...args);
+};`);
+  const notes = join(dir, "notes.ts"), page = join(dir, "page.ts");
+  const server = (value: string) => `"use server";
+import { once } from 'node:events';
+import { createConnection } from 'node:net';
+import { readFile } from 'node:fs/promises';
+import { onInit, prepareRestart } from 'ko:app';
+onInit(async () => async reason => {
+  if (reason !== 'restart') return;
+  const socket = createConnection('gate');
+  await once(socket, 'end');
+});
+export async function read() {
+  return [${JSON.stringify(value)}, ...await Promise.all(['dev.json','support/deep/data'].map(file => readFile(new URL(file, import.meta.url), 'utf8')))];
+}
+export async function preflight() {
+  try { prepareRestart(); return 'found'; } catch (error) { return (error as Error).message; }
+}`;
+  await mkdir(join(dir, 'support/deep'), { recursive: true });
+  await Promise.all([writeFile(notes, server('original')), writeFile(page, `import { read, preflight } from './notes.ts'; void read(); void preflight();`),
+    writeFile(join(dir, 'dev.json'), 'support file'), writeFile(join(dir, 'support/deep/data'), 'initial')]);
+  const child = browserChild(t, process.execPath, ['--import', './hook.mjs', './cli.mjs', 'run', page, '--ko-watch', '--ko-file', 'dev.json', '--ko-file', 'support'],
+    { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  let url = await child.address();
+  const call = async (name: string) => {
+    const signal = AbortSignal.timeout(3000);
+    const build = buildId(await (await fetch(url, { signal })).text());
+    return (await fetch(url + '@rpc/notes/' + name, { method: 'POST', headers: { 'X-App-Build': build, 'Content-Type': 'application/json' }, body: '[]', signal })).json();
+  };
+  await rename(join(dir, 'cli.mjs'), join(dir, 'saved.mjs'));
+  assert.match(await call('preflight'), /ENOENT/);
+  await rename(join(dir, 'saved.mjs'), join(dir, 'cli.mjs'));
+  const copied = child.stdout(/^support copied$/);
+  await writeFile(join(dir, 'support/deep/data'), 'updated');
+  await copied;
+  assert.deepEqual(await call('read'), ['original', 'support file', 'updated']);
+  const stopped = once(gate, 'connection', { signal: AbortSignal.timeout(5000) });
+  const prepared = child.address();
+  await writeFile(notes, server('prepared'));
+  const [first] = await stopped;
+  await writeFile(notes, server('after teardown edit'));
+  first.end();
+  const stoppedAgain = once(gate, 'connection', { signal: AbortSignal.timeout(5000) });
+  url = await prepared;
+  assert.deepEqual(await call('read'), ['prepared', 'support file', 'updated']);
+  const [second] = await stoppedAgain;
+  const newer = child.address();
+  second.end();
+  url = await newer;
+  assert.deepEqual(await call('read'), ['after teardown edit', 'support file', 'updated']);
+});
+
+test("koapp run --ko-watch serves a first-build error until the app builds", async t => {
   const dir = await mkdtemp("/tmp/koapp-start-");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "page.ts");
   await writeFile(entry, "export const = ;");
   await writeFile(join(dir, "server.ts"), '"use server"; export async function pid() { return process.pid; }');
-  const child = browserChild(t, process.execPath, [join(import.meta.dirname, "cli.ts"), "dev", "page.ts"], { cwd: dir });
+  const child = browserChild(t, process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   const firstUrl = await child.address();
   const get = (url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
   const placeholder = await (await get(firstUrl)).text();

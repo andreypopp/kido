@@ -163,39 +163,40 @@ const burstRecords = 20000;
 
 async function burstProgram(dir: string) {
   await cp(share, dir, { recursive: true });
-  const rewrite = async (name: string, marker: RegExp, insert: (match: RegExpMatchArray) => string) => {
+  const rewrite = async (name: string, marker: RegExp, insert: (line: string) => string) => {
     const path = join(dir, name), source = await readFile(path, 'utf8');
     const matches = [...source.matchAll(marker)];
     assert.equal(matches.length, 1, `burst marker in ${name}`);
     const match = matches[0]; assert.ok(match);
-    await writeFile(path, source.replace(match[0], () => insert(match)));
+    const indent = match[1];
+    const replacement = insert(match[0].slice(indent.length)).replace(/^(?=.)/gm, indent);
+    await writeFile(path, source.replace(match[0], () => replacement));
   };
-  await rewrite('server.js', /^      async metrics\(_req, value\) \{$/gm, match => match[0] + `
-        if (value.burst === true) return root().view.feed.measureBurst();`);
-  const server = await readFile(join(dir, 'server.js'), 'utf8'), items = [...server.matchAll(/^  let (items\d*) = \[\];$/gm)];
+  await rewrite('server.js', /^([ \t]*)async metrics\(_req, value\) \{$/gm, line => `${line}
+  if (value.burst === true) return root().view.feed.measureBurst();`);
+  const server = await readFile(join(dir, 'server.js'), 'utf8'), items = [...server.matchAll(/^[ \t]*let (items\d*) = \[\];$/gm)];
   assert.equal(items.length, 1);
-  await rewrite('server.js', /^    historyEntries,$/gm, match => `
-    async measureBurst() {
-      if (!counters || subscribers.size !== 1 || ${items[0][1]}.length !== 0) throw new Error('burst needs one reader and an empty transcript');
-      const bytes = counters.bytes, started = performance.now();
-      let busy = 0;
-      broadcast({ type: 'item', item: { kind: 'assistant', seq: 0, at: Date.now(), revision: 0, final: false, stop: '', error: '', blocks: [{ type: 'text', text: '' }] } });
-      for (let first = 1; first <= ${burstRecords}; first += 256) {
-        const enqueue = performance.now();
-        for (let revision = first; revision < Math.min(first + 256, ${burstRecords + 1}); revision++) {
-          broadcast({ type: 'patch', seq: 0, baseRevision: revision - 1, revision, blocks: [{ index: 0, block: { type: 'text', text: 'sample '.repeat(11) + revision } }], final: false, stop: '', error: '' });
-        }
-        busy += performance.now() - enqueue;
-        const last = first + 256 > ${burstRecords};
-        do {
-          if (performance.now() - started > 10000) throw new Error('burst writer did not drain');
-          await new Promise(resolve => setImmediate(resolve));
-        } while ([...subscribers].some(subscriber => subscriber.bytes > (last ? 0 : 65536)));
-      }
-      return { busy, total: performance.now() - started, bytes: counters.bytes - bytes, caps: counters.caps };
-    },
-` + match[0]);
-  await rewrite('index.html', /^function receive\(\w+, record\) \{$/gm, match => `let burstStart, burstCount = 0;
+  await rewrite('server.js', /^([ \t]*)historyEntries,$/gm, line => `async measureBurst() {
+  if (!counters || subscribers.size !== 1 || ${items[0][1]}.length !== 0) throw new Error('burst needs one reader and an empty transcript');
+  const bytes = counters.bytes, started = performance.now();
+  let busy = 0;
+  broadcast({ type: 'item', item: { kind: 'assistant', seq: 0, at: Date.now(), revision: 0, final: false, stop: '', error: '', blocks: [{ type: 'text', text: '' }] } });
+  for (let first = 1; first <= ${burstRecords}; first += 256) {
+    const enqueue = performance.now();
+    for (let revision = first; revision < Math.min(first + 256, ${burstRecords + 1}); revision++) {
+      broadcast({ type: 'patch', seq: 0, baseRevision: revision - 1, revision, blocks: [{ index: 0, block: { type: 'text', text: 'sample '.repeat(11) + revision } }], final: false, stop: '', error: '' });
+    }
+    busy += performance.now() - enqueue;
+    const last = first + 256 > ${burstRecords};
+    do {
+      if (performance.now() - started > 10000) throw new Error('burst writer did not drain');
+      await new Promise(resolve => setImmediate(resolve));
+    } while ([...subscribers].some(subscriber => subscriber.bytes > (last ? 0 : 65536)));
+  }
+  return { busy, total: performance.now() - started, bytes: counters.bytes - bytes, caps: counters.caps };
+},
+${line}`);
+  await rewrite('index.html', /^([ \t]*)function receive\(\w+, record\) \{$/gm, line => `let burstStart, burstCount = 0;
 function receive(stream, record) {
   const measured = record.type === 'patch' && record.seq === 0;
   if (measured && record.revision === 1) burstStart = performance.now();
@@ -204,7 +205,7 @@ function receive(stream, record) {
     window.koaBurst = { total: performance.now() - burstStart, count: burstCount, revision: transcript.store.items.get(0)?.revision };
   }
 }
-` + match[0].replace('receive(', 'receiveRecord('));
+` + line.replace('receive(', 'receiveRecord('));
   return join(dir, 'server.js');
 }
 

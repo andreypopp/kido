@@ -6,10 +6,8 @@ KOAPP_FLAGS := --ko-node-path ../webview/ui/node_modules --ko-file koa-shell.sh 
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa
-SUPPORT := koa-shell.sh package.json skills $(wildcard skills/* skills/*/*)
-SOURCES := $(filter-out koa.ts %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
 
-.PHONY: build watch install typecheck lint test check koapp-check prompts visual verify measure
+.PHONY: build deps install typecheck lint test check koapp-check prompts visual verify measure
 typecheck lint prompts:
 	./scripts/test.sh $@
 
@@ -29,7 +27,9 @@ verify: check visual
 
 build: $(SHARE)/build.json
 
-koapp-check: $(DEPS)
+deps: $(DEPS)
+
+koapp-check: deps
 	$(KOAPP) check page/page.ts $(KOAPP_FLAGS)
 
 node_modules/.package-lock.json: package-lock.json package.json
@@ -42,11 +42,11 @@ node_modules/.package-lock.json: package-lock.json package.json
 ../webview/app/node_modules/.package-lock.json: ../webview/app/package-lock.json ../webview/app/package.json
 	$(MAKE) -C ../webview/app node_modules/.package-lock.json
 
-$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) $(SUPPORT) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+ifneq ($(MAKECMDGOALS),deps)
+SOURCES := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
+$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh package.json skills $(wildcard skills/* skills/*/*) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
 	$(KOAPP) build page/page.ts $(KOAPP_FLAGS) --out $(OUT) --name koa
-
-watch: $(DEPS)
-	$(KOAPP) build page/page.ts $(KOAPP_FLAGS) --out $(OUT) --name koa --watch
+endif
 
 install: build
 	mkdir -p $(PREFIX)/bin $(PREFIX)/share

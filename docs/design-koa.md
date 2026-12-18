@@ -241,31 +241,33 @@ identity or idleness. It ends running work and replaces koa on the
 root session file when one exists, or on the original startup
 arguments otherwise.
 
-The new process is the `koa` that koa's own `PATH` names at the
-restart, not the running bundle, so a `brew upgrade` or a `make
-install` takes effect. A koa started from a checkout
-(`koa/koa.ts`, which sets `KOA_CHECKOUT` for koa alone) runs that
-launcher again, which builds and starts the checkout's bundle. koa does not ask a login shell: the new
-process inherits koa's environment, so a lookup on that same `PATH`
-finds the program that a later `koa` in it would run. A host pane
-got that `PATH` from the login shell at its start (design.md,
-"Starting a koa agent"), and a koa in a runtime has the runtime's
-`PATH`, where the host's login files do not apply. When no `koa` is
-on `PATH`, `/restart` reports an error and koa keeps running. Both commands
+The new process comes from the runtime's `prepareRestart()`
+(design-node-app.md, "Run and the cache"). An installed koa runs the
+`koa` that koa's own `PATH` names at the restart, not the running
+bundle, so a `brew upgrade` or a `make install` takes effect. A koa
+from a checkout (`koa/koa`) runs `koapp run` again with the page and
+the flags of its cache stamp, which builds on a miss, so a program
+edit takes effect. koa does not ask a login shell: the new process
+inherits koa's environment, so a lookup on that same `PATH` finds
+the program that a later `koa` in it would run. A host pane got
+that `PATH` from the login shell at its start (design.md, "Starting
+a koa agent"), and a koa in a runtime has the runtime's `PATH`,
+where the host's login files do not apply. koa prepares the restart
+in the `/restart` request, before its reply: when no command
+exists, `/restart` reports the error and koa keeps running, and the
+page never enters its reloading state. Both commands
 are root-view commands. They are not an alternative HTTP access path
 for a session that is unavailable.
 
-A process replacement answers the request first; then koa calls the
-runtime's `restart`, which owns the sequence: the stop with the
-reason `restart`, the drain of stdout and stderr, the close without
-leaving webview mode, and `process.execve`. koa chooses only the
-command and its arguments, and its teardown puts `KOA_RELOAD` and
-the resume token back into the environment for the new process. The pane remains while the app shows its
-not-serving state, and the new serve stream loads a new document.
-The new process starts only the root. Saved children can resume on a
-message. Composer attachments and page-local scroll state do not
-survive; the new document opens the location's topic and position
-("Views"), and the restart notice belongs to that topic. Browser mode opens a new port and tab.
+A process replacement answers the request first. After the page's
+`leave`, koa's pending stop calls the function that
+`prepareRestart()` returned, which owns the sequence: the stop with
+the reason `restart`, the drain of stdout and stderr, the close
+without leaving webview mode, and `process.execve`. koa's one
+`onRestart` gives the arguments and the environment that only the
+new process gets: `KOA_RELOAD`, the resume token and the child
+count. The watcher's restart takes the same answer, so a server
+edit under `--ko-watch` keeps the root's session.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its restart arguments; a child retries from its
@@ -502,10 +504,10 @@ reloads the page. The build identity of the runtime ties a page to
 one build: a call or stream of another build gets `reload`. Both
 are reload boundaries, not support for old record formats.
 
-`koa/koa.ts` runs koa from a checkout: it runs `make -C koa build`
-and starts the built bundle, so a page edit reaches a running koa
-through `make -C koa watch` and `/reload`, and `/restart` runs it
-again (docs/dev-koa.md, "Build, install and run").
+`koa/koa` runs koa from a checkout through `koapp run`; under
+`--ko-watch` a page edit reaches the running koa at once, and
+`/restart` runs `koapp run` again (docs/dev-koa.md, "Build, install
+and run").
 
 A page swap writes the reload record to each open event stream,
 agent feeds and job feeds, and ends it (`reloadPages` in

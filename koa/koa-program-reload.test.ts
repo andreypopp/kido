@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
@@ -146,15 +148,63 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   assert.equal(argv.includes('--session'), false);
 });
 
-test('/restart runs the recorded checkout launcher with node', async t => {
-  const dir = await install(t), script = join(dir, 'checkout.mjs'), argsFile = join(dir, 'args');
-  await writeFile(script, `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv));`);
-  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: { KOA_CHECKOUT: script } });
+async function checkout(t: TestContext) {
+  const dir = await realpath(await mkdtemp('/tmp/koa-source-reload-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'koa'), web = join(import.meta.dirname, '../webview');
+  await mkdir(source);
+  const modules = (await readdir(import.meta.dirname, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && /\.ts$/.test(entry.name) && !/(?:\.test|-fixture)\.ts$/.test(entry.name));
+  await Promise.all([...modules.map(entry => entry.name), 'package.json', 'tsconfig.json', 'koa-shell.sh', 'page', 'skills']
+    .map(name => cp(join(import.meta.dirname, name), join(source, name), { recursive: true })));
+  await symlink(web, join(dir, 'webview'));
+  await symlink(join(import.meta.dirname, 'node_modules'), join(source, 'node_modules'));
+  const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts'), '--ko-node-path', join(web, 'ui/node_modules'),
+    ...['koa-shell.sh', 'package.json', 'skills'].flatMap(file => ['--ko-file', join(source, file)])];
+  return { source, program, cache: join(dir, 'cache') };
+}
+
+test('source /reload takes a published page, and /restart builds the next edit', async t => {
+  const { source, program, cache } = await checkout(t);
+  const html = join(source, 'page/page.html');
+  const original = await readFile(html, 'utf8');
+  const app = await realFixture(t, { replies: [], program, setup: saved, env: { XDG_CACHE_HOME: cache } });
+  const document = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+  await writeFile(html, original.replace('<title>koa</title>', '<title>PUBLISHED</title>'));
+  await promisify(execFile)(process.execPath, [...program, '--help'], { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 8000 });
+  assert.match(await document(app.base), /<title>koa<\/title>/);
+  assert.equal((await reload(app)).status, 200);
+  assert.match(await document(app.base), /<title>PUBLISHED<\/title>/);
+  assert.equal(urls(app), 1);
+  await writeFile(html, original.replace('<title>koa</title>', '<title>RESTARTED</title>'));
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
-  await app.close;
-  const [node, launcher, ...args] = JSON.parse(await readFile(argsFile, 'utf8'));
-  assert.equal(node, process.execPath); assert.equal(launcher, script);
-  assert.ok(args.some((arg: string) => arg.startsWith('--session=')));
+  await pollUntil(() => urls(app) === 2, 10000, 'the source restart');
+  const restarted = app.urls()[1];
+  assert.ok(restarted);
+  assert.match(await document(restarted), /<title>RESTARTED<\/title>/);
+});
+
+test('watch restarts koa on the current session after a server edit', async t => {
+  const { source, program, cache } = await checkout(t);
+  const app = await realFixture(t, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
+  assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
+  const replied = await app.until(ofType('item', record => record.item.kind === 'assistant' && JSON.stringify(record.item.blocks).includes('watch response')));
+  const ready = await app.until(ofType('state', record => record.life?.type === 'ready' && !record.turn), app.records().indexOf(replied) + 1);
+  assert.ok(ready.sessionId);
+  const main = join(source, 'koa-main.ts');
+  await writeFile(main, `${await readFile(main, 'utf8')}\nprocess.stdout.write('watch edited\\n');\n`);
+  await pollUntil(() => urls(app) === 2, 10000, 'the watch restart');
+  const restarted = app.urls()[1];
+  assert.ok(restarted);
+  const signal = AbortSignal.timeout(5000);
+  const html = await (await fetch(restarted, { signal })).text();
+  const build = /const __APP_BUILD__ = "([a-f0-9]+)";/.exec(html)?.[1];
+  assert.ok(build);
+  const response = await fetch(eventsUrl(restarted, null, null, build), { signal });
+  assert.ok(response.body);
+  const stream = sse(Readable.from(response.body));
+  const after = await stream.until(ofType('state', record => record.life?.type === 'ready'));
+  assert.equal(after.sessionId, ready.sessionId);
 });
 
 test("/restart without koa on PATH keeps serving", async t => {

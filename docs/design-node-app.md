@@ -49,9 +49,10 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
   has no imports.
 - `build.ts`: the esbuild plugin, the two bundles, the document, the
   build identity, the install and the type check.
-- `dev.ts`: `koapp dev`.
+- `dev.ts` and `watch.ts`: the watch mode of `koapp run`.
 - `cli.ts` and `bin/koapp`: the tool, with `build`, `check` and
-  `dev`.
+  `run`.
+- `run.ts` and `slot.ts`: `koapp run` and its cache slot.
 - `json.d.ts`: the types of the signature check.
 - `examples/shelf/`: an example app that uses every form of the API.
 - `webview/document.ts`: the inline document and its hash.
@@ -190,7 +191,7 @@ build"); a manifest that names another server hash, or none, makes
 the start fail, so an old server never serves a new page that would
 get `reload` for ever. The next start takes the new bundle. With an
 equal server hash, the served build is the manifest's, also when a
-page-only rebuild made it newer than the bundle's own. Dev's
+page-only rebuild made it newer than the bundle's own. The watch's
 placeholder after a failed first build is its own case, with no
 manifest.
 
@@ -206,7 +207,7 @@ or stream. The swap aborts the uploads of the old build at once,
 through their calls' signals, because their page can never finish
 them. An unreadable manifest, or one that changes during the
 read, is an error and changes nothing. An app gets no way to pass a
-document: the runtime alone decides which page it serves. Dev's
+document: the runtime alone decides which page it serves. The watch's
 page swap goes through the same swap, so `refresh()` after it
 answers `current`.
 
@@ -257,18 +258,8 @@ pin of esbuild, the same version as koa's.
    removes the old manifest before the first rename. An error while
    it writes leaves the last install whole; a rename that fails
    after another succeeded leaves no manifest, so the install counts
-   as incomplete until the next build. Dev's page-only write uses
+   as incomplete until the next build. The watch's page-only write uses
    the same publication.
-
-`koapp build --watch` builds, checks and installs, then watches the
-inputs as dev does, with the same scheduler, and repeats on each
-change, with a line `koapp: built NAME BUILD in N ms` on stderr or
-the errors. Unlike dev the check runs before the install, so no
-install skips it; a failed build or check installs nothing, and
-watches the files its errors name. It restarts nothing: a running
-app takes the install through its own reload or restart. On the
-shelf example a page-only rebuild took 317 ms, of which the check
-was 133 ms.
 
 A module that both graphs import is in both bundles. A module with
 state that both import is a fault that the build cannot see.
@@ -321,7 +312,21 @@ in memory.
 A slot's tree is a source install: `refresh()` reads `current`
 once and takes another tree's page when its server hash equals the
 running one, so `/reload` takes a page that another start of the
-same page published. A package that `--ko-external` names resolves
+same page published. An app says once how it starts again: `onRestart` returns the
+arguments and the environment of the new process, and serves both
+the app's own restart and the watcher's, so a restart under watch
+keeps what the app would keep. The runtime asks it before the stop,
+so a teardown that runs out of time cannot lose it; the environment
+reaches only the new process, so no child of the app sees it.
+Without it, a restart takes the start's arguments. `prepareRestart()`
+finds the command of a new start before anything stops, so a missing
+command is an error that the app reports while it keeps running: a
+slot's tree runs `koapp run` again with the page and flags of
+`current`, a watch runs the watch again, and a built app runs the
+launcher of its name on `PATH`. The returned function stops with the
+reason `restart`, adds the runtime's own `--ko-` options again and
+replaces the process. A package that
+`--ko-external` names resolves
 from the app's root, because a cache tree is outside the app.
 
 The measured start of koa through `koapp run`, to its first URL:
@@ -543,9 +548,9 @@ request, so its function must be a read with no effect. The types
 cannot check that. Whether Kido.app's scheme handler gives a
 `<video>` a 206 that it accepts is not checked.
 
-## Dev
+## Watch
 
-`koapp dev ENTRY` is itself the program of the pane: it builds, loads
+`koapp run PAGE --ko-watch` is itself the program of the pane: it builds, loads
 the server bundle into its own process with the runtime outside the
 bundle, so both share one runtime instance, and watches every input
 of both graphs. Its errors print to its output, which the page
@@ -557,24 +562,32 @@ and goes when they are fixed. A page that opens gets the present
 diagnostics at once.
 
 - After each rebuild the outputs decide. A changed server bundle
-  restarts the process in place (`process.execve`), as koa's
-  `/restart` does, because Node's module cache has no eviction. The
+  stops the app with the reason `restart` and restarts the process
+  in place (`process.execve`) with the app's `onRestart` answer,
+  because Node's module cache has no eviction. The watch stops
+  scheduling builds at the handoff, and the new process finds the
+  edits made during the teardown. The
   pane and the pid stay, the serve stream opens again, and the page
   loads the new document. The replacement starts from the bundle
   that the old process built, so an edit during the restart cannot
   leave the pane without a server.
 - A change of only the page swaps the document in the running
-  server and sends `reload` on the dev stream: in dev every page
+  server and sends `reload` on the dev stream: under watch every page
   holds one `EventSource` of `/@rpc/@dev`, one of its 6 slots, and
-  reloads on its event. The route exists only in dev. A dev stream
+  reloads on its event. The route exists only under watch. A dev stream
   that names another build gets `reload` at once, so a page that
   outlived a restart reloads.
 - The type check runs after each rebuild and prints its errors; it
   never delays a reload, and only the check of the newest edit
   prints. A build error prints and keeps the running page.
-- A first build that fails does not end dev: it serves a document
+- A first build that fails does not end the watch: it serves a document
   with only the overlay, watches the inputs that the failed build
   named, and starts the app in place with the first good build.
+
+Each watch writes its build into its own directory in the page's
+cache slot and removes it at its stop; it publishes no tree and
+never replaces `current`, so two watches and a plain run of one page
+do not meet. A built app refuses `--ko-watch` (124).
 
 The limits: a restart loses the server's state; an app that must
 keep it reads it from its own files, as koa reads its session. In the

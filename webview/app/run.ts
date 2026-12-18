@@ -32,7 +32,13 @@ async function hit(dir: string) {
   } catch (error) { missing(error as NodeJS.ErrnoException); }
 }
 
-export async function run(o: AppInput & { candidates: readonly string[] }, args: string[]) {
+export async function run(o: AppInput & { candidates: readonly string[] }, args: string[], watch?: {
+  prepared?: string; report(error: unknown): string;
+}) {
+  if (watch) {
+    const { watchRun } = await import("./dev.ts");
+    return watchRun(o, args, watch.prepared, watch.report);
+  }
   const dir = slot(o);
   if (!process.execve) throw new Error("Node does not support starting this app in place");
   let tree = await hit(dir);

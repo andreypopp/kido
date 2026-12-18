@@ -60,14 +60,15 @@ syncBuiltinESMExports();
     }
     return { child, closed, wait, output: () => output, errors: () => errors };
   }
-  const deadline = t.test("a second signal cannot bypass the teardown deadline", async t => {
-    const app = start(t, ["--mode=hang", "first"]);
-    await app.wait(/second init/);
-    app.child.kill("SIGTERM");
-    await app.wait(/first shutdown/);
+  const deadline = t.test("restart survives the teardown deadline without leaving webview mode", async t => {
+    await writeFile(join(out, 'lifecycle'), '#!/bin/sh\nprintf "replacement: %s %s\\n" "$1" "$APP_REPLACEMENT"\n', { mode: 0o755 });
+    const app = start(t, ['--mode=restart', 'first'], { surface: 'terminal' });
+    await app.wait(/first restart/);
     app.child.kill("SIGINT");
-    assert.deepEqual(await app.closed, [0, null]);
+    assert.deepEqual(await app.closed, [0, null], app.errors());
     assert.match(app.errors(), /timed out/i);
+    assert.match(app.output(), /restart answer\nsecond restart\nfirst restart\nreplacement: first exec only/);
+    assert.doesNotMatch(app.output(), /webview leave|replacement environment leaked/);
   });
   for (const [args, error] of [
     [["--unknown"], /unknown/i], [["--ko-unknown"], /ko-unknown/],
@@ -124,13 +125,11 @@ syncBuiltinESMExports();
       if (event !== "end") assert.match(app.output(), /webview leave/);
     });
   }
-  await t.test('restart closes the view without leaving webview mode', async t => {
-    const next = join(out, 'next');
-    await writeFile(next, '#!/bin/sh\nprintf "replacement: %s %s\\n" "$1" "$APP_REPLACEMENT"\n', { mode: 0o755 });
-    const app = start(t, ['--mode=restart', `--text=${next}`, 'first'], { surface: 'terminal' });
-    assert.deepEqual(await app.closed, [0, null], app.errors());
-    assert.match(app.output(), /second restart\nfirst restart\nreplacement: first exec only/);
-    assert.doesNotMatch(app.output(), /webview leave|replacement environment leaked/);
+  await t.test('rejects a second onRestart registration', async t => {
+    const app = start(t, ['--mode=duplicate', 'first'], { surface: 'terminal' });
+    assert.deepEqual(await app.closed, [1, null]);
+    assert.match(app.errors(), /onRestart.*already registered/i);
+    assert.doesNotMatch(app.output(), /second init|replacement:/);
   });
   for (const [mode, code, error] of [["fail", 1, /Init failed/], ["usage", 124, /Invalid combination/]] as const) {
     await t.test(`init rejects: ${mode}`, async t => {

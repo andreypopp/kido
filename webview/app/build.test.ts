@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { browserChild, buildId, fakeBrowserPath, scratch } from "./app-fixture.ts";
+import { buildId, fakeBrowserPath, scratch } from "./app-fixture.ts";
 import { assemble, buildApp, checkApp, installApp, type AppOptions } from "./build.ts";
 import { checkDir } from "./slot.ts";
 
@@ -117,62 +117,6 @@ test("koapp installs one build and serves its document and RPCs", async t => {
     assert.match(await refresh(), /ENOENT.+build\.json/);
     assert.equal(await (await request("/")).text(), served);
   });
-});
-
-test("koapp build --watch keeps the last good install and republishes a corrected page", async t => {
-  const dir = await scratch(t);
-  const page = join(dir, "page.ts"), notes = join(dir, "notes.ts"), types = join(dir, "types.ts");
-  const out = join(dir, "out");
-  const share = join(out, "share/page");
-  const document = () => readFile(join(share, "index.html"), "utf8");
-  const manifest = () => readFile(join(share, "build.json"), "utf8");
-  const map = () => readFile(join(share, "server.js.map"), "utf8");
-  const notesSource = '"use server";\nexport async function read() { return "notes"; }\n';
-  const pageSource = (title: string) => `import { read } from "./notes.ts"; void read(); document.title = ${JSON.stringify(title)};`;
-  async function edit(path: string, source: string) {
-    await writeFile(`${path}.tmp`, source);
-    await rename(`${path}.tmp`, path);
-  }
-  await Promise.all([
-    writeFile(page, pageSource("watch first")), writeFile(notes, notesSource), writeFile(types, "type WatchTitle = string;"),
-    writeFile(join(dir, "tsconfig.json"), JSON.stringify({ files: ["page.ts", "types.ts"] })),
-  ]);
-  const child = browserChild(t, process.execPath,
-    [join(root, "cli.ts"), "build", "page.ts", "--out", out, "--watch"], { cwd: dir });
-  const built = /^koapp: built page ([a-f0-9]{12}) in \d+ ms$/;
-  const initialLine = await child.stderr(built);
-  const first = await document();
-  const firstManifest = await manifest();
-  assert.equal(built.exec(initialLine)?.[1], buildId(first).slice(0, 12));
-  assert.match(first, /watch first/);
-  const missingType = /^koapp: .*types\.ts.*Cannot find name 'MissingWatchType'/;
-  const failed = child.stderr(missingType);
-  await edit(types, "type WatchTitle = MissingWatchType;");
-  await edit(page, pageSource("watch corrected"));
-  await failed;
-  assert.equal(await document(), first);
-  assert.equal(await manifest(), firstManifest);
-  const firstId = buildId(first).slice(0, 12);
-  const rebuilt = child.stderr(new RegExp(`^koapp: built page (?!${firstId})[a-f0-9]{12} in \\d+ ms$`));
-  await edit(types, "type WatchTitle = string;");
-  const rebuiltLine = await rebuilt;
-  const corrected = await document();
-  assert.match(corrected, /watch corrected/);
-  const nextManifest = await manifest();
-  const next = JSON.parse(nextManifest);
-  assert.equal(next.build, buildId(corrected));
-  assert.equal(built.exec(rebuiltLine)?.[1], next.build.slice(0, 12));
-  assert.notEqual(next.build, buildId(first));
-  assert.equal(next.server, JSON.parse(firstManifest).server);
-  const oldMap = await map();
-  const mapped = child.stderr(built);
-  await edit(notes, `\n${notesSource}`);
-  assert.equal(built.exec(await mapped)?.[1], next.build.slice(0, 12));
-  assert.equal(await manifest(), nextManifest);
-  assert.notEqual(await map(), oldMap);
-  const expectedBuilds = new Set([firstId, next.build.slice(0, 12)]);
-  const unexpected = child.errors.filter(line => !missingType.test(line) && !expectedBuilds.has(built.exec(line)?.[1] ?? ""));
-  assert.deepEqual(unexpected, []);
 });
 
 test("koapp refuses invalid wire types without installing the app", async t => {

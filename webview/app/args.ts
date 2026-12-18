@@ -16,6 +16,11 @@ type Values = Record<string, boolean | string | string[] | undefined>;
 type Entry = { scope: "app"; name: string; item: Option; values: Values }
   | { scope: "runtime"; name: "help" | "ko-browser"; item: Option & { type: "flag" } };
 
+export function usesBrowser(args: readonly string[]) {
+  const end = args.indexOf("--");
+  return (end === -1 ? args : args.slice(0, end)).includes("--ko-browser");
+}
+
 export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
   const names = new Set<string>();
   const add = (name: string) => {

@@ -224,9 +224,13 @@ onInit({ options: {
   goes.
 - **`--metrics` stays koa's**: its records are the stamps of koa's
   page for koa's feed, through koa's own call.
-- **`/restart`** runs koa's pending stop, then `restart(args, env)`
-  with `KOA_RELOAD` and the token in `env`, and `ctx.argv`, where `--session=FILE` replaces the session options
-  when the root has a file. The OSC 7577 report uses the same list.
+- **`/restart`** calls `prepareRestart()` before its reply: without
+  a command koa notifies the error, the reply has no reload action
+  and koa keeps running. After the page's `leave`, koa's pending
+  stop calls the returned function. koa's `onRestart` gives
+  `ctx.argv`, where `--session=FILE` replaces the session options
+  when the root has a file, and `KOA_RELOAD` and the token as `env`.
+  The OSC 7577 report uses the same arguments.
 - **Gone from koa:** its signal handlers, its `serve` call and view
   close, `parseKoaArgs`, `restartArgs`' pass-through,
   `startupResult`, `sdk.pi.parseArgs` of the start, `@file`, the
@@ -400,26 +404,47 @@ and nothing changes for it.
   hash differs, or serves that tree's document and answers `page`.
   A tree does not change, so the read needs no second look at the
   manifest. So `/reload` reloads the pi sessions and takes a page
-  that is already published: by another `koapp run` of the page or
-  by the watcher.
-- **`restart(args, env)`** is new in `ko:app`: it stops with the
-  reason `restart`, then replaces the process. `env` is added to the
-  new process's environment only, never to this process's, so the
-  stop's deadline cannot lose it and no child of the app sees it. A source install runs `koapp
-  run PAGE` with the page and flags of `current` and `args`, which builds on a
-  miss; a built app runs the launcher of its name that `PATH` names
-  at that time (docs/design-koa.md, "Reload, restart and failure").
-  The runtime adds its own `--ko-` options again. `KOA_CHECKOUT` and
+  that is already published by another `koapp run` of the page.
+- **`onRestart(f)`** is new in `ko:app`, with `f: () => { args:
+  string[]; env: Record<string, string> }`. It is the app's answer
+  to "how does this app start again", for every restart: the app's
+  own and the watcher's. The runtime calls it once, synchronously,
+  before the stop, so the stop's deadline cannot lose the answer.
+  `env` is added to the new process's environment only, never to
+  this process's, so no child of the app sees it. Without a
+  registration the answer is `ctx.argv` and no `env`. An app
+  registers at most one, in its init.
+- **`prepareRestart()`** is new in `ko:app`. It finds the command
+  of a new start now and throws when there is none; it returns `()
+  => void`, which asks `onRestart`, stops with the reason `restart`
+  and then replaces the process with that command. Two steps,
+  because an app answers its page between them, and a restart that
+  cannot run must fail before that answer. A source install runs
+  `koapp run PAGE` with the page and flags of `current` and the
+  arguments, which builds on a miss; a built app runs the launcher
+  of its name that `PATH` names at the preparation
+  (docs/design-koa.md, "Reload, restart and failure"). The runtime
+  adds its own `--ko-` options again. An `execve` that fails after
+  the stop is printed, and the process exits 1. `KOA_CHECKOUT` and
   koa's own `execve` go.
 
 **Watch.** `koapp run PAGE --ko-watch` replaces `koapp dev` (user):
 `dev.ts` becomes the watch mode of `run`, with its process model
 (koapp stays the pane's program and loads the bundle with the
-runtime outside it), a slot of its own, the error overlay, the dev
+runtime outside it), the error overlay, the dev
 stream and the background type check. A page change swaps the
 document and reloads the pages; a server change stops with the
-reason `restart` and restarts in place. Its private restart marker
-becomes a `--ko-` option. Under watch an edit of koa's program ends
+reason `restart` and restarts in place. Each watch has a
+working directory of its own, `watch/ID/` in the slot, which it
+writes in place and removes at its stop; it publishes no tree and
+does not replace `current`, so two watches and a plain run of one
+page do not meet. The restart in place gives the directory with the
+prepared bundle to the new process as `--ko-watch-restart=DIR`,
+which starts from it without a build. A prepared restart under watch runs
+`koapp run PAGE --ko-watch` without that option, so it builds. Both
+ask `onRestart`, so a server edit keeps koa's session and token. The
+sweep takes a watch directory that was left, by the rule of a
+tree. Under watch an edit of koa's program ends
 the running work at once, so watch is for page work. `koapp build
 --watch` and `make -C koa watch` go.
 
@@ -505,7 +530,7 @@ of `make -C koa build`. Unit 2 changes ko with koa.
    picker's two.
 5. **Watch and restart; koa moves.** `dev` becomes `--ko-watch`; its
    tests move with it, and one passes `--resume` to the app.
-   `restart` runs `koapp run` again with the flags of `current`, and in a
+   A prepared restart runs `koapp run` again with the flags of `current`, and in a
    built app the launcher on `PATH`; `refresh()` takes a page that
    another run published. koa's reload and restart tests move from
    `KOA_CHECKOUT` to these; `koa/koa` starts koa in a browser.
