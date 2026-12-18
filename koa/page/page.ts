@@ -276,7 +276,7 @@ function previewFile(label: HTMLElement, url: string) {
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
-let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } = { type: 'waiting' };
+let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } | { type: 'reporting'; after: 'hold' | 'switch' } = { type: 'waiting' };
 if (window.ko) {
   nativeSelection.id = window.ko.initialRecord;
   window.__koFind = (query, backwards) => finder.find(query, backwards);
@@ -808,12 +808,16 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId | undefined }[]
 }
 let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
+function locationHeld() {
+  return holdingNativePick() || nativeSelection.type === 'reporting' && nativeSelection.after === 'switch' && switching !== undefined;
+}
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
-  if (restoringChild || wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
+  if (locationHeld() || restoringChild || wantedSearch === undefined || '/' + wantedSearch === location.pathname + location.search) return;
   try { history.replaceState(history.state, '', '/' + wantedSearch); } catch {}
 }
 function writeLocation(live = false) {
+  if (locationHeld()) return;
   const view = state.view;
   let params: URLSearchParams;
   if (view.type === 'root' && state.sessionFile && state.sessionId && state.life.type === 'ready') {
@@ -834,7 +838,11 @@ function writeLocation(live = false) {
   }
   wantedSearch = params.size ? '?' + params : '';
   if (restoringChild) return;
-  if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
+  if (nativeSelection.type === 'reporting') {
+    nativeSelection = { type: 'ready' };
+    flushLocation();
+    window.ko?.reportRecord?.();
+  } else if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
   else if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function saveBottomDraft(key = draftKey(bottomTarget())) {
@@ -878,10 +886,10 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const savedSelection = memory?.topics.find(([id]) => id === record.sessionId)?.[1];
   const root = record.view.type === 'root' && 'topics' in record ? record : undefined;
   let nativePick: string | undefined, restoreChild: string | undefined;
-  if (root?.life.type === 'ready' && root.sessionId && nativeSelection.type !== 'ready') {
-    const pick = nativeSelection.id;
+  if (root?.life.type === 'ready' && root.sessionId && (nativeSelection.type === 'waiting' || nativeSelection.type === 'pending')) {
+    const held = holdingNativePick();
     nativePick = takeNativePick(root);
-    const id = pick ?? query.get('record');
+    const id = nativePick ?? (held ? undefined : query.get('record'));
     restoreChild = root.children?.find(child => child.id === id)?.view;
     if (restoreChild) restoringChild = true;
   }
@@ -892,17 +900,18 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, root) : undefined;
   if (root?.life.type === 'ready' && root.sessionId) {
     const first = !restoredSelections.has(root.sessionId), picked = requestedRoot;
-    const requested = picked ?? nativeTopic ?? (first ? savedSelection ?? queryTopic : undefined);
+    const canRestore = first && nativePick === undefined && !holdingNativePick();
+    const requested = picked ?? nativeTopic ?? (canRestore ? savedSelection ?? queryTopic : undefined);
     if (requested) {
       const selection = resolveSelection(requested, root.topics, root.merged);
       moves.push(...topics.show(selection).moves);
-      if (!picked && nativePick === undefined && queryTopic && sameRootSelection(requested, queryTopic) && queryAnchor) {
+      if (!picked && canRestore && queryTopic && sameRootSelection(requested, queryTopic) && queryAnchor) {
         transcript.restore({ scope: { view: root.view.id, sessionId: root.sessionId, type: 'root', selection }, anchor: queryAnchor });
       }
       restore = true;
     }
-    if (first) restoredSelections.add(root.sessionId);
-    if (first || picked) queryRestore = false;
+    if (first && !holdingNativePick()) restoredSelections.add(root.sessionId);
+    if (canRestore || nativePick !== undefined || picked) queryRestore = false;
   }
   if (focusedReply && 'topics' in record && !record.topics.some(topic => topic.id === focusedReply?.topic && !topic.archived)) { activateInput(); bottomEditor.focus(); }
   const change = restore ? undefined : topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
@@ -1038,14 +1047,15 @@ function resizeTopics() {
 }
 let answerLanding: Scope | undefined;
 function showTopic(id: string, reason?: 'sent' | 'answer' | 'minted') {
-  if (nativeSelection.type === 'pending') nativeSelection = { type: 'ready' };
   if (reason !== 'sent' && reason !== 'minted') cancelTopicSend();
   const selection = parseRootSelection(id);
   const root = widgetRoot;
   if (!selection || !root?.sessionId) return;
+  const canceledPick = cancelNativePick();
   activateInput();
   const landing: Scope | undefined = reason === 'answer' ? { type: 'root', view: root.view.id, sessionId: root.sessionId, selection } : undefined;
   if (landing && answerLanding && scopeKey(landing) === scopeKey(answerLanding)) {
+    if (canceledPick) writeLocation();
     bottomEditor.focus();
     return;
   }
@@ -1158,12 +1168,22 @@ function recordTopic(id: string, root: Pick<RootState, 'topics'> | undefined): R
 function listed(id: string, root: RootState) {
   return id === '' || root.topics.some(row => row.record === id) || !!root.children?.some(child => child.id === id);
 }
+function holdingNativePick() {
+  return nativeSelection.type === 'pending' || nativeSelection.type === 'waiting' && nativeSelection.id !== undefined;
+}
+function cancelNativePick(): boolean {
+  if (nativeSelection.type !== 'pending') return false;
+  restoredSelections.add(nativeSelection.session);
+  queryRestore = false;
+  nativeSelection = { type: 'reporting', after: 'hold' };
+  return true;
+}
 function takeNativePick(root: RootState): string | undefined {
-  if (root.life.type !== 'ready' || !root.sessionId || nativeSelection.type === 'ready') return;
+  if (root.life.type !== 'ready' || !root.sessionId || (nativeSelection.type !== 'waiting' && nativeSelection.type !== 'pending')) return;
   const { id } = nativeSelection;
-  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
+  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'reporting', after: 'hold' };
   else if (id !== undefined && !listed(id, root)) nativeSelection = { type: 'pending', id, session: root.sessionId };
-  else { nativeSelection = { type: 'ready' }; return id; }
+  else { nativeSelection = id === undefined ? { type: 'ready' } : { type: 'reporting', after: 'hold' }; return id; }
 }
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
@@ -1199,15 +1219,18 @@ function returnToRoot(selection?: RootSelection, minted = false) {
   writeLocation(); schedule();
 }
 function viewTo(id: string) {
-  if (nativeSelection.type === 'pending') nativeSelection = { type: 'ready' };
+  cancelNativePick();
+  if (nativeSelection.type === 'reporting') nativeSelection.after = id === state.view.id ? 'hold' : 'switch';
   pathRow.closeMenu(); topicsView.closeMenu(); cancelTopicSend();
   if (id === widgetRoot?.view.id) { returnToRoot(); return; }
-  if (id === childStream?.view) return;
-  disconnect(childStream);
-  childStream = { view: id, delay: 200, catchingUp: false };
-  if (state.view.id === id) { switching = undefined; element('scroll').inert = false; }
-  else beginSwitch(childStream);
-  connect(childStream);
+  if (id !== childStream?.view) {
+    disconnect(childStream);
+    childStream = { view: id, delay: 200, catchingUp: false };
+    if (state.view.id === id) { switching = undefined; element('scroll').inert = false; }
+    else beginSwitch(childStream);
+    connect(childStream);
+  }
+  if (nativeSelection.type === 'reporting' && nativeSelection.after === 'hold') writeLocation();
 }
 function renderBar() {
   const path = state.view.path, shown = path.length > 1;
@@ -1267,7 +1290,7 @@ function hiddenRoot(record: RootRecord) {
     invalidateTopics();
     const pick = nativeSelection.type === 'pending' ? takeNativePick(root) : undefined;
     if (pick !== undefined) selectRecord(pick);
-    if (state.view.type === 'subagent') writeLocation();
+    if (nativeSelection.type === 'reporting' || state.view.type === 'subagent') writeLocation();
     return;
   }
   if (record.type === 'item' && widgetRoot && transcript.root) {

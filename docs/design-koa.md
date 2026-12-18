@@ -3356,15 +3356,26 @@ session. For a document that the app loads for a pick, the app sets
 the id as `window.ko.initialRecord` at document start, and the page
 holds it as if the hook had been called first, so a first ready
 root state that lists the record shows that view and not All topics. A held id replaces the restore from `history.state`, the
-URL and `record=`: a topic or the empty id applies in the frame of
-the first ready root state, and a child's record opens that child,
-with the restored topic kept for a return. A held or later id that
+URL and `record=` (user decision: the clicked row is the only
+selection from the click on): a topic or the empty id applies in the
+frame of the first ready root state, and a child's record opens that
+child. The page restores no saved or query topic for that session,
+only the saved position inside the held view. A held or later id that
 the ready root state does not list yet stays pending for that
 session: the app's status can list a record before the page's state
-does. The first later root state of the session that lists it
+does. While an id is held or pending, the page writes no location,
+so it reports no other view before it shows the held one. The first later root state of the session that lists it
 applies it, also while a child's view is shown. A newer hook call, the user's own switch in the page and
 a switch to another session cancel it; no timer does, because a
 record id is not reused, so an id that never appears never applies.
+A cancel by a switch to another view reports nothing at once: the
+switch writes the location when it shows the view. At any other
+cancel, the page writes the location of the view that it shows and
+then calls `window.ko.reportRecord()`, so the app reads the URL also
+when the location did not change or the document has not finished
+loading. A cancel by the user's own switch
+also ends the restore of that session, so a later return to the root
+does not restore the saved or query topic.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

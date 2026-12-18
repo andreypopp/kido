@@ -101,7 +101,7 @@ import XCTest
         owner.sidebar.list.setExpanded(.pane(pick.pane.session, pick.pane.pane), true)
         owner.sidebar.list.press(try XCTUnwrap(row()).id)
         wait("the record's pane is focused") { owner.testModel?.selection.pane == pick.pane.pane }
-        XCTAssertEqual(owner.testSession?.recordPick(pick.pane.pane), .record("agents/a-b"))
+        XCTAssertEqual(owner.testSession?.recordPick(pick.pane.pane)?.record, .record("agents/a-b"))
         XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "")
     }
 

@@ -175,8 +175,14 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    struct RecordPick {
+        enum Delivery { case document, sent, failed }
+        let record: ShownRecord
+        let delivery: (Delivery) -> Void
+    }
+
     private(set) var reportedRecord: ShownRecord? {
-        didSet { if oldValue != reportedRecord { pane?.recordReported(reportedRecord) } }
+        didSet { if reportedRecord != nil || oldValue != nil { pane?.recordReported(reportedRecord) } }
     }
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
@@ -195,6 +201,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.userContentController.add(bridge, contentWorld: .page, name: "koSocket")
         config.userContentController.add(bridge, contentWorld: .page, name: "koPreview")
         config.userContentController.add(bridge, contentWorld: .page, name: "koFocus")
+        config.userContentController.add(bridge, contentWorld: .page, name: "koRecord")
         config.userContentController.add(bridge, contentWorld: .page, name: "koComposer")
         browser = WebviewBrowser(frame: .zero, configuration: config)
         super.init(frame: .zero)
@@ -346,11 +353,14 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard ready, !stopped, serving, let pane, let page,
               let url = URL(string: "ko://\(pane.pane)\(page)") else { return }
         let pick = pane.recordPick()
-        if pick != initialRecord {
-            initialRecord = pick
+        if pick?.record != initialRecord {
+            initialRecord = pick?.record
             installScripts()
         }
-        if let pick { note("webview record pick pane=\(pane.pane) record=\(pick) delivery=document") }
+        if let pick {
+            pick.delivery(.document)
+            note("webview record pick pane=\(pane.pane) record=\(pick.record) delivery=document")
+        }
         browser.load(URLRequest(url: url))
     }
 
@@ -443,6 +453,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koSocket", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koPreview", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koFocus", contentWorld: .page)
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "koRecord", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koComposer", contentWorld: .page)
         browser.navigationDelegate = nil
         browser.uiDelegate = nil
@@ -566,13 +577,14 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard case .loaded(let active, .committed) = document, active === navigation else { return }
         document = .loaded(active, .finished)
         let pick = pane?.recordPick()
-        let command: ShownRecord? = if let pick { pick == initialRecord ? nil : pick } else { initialRecord == nil ? pane?.wantedRecord() : nil }
+        let command: ShownRecord? = if let pick { pick.record == initialRecord ? nil : pick.record } else { initialRecord == nil ? pane?.wantedRecord() : nil }
         if initialRecord != nil {
             initialRecord = nil
             installScripts()
         }
         reportShownRecord()
-        if let command { select(command) }
+        if let command { select(command, pick: pick) }
+        else { pick?.delivery(.sent) }
         #if KIDO_VISUAL
         visualDocuments += 1
         #endif
@@ -585,17 +597,20 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func applyRecordPick(_ record: ShownRecord) -> Bool {
         guard !stopped, case .loaded(_, .finished) = document else { return false }
-        select(record)
+        select(record, pick: pane?.recordPick())
         return reportedRecord == record
     }
 
-    private func select(_ record: ShownRecord) {
+    private func select(_ record: ShownRecord, pick: RecordPick?) {
         guard let pane, let id = record.hookArgument else { return }
-        let paneID = pane.pane
+        let paneID = pane.pane, generation = generation
+        pick?.delivery(.sent)
         note("webview record pick pane=\(paneID) record=\(id) delivery=hook")
         browser.callAsyncJavaScript("if (!window.__koSelect) return false; window.__koSelect(id); return true",
-                                    arguments: ["id": id], in: nil, in: .page) { result in
-            if (try? result.get() as? Bool) != true { note("webview record pick not delivered pane=\(paneID) record=\(id)") }
+                                    arguments: ["id": id], in: nil, in: .page) { [weak self] result in
+            guard (try? result.get() as? Bool) != true else { return }
+            note("webview record pick not delivered pane=\(paneID) record=\(id)")
+            if let self, !stopped, self.generation == generation { pick?.delivery(.failed) }
         }
     }
 
@@ -800,6 +815,15 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
               let data = message.body as? [String: Any], data["document"] as? String == generation else { return }
         if message.name == "koPreview" { preview(data); return }
         if message.name == "koFocus" { focusPane(data); return }
+        if message.name == "koRecord" {
+            guard case .loaded(_, let phase) = document else { return }
+            if case .committed = phase {
+                guard let pick = pane?.recordPick(), pick.record == initialRecord else { return }
+                pick.delivery(.sent)
+            }
+            reportShownRecord()
+            return
+        }
         if message.name == "koComposer" {
             guard pendingDocument == nil, let value = data["state"] as? [String: String], let type = value["type"] else { return }
             switch type {
@@ -867,6 +891,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
       const bridge=window.webkit.messageHandlers.koSocket, sockets=new Map();let serial=0;
       const documentID='__KO_DOCUMENT__',MAX_PENDING_BYTES=1048576,MAX_PENDING_SENDS=256;
       window.__koFocus=(pane)=>window.webkit.messageHandlers.koFocus.postMessage({document:documentID,pane:String(pane)});
+      window.__koReportRecord=()=>window.webkit.messageHandlers.koRecord.postMessage({document:documentID});
       window.__koComposer=(state)=>window.webkit.messageHandlers.koComposer.postMessage({document:documentID,state});
       window.__koPreview=(url,rect)=>window.webkit.messageHandlers.koPreview.postMessage({document:documentID,url,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}});
       const post=(s,action,args={})=>bridge.postMessage({document:documentID,id:s._id,action,...args});

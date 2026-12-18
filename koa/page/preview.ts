@@ -1,7 +1,7 @@
 import { mountPreview } from './preview-view.tsx';
 
 declare global {
-  interface Window { ko?: { initialRecord?: string; preview?: (url: string, rect: DOMRect) => void; focus?: (pane: string) => void }; }
+  interface Window { ko?: { initialRecord?: string; preview?: (url: string, rect: DOMRect) => void; focus?: (pane: string) => void; reportRecord?: () => void }; }
 }
 
 let lightbox: { view: HTMLDivElement; unmount(): void; target: HTMLElement; onChange: () => void } | undefined;

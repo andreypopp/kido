@@ -22,7 +22,7 @@ final class SessionView: NSView {
     var paneTitle: (PaneID) -> String = { _ in "" }
     var recordReported: (PaneID, ShownRecord?) -> Void = { _, _ in }
     var wantedRecord: (PaneID) -> ShownRecord? = { _ in nil }
-    var recordPick: (PaneID) -> ShownRecord? = { _ in nil }
+    var recordPick: (PaneID) -> WebviewPaneView.RecordPick? = { _ in nil }
     private var hiddenWebview: [PaneID] = []
     private var webviewQueued = false
 

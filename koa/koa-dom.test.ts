@@ -1175,6 +1175,19 @@ test('an early native topic pick survives a ready state that does not list it ye
   assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb');
 });
 
+test('a native document pick does not publish a saved topic while it waits for its listing', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw', true, undefined, undefined, 'topic/bbbbbbbb');
+  const [root] = addressedTopicRecords();
+  Object.assign(app.context, { ready: { ...root, sessionFile: '/saved' } });
+  const evaluate = app.repl();
+  evaluate("apply({...ready, life:{type:'starting'}}); flushLocation()");
+  assert.equal(app.context.location.searchParams.get('record'), null);
+  evaluate(`apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]}); flushLocation()`);
+  assert.equal(app.context.location.searchParams.get('record'), null);
+  evaluate('apply(ready); flushLocation()');
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
+});
+
 test('the first ready root shows the native document topic instead of All topics', async () => {
   const app = await page(null, 'raw', true, undefined, undefined, 'topic/bbbbbbbb');
   Object.assign(app.context, { records: addressedTopicRecords() });
@@ -1210,6 +1223,83 @@ test('the user\'s own topic switch cancels a pending native pick', async () => {
   assert.notEqual(result, B);
 });
 
+test('canceling an unlisted pick reports the unchanged All topics selection', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate('apply(records[0]); flushLocation()');
+  assert.equal(app.context.location.searchParams.get('record'), '');
+  const before = app.context.location.href;
+  const reports: string[] = [];
+  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.href) });
+  evaluate("window.__koSelect('topic/unlisted')");
+  assert.equal(app.context.location.href, before);
+  assert.deepEqual(reports, []);
+  evaluate("showTopic('all'); flushLocation()");
+  assert.deepEqual(reports, [before], 'canceling the pick reports All topics again');
+  assert.equal(app.context.location.href, before);
+  assert.equal(app.context.location.searchParams.get('record'), '');
+});
+
+test('a second native pick does not report the old view while its child loads', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate('apply(records[0]); flushLocation()');
+  const before = app.context.location.href;
+  const reports: string[] = [];
+  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.href) });
+  evaluate("window.__koSelect('topic/unlisted'); window.__koSelect('topic/bbbbbbbb/a/child'); writeLocation(true); flushLocation()");
+  assert.equal(app.context.location.href, before);
+  assert.deepEqual(reports, [], 'the old view must not report during the child switch');
+  evaluate(`const {topics, merged, ...common} = records[0];
+    viewRecord({...common, type:'state', sessionId:'child', view:{id:'agent',type:'subagent',path:[...common.view.path,{id:'agent',type:'agent',name:'child'}]}});
+    viewRecord({type:'reset',epoch:'child',items:[],more:false});`);
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb/a/child');
+  assert.deepEqual(reports, [app.context.location.href]);
+});
+
+test('ending a hold reports after writing a different record to the URL', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate('apply(records[0]); flushLocation()');
+  const reports: (string | null)[] = [];
+  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.searchParams.get('record')) });
+  evaluate("window.__koSelect('topic/unlisted'); showTopic('aaaaaaaa')");
+  assert.deepEqual(reports, ['topic/aaaaaaaa']);
+});
+
+test('a child visit that supersedes a document pick does not restore the saved topic on return', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw', true, undefined, undefined, 'topic/unlisted');
+  const evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const [root] = records;
+    apply(root); viewTo('agent');
+    const {topics, merged, ...common} = root;
+    applyState({...common, sessionId:'child', view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}});
+    returnToRoot();`);
+  assert.equal(evaluate('topics.shown().type'), 'all');
+});
+
+test('the hidden root canceling a pick reports the visible job', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const [root] = records;
+    apply(root); window.__koSelect('topic/unlisted');
+    const {topics, merged, ...common} = root;
+    applyState({...common, view:{id:'job',type:'job',record:'job-record',path:root.view.path,job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}});`);
+  assert.equal(app.context.location.searchParams.get('record'), '');
+  evaluate("hiddenRoot({...records[0],sessionId:'new-session'}); flushLocation()");
+  assert.equal(app.context.location.searchParams.get('record'), 'job-record');
+});
+
+test('a canceled native pick cannot open a child in a new root session', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const [root] = records;
+    window.__koSelect('topic/bbbbbbbb/a/child');
+    apply({...root,children:[]}); apply({...root,sessionId:'new-session'});`);
+  assert.deepEqual(app.eventSources.map(source => new URL(source.url, 'http://ko').searchParams.get('view')), []);
+});
+
 test('the last early native pick wins over a saved child and runs once', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw');
   app.context.location.search = '?record=stale';
@@ -1223,7 +1313,7 @@ test('the last early native pick wins over a saved child and runs once', async (
     source.onmessage({data:JSON.stringify(root)});source.onmessage({data:JSON.stringify(reset)});
     source.onmessage({data:JSON.stringify(root)});`);
   assert.deepEqual(app.eventSources.map(source => new URL(source.url, 'http://ko').searchParams.get('view')), [null, 'agent']);
-  assert.equal(evaluate('activeTopic()'), A);
+  assert.equal(evaluate('topics.shown().type'), 'all');
 });
 
 test('a pending native pick wins over a ?record child', async () => {
