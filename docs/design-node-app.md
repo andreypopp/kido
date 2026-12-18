@@ -142,8 +142,7 @@ module statically and registers each under its id, so no request
 runs before every module is evaluated. A module of the server graph
 registers its startup with `onInit` while the bundle evaluates; a
 later call throws, because the start has already read the specs.
-The entry then starts the app, or imports the app's own server main
-(`--main`, until koa moves to `onInit`), which serves itself. The
+The entry then starts the app. The
 server is a `node:http` server that the runtime gives to the SDK's
 `webview()`, so the surface, `status`, `end` and `close` stay the
 SDK's. It answers `/@rpc/` and serves the document for a GET of `/`
@@ -282,14 +281,18 @@ state under the app's `build/koapp/`; `koapp build` installs nothing
 when it fails, so no installed app skips it. It has three parts.
 
 **The server project** judges the signatures. It is composite, has
-Node's types and emits declarations. Without `--main` its roots are
-every source of the server bundle, which the generated entry
-reaches only through the server modules. With `--main` its roots
-are the server modules, and it follows their value and type imports;
-an app's own main graph is the app's own `tsc`, because a main such
-as koa's reaches pi, whose declarations a check with `skipLibCheck`
-off and declaration emit cannot finish in time. A file that only the
-main reaches is in no project of koapp. A generated file holds one line
+Node's types and emits declarations. Its roots are the server
+modules, and it follows their value and type imports, so it reaches
+the app's whole server program. It sets `skipLibCheck`, as the browser project does:
+koa's program reaches pi, whose declarations a check of declaration
+files cannot finish in time. Because it emits declarations, an
+exported value of any module it reaches needs a type that
+TypeScript can name: where the inferred type names a type that its
+package does not export, the app writes the annotation. Node's
+types come from one copy only, the app's own `node_modules/@types`
+when it holds `@types/node`, otherwise the runtime's; two copies
+make a global such as `AbortSignal` a type that cannot be named.
+A generated file holds one line
 for each export, which applies `Call`, `Stream` or `Bytes` of
 `json.d.ts` to it, with the upload positions that the build found.
 An error names the export and the parameter or the result.
@@ -331,9 +334,7 @@ a module that both graphs import is checked only with Node's types,
 and `process` in it would pass. The build therefore checks those
 modules a third time through the TypeScript API: one program with
 the browser project's options and no reference, whose roots are the
-shared modules, and only their diagnostics count. A module that the
-page shares only with the main graph is not a root of the server
-project, so the browser project checks it in full. The check is
+shared modules, and only their diagnostics count. The check is
 one-sided on purpose: DOM use in a shared module fails in the server
 project, where the module is a root without the DOM library.
 
@@ -528,8 +529,8 @@ page swap loses the uploads in flight.
 
 ## koa's measured slice
 
-koa is an app of the runtime: `koapp build` builds it with its own
-main (`koa/koa-main.ts`), and the feed stream `events` of
+koa is an app of the runtime: `koa/koa-api.ts` imports
+`koa/koa-main.ts`, which registers koa's `onInit`, and the feed stream `events` of
 `koa/koa-events.ts` drains the subscriber's queue of the feed
 (`koa/koa-feed.ts`) with its cap. `events` requires the dispatcher's signal in
 its last parameter and refuses a call without it, so a wrong number

@@ -72,16 +72,17 @@ export async function stopChild(child: ChildProcess, closed: Promise<unknown>, m
 }
 export type After = { after(hook: () => unknown): void };
 const SERVE_TIMEOUT_MS = 15000;
-export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string; ready?: (signal: AbortSignal) => Promise<string> }) {
+export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: 'koa' | 'replay'; ready?: (signal: AbortSignal) => Promise<string> }) {
   await writeFile(join(dir, process.platform === "darwin" ? "open" : "xdg-open"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$OPEN_LOG"\n', { mode: 0o700 });
   const child = spawn(process.execPath, ['--enable-source-maps', ...args], { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
   let stdout = "";
   let stderr = "";
-  child.stdout.on("data", bytes => { stdout += bytes; });
+  const urls = () => stdout.match(/http:\/\/127\.0\.0\.1:\d+\/(?=\n)/g) ?? [];
   let ready: (url: string) => void = () => {};
   const url = new Promise<string>(resolve => { ready = resolve; });
   const pattern = new RegExp(`${options.label}: (http://127\\.0\\.0\\.1:\\d+/)`);
-  child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (match?.[1]) ready(match[1]); });
+  child.stdout.on("data", bytes => { stdout += bytes; const address = options.label === 'koa' && urls()[0]; if (address) ready(address); });
+  child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (options.label === 'replay' && match?.[1]) ready(match[1]); });
   const close = once(child, "close");
   t.after(() => stopChild(child, close));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,7 +94,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
     clearTimeout(timer);
     readiness.abort();
   });
-  return { child, base, close, stdout: () => stdout, stderr: () => stderr };
+  return { child, base, close, stdout: () => stdout, stderr: () => stderr, urls };
 }
 async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string, page = false) {
   const ready = page ? async (signal: AbortSignal) => {
@@ -121,7 +122,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}/`;
   } : undefined;
-  const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, ...(page ? [] : ["--browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
+  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [program, ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
   const response = await fetch(eventsUrl(base), { signal: controller.signal });
@@ -159,7 +160,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
     };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, call, callUnacknowledged, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT') => child.kill(signal), pid: child.pid, writeStdin: (text: string) => child.stdin.write(text), endStdin: () => child.stdin.end(), post, call, callUnacknowledged, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, urls, base };
 }
 export async function fresh(app: { base: string }, t: After) {
   const controller = new AbortController();
@@ -174,7 +175,7 @@ export const postTool = (topic: string, message: string) => ({ name: 'post_messa
 export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
 
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { surfacePath?: () => string; page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; pi?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -195,7 +196,11 @@ export async function realFixture(t: After, options: Real) {
   await Promise.all([mkdir(join(dir, "home")), mkdir(cwd), mkdir(sessions)]);
   cwd = realpathSync(cwd);
   await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...options.settings }, options.models);
-  const extensions = await Promise.all(Object.entries(options.extensions ?? {}).map(async ([name, source]) => { const file = join(dir, name); await writeFile(file, source); return ["--extension", file]; }));
+  if (options.extensions) {
+    const extensions = join(agentDir, 'extensions');
+    await mkdir(extensions, { recursive: true });
+    await Promise.all(Object.entries(options.extensions).map(([name, source]) => writeFile(join(extensions, name), source)));
+  }
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
   if (options.panes || options.page) {
     await linkFakeKo(dir, options.ko);
@@ -206,7 +211,7 @@ export async function realFixture(t: After, options: Real) {
   }
   if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true, page: { path: options.surfacePath?.() ?? "/" } } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
   const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
-  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? join(share, "server.js"), options.page);
+  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, options.pi ?? realPi, [...extra, ...options.args ?? []], options.program ?? join(share, "server.js"), options.page);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
   const feed = (message: { id: string; kind: string; text?: string; record?: string; data?: unknown; from?: object; relation?: string }) => {

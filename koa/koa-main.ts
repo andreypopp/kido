@@ -19,7 +19,8 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type Program } from "./koa-program.ts";
-import { serve, refresh } from "../webview/app/server.ts";
+import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
+import { pauseAutoShow } from "../webview/app/server.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -28,8 +29,7 @@ import { complete, findFd } from "./koa-complete.ts";
 import { exportParts, findSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic, type Source } from './runs.ts';
 import { pickSession, piPackage } from "./koa-child.ts";
-import { loadSdk } from "./koa-sdk.ts";
-import { parseKoaArgs, restartArgs, startupResult } from "./koa-args.ts";
+import { loadSdk, type Sdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
@@ -41,14 +41,12 @@ import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
-import type { Agent, ResolvedView, Tree } from "./koa-agents.ts";
+import { alive, clearPrompts, commandList, createTree, hostFacts, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
-import type { AgentView, Own, TopicModels } from "./koa-view.ts";
+import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
 import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
-
-enableCompileCache();
 
 type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
@@ -67,12 +65,23 @@ void [thinkingLevelsMatch, commandSourcesMatch, statsMatch];
 
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
-const HOST_STOP_MS = 5000;
+const resumeToken = process.env.OSC7577_TOKEN;
+delete process.env.OSC7577_TOKEN;
 
-async function main(): Promise<void> {
-  const resumeToken = process.env.OSC7577_TOKEN;
-  delete process.env.OSC7577_TOKEN;
-  let terminalReporter = false;
+onInit({ options: {
+  resume: { type: "flag", short: "r", help: "Select a session" },
+  continue: { type: "flag", short: "c", help: "Continue the latest session" },
+  session: { type: "value", value: "FILE", help: "Open a session file" },
+  fork: { type: "value", value: "FILE", help: "Start from a copy of a session file" },
+  name: { type: "value", short: "n", value: "NAME", help: "Name the agent" },
+  pi: { type: "value", value: "PATH", help: "Use this pi executable" },
+  metrics: { type: "value", value: "PATH", help: "Write rendering metrics" },
+  "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },
+  model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
+  runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
+} }, async (args, { view, argv }) => {
+  enableCompileCache();
+  const terminalReporter = view.surface?.type !== 'page';
   const reportResume = (body: string) => {
     if (!resumeToken || !terminalReporter) return;
     const payload = `pid=${process.pid}:time=${Math.floor(Date.now() / 1000)}:${body}`;
@@ -81,111 +90,46 @@ async function main(): Promise<void> {
   };
   process.stderr.on("error", () => {});
   process.stdout.on("error", () => {});
-  const pane = process.env.KO_PANE, ko = findOnPath("ko");
+  const facts = hostFacts(process.env);
   let crashed = false;
   process.on("uncaughtException", error => {
     if (crashed) return;
     crashed = true;
     process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-    if (process.stdout.isTTY && pane && ko) { try { spawnSync(ko, apiArgs("PATCH", `/panes/${pane}`, { close: "keep" }), { input: JSON.stringify({ close: "keep" }), timeout: 2000, stdio: ["pipe", "ignore", "ignore"] }); } catch {} }
+    if (process.stdout.isTTY && facts.pane && facts.ko) { try { spawnSync(facts.ko, apiArgs("PATCH", `/panes/${facts.pane}`, { close: "keep" }), { input: JSON.stringify({ close: "keep" }), timeout: 2000, stdio: ["pipe", "ignore", "ignore"] }); } catch {} }
     process.exit(1);
   });
   const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
   delete process.env.KOA_RELOAD;
   const checkout = process.env.KOA_CHECKOUT;
   delete process.env.KOA_CHECKOUT;
-  const parsed = parseKoaArgs(process.argv.slice(2));
-  if (parsed.values.help) {
-    process.stdout.write(`Usage: koa [options] [messages...]
-
-Session:
-  --continue, -c         Continue the latest session
-  --resume, -r           Select a session
-  --session FILE         Resume a session file
-  --session-id ID        Set a new session id
-  --fork FILE            Fork a session file
-  --no-session           Do not save the session
-  --session-dir DIR      Set the session directory
-
-Model:
-  --name, -n NAME        Set the agent name
-  --model MODEL          Select a model
-  --provider PROVIDER    Select a provider
-  --thinking LEVEL       Set the thinking level
-  --models MODELS        Set the model scope
-
-Tools and context:
-  --tools, -t TOOLS      Select tools
-  --exclude-tools TOOLS  Exclude tools
-  --no-tools             Disable tools
-  --no-builtin-tools     Disable built-in tools
-  --extension, -e PATH   Load an extension (repeatable)
-  --no-extensions        Disable extension discovery
-  --skill PATH           Load skills (repeatable)
-  --no-skills            Disable skill discovery
-  --prompt-template PATH Load prompt templates (repeatable)
-  --no-prompt-templates  Disable prompt template discovery
-  --no-context-files     Disable context files
-  --no-mcp               Disable MCP
-  --system-prompt TEXT   Set the system prompt
-  --append-system-prompt TEXT
-                        Append to the system prompt (repeatable)
-
-Trust and network:
-  --approve, -a          Approve the project
-  --no-approve           Do not approve the project
-  --offline              Disable network access
-
-Koa:
-  --help, -h             Show this help
-  --browser              Open the page in a browser
-  --pi PATH              Use this pi executable
-  --metrics PATH         Write rendering metrics
-  --metrics-mode MODE    Select applied, frame or probe metrics
-  --runtime NAME         Route tools to a runtime
-
-Use --option=value for a value that starts with -.
-Everything after -- is message text.
-`);
-    return;
-  }
-  const browser = !!parsed.values.browser;
-  const metricsFile = parsed.values.metrics;
-  const metricsMode = parsed.values['metrics-mode'];
-  if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new Error("--metrics-mode requires applied, frame or probe");
-  if (metricsMode && !metricsFile) throw new Error("--metrics-mode requires --metrics");
-  const executable = parsed.values.pi ?? findOnPath('pi');
-  if (!executable) { process.stderr.write('koa: pi is required on this host; none found on PATH\n'); process.exitCode = 127; return; }
-  if (process.stdout.isTTY) process.stdout.write('\x1b]0;koa\x1b\\');
-  const pass = restartArgs(parsed, undefined);
+  if (args.session !== undefined && args.fork !== undefined) throw new UsageError("--session and --fork conflict");
+  const browser = view.url !== undefined;
+  const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
+  const resume = reloaded === undefined && args.resume && args.session === undefined && args.fork === undefined && args['session-id'] === undefined;
+  if (resume && browser && (!process.stdin.isTTY || !process.stdout.isTTY)) throw Error("--resume requires a terminal; use --session FILE");
+  const metricsMode = process.env.KOA_METRICS_MODE;
+  const metricsFile = args.metrics;
+  if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new UsageError("KOA_METRICS_MODE requires applied, frame or probe");
+  if (metricsMode && !metricsFile) throw new UsageError("KOA_METRICS_MODE requires --metrics");
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
   const uploadLifetime = randomUUID();
-
-
-
-
-
-
-
-
-  const packageRoot = await piPackage(executable, process.env.PATH ?? '');
-  if (!packageRoot) throw Error(`cannot find pi's package from ${executable}`);
-  const sdk = await loadSdk(packageRoot);
-  const checked = startupResult(sdk.pi.parseArgs(pass));
-  if ('error' in checked) throw Error(checked.error);
-  let initialMessages: string[] = reloaded !== undefined ? [] : checked.messages;
-  const resume = reloaded === undefined && checked.resume;
-  const koaAgents = await import('./koa-agents.ts');
-  const { createView } = await import('./koa-view.ts');
-  const agentDir = sdk.pi.getAgentDir();
-  const { catalog, completion } = await commandCatalog(packageRoot);
-  let restoredSession: string | undefined;
-  if (resume && browser && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("--resume requires a terminal; use --session FILE");
-  if (metricsFile) await writeFile(metricsFile, "");
-  let reloading = false;
+  if (process.stdout.isTTY) process.stdout.write('\x1b]0;koa\x1b\\');
+  const restartArgs = (file: string | undefined) => {
+    if (file === undefined) return argv;
+    const kept: string[] = [];
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === undefined || arg === '--') break;
+      const name = arg.split('=', 1)[0];
+      if (name === '--session' || name === '--session-id' || name === '--fork') {
+        if (arg === name) i++;
+      } else if (name !== '--continue' && name !== '-c' && name !== '--resume' && name !== '-r') kept.push(arg);
+    }
+    return [...kept, `--session=${file}`];
+  };
   const teardown: (() => void | Promise<void>)[] = [];
-  let shutdownPromise: Promise<void> | undefined;
-  let stopHost: (() => Promise<void>) | undefined;
+
   let pendingStop: { token: string; timer: ReturnType<typeof later>; stop(): void } | undefined;
   const leave = (token: string) => {
     if (pendingStop?.token !== token) return;
@@ -200,38 +144,39 @@ Everything after -- is message text.
     pendingStop = { token, timer: later(() => leave(token), QUIT_REPLY_MS), stop };
     return { token };
   };
-  const shutdown = () => shutdownPromise ??= (async () => {
+  let loaded: { sdk: Sdk; tree: Tree; packageRoot: string; agentDir: string; fd: string | undefined } & Awaited<ReturnType<typeof commandCatalog>> | undefined;
+  const active = () => {
+    if (!loaded) throw Error(ageError(rootView));
+    return loaded;
+  };
+  const root = () => active().tree.root;
+  const dir = mkdtempSync(join(tmpdir(), `koa-${process.pid}-`));
+  const removeDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } };
+  process.once("exit", removeDir);
+  teardown.push(() => { removeDir(); process.off("exit", removeDir); });
+  const lifetime = new AbortController();
+  const stopping = () => lifetime.signal.aborted;
+  let picker: ReturnType<typeof pickSession> | undefined;
+  const shutdown = async (reason: StopReason) => {
+    lifetime.abort();
     clearTimeout(pendingStop?.timer); pendingStop = undefined;
-    const stopped = Promise.resolve(stopHost?.()).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
-    await Promise.race([stopped, new Promise<void>(resolve => { later(resolve, HOST_STOP_MS).unref(); })]);
+    if (reason === 'user') reportResume('clear=1');
+    await picker?.catch(() => {});
+    const tree = loaded?.tree;
+    for (const agent of tree?.all() ?? []) agent.view.cancelDialogs();
+    await tree?.dispose().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
     await Promise.allSettled(teardown.reverse().map(async close => close()));
-  })();
-  const flushed = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })));
-  const quit = (cause: 'user' | 'shutdown' = 'user') => { if (cause === 'user') reportResume('clear=1'); return shutdown().then(flushed).then(() => process.exit(process.exitCode ?? 0)); };
-  const start = async () => {
-    let metricsWrites: Promise<void> | undefined;
-    const dir = mkdtempSync(join(tmpdir(), `koa-${process.pid}-`));
-    const removeDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } };
-    process.once("exit", removeDir);
-    teardown.push(() => { removeDir(); process.off("exit", removeDir); });
-    const fd = findFd(process.env.KOA_FD, agentDir, process.env.PATH ?? "");
-    if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
-    const lifetime = new AbortController();
-    teardown.push(() => lifetime.abort());
-    let stopping = false;
-    teardown.push(() => { stopping = true; });
-    const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
-    const attached = attachments(join(dir, "attachments"));
-    const previews = pathPreviews();
-    teardown.push(() => attached.close());
-    const root = () => tree.root;
-    let view: Awaited<ReturnType<typeof serve>> | undefined;
+  };
+  const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
+  const attached = attachments(join(dir, "attachments"));
+  const previews = pathPreviews();
+  teardown.push(() => attached.close());
+  let metricsWrites: Promise<void> | undefined;
     let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
     let statusWrite: { pending: RootStatus | undefined } | undefined;
     const publishRoot = () => {
-      if (!view) return;
       const question = closeDialog?.title ?? rootReport.question;
       if (view.surface?.type === "page") {
         const title = cleanLine(rootReport.title, 192), msg = cleanLine(question ?? rootReport.message, 2048);
@@ -244,7 +189,7 @@ Everything after -- is message text.
           try {
             while (writing.pending) {
               const next = writing.pending; writing.pending = undefined;
-              await current.status(next).catch(error => { if (!stopping) process.stderr.write(`koa: status: ${errorText(error)}\n`); });
+              await current.status(next).catch(error => { if (!stopping()) process.stderr.write(`koa: status: ${errorText(error)}\n`); });
             }
           } finally { statusWrite = undefined; }
         })());
@@ -253,11 +198,11 @@ Everything after -- is message text.
         process.stdout.write(`\x1b]7501;state=${question ? "blocked" : rootReport.state}:app=koa${question ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}\x1b\\`);
       }
     };
-    const publishDialogs = () => { for (const agent of tree.all()) agent.view.publish(true); publishRoot(); };
+    const publishDialogs = () => { for (const agent of active().tree.all()) agent.view.publish(true); publishRoot(); };
     const requestClose = () => {
-      if (closeDialog || stopping) return;
-      const busy = tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
-      if (!busy) { background(quit()); return; }
+      if (closeDialog || stopping()) return;
+      const busy = active().tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
+      if (!busy) { stop('user'); return; }
       closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
       publishDialogs();
     };
@@ -279,12 +224,12 @@ Everything after -- is message text.
       background((async () => {
         try {
           let delay = 0;
-          while (!agent.stopping && !stopping) {
+          while (!agent.stopping && !stopping()) {
             const extension = agent.extension, cached = rowsOf.get(agent), generation = scopeGeneration;
             if (!extension || cached?.extension === extension && cached.generation === generation) return;
             const result = await extension.scope(0);
             if (agent.extension !== extension || scopeGeneration !== generation) { delay = 0; continue; }
-            if (agent.stopping || stopping) return;
+            if (agent.stopping || stopping()) return;
             if (!result.ok) {
               delay = reconnectBackoff(delay);
               await setTimeout(delay, undefined, { ref: false, signal: lifetime.signal });
@@ -303,7 +248,7 @@ Everything after -- is message text.
     const invalidateRows = () => {
       scopeGeneration++;
       const active = new Set<Agent>();
-      for (const agent of tree.all()) if (agent.view.feed.subscribed()) active.add(agent);
+      for (const agent of loaded?.tree.all() ?? []) if (agent.view.feed.subscribed()) active.add(agent);
       for (const open of feeds.values()) if (open.feed.subscribed()) active.add(open.view.agent);
       for (const agent of active) refreshRows(agent);
     };
@@ -314,7 +259,6 @@ Everything after -- is message text.
       const job: JobSnapshot = agent.host.jobs.snapshot(current.job);
       return { id, path: [...path, { id, name: job.name, type: "job" }], type: "job", job, record: jobRecord(agent, current.job) };
     };
-    const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const topicProjection = (agent: Agent) => {
       const { children, topics, snapshot, keep } = liveRecords(agent);
@@ -333,15 +277,18 @@ Everything after -- is message text.
       const { children, topics, snapshot } = topicProjection(agent);
       return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root' } };
     };
-    const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
-      const first = !parent;
+    const makeView = (place: { type: 'root' } | { type: 'child'; agent: () => Agent; name: string; cwd: string }): AgentView => {
+      const first = place.type === 'root';
+      const agentRef = first ? () => loaded?.tree.root : place.agent;
       return createView({
-        root: topics,
-        sessionEntryToContextMessages: sdk.pi.sessionEntryToContextMessages,
-        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
-        agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime, extension: agent.extension }; },
+        root: first ? () => loaded?.tree.topicModels : undefined,
+        sessionEntryToContextMessages: entry => active().sdk.pi.sessionEntryToContextMessages(entry),
+        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? args.name : place.name, cwd: first ? process.cwd() : place.cwd, home: homedir(),
+        agent: () => { const agent = agentRef(); if (!agent?.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime, extension: agent.extension }; },
         compose: (own) => {
-          const agent = agentRef(), state = compose(agent)(own);
+          const agent = agentRef();
+          if (!agent) return { ...own, jobs: [], agents: [], pathEditor, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } };
+          const state = compose(agent)(own);
           if (agent.parent) republishRoot();
           for (const open of feeds.values()) if (open.view.agent === agent) {
             const { editor: _editor, ...jobState } = own;
@@ -352,34 +299,34 @@ Everything after -- is message text.
         status: (value, message, dialog) => {
           if (first) {
             if (value === "clear") {
-              if (view && view.surface?.type !== "page") process.stdout.write("\x1b]7501;state=clear\x1b\\");
+              if (view.surface?.type !== "page") process.stdout.write("\x1b]7501;state=clear\x1b\\");
             } else { rootReport = { ...rootReport, state: value, message, question: dialog }; publishRoot(); }
           }
         },
         title: own => {
           if (!first) return;
-          const extension = agentRef().extension;
+          const extension = agentRef()?.extension;
           if (rosterRoot?.id !== own.sessionId || rosterRoot?.name !== own.name || rosterRoot?.extension !== extension) {
             rosterRoot = { id: own.sessionId, name: own.name, extension }; invalidateRows();
           }
           if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
-            const args = restartArgs(parsed, own.sessionFile), end = args.indexOf('--');
-            const argv = ['koa', ...args.slice(0, end === -1 ? undefined : end)], cwd = process.cwd();
+            const argv = ['koa', ...restartArgs(own.sessionFile)], cwd = process.cwd();
             if (argv.length <= 64 && [...argv, cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
               reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(cwd).toString('base64')}`);
               reportedSession = own.sessionFile;
             }
           }
           rootReport.title = `koa - ${own.name} - ${basename(own.cwd)}`;
-          if (view && view.surface?.type !== "page") process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
-          if (view?.surface?.type === "page") publishRoot();
+          if (view.surface?.type !== "page") process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
+          if (view.surface?.type === "page") publishRoot();
         },
-        closed: () => stopping,
-        cancelEditor: () => { if (edit?.agent === agentRef()) void edit.editor.cancel(); },
-        shutdown: () => { if (first) background(quit()); },
-        changed: () => tree?.changed(),
+        closed: stopping,
+        cancelEditor: () => { if (edit && edit.agent === agentRef()) void edit.editor.cancel(); },
+        shutdown: () => { if (first) stop('user'); },
+        changed: () => loaded?.tree.changed(),
       });
     };
+    const rootView = makeView({ type: 'root' });
     type JobView = Extract<ResolvedView, { type: "job" }>;
     const feeds = new Map<string, { view: JobView; feed: ReturnType<typeof jobView> }>();
     const retire = (id: string) => {
@@ -399,8 +346,9 @@ Everything after -- is message text.
       return open.feed;
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
-    const tree: Tree = koaAgents.createTree({
-      sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
+    const buildTree = (sdk: Sdk, agentDir: string) => createTree({
+      sdk, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), agentDir, facts, browser, pathEditor, rootView,
+      makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
         if (job.state.type === 'ended') {
@@ -413,36 +361,39 @@ Everything after -- is message text.
       beforeStop: agent => {
         invalidateRows();
         const parent = root().id, inside = (member: Agent) => chain(member).includes(agent);
-        for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
+        for (const member of active().tree.all()) if (inside(member)) member.view.feed.expire(parent);
         for (const open of feeds.values()) if (inside(open.view.agent)) open.feed.expire(parent);
         if (edit && inside(edit.agent)) void edit.editor.cancel();
         for (const [id, open] of [...feeds]) if (inside(open.view.agent)) retire(id);
         root().view.publish();
       },
       changed: invalidateRows,
-      shutdown: () => background(quit('shutdown')),
+      shutdown: () => stop('shutdown'),
       closeRoot: () => {
-        if (view?.surface?.type !== "page") return "refuse";
+        if (view.surface?.type !== "page") return "refuse";
         setImmediate(requestClose);
         return "ack";
       },
     });
-    teardown.push(() => { for (const agent of tree.all()) agent.view.close(); });
-    stopHost = async () => { stopping = true; for (const agent of tree.all()) agent.view.cancelDialogs(); await tree.dispose(); };
-    const ageError = (agent: Agent) => agent.view.life.type === "starting" ? "pi is starting" : "pi is not ready";
-    const checkSession = (agent: Agent, id: unknown) => { if (id !== agent.view.state.sessionId) throw refuse("pi session changed", { kind: "stale" }); };
+    teardown.push(() => { for (const child of loaded?.tree.all().slice(1) ?? []) child.view.close(); rootView.close(); });
+    const ageError = (view: AgentView) => view.life.type === "starting" ? "pi is starting" : "pi is not ready";
+    const checkSession = (view: AgentView, id: unknown) => { if (id !== view.state.sessionId) throw refuse("pi session changed", { kind: "stale" }); };
+    const checkFailed = (view: AgentView, id: unknown) => {
+      checkSession(view, id);
+      if (stopping() || view.life.type !== "failed") throw Error("the agent is already running");
+    };
     const access = (agent: Agent, mode: Access, sessionId?: unknown) => {
       const { life } = agent.view;
       const running = agent.view.running() && !agent.stopping;
       switch (mode) {
         case "dialog":
-          checkSession(agent, sessionId);
-          if (stopping || agent.stopping || life.type === "failed") throw new Error("pi is not running");
+          checkSession(agent.view, sessionId);
+          if (stopping() || agent.stopping || life.type === "failed") throw new Error("pi is not running");
           break;
-        case "session": case "ready": checkSession(agent, sessionId); if (!running) throw new Error(ageError(agent)); break;
-        case "alive": checkSession(agent, sessionId); if (stopping || agent.stopping || life.type === "failed" || life.type === "switching" || life.type === "reloading") throw new Error("pi is not running"); break;
-        case "failed": checkSession(agent, sessionId); if (stopping || life.type !== "failed") throw new Error("the agent is already running"); break;
-        case "any": checkSession(agent, sessionId); break;
+        case "session": case "ready": checkSession(agent.view, sessionId); if (!running) throw new Error(ageError(agent.view)); break;
+        case "alive": checkSession(agent.view, sessionId); if (stopping() || agent.stopping || life.type === "failed" || life.type === "switching" || life.type === "reloading") throw new Error("pi is not running"); break;
+        case "failed": checkFailed(agent.view, sessionId); break;
+        case "any": checkSession(agent.view, sessionId); break;
         default: { const unexpected: never = mode; throw new Error(unexpected); }
       }
     };
@@ -459,33 +410,74 @@ Everything after -- is message text.
         agent.view.feed.notify("/restart: koa was not found on PATH", "error", topic, sendId);
         return { disposition: "handled", action: { type: "none" }, row: true };
       }
-      const restart = () => {
-        if (reloading) return;
-        reloading = true;
-        const ended = tree.all().filter(agent => agent.parent).length;
-        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [checkout] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended), ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
-      };
-
-      return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(restart) };
+      return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(() => {
+        const ended = active().tree.all().filter(member => member.parent).length;
+        restart(found, [...(source ? [checkout] : []), ...restartArgs(rootView.state.sessionFile)], {
+          KOA_RELOAD: String(ended), ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}),
+        });
+      }) };
     };
-    const reloadBusy = () => tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
+    const reloadBusy = () => active().tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
+    let started = false;
+    let pickedSession: string | undefined;
     const startRoot = async () => {
-      const v = root().view;
+      const v = rootView;
+      const file = v.state.sessionFile;
       v.life = { type: "starting" }; v.resetSession(); v.newSessionScope(); v.publish(true);
       try {
-        await tree.start(sdk.pi.parseArgs(restartArgs(parsed, v.state.sessionFile ?? restoredSession)));
-        restoredSession = undefined;
+        if (!loaded) {
+          const { executable, packageRoot } = await piPackage(args.pi, process.env.PATH ?? '');
+          lifetime.signal.throwIfAborted();
+          const [sdk, commands] = await Promise.all([loadSdk(packageRoot), commandCatalog(packageRoot)]);
+          const agentDir = sdk.pi.getAgentDir();
+          const fd = findFd(process.env.KOA_FD, agentDir, process.env.PATH ?? "");
+          lifetime.signal.throwIfAborted();
+          if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
+          if (metricsFile) await writeFile(metricsFile, "");
+          const surfaceSession = surfaceQuery?.get('session');
+          if (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false)) pickedSession = surfaceSession;
+          if (resume && !pickedSession) {
+            if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error("--resume requires a terminal; use --session FILE");
+            const terminal = view.surface?.type === 'terminal';
+            const unpause = terminal ? pauseAutoShow(view) : undefined;
+            picker = (async () => {
+              try {
+                if (terminal) await view.hide();
+                return await pickSession(executable, fileURLToPath(new URL('./koa-resume.ts', import.meta.url)), 10000, lifetime.signal);
+              } finally {
+                unpause?.();
+                if (terminal && view.supported && !stopping()) await view.show();
+              }
+            })();
+            const result = await picker.finally(() => { picker = undefined; });
+            if (result.type === 'cancel') { process.stderr.write('No session selected\n'); stop('shutdown'); return; }
+            pickedSession = result.path;
+          }
+          lifetime.signal.throwIfAborted();
+          loaded = { sdk, tree: buildTree(sdk, agentDir), packageRoot, agentDir, fd, ...commands };
+        }
+        const { tree } = loaded;
+        const session = file ?? pickedSession ?? args.session;
+        const id = args['session-id'];
+        const selection: RootStart = session !== undefined ? { type: 'session', file: session }
+          : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
+          : args.continue ? { type: 'continue' } : { type: 'new', id };
+        await tree.start(selection);
+        if (stopping()) return;
+        pickedSession = undefined;
         v.refresh();
         refreshRows(root());
-        if (!started) { started = true; tree.openInbox(); publishRoot(); }
-        return true;
-      } catch (error) { v.fail(error); return false; }
+        if (!started) {
+          started = true; tree.openInbox(); publishRoot();
+          if (reloaded !== undefined) v.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", parseTopicId(surfaceQuery?.get('topic')));
+        }
+      } catch (error) { if (!stopping()) v.fail(error); }
     };
-    let started = false;
     const reload = async (agent: Agent, topic?: TopicId, sendId?: string): Promise<PromptResult> => {
       const busy = reloadBusy();
       let failure: unknown;
       if (!busy) {
+        const { tree } = active();
         const release = tree.freeze();
         const agents = tree.all();
         for (const member of agents) { member.view.cancelDialogs(); member.view.newSessionScope(); member.view.begin(); member.view.state.statuses = {}; }
@@ -519,8 +511,8 @@ Everything after -- is message text.
       } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info", topic, sendId);
       return answer(busy || !page);
     };
-    const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw refuse('pi session changed', { kind: 'stale' }); };
-    const owned = ({ agent, valid }: Req, owner: AgentSession) => { alive(agent, owner); if (!valid()) throw refuse('pi session changed', { kind: 'stale' }); };
+    const ensureAlive = (agent: Agent, owner: AgentSession) => { if (!alive(agent, owner)) throw refuse('pi session changed', { kind: 'stale' }); };
+    const owned = ({ agent, valid }: Req, owner: AgentSession) => { ensureAlive(agent, owner); if (!valid()) throw refuse('pi session changed', { kind: 'stale' }); };
     const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
     const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId, id?: string) => {
       const v = agent.view;
@@ -532,11 +524,11 @@ Everything after -- is message text.
       validate();
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
       return async () => {
-        alive(agent, session);
+        ensureAlive(agent, session);
         const sending = requested === 'follow_up' ? 'followUp' : 'steer';
         const entry = v.prompts.add(message, files.files, warning, topic, id);
         try {
-          const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, {
+          const disposition = await submitPrompt(v.hooks.notify, session, message, {
             ...(files.images.length ? { images: files.images } : {}), streamingBehavior: sending,
             accepted: result => { if (result === 'started') v.prompts.started(entry, id !== undefined); },
             queued: queued => { v.prompts.queued(entry, sending, queued); v.publish(); },
@@ -558,14 +550,14 @@ Everything after -- is message text.
         if (operation === 'remove' && !id) throw new Error('A queue id is required');
         if (value.topic !== undefined && !topic || !agent.parent && id !== undefined && !topic) throw new Error('Invalid queue topic');
 
-        const restored = v.prompts.takeBack(koaAgents.queuedMessages(owner), { id, topic });
+        const restored = v.prompts.takeBack(queuedMessages(owner), { id, topic });
         if (!restored) {
           if (id) throw refuse('The queue changed', { kind: 'stale' });
           return { steering: [], followUp: [] };
         }
         let discarded: QueuedPrompt[] = [];
         try {
-          koaAgents.clearPrompts(owner, restored.taken);
+          clearPrompts(owner, restored.taken);
           const all = [...restored.steering.map(entry => ({ entry, behavior: 'steer' as const })), ...restored.followUp.map(entry => ({ entry, behavior: 'follow_up' as const }))];
           const removed = (entry: QueuedPrompt) => id === undefined ? !topic || entry.topic === topic : entry.id === id;
           const returned = all.filter(({ entry }) => removed(entry)), keep = all.filter(({ entry }) => !removed(entry));
@@ -618,7 +610,7 @@ Everything after -- is message text.
     };
     const api: Program<Req>['api'] = {
       async attach(_req, file, signal) {
-        if (stopping) throw Error('koa is stopping');
+        if (stopping()) throw Error('koa is stopping');
         if (typeof file?.stream !== 'function') throw Error('Expected an upload');
         return attached.add(file, signal);
       },
@@ -720,19 +712,20 @@ Everything after -- is message text.
         const v = agent.view;
         const bang = bashCommand(query.text), owner = agent.session, ownerSession = v.state.sessionId;
         const signal = AbortSignal.any([requestSignal, lifetime.signal, v.sessionStop, ...(bang ? [AbortSignal.timeout(2000)] : [])]);
+        const { fd, catalog, completion } = active();
         const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), 'ko', signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, signal, agents: async token => {
           const rows = (await agent.extension?.scope(0))?.rows ?? [];
           return agentCompletionItems(rows, rows, token);
         }, commands: async () => {
           if (v.life.type !== 'ready') return [];
-          return [...completion, ...koaAgents.commandList(agent.session).filter(value => !catalog.some(builtin => builtin.name === value.name))];
+          return [...completion, ...commandList(agent.session).filter(value => !catalog.some(builtin => builtin.name === value.name))];
         } });
         if (signal.aborted || owner !== agent.session || ownerSession !== v.state.sessionId || !valid()) throw refuse('pi session changed', { kind: 'stale' });
         return result;
       },
       async sessionsList({ agent }, { scope }, signal) {
         if (!isRoot(agent)) throw new Error(`/resume: only in @${rootName()}'s view`);
-        return { rows: await tree.list(scope, AbortSignal.any([signal, lifetime.signal])) };
+        return { rows: await active().tree.list(scope, AbortSignal.any([signal, lifetime.signal])) };
       },
       async sessionsSwitch({ agent }, { path }) {
         if (!path) throw new Error('A session path is required');
@@ -746,7 +739,7 @@ Everything after -- is message text.
       async models({ agent }) { return { models: agent.session.modelRuntime.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
       async prompt(req, value, signal) {
         const { agent } = req, v = agent.view, { text, sendId } = value;
-        const builtin = parseCommand(text, catalog);
+        const builtin = parseCommand(text, active().catalog);
         const extension = !builtin && text.startsWith('/') && agent.session.extensionRunner.getCommand(text.slice(1).split(' ', 1)[0]);
         const prompt = builtin || extension ? { ...value, attachments: [] } : value;
         if (prompt.attachments.length > ATTACHMENT_LIMITS.files || !text.trim() && !prompt.attachments.length) throw new Error('Text or attachments are required');
@@ -767,7 +760,7 @@ Everything after -- is message text.
               const id = v.nextBash();
               running = { id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
               v.state.bash.push(running); v.publish();
-              const result = await koaAgents.runBash(owner, shellCommand, excludeFromContext, id);
+              const result = await runBash(owner, shellCommand, excludeFromContext, id);
               if (owner !== agent.session || ownerSession !== v.state.sessionId || !running || !v.state.bash.includes(running)) return;
               v.completeCommand(topic, prompt.sendId);
               const completed: Bash = { id: running.id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
@@ -786,7 +779,7 @@ Everything after -- is message text.
             return { disposition: 'handled', action: { type: 'none' }, row: true }; }
           let row = false;
           const action = await dispatchCommand(builtin, {
-            packageRoot, session: agent.session,
+            packageRoot: active().packageRoot, session: agent.session,
             lastAssistantText: () => v.feed.lastAssistantText(topic),
             notify: (text, level) => { row = true; v.feed.notify(text, level, topic, prompt.sendId); },
             outcome: result => { row = true; v.feed.command(result, topic, prompt.sendId); },
@@ -875,14 +868,14 @@ Everything after -- is message text.
         if (!pathEditor || !self) return { type: "warning", text: `${text}: cannot open an editor here` };
         const context = await agent.extension?.completionContext(AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(5000)])) ?? { type: 'unavailable' as const };
         if (signal.aborted || !valid()) throw refuse("the session changed", { kind: 'stale' });
-        return openPathEditor(input, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
+        return openPathEditor(input, context, active().agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
       },
       async editorOpen({ agent }, { opener, text }) {
         if (!opener) throw new Error('An opener is required');
         if (edit?.editor.busy() && (edit.agent !== agent || edit.opener !== opener)) throw new Error('The editor is busy');
         if (!edit?.editor.busy()) {
           const editor = koaEditor({
-            agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
+            agentDir: active().agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
             replace: text => { agent.view.state.editor = { id: randomUUID(), text, opener }; agent.view.publish(); },
             notify: (text, level) => agent.view.feed.notify(text, level),
             changed: () => { if (edit?.editor === editor && !editor.busy()) edit = undefined; agent.view.publish(); },
@@ -898,13 +891,9 @@ Everything after -- is message text.
         if (agent.view.state.editor?.id === id) { delete agent.view.state.editor; agent.view.publish(); }
         return {};
       },
-      async agentStart({ agent }) {
-        if (isRoot(agent)) await startRoot(); else await tree.retry(agent);
-        return {};
-      },
       async quit({ agent }) {
         if (!isRoot(agent)) throw new Error(`/quit: only in @${rootName()}'s view`);
-        return prepareStop(() => background(quit()));
+        return prepareStop(() => stop('user'));
       },
       async leave(_req, { token }) { leave(token); return {}; },
       async metrics(_req, value) {
@@ -912,7 +901,7 @@ Everything after -- is message text.
         if (!file) throw new Error('Metrics are disabled');
         const { view, samples, observations } = value;
         if (samples.length > 50 || observations.length > 200) throw new Error('Invalid metrics');
-        const agent = view === undefined ? root() : tree.resolveView(view)?.agent;
+        const agent = view === undefined ? root() : active().tree.resolveView(view)?.agent;
         const line = JSON.stringify({ type: 'metrics', at: Date.now(), samples, observations, view, ...agent?.view.feed.metrics }) + '\n';
         const write = (metricsWrites ?? Promise.resolve()).then(() => appendFile(file, line));
         metricsWrites = write.catch(() => {});
@@ -921,40 +910,52 @@ Everything after -- is message text.
       },
     };
     const switchSession = (file: string | undefined) => {
-      const v = root().view;
-      if (v.state.bash.some(item => item.phase !== 'completed')) root().session.abortBash();
+      const { tree } = active();
+      if (rootView.state.bash.some(item => item.phase !== 'completed')) root().session.abortBash();
       return file ? tree.switchSession(file) : tree.newSession();
     };
+    const enter: Program<Req>['enter'] = (session, scope) => {
+      const { tree } = active();
+      if (scope.scope === 'root') return { type: 'agent', agent: tree.root, valid: () => !tree.root.stopping };
+      const id = session.view ?? tree.root.id, target = tree.resolveView(id);
+      if (!target || target.agent.stopping) throw refuse('that view is gone', { kind: 'view_gone', view: id });
+      const { agent } = target, entrySession = agent.view.state.sessionId;
+      const valid = () => agent.view.state.sessionId === entrySession && !agent.stopping && tree.all().includes(agent) && (target.type !== 'job' || target.job.state.type === 'running');
+      if (target.type === 'job' && scope.scope === 'agent') throw new Error('a job view takes no agent action');
+      if (!valid()) throw refuse('pi session changed', { kind: 'stale' });
+      access(agent, scope.access, session.sessionId);
+      return { ...target, valid };
+    };
     bind<Req>({
-      enter(session, scope) {
-        if (scope.scope === 'root') return { type: 'agent', agent: root(), valid: () => !root().stopping };
-        const id = session.view ?? root().id, target = tree.resolveView(id);
-        if (!target || target.agent.stopping) throw refuse('that view is gone', { kind: 'view_gone', view: id });
-        const { agent } = target, entrySession = agent.view.state.sessionId;
-        const valid = () => agent.view.state.sessionId === entrySession && !agent.stopping && tree.all().includes(agent) && (target.type !== 'job' || target.job.state.type === 'running');
-        if (target.type === 'job' && scope.scope === 'agent') throw new Error('a job view takes no agent action');
-        if (!valid()) throw refuse('pi session changed', { kind: 'stale' });
-        access(agent, scope.access, session.sessionId);
-        return { ...target, valid };
+      enter,
+      async agentStart(session) {
+        if (!loaded) {
+          if (session.view) throw refuse('that view is gone', { kind: 'view_gone', view: session.view });
+          checkFailed(rootView, session.sessionId);
+          await startRoot();
+        } else {
+          const { agent } = enter(session, { scope: 'agent', access: 'failed' });
+          if (isRoot(agent)) await startRoot(); else await loaded.tree.retry(agent);
+        }
+        return {};
       },
       closeDialog(value) {
         if (!closeDialog || value.id !== closeDialog.id) return;
         const answer = dialogBody(value, closeDialog);
 
-        if ('confirmed' in answer && answer.confirmed) return prepareStop(() => background(quit()));
+        if ('confirmed' in answer && answer.confirmed) return prepareStop(() => stop('user'));
         closeDialog = undefined; publishDialogs();
         return {};
       },
       api,
       events: (subscriber, view, cursor) => {
         send(subscriber, JSON.stringify({ type: 'hello', process: uploadLifetime, ...(metrics ? { metrics } : {}) } satisfies PageRecord), 'live');
-
-
-
-
-        const id = view ?? root().id, target = tree.resolveView(id);
+        const tree = loaded?.tree;
+        const id = view ?? tree?.root.id ?? '';
+        if (!tree && !id) { rootView.feed.open(subscriber, id, cursor ?? undefined); return; }
+        const target = tree?.resolveView(id);
         if (!target || target.agent.stopping) {
-          send(subscriber, JSON.stringify({ type: 'view_gone', view: id, parent: root().id } satisfies PageRecord), 'end');
+          send(subscriber, JSON.stringify({ type: 'view_gone', view: id, parent: tree?.root.id ?? '' } satisfies PageRecord), 'end');
           return;
         }
         if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
@@ -963,53 +964,10 @@ Everything after -- is message text.
         feed.open(subscriber, id, cursor ?? undefined);
       },
     });
-    const onSignal = () => background(quit('shutdown'));
-    const onInterrupt = () => background(quit('user'));
-    process.stdout.on("error", onSignal);
-    teardown.push(() => { for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.off(signal, signal === 'SIGINT' ? onInterrupt : onSignal); });
-    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, signal === 'SIGINT' ? onInterrupt : onSignal);
-    if (!browser && !process.env.KO_PANE) throw new Error("koa requires a Kido pane or --browser");
-    if (resume && process.stdin.isTTY && process.stdout.isTTY) {
-      const result = await pickSession(executable, pass, fileURLToPath(new URL('./koa-resume.ts', import.meta.url)), 10000);
-      if (result.type === 'cancel') { process.stderr.write('No session selected\n'); await quit('shutdown'); return; }
-      if (result.type === 'selected') restoredSession = result.path;
-    }
-    const opened = await serve({ target: browser ? 'browser' : 'pane' });
-
-    view = opened;
-    terminalReporter = opened.surface?.type !== 'page';
-    const surfaceQuery = opened.surface?.type === 'page' ? new URL(opened.surface.page.path, 'http://koa').searchParams : undefined;
-    const surfaceSession = surfaceQuery?.get('session');
-    if (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false)) { restoredSession = surfaceSession; initialMessages = []; }
-    teardown.push(() => opened.close(!reloading).catch(error => { process.stderr.write(`koa: close: ${errorText(error)}\n`); }));
-    opened.on("end", () => background(quit('shutdown')));
-    if (opened.ended) { await quit('shutdown'); return; }
-    if (resume && !restoredSession && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("--resume requires a terminal; use --session FILE");
-    if (!stopping) {
-      root().view.status("idle", "");
-      background((async () => {
-        if (!await startRoot()) return;
-        if (reloaded !== undefined) root().view.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", parseTopicId(surfaceQuery?.get('topic')));
-        const messages = initialMessages; initialMessages = [];
-        for (const text of messages) {
-          const v = root().view;
-          if (!v.running()) break;
-          const waiter = v.wait('agent_settled');
-          try {
-            const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
-            if (await send() !== 'none') await waiter.done;
-          } finally { waiter.cancel(); }
-        }
-      })());
-    }
-    root().view.title();
-    const show = (supported: boolean) => { if (!stopping && !supported) process.stdout.write("koa: this client does not show webviews; the page is still served\n"); };
-    if (browser) background(opened.show());
-
-    opened.on("supported", show); show(opened.supported);
-    if (opened.url) process.stderr.write(`koa: ${opened.url}\n`);
-  };
-  try { await start(); } catch (error) { await shutdown(); throw error; }
-}
-
-main().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); process.exitCode = 1; });
+    const show = (supported: boolean) => { if (!stopping() && !supported) process.stdout.write("koa: this client does not show webviews; the page is still served\n"); };
+    view.on("supported", show);
+    teardown.push(() => view.off("supported", show));
+    show(view.supported);
+    background(startRoot());
+    return shutdown;
+});

@@ -1,5 +1,7 @@
 "use server";
 
+import './koa-main.ts';
+
 import type { Upload } from '../webview/app/types.ts';
 import { program, run } from './koa-program.ts';
 import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
@@ -33,7 +35,7 @@ export async function topicsMerge(request: Session & { from: TopicId; into: Topi
 export async function topicsTurn(request: Session & { epoch: string; seq: number; topic: TopicId }, signal: AbortSignal): Promise<Empty> { return run('topicsTurn', { scope: 'agent', access: 'session' }, request, signal); }
 export async function queueClear(request: Session & { topic?: TopicId }, signal: AbortSignal): Promise<{ steering: QueuedPrompt[]; followUp: QueuedPrompt[] }> { return run('queueClear', { scope: 'agent', access: 'session' }, request, signal); }
 export async function queueRemove(request: Session & { id: string; topic?: TopicId }, signal: AbortSignal): Promise<Empty> { return run('queueRemove', { scope: 'agent', access: 'session' }, request, signal); }
-export async function agentStart(request: Session, signal: AbortSignal): Promise<Empty> { return run('agentStart', { scope: 'agent', access: 'failed' }, request, signal); }
+export async function agentStart(request: Session, signal: AbortSignal): Promise<Empty> { return program().agentStart(request, signal); }
 export async function quit(request: Session, signal: AbortSignal): Promise<{ token: string }> { return run('quit', { scope: 'agent', access: 'any' }, request, signal); }
 export async function leave(request: { token: string }, signal: AbortSignal): Promise<Empty> { return run('leave', { scope: 'root' }, request, signal); }
 export async function jobEarlier(request: Session & { id: string; epoch: string; before: number }, signal: AbortSignal): Promise<LogChunk> { return run('jobEarlier', { scope: 'job', access: 'any' }, request, signal); }

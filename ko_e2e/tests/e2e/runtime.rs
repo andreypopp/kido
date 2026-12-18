@@ -3232,7 +3232,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
     assert_eq!(
         args(&ran),
         [
-            "--browser",
+            "--ko-browser",
             "--session-id=s-new",
             "--name=Ag 'ent",
             "--model=p/m:high"
@@ -3344,7 +3344,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         json!({"type":"new"}),
         json!({"runtime":"inside", "command":{"browser":true}}),
     );
-    assert_eq!(args(&launched(&browser)), ["--browser"]);
+    assert_eq!(args(&launched(&browser)), ["--ko-browser"]);
     assert_eq!(s.row(&browser)["surface"]["type"], "terminal");
 
     let terminal = s.new_pane(

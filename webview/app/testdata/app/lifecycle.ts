@@ -1,6 +1,6 @@
 "use server";
 import { readFile } from "node:fs/promises";
-import { onInit, stop, UsageError } from "ko:app";
+import { onInit, restart, stop, UsageError } from "ko:app";
 
 let value: unknown;
 let initialized = false;
@@ -23,8 +23,13 @@ onInit({ options: {
   console.log("first init");
   const { mode: _, ...values } = args;
   value = { ...values, argv };
+  if (args.mode === 'restart' && args.text) {
+    const file = args.text;
+    setImmediate(() => restart(file, [args.first], { APP_REPLACEMENT: 'exec only' }));
+  }
   return async reason => {
     console.log(`first ${reason}`);
+    if (args.mode === 'restart' && process.env.APP_REPLACEMENT) console.log('replacement environment leaked');
     if (args.mode === "hang") await new Promise(() => {});
     if (args.mode === "teardown") await new Promise<void>(resolve => process.stdin.once("data", () => resolve()));
   };

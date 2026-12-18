@@ -19,7 +19,7 @@ test('posts make named topics, restore archives, move alone and set the root sid
   const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [], async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   let line = '', publications = 0;
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { publications++; } });
+  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { publications++; } });
   t.after(() => view.close()); view.refresh();
   const result = view.post('first', 'Work', 'Posted first\nMore');
   assert.match(result, /Posted to new topic .*: Work\./);
@@ -113,7 +113,7 @@ for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) 
   const dir = mkdtempSync('/tmp/koa-view-first-'), manager = SessionManager.inMemory(dir);
   const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
   t.after(() => view.close()); view.refresh();
   const A = parseTopicId('aaaaaaaa'); assert.ok(A);
   if (mode !== 'no-chat') view.ensureTopic(A);
@@ -140,7 +140,7 @@ test('the append cursor consumes persisted entries without replaying live messag
   const dir = mkdtempSync('/tmp/koa-view-cursor-'), manager = SessionManager.inMemory(dir);
   const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
   t.after(() => view.close()); view.refresh();
   const epoch = view.feed.epoch, branch = t.mock.method(manager, 'getBranch'), entries = t.mock.method(manager, 'getEntries');
   const message = { role: 'user' as const, content: 'Live', timestamp: 1 };
@@ -166,23 +166,22 @@ test('the append cursor consumes persisted entries without replaying live messag
   assert.deepEqual(rows(), live);
 });
 
-test('view event waiters resolve together, cancel and stop with the session', async t => {
+test('settle waiters resolve together on settle and when the session stops', async t => {
   const dir = mkdtempSync('/tmp/koa-view-');
   const session: AgentSession = Object.assign(Object.create(null), { getSessionStats: () => ({ totalMessages: 0 }), sessionManager: entriesManager([]) });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
   t.after(() => view.close());
-  const first = view.wait('agent_settled'), second = view.wait('agent_settled'), started = view.wait('agent_start'), cancelled = view.wait('agent_settled');
-  let startDone = false, cancelDone = false;
-  void started.done.then(() => { startDone = true; }); void cancelled.done.then(() => { cancelDone = true; });
-  cancelled.cancel();
+  const first = view.waitForSettled(), second = view.waitForSettled();
+  view.hooks.onEvent({ type: 'agent_start' });
   view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  assert.deepEqual(await Promise.all([first.done, second.done]), ['event', 'event']);
-  assert.deepEqual([startDone, cancelDone], [false, false]);
-  view.resetSession(); assert.deepEqual(await started.done, 'stopped');
-  const stopped = view.wait('agent_settled'); view.newSessionScope(); assert.deepEqual(await stopped.done, 'stopped');
-  const fresh = view.wait('agent_start'); view.hooks.onEvent({ type: 'agent_start' }); assert.deepEqual(await fresh.done, 'event');
-  assert.deepEqual(cancelDone, false);
+  assert.deepEqual(await Promise.all([first, second]), ['event', 'event']);
+  const stopped = [view.waitForSettled(), view.waitForSettled()];
+  view.newSessionScope();
+  assert.deepEqual(await Promise.all(stopped), ['stopped', 'stopped']);
+  const fresh = view.waitForSettled();
+  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+  assert.equal(await fresh, 'event');
 });
 test('unchanged turn and settle share one session stats sample', t => {
   const dir = mkdtempSync('/tmp/koa-view-stats-'), manager = SessionManager.inMemory(dir);
@@ -355,7 +354,7 @@ test('sibling navigation matches a fresh load, and the same leaf does not replay
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   const make = (name: string) => {
     const path = `${dir}/${name}`;
-    return createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir: path, metrics: false, attached: attachments(path), name, cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+    return createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir: path, metrics: false, attached: attachments(path), name, cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
   };
   const live = make('live'), fresh = make('fresh');
   t.after(() => { live.close(); fresh.close(); });

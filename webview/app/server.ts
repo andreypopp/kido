@@ -541,6 +541,13 @@ export function rpcAdmission() {
   };
 }
 
+const pausedAutoShow = new WeakSet<Webview>();
+
+export function pauseAutoShow(view: Webview): () => void {
+  pausedAutoShow.add(view);
+  return () => { pausedAutoShow.delete(view); };
+}
+
 export async function serve(options?: { target?: "pane" | "browser"; admission?: RpcAdmission["wait"] }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
@@ -570,7 +577,7 @@ export async function serve(options?: { target?: "pane" | "browser"; admission?:
   if (!view) throw new Error("Webview is not available");
   state.view = view;
   if (view.surface?.type === "terminal") {
-    view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
+    view.on("supported", supported => { if (supported && !view.shown && !pausedAutoShow.has(view)) void view.show(); });
     if (view.supported) {
       try { await view.show(); }
       catch (error) { await view.close(false); throw error; }

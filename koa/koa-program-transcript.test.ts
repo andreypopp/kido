@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { fakeBrowserPath } from '../webview/app/app-fixture.ts';
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, writeFile, rm, mkdir } from "node:fs/promises";
@@ -66,8 +67,8 @@ test('the removed metrics transport option is a usage error', async () => {
   let error = '';
   child.stderr.on('data', bytes => { error += bytes; });
   const [code] = await once(child, 'close');
-  assert.equal(code, 1);
-  assert.match(error, /Unknown option '--metrics-transport'/);
+  assert.equal(code, 124);
+  assert.match(error, /Unknown option: --metrics-transport/);
 });
 
 test('the removed feed route returns 404', async t => {
@@ -86,7 +87,7 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   const dir = await mkdtemp(join(tmpdir(), "koa-metrics-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "metrics.jsonl");
-  const on = await realFixture(t, {replies: [], args: ["--metrics", file, "--metrics-mode", "frame"] });
+  const on = await realFixture(t, {replies: [], args: ["--metrics", file], env: { KOA_METRICS_MODE: "frame" } });
   const flush = await on.until(ofType("flush"));
   assert.equal(typeof flush.t, "number");
   assert.ok(flush.bytes > 0);
@@ -175,15 +176,18 @@ test('a consumed reset no longer increases the cap of a stalled queue', () => {
 });
 
 test("metrics mode is explicit and requires metrics", async t => {
-  for (const args of [["--metrics-mode", "frame"], ["--metrics-mode", "invalid"]]) {
-    const child = spawn(process.execPath, [join(share, 'server.js'), ...args], { env: { ...process.env, PATH: '' } });
+  const dir = await mkdtemp(join(tmpdir(), 'koa-metrics-mode-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const mode of ["frame", "invalid"]) {
+    const child = spawn(process.execPath, [join(share, 'server.js')], { env: { PATH: fakeBrowserPath(dir, ''), KOA_METRICS_MODE: mode } });
+    child.stdout.resume();
     const close = once(child, "close");
     t.after(() => stopChild(child, close));
     let error = "";
     child.stderr.on("data", bytes => { error += bytes; });
     const [code] = await close;
-    assert.equal(code, 1);
-    assert.match(error, args[1] === "frame" ? /--metrics-mode requires --metrics/ : /--metrics-mode requires applied, frame or probe/);
+    assert.equal(code, 124);
+    assert.match(error, mode === "frame" ? /KOA_METRICS_MODE requires --metrics/ : /KOA_METRICS_MODE requires applied, frame or probe/);
   }
 });
 

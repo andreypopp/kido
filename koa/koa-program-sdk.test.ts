@@ -13,18 +13,9 @@ test("/restart replaces koa by execve during a turn, on the same session", async
   await app.until(ofType("state", record => !!record.turn));
   const restarted = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.equal(restarted.status, 200, await restarted.text());
-  const urls = () => app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\//g)?.length ?? 0;
+  const urls = () => app.urls().length;
   await pollUntil(() => urls() === 2, 15000, "the new koa incarnation");
   app.provider.release("hold");
-});
-
-test("a pi that cannot start offers Start again", async t => {
-  const app = await realFixture(t, { replies: [], args: ["--provider", "nope", "--model", "nope"], start: false });
-  const state = await app.until(ofType("state", record => record.life?.type === "failed"));
-  
-  assert.ok(state.life.type === "failed");
-  assert.equal(typeof state.life.message, "string");
-  assert.equal((await app.call("agentStart")).status, 200);
 });
 
 test("an extension hook error becomes a page notice", async t => {

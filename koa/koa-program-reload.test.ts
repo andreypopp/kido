@@ -11,7 +11,7 @@ import { eventsUrl, postTool, realFixture, upload, uploadOpen, writeSession } fr
 type App = Awaited<ReturnType<typeof realFixture>>;
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text === text);
 const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
-const urls = (app: App) => (app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\//g) ?? []).length;
+const urls = (app: App) => app.urls().length;
 
 async function install(t: TestContext) {
   const dir = await mkdtemp("/tmp/koa-reload-");
@@ -35,11 +35,11 @@ async function pageStream(t: TestContext, app: App, build: string) {
   return sse(Readable.from(response.body));
 }
 
-for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page change swaps the document with ${mode}`, async t => {
+for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps the document with ${mode}`, async t => {
   const dir = await install(t);
   const app = await realFixture(t, {
     replies: mode === "job" ? [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }] : mode === "turn" ? [{ gate: "finish", text: "done" }] : [],
-    program: join(dir, "server.js"), ...(mode === "no-session" ? { args: ["--no-session"] } : { setup: saved }),
+    program: join(dir, "server.js"), setup: saved,
   });
   if (mode === "job" || mode === "turn") {
     await app.call("prompt", { text: "start", mode: "prompt", attachments: [] });
@@ -121,7 +121,7 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await writeFile(join(bin, "koa"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${join(share, 'server.js')}' "$@"\n`, { mode: 0o700 });
   const app = await realFixture(t, {
     replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
-    program: join(dir, "server.js"), setup: saved, env: { PATH: `${bin}:${process.env.PATH}` },
+    program: join(dir, "server.js"), setup: saved, args: ['--name', 'restart-name'], env: { PATH: `${bin}:${process.env.PATH}` },
   });
   const opened = async () => (await readFile(join(app.dir, 'urls'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
   await pollUntil(async () => (await opened()).includes(app.base), 5000, 'browser startup').catch(async error => {
@@ -134,12 +134,16 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
-  const addresses = [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].map(match => match[1]);
+  const addresses = app.urls();
   await pollUntil(async () => (await opened()).length >= 2, 5000, 'browser after restart').catch(async error => {
     throw Error(`${error.message}; log=${JSON.stringify(await opened())}; stderr=${app.stderr()}`);
   });
   assert.deepEqual(await opened(), addresses);
-  assert.match(await readFile(argsFile, "utf8"), /--session=.+/);
+  const argv = (await readFile(argsFile, 'utf8')).trim().split('\n');
+  assert.ok(argv.includes('--ko-browser'));
+  assert.equal(argv[argv.indexOf('--name') + 1], 'restart-name');
+  assert.ok(argv.some(arg => arg.startsWith('--session=')));
+  assert.equal(argv.includes('--session'), false);
 });
 
 test('/restart runs the recorded checkout launcher with node', async t => {

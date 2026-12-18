@@ -2,7 +2,7 @@ import { basename, extname, resolve } from "node:path";
 import { assemble, buildApp, checkApp, installApp } from "./build.ts";
 
 function parseArgs([command, entry, ...options]: string[]) {
-  const flags = "[--main F] [--html F] [--tsconfig F] [--external P]… [--node-path DIR]…";
+  const flags = "[--html F] [--tsconfig F] [--external P]… [--node-path DIR]…";
   const usage = `Usage: koapp build ENTRY --out DIR [--name N] [--watch] ${flags}\n       koapp check ENTRY ${flags}\n       koapp dev ENTRY ${flags}`;
   if ((command !== "build" && command !== "check" && command !== "dev") || !entry || entry.startsWith("-") || !/\.tsx?$/.test(entry)) throw new Error(usage);
   const external: string[] = [], nodePaths: string[] = [];
@@ -17,12 +17,12 @@ function parseArgs([command, entry, ...options]: string[]) {
     if (!value || value.startsWith("--")) throw new Error(usage);
     if (option === "--external") external.push(value);
     else if (option === "--node-path") nodePaths.push(resolve(value));
-    else if (option && (["--main", "--html", "--out", "--tsconfig"].includes(option) || command === "build" && option === "--name")
+    else if (option && (["--html", "--out", "--tsconfig"].includes(option) || command === "build" && option === "--name")
       && !values.has(option)) values.set(option, value);
     else throw new Error(usage);
   }
   const out = values.get("--out");
-  const app = { root: process.cwd(), entry, main: values.get("--main"), html: values.get("--html"),
+  const app = { root: process.cwd(), entry, html: values.get("--html"),
     tsconfig: values.get("--tsconfig"), external, nodePaths };
   if (command === "build") {
     if (!out) throw new Error(usage);

@@ -24,10 +24,10 @@ import { createTopicHost } from './topic-host.ts';
 import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
 
 const argv = process.argv.slice(2);
-const presentation = argv[0] !== "--browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
+const presentation = argv[0] !== "--ko-browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
 const args = argv.slice(presentation === "pane" ? 0 : presentation === "headless" ? 2 : 1);
 const [module, method, dir] = args;
-if (!module || !method || !dir || args.length !== 3) throw Error("usage: replay.ts [--browser [--headless]] <module> <test-method> <asset-dir>");
+if (!module || !method || !dir || args.length !== 3) throw Error("usage: replay.ts [--ko-browser [--headless]] <module> <test-method> <asset-dir>");
 const loaded: { scenarios: Scenarios } = await import(new URL(`./scenarios/${module}.ts`, import.meta.url).href);
 const build = loaded.scenarios[method];
 if (!build) throw Error(`${module} has no scenario ${method}`);
@@ -234,7 +234,7 @@ const rpc = dispatcher({ 'koa-files': {
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });
-if (!view) throw Error("replay requires a Kido pane or --browser");
+if (!view) throw Error("replay requires a Kido pane or --ko-browser");
 const quit = () => {
   attached.close();
   void view.close(true).catch(() => {}).finally(() => { rmSync(store, { recursive: true, force: true }); process.exit(0); });

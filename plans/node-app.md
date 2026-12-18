@@ -83,6 +83,11 @@ onInit(spec, async (args, ctx) => { …; return reason => { … }; });
   no npm package can take it. Not checked: that tsc accepts the key
   `ko:app` in `paths`; if it does not, the generated tsconfig
   declares the module in a file.
+- koa imports the runtime's files by relative path, not as
+  `ko:app`: its tests run its sources outside the build, where the
+  name does not resolve. The plugin maps the runtime's own files by
+  resolved path, so both spellings give one instance and one init
+  registry, also with the runtime outside the bundle.
 - `onInit` is valid only while the server bundle evaluates; a later
   call throws. Any module of the server graph can call it, also one
   without the directive that a server module imports. `serve`
@@ -200,19 +205,27 @@ onInit({ options: {
 } }, async (args, ctx) => { … });
 ```
 
-- **The init** removes `OSC7577_TOKEN`, binds the program, publishes
+- **The top level** of `koa/koa-main.ts` removes `OSC7577_TOKEN`
+  and keeps it, because the runtime starts its helpers when it
+  serves, before the init. **The init** binds the program, publishes
   `life: starting` and starts the background start (pi's package,
   the SDK, the root). It returns koa's shutdown as the teardown. So
   the feed answers within milliseconds, and koa starts with no page:
   a spawned or restored agent that no client shows runs.
+- **Before the SDK.** The root's view exists from the init, made
+  without the tree; `createTree` takes it for the root and makes no
+  second one. So `starting` and `failed` are the root view's own
+  `life`, on its own feed, and no record type is added. Before the
+  tree exists, the feed of the root answers, another view is
+  `view_gone`, and every call refuses but `agentStart` in `failed`.
 - **Errors of the background start** are state: a missing or old pi
   and a failed SDK load publish `life: failed` with the message, on
   stderr too, and Start again repeats the start. koa stays; exit 127
   goes.
 - **`--metrics` stays koa's**: its records are the stamps of koa's
   page for koa's feed, through koa's own call.
-- **`/restart`** runs koa's pending stop, then `restart(args)` with
-  `ctx.argv`, where `--session=FILE` replaces the session options
+- **`/restart`** runs koa's pending stop, then `restart(args, env)`
+  with `KOA_RELOAD` and the token in `env`, and `ctx.argv`, where `--session=FILE` replaces the session options
   when the root has a file. The OSC 7577 report uses the same list.
 - **Gone from koa:** its signal handlers, its `serve` call and view
   close, `parseKoaArgs`, `restartArgs`' pass-through,
@@ -257,9 +270,22 @@ visual driver send none of these.
 are the server modules, and it follows their imports; this now
 reaches koa's whole program, with pi's types. The server project
 sets `skipLibCheck`, as the browser project and koa's own tsconfig
-do. The branch on `main` in `checkApp` goes. The unit measures
-`koapp check` of koa first; if the time or the declaration emit of
-koa's program fails, it stops and reports.
+do. The branch on `main` in `checkApp` goes. Measured on koa: 3.3 s
+cold, 2.1 s warm. Two consequences:
+
+- The project emits declarations for the whole server graph,
+  because the browser project reads the server modules' types from
+  them. So an exported value of any module of the graph needs a type
+  that can be named: where the inferred type names a type that its
+  package does not export, the app writes the annotation (koa:
+  `runBash` in `koa/koa-agents.ts`, `createView` in
+  `koa/koa-view.ts`). A check without that emit was not designed: it
+  needs another route for the server modules' types into the browser
+  project.
+- One copy of Node's types. The server project takes `@types/node`
+  from the app's own `node_modules` when the app has it, and from
+  the runtime's otherwise, so the types of the app's packages and
+  the project's globals are one declaration.
 
 ### `koapp run PAGE [args…]`
 
@@ -324,8 +350,10 @@ runtime reads that at its start, as a case of its `Install` type.
   now. So `/reload` reloads the pi sessions and takes a page that is
   already published: by an install, by another `koapp run` of the
   page, or by the watcher.
-- **`restart(args)`** is new in `ko:app`: it stops with the reason
-  `restart`, then replaces the process. A source install runs `koapp
+- **`restart(args, env)`** is new in `ko:app`: it stops with the
+  reason `restart`, then replaces the process. `env` is added to the
+  new process's environment only, never to this process's, so the
+  stop's deadline cannot lose it and no child of the app sees it. A source install runs `koapp
   run PAGE` with the stamp's page, flags and `args`, which builds on a
   miss; a built app runs the launcher of its name that `PATH` names
   at that time (docs/design-koa.md, "Reload, restart and failure").
@@ -391,6 +419,10 @@ of `make -C koa build`. Unit 2 changes ko with koa.
    `--ko-browser`; an unknown `--ko-` word.
 2. **koa on `onInit`.** koa's spec and init, the cut of the options,
    `--ko-browser` in ko and koa, `--main` and the check branch go.
+   Until unit 5 the runtime has an interim `restart(file, args,
+   env)`: it stops with the reason `restart`, closes the view, then
+   runs `execve` of that command with `env` added; koa
+   still chooses the command (`KOA_CHECKOUT` or `koa` on `PATH`).
    Tests: the page shows `starting` before pi loads; a missing pi is
    `failed` in the page and Start again starts; a usage error prints
    and exits 124 with no page; `SIGINT` writes the OSC 7577 `clear`

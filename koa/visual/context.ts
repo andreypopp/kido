@@ -71,7 +71,7 @@ export class Context {
     this.browser = page;
     page.on("load", () => { this.documents++; });
     let stderr = Buffer.alloc(0);
-    const child = spawn(process.execPath, [join(this.root, "koa/testdata/replay.ts"), "--browser", "--headless", module, key, assets], {
+    const child = spawn(process.execPath, [join(this.root, "koa/testdata/replay.ts"), "--ko-browser", "--headless", module, key, assets], {
       cwd: this.root, env: { ...process.env, TZ: "America/Los_Angeles", PATH: `${join(this.root, "koa/node_modules/.bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: ["ignore", "pipe", "pipe"],
     });
     this.replay = child;

@@ -84,8 +84,8 @@ export function watchApp(rebuild: (generation: number) => Promise<void>, report:
 }
 
 export function watchBuild(options: AppOptions & { out: string; name: string }, report: (error: unknown) => void) {
-  const { root, entry, main, html, name } = options;
-  const fixed = [entry, main, html].flatMap(file => file ? [resolve(root, file)] : []);
+  const { root, entry, html, name } = options;
+  const fixed = [entry, html].flatMap(file => file ? [resolve(root, file)] : []);
 
   let checking: AbortController | undefined;
   const watcher = watchApp(async generation => {

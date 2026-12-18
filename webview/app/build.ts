@@ -58,9 +58,9 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
     name: "kido-app",
     setup(builder) {
       const isServer = builder.initialOptions.platform === "node";
-      builder.onResolve({ filter: /^ko:app$|\/(server|lifecycle)\.ts$/ }, ({ path, resolveDir }) => {
+      builder.onResolve({ filter: /^ko:app$|\/(app|server|lifecycle)\.ts$/ }, ({ path, resolveDir }) => {
         const absolute = resolve(resolveDir, path);
-        if (isServer && (absolute === server || absolute === lifecycle)) return { path: absolute, external: runtime === "external" };
+        if (isServer && (absolute === app || absolute === server || absolute === lifecycle)) return { path: absolute, external: runtime === "external" };
         if (path === "ko:app") return { path: isServer ? app : client, external: isServer && runtime === "external" };
       });
       if (isServer) return;
@@ -162,7 +162,7 @@ const compilerOptions = { target: "ES2024", module: "ESNext", moduleResolution: 
   jsx: "react-jsx", allowImportingTsExtensions: true, erasableSyntaxOnly: true, noCheck: false, noErrorTruncation: true };
 const serverPaths = { "ko:app": [app] };
 
-export type AppOptions = { root: string; entry: string; main?: string; html?: string; tsconfig?: string; external: string[]; nodePaths?: string[]; runtime: "bundled" | "external" };
+export type AppOptions = { root: string; entry: string; html?: string; tsconfig?: string; external: string[]; nodePaths?: string[]; runtime: "bundled" | "external" };
 type AppGraph = { modules: ServerModule[]; browserInputs: string[]; serverInputs: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string };
 
@@ -192,7 +192,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     define: { "process.env.NODE_ENV": '"production"' },
     plugins: [appPlugin({ root, typescript, tsconfig, ast, found: module => modules.push(module) })] });
   modules.sort((a, b) => a.path.localeCompare(b.path));
-  const imports = [`import { register } from ${quote(server)};`, `import { ${o.main ? "sealInit" : "start"} } from ${quote(lifecycle)};`];
+  const imports = [`import { register } from ${quote(server)};`, `import { start } from ${quote(lifecycle)};`];
   const registry = modules.map(({ id, path, exports }, i) => {
     imports.push(`import * as m${i} from ${quote(path)};`);
     const maps = (["call", "stream", "bytes"] as const).map(kind => {
@@ -201,9 +201,8 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     });
     return `[${quote(id)}]: { ${maps.join(", ")} }`;
   });
-  const main = o.main && resolve(root, o.main);
   const contents = [...imports, `register({ ${registry.join(", ")} }, { type: "bundle", server: __APP_SERVER__ }, new URL("./index.html", import.meta.url));`,
-    main ? `sealInit(); await import(${quote(main)});` : `await start(${o.runtime === "external" ? "[]" : ""});`].join("\n");
+    `await start(${o.runtime === "external" ? "[]" : ""});`].join("\n");
   const node = await bundle({ ...common, stdin: { contents, resolveDir: root }, platform: "node", target: "node24",
     external: o.external,
     sourcemap: "linked", sourcesContent: o.runtime === "external",
@@ -295,7 +294,7 @@ async function withProjects<T>(root: string, configs: string[], use: (project: (
   } finally { api.close(); }
 }
 
-export async function checkApp(o: AppOptions, { modules, browserInputs, serverInputs }: AppGraph, signal?: AbortSignal) {
+export async function checkApp(o: AppOptions, { modules, browserInputs }: AppGraph, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const dir = checkDir(o);
   const generated = join(dir, "check.ts");
@@ -304,11 +303,12 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
   const { DiagnosticCategory } = await import("typescript/unstable/sync");
   const source = (path: string) => /\.[cm]?tsx?$/.test(path);
   const serverRoots = new Set(modules.map(({ path }) => path));
+  const appTypes = join(o.root, "node_modules/@types");
   const node = { ...appConfig(o.root), compilerOptions: { ...compilerOptions, lib: ["ES2024"], types: ["node"], paths: serverPaths,
-    skipLibCheck: false, noEmit: false,
-    typeRoots: [join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
+    skipLibCheck: true, noEmit: false,
+    typeRoots: [existsSync(join(appTypes, "node")) ? appTypes : join(runtime, "node_modules/@types")], composite: true, declaration: true, emitDeclarationOnly: true,
     rootDir: resolve("/"), outDir: join(dir, "types"), tsBuildInfoFile: join(dir, "server.tsbuildinfo") },
-    files: [...(o.main ? serverRoots : serverInputs.filter(source)), generated], include: [] };
+    files: [...serverRoots, generated], include: [] };
   const rules = quote(join(runtime, "json.d.ts"));
   const checks = modules.flatMap(({ id, path, exports }, i) => exports.map(({ name, kind }, j) => {
     const test = kind.type === "stream" ? "Stream" : kind.type === "bytes" ? "Bytes" : "Call";

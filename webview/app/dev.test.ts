@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { browserChild, buildId, sse } from "./app-fixture.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
@@ -17,6 +17,7 @@ async function diagnostics(stream: ReturnType<typeof sse>): Promise<Diagnostics 
 test("koapp dev swaps documents, checks edits and restarts the server in place", async t => {
   const dir = await mkdtemp("/tmp/koapp-dev-");
   t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = relative(await realpath(dir), join(import.meta.dirname, "app.ts"));
   const page = join(dir, "page.ts");
   const notes = join(dir, "notes.ts");
   const extra = join(dir, "extra.ts");
@@ -33,7 +34,7 @@ export async function refreshBuild() {
   const { build } = JSON.parse(await readFile(new URL("./build.json", import.meta.url), "utf8")) as { build: string };
   return { build, result: await refresh() };
 }
-import { onInit } from "ko:app";
+import { onInit } from ${JSON.stringify(app)};
 onInit(async (_, { argv }) => {
   if (argv.length) throw new Error("Dev flags reached the app");
   text = ${JSON.stringify(text)};

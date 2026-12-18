@@ -7,8 +7,6 @@ export type Sdk = {
   builtInExtensions: import('@earendil-works/pi-coding-agent').ExtensionFactory[];
   resolveProjectTrusted(options: object): Promise<boolean>;
   createProjectTrustContext(options: object): import('@earendil-works/pi-coding-agent').ProjectTrustContext;
-  isLocalPath(value: string): boolean;
-  resolvePath(value: string, cwd: string): string;
   theme: import('@earendil-works/pi-coding-agent').ExtensionUIContext['theme'];
 };
 
@@ -25,6 +23,6 @@ export function checkPiVersion(version: string, root: string): void {
 export async function loadSdk(root: string): Promise<Sdk> {
   checkPiVersion(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, root);
   const dist = (file: string) => pathToFileURL(join(root, 'dist', file)).href;
-  const [index, extensions, trust, cliTrust, paths, theme] = await Promise.all(['index.js', 'extensions/index.js', 'core/project-trust.js', 'cli/project-trust.js', 'utils/paths.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));
-  return { pi: index, builtInExtensions: extensions.builtInExtensions, resolveProjectTrusted: trust.resolveProjectTrusted, createProjectTrustContext: cliTrust.createProjectTrustContext, isLocalPath: paths.isLocalPath, resolvePath: paths.resolvePath, theme: theme.theme };
+  const [index, extensions, trust, cliTrust, theme] = await Promise.all(['index.js', 'extensions/index.js', 'core/project-trust.js', 'cli/project-trust.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));
+  return { pi: index, builtInExtensions: extensions.builtInExtensions, resolveProjectTrusted: trust.resolveProjectTrusted, createProjectTrustContext: cliTrust.createProjectTrustContext, theme: theme.theme };
 }

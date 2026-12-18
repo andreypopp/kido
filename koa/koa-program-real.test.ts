@@ -170,12 +170,12 @@ test("/reload reloads the extensions of the running agent in place", async t => 
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") } });
   const detail = async () => (await (await app.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
   assert.equal(await detail(), "first");
-  await writeFile(join(app.dir, "probe.ts"), source("second"));
+  await writeFile(join(app.agentDir, "extensions", "probe.ts"), source("second"));
   const cursor = app.count();
   await send(app, "/reload");
   await app.until(note("reloaded"), cursor);
   assert.equal(await detail(), "second");
-  assert.equal((app.stderr().match(/koa: http:/g) ?? []).length, 1);
+  assert.equal(app.urls().length, 1);
 });
 
 test("restart keeps the session, the model and the thinking level", async t => {
@@ -187,7 +187,7 @@ test("restart keeps the session, the model and the thinking level", async t => {
   const before = app.records().filter(record => record.type === "state").at(-1);
   await mkdir(join(app.dir, "keep"), { recursive: true });
   assert.equal((await send(app, '/restart')).status, 200);
-  const urls = () => [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].flatMap(match => match[1] ?? []);
+  const urls = () => app.urls();
   await pollUntil(() => urls().length === 2, 10000, "the new koa incarnation");
 
 

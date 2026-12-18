@@ -1,20 +1,21 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { browserChild, buildId, scratch } from "./app-fixture.ts";
-import { assemble, buildApp, installApp, type AppOptions } from "./build.ts";
+import { browserChild, buildId, fakeBrowserPath, scratch } from "./app-fixture.ts";
+import { assemble, buildApp, checkApp, checkDir, installApp, type AppOptions } from "./build.ts";
 
 const root = import.meta.dirname;
 const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(root, "cli.ts"), ...args], { cwd: root, timeout: 8000 });
 
 test("koapp installs one build and serves its document and RPCs", async t => {
   const out = await scratch(t);
-  await cli(["build", "testdata/app/page.ts", "--main", "testdata/app/main.ts", "--name", "fixture", "--out", out]);
+  await cli(["build", "testdata/app/page.ts", "--name", "fixture", "--out", out]);
+  const env = { ...process.env, PATH: fakeBrowserPath(out) };
   const share = join(out, "share/fixture");
   const [server, document] = await Promise.all([readFile(join(share, "server.js"), "utf8"), readFile(join(share, "index.html"), "utf8")]);
   const build = buildId(document);
@@ -25,28 +26,26 @@ test("koapp installs one build and serves its document and RPCs", async t => {
   assert.match(document, /<style>[\s\S]*#root/);
   await t.test("the install contains a server source map without source content", async () => {
     const sourceMap = JSON.parse(await readFile(join(share, "server.js.map"), "utf8"));
-    assert.ok(sourceMap.sources.includes("testdata/app/main.ts"));
+    assert.ok(sourceMap.sources.includes("testdata/app/notes.ts"));
     assert.equal(sourceMap.sources.some((path: string) => path.startsWith("/")), false);
     assert.equal(sourceMap.sourcesContent, undefined);
   });
   await t.test("the launcher maps server stack frames to source", async () => {
-    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), ["--fail"], { timeout: 5000 }), {
-      code: 1, stderr: /at .*testdata\/app\/main\.ts:4:\d+/,
+    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), ["--ko-browser", "--fail"], { env, timeout: 5000 }), {
+      code: 1, stderr: /at .*testdata\/app\/notes\.ts:\d+:\d+/,
     });
   });
   const launcher = join(out, "bin/fixture");
   async function start(context: TestContext) {
-    const child = spawn(launcher, [], { stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(launcher, ["--ko-browser", "--refresh-test"], { env, stdio: ["pipe", "pipe", "inherit"] });
     const closed = once(child, "close");
     const deadline = setTimeout(() => child.kill(), 5000);
     context.after(async () => { child.stdin.end(); await closed; clearTimeout(deadline); });
     const lines = createInterface({ input: child.stdout });
     const [line] = await Promise.race([once(lines, "line"), closed.then(() => { throw new Error("fixture exited before serving"); })]);
-    const { url, note } = JSON.parse(line);
-    return { child, closed, lines, url, note };
+    return { child, closed, lines, url: line };
   }
-  const { child, closed, lines, url, note } = await start(t);
-  assert.deepEqual(note, { text: "ready: main" });
+  const { child, closed, lines, url } = await start(t);
   const request = (path: string, init?: RequestInit, origin = url) => fetch(new URL(path, origin), { ...init, signal: AbortSignal.timeout(2000) });
   assert.equal(await (await request("/")).text(), document);
   assert.equal(await (await request("/?x=1")).text(), document);
@@ -65,7 +64,7 @@ test("koapp installs one build and serves its document and RPCs", async t => {
   };
   const html = join(out, "page.html");
   await writeFile(html, '<!doctype html><title>Page update</title><!-- style --><div id="root"></div><!-- script -->');
-  const options = { root, entry: "testdata/app/page.ts", main: "testdata/app/main.ts", html, out, name: "fixture",
+  const options = { root, entry: "testdata/app/page.ts", html, out, name: "fixture",
     external: [], runtime: "bundled" } satisfies AppOptions & { out: string; name: string };
   await t.test("an unchanged build stays current", async () => {
     assert.equal(await refresh(), "current");
@@ -94,21 +93,21 @@ test("koapp installs one build and serves its document and RPCs", async t => {
     await rename(launcher, `${launcher}.saved`);
     await mkdir(launcher);
     sub.after(async () => { await rm(launcher, { recursive: true }); await rename(`${launcher}.saved`, launcher); });
-    const changed = { ...options, main: undefined };
-    await assert.rejects(installApp(changed, await assemble(changed, await buildApp(changed))), /Cannot publish app file over directory/);
+    await assert.rejects(installApp(options, await assemble(options, await buildApp(options))), /Cannot publish app file over directory/);
     assert.equal(await readFile(manifestPath, "utf8"), previous);
     assert.equal(await readFile(join(share, "index.html"), "utf8"), served);
     assert.equal(await readFile(join(share, "server.js"), "utf8"), server);
   });
   await t.test("a server rebuild leaves the served page unchanged", async () => {
-    const changed = { ...options, main: undefined };
-    await installApp(changed, await assemble(changed, await buildApp(changed)));
+    const changed = await buildApp(options);
+    changed.code += "\nvoid 0;\n";
+    await installApp(options, await assemble(options, changed));
     assert.notEqual(await readFile(join(share, "index.html"), "utf8"), served);
     assert.equal(await refresh(), "server");
     assert.equal(await (await request("/")).text(), served);
     assert.deepEqual(await (await call(buildId(served))).json(), { text: "ready: RPC" });
     await writeFile(join(share, "server.js"), server);
-    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), [], { timeout: 5000 }), {
+    await assert.rejects(promisify(execFile)(join(out, "bin/fixture"), ["--ko-browser"], { env, timeout: 5000 }), {
       code: 1, stderr: /Installed app server changed before startup/,
     });
   });
@@ -242,9 +241,27 @@ import type { Upload } from "ko:app";
 export async function save(source: Upload): Promise<number> { return source.size; }
 `);
   await assert.rejects(cli(["check", page]), { code: 1, message: /bridge\.ts.*number.*not assignable.*Upload/ });
-  const main = join(dir, "main.ts");
-  await writeFile(main, 'import "./page.ts";\n');
-  await assert.rejects(cli(["check", page, "--main", main]), { code: 1, message: /Server graph imports the browser entry/ });
+  await writeFile(join(dir, 'notes.ts'), '"use server";\nimport "./page.ts";\nexport async function save() {}\n');
+  await assert.rejects(cli(["check", page]), { code: 1, message: /Server graph imports the browser entry/ });
+});
+
+test("koapp checks with the app's own Node types", async t => {
+  const dir = await scratch(t);
+  const packages = join(dir, "node_modules");
+  await mkdir(join(packages, "@types"), { recursive: true });
+  await Promise.all([
+    cp(join(root, "node_modules/@types/node"), join(packages, "@types/node"), { recursive: true }),
+    cp(join(root, "node_modules/undici-types"), join(packages, "undici-types"), { recursive: true }),
+    writeFile(join(dir, "page.ts"), 'import { read } from "./rpc.ts"; void read();\n'),
+    writeFile(join(dir, "rpc.ts"), '"use server";\nimport "./private.ts";\nexport async function read(signal?: AbortSignal): Promise<string> { return String(signal?.aborted); }\n'),
+    writeFile(join(dir, "private.ts"), 'export function session(): { signal: AbortSignal } { return { signal: new AbortController().signal }; }\n'),
+  ]);
+  const options = { root: dir, entry: "page.ts", external: [], runtime: "bundled" } as const satisfies AppOptions;
+  await checkApp(options, await buildApp(options));
+  const check = checkDir(options);
+  const { fileNames } = JSON.parse(await readFile(join(check, "server.tsbuildinfo"), "utf8")) as { fileNames: string[] };
+  assert.deepEqual(fileNames.filter(file => file.endsWith("/node_modules/@types/node/index.d.ts")).map(file => join(check, file)),
+    [join(packages, "@types/node/index.d.ts")]);
 });
 
 test("koapp checks the browser base project's roots and paths", async t => {
@@ -261,34 +278,18 @@ test("koapp checks the browser base project's roots and paths", async t => {
   await cli(args);
 });
 
-test("koapp leaves the custom main and its private imports to the app's type checker", async t => {
+test("koapp checks server modules and their private imports", async t => {
   const dir = await scratch(t);
-  const page = join(dir, "page.ts"), main = join(dir, "main.ts");
-  await Promise.all([
-    writeFile(page, 'export { read } from "./rpc.ts";\n'),
-    writeFile(join(dir, "rpc.ts"), '"use server"; export async function read() { return "ready"; }\n'),
-    writeFile(main, 'import "./private.ts";\n'),
-    writeFile(join(dir, "private.ts"), 'export const value: number = "wrong";\n'),
-  ]);
-  for (const command of ["check", "build"]) {
-    await t.test(command, async () => {
-      await cli([command, page, "--main", main, ...(command === "build" ? ["--out", join(dir, "out")] : [])]);
-    });
-  }
-});
-
-test("koapp checks server modules and their private imports with a custom main", async t => {
-  const dir = await scratch(t);
-  const page = join(dir, "page.ts"), main = join(dir, "main.ts"), rpc = join(dir, "rpc.ts");
+  const page = join(dir, "page.ts"), rpc = join(dir, "rpc.ts");
   const helper = join(dir, "helper.ts");
   const rpcSource = '"use server";\nimport { value } from "./helper.ts";\nexport async function read() { return value; }\n';
   await Promise.all([
     writeFile(page, 'export { read } from "./rpc.ts";\n'),
-    writeFile(main, 'export {};\n'),
+
     writeFile(rpc, rpcSource + 'const count: number = "wrong";\n'),
     writeFile(helper, 'export const value = 3;\n'),
   ]);
-  const args = ["check", page, "--main", main];
+  const args = ["check", page];
   await assert.rejects(cli(args), { code: 1, stderr: /rpc\.ts.*Type 'string' is not assignable to type 'number'/ });
   await writeFile(rpc, rpcSource);
   await writeFile(helper, 'export const value: number = "wrong";\n');
@@ -298,37 +299,14 @@ test("koapp checks server modules and their private imports with a custom main",
   await assert.rejects(cli(args), helperError);
 });
 
-test("koapp checks glob imports in the generated server bundle without a custom main", async t => {
-  const dir = await scratch(t);
-  const page = join(dir, "page.ts");
-  await Promise.all([
-    writeFile(page, 'export { read } from "./rpc.ts";\n'),
-    writeFile(join(dir, "rpc.ts"), '"use server";\nexport async function read(name: string) { const module = await import(`./parts/${name}.ts`); return String(module.value); }\n'),
-    mkdir(join(dir, "parts")),
-  ]);
-  await writeFile(join(dir, "parts", "item.ts"), 'export const value: number = "wrong";\n');
-  await assert.rejects(cli(["check", page]), { code: 1, stderr: /parts\/item\.ts.*Type 'string' is not assignable to type 'number'/ });
-});
-
-test("koapp checks sources shared by the page and only the main as browser sources", async t => {
-  const dir = await scratch(t);
-  const page = join(dir, "page.ts"), main = join(dir, "main.ts"), shared = join(dir, "shared.ts");
-  const entry = 'export { value } from "./shared.ts";\n';
-  await Promise.all([writeFile(page, entry), writeFile(main, entry), writeFile(shared, 'export const value = document.title;\n')]);
-  const args = ["check", page, "--main", main];
-  await cli(args);
-  await writeFile(shared, 'export const value = process.version;\n');
-  await assert.rejects(cli(args), { code: 1, stderr: /shared\.ts.*Cannot find name 'process'/ });
-});
-
 test("koapp checks shared sources with both environments", async t => {
   const dir = await scratch(t);
-  const page = join(dir, "page.ts"), main = join(dir, "main.ts"), shared = join(dir, "shared.ts");
+  const page = join(dir, "page.ts"), shared = join(dir, "shared.ts");
   const rpc = join(dir, "rpc.ts");
   await writeFile(page, 'export { value } from "./shared.ts"; export { read } from "./rpc.ts";\n');
-  await writeFile(main, 'export {};\n');
+
   await writeFile(rpc, '"use server"; import { value } from "./shared.ts"; export async function read() { return String(value); }\n');
-  const args = ["check", page, "--main", main];
+  const args = ["check", page];
   await writeFile(shared, 'export const value = process.version;\n');
   const nodeError = { code: 1, message: /shared\.ts\(1,22\): error TS2591: Cannot find name 'process'/ };
   await assert.rejects(cli(args), nodeError);

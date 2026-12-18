@@ -124,6 +124,14 @@ syncBuiltinESMExports();
       if (event !== "end") assert.match(app.output(), /webview leave/);
     });
   }
+  await t.test('restart closes the view without leaving webview mode', async t => {
+    const next = join(out, 'next');
+    await writeFile(next, '#!/bin/sh\nprintf "replacement: %s %s\\n" "$1" "$APP_REPLACEMENT"\n', { mode: 0o755 });
+    const app = start(t, ['--mode=restart', `--text=${next}`, 'first'], { surface: 'terminal' });
+    assert.deepEqual(await app.closed, [0, null], app.errors());
+    assert.match(app.output(), /second restart\nfirst restart\nreplacement: first exec only/);
+    assert.doesNotMatch(app.output(), /webview leave|replacement environment leaked/);
+  });
   for (const [mode, code, error] of [["fail", 1, /Init failed/], ["usage", 124, /Invalid combination/]] as const) {
     await t.test(`init rejects: ${mode}`, async t => {
       const app = start(t, [`--mode=${mode}`, "first"], { surface: "terminal" });

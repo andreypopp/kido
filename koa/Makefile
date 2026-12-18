@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := build
 OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
-KOAPP = ../webview/app/bin/koapp build page/page.ts --main koa-main.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules --out $(OUT) --name koa
+KOAPP = ../webview/app/bin/koapp build page/page.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules --out $(OUT) --name koa
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa

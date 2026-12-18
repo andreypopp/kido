@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionRuntime, Args, ExtensionUIContext, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionRuntime, ExtensionUIContext, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Sdk } from "./koa-sdk.ts";
 import { agentExtension, createJobs, type BackgroundJob, type Jobs, type JobSink } from "./koa-agent.ts";
 import { sessionDir } from "./koa-session-dir.ts";
@@ -121,6 +121,7 @@ export type AgentHost = {
 
 export type Tree = {
   readonly root: Agent;
+  readonly topicModels: TopicModels;
   readonly records: Records;
   all(): Agent[];
   find(id: string): Agent | undefined;
@@ -131,16 +132,20 @@ export type Tree = {
   dispose(): Promise<void>;
   openInbox(): void;
   freeze(): () => void;
-  start(args: Args): Promise<void>;
+  start(selection: RootStart): Promise<void>;
   newSession(): Promise<{ cancelled: boolean }>;
   switchSession(file: string): Promise<{ cancelled: boolean }>;
   list(scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]>;
 };
 
+export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id: string | undefined } | { type: 'continue' } | { type: 'new'; id: string | undefined };
+
 type TreeOptions = {
   sdk: Sdk;
   namingDeadlineMs?: number;
-  args: Args;
+  name: string | undefined;
+  model: string | undefined;
+  runtime: string | undefined;
   cwd: string;
   agentDir: string;
   browser: boolean;
@@ -148,16 +153,16 @@ type TreeOptions = {
   jobOutput(job: BackgroundJob): void;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   facts: HostFacts;
-  makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView;
+  rootView: AgentView;
+  makeView(agent: () => Agent, name: string, cwd: string): AgentView;
   beforeStop(agent: Agent): void;
   changed(): void;
   shutdown(): void;
   closeRoot(): "ack" | "refuse";
 };
 
-async function sessionManagerFor(sdk: Sdk, parsed: Args, cwd: string, dir: string | undefined): Promise<SessionManager> {
+async function sessionManagerFor(sdk: Sdk, selection: RootStart, cwd: string, dir: string | undefined): Promise<SessionManager> {
   const { SessionManager } = sdk.pi;
-  if (parsed.noSession) return SessionManager.inMemory(cwd, parsed.sessionId !== undefined ? { id: parsed.sessionId } : undefined);
   const find = async (arg: string) => {
     if (arg.includes("/") || arg.endsWith(".jsonl")) return resolve(cwd, arg);
     const rows = await SessionManager.list(cwd, dir);
@@ -165,14 +170,18 @@ async function sessionManagerFor(sdk: Sdk, parsed: Args, cwd: string, dir: strin
     if (!row) throw Error(`No session found matching '${arg}'`);
     return row.path;
   };
-  if (parsed.fork) return SessionManager.forkFrom(await find(parsed.fork), cwd, dir, parsed.sessionId !== undefined ? { id: parsed.sessionId } : undefined);
-  if (parsed.session) return SessionManager.open(await find(parsed.session), dir, cwd);
-  if (parsed.continue) return SessionManager.continueRecent(cwd, dir);
-  if (parsed.sessionId) {
-    const existing = (await SessionManager.list(cwd, dir)).find(row => row.id === parsed.sessionId);
-    if (existing) return SessionManager.open(existing.path, dir, cwd);
+  switch (selection.type) {
+    case 'fork': return SessionManager.forkFrom(await find(selection.file), cwd, dir, selection.id !== undefined ? { id: selection.id } : undefined);
+    case 'session': return SessionManager.open(await find(selection.file), dir, cwd);
+    case 'continue': return SessionManager.continueRecent(cwd, dir);
+    case 'new': {
+      if (selection.id) {
+        const existing = (await SessionManager.list(cwd, dir)).find(row => row.id === selection.id);
+        if (existing) return SessionManager.open(existing.path, dir, cwd);
+      }
+      return SessionManager.create(cwd, dir, selection.id !== undefined ? { id: selection.id } : undefined);
+    }
   }
-  return SessionManager.create(cwd, dir, parsed.sessionId !== undefined ? { id: parsed.sessionId } : undefined);
 }
 
 export function alive(agent: Agent, owner: AgentSession): boolean {
@@ -261,12 +270,11 @@ function childSessionDir(agentDir: string, cwd: string): string {
 
 export function createTree(options: TreeOptions): Tree {
   const { sdk, facts } = options;
-  let parsed = options.args;
   const { pi } = sdk;
   patchQueue(pi.AgentSession);
-  if (parsed.offline || process.env.PI_OFFLINE) { process.env.PI_OFFLINE = "1"; process.env.PI_SKIP_VERSION_CHECK = "1"; }
+  if (process.env.PI_OFFLINE) process.env.PI_SKIP_VERSION_CHECK = "1";
   const { agentDir } = options;
-  const dir = sessionDir(parsed, () => pi.SettingsManager.create(options.cwd, agentDir).getSessionDir());
+  const dir = sessionDir(() => pi.SettingsManager.create(options.cwd, agentDir).getSessionDir());
   let records: ReturnType<typeof createPublisher>;
   let modelRuntimeCache: Awaited<ReturnType<typeof pi.ModelRuntime.create>> | undefined;
   const getModelRuntime = async () => modelRuntimeCache ??= await pi.ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), signal: AbortSignal.timeout(15_000) });
@@ -291,7 +299,6 @@ export function createTree(options: TreeOptions): Tree {
     return contentText(reply.content);
   } };
   let topicWarned = false;
-  const paths = (values: string[] | undefined) => values?.map(value => sdk.isLocalPath(value) ? sdk.resolvePath(value, options.cwd) : value);
   const reserved = new Map<string, Agent>();
   const plans = new WeakMap<Agent, SpawnPlan>();
   let ended = false;
@@ -345,19 +352,18 @@ export function createTree(options: TreeOptions): Tree {
     const diagnostics: { type: "info" | "warning" | "error"; message: string }[] = [];
     const cached = trustByCwd.get(cwd);
     const needsTrust = pi.hasTrustRequiringProjectResources(cwd);
-    const override = role.kind === "root" ? parsed.projectTrustOverride : undefined;
-    const resolveTrust = override === undefined && cached === undefined && needsTrust;
-    const projectTrusted = resolveTrust ? false : cached ?? override ?? trustStore.get(cwd) ?? !needsTrust;
-    const flags = role.kind === "root" ? parsed.unknownFlags : new Map<string, boolean | string>(role.plan.runtime ? [["runtime", role.plan.runtime]] : []);
+    const resolveTrust = cached === undefined && needsTrust;
+    const projectTrusted = resolveTrust ? false : cached ?? trustStore.get(cwd) ?? !needsTrust;
+    const route = role.kind === "root" ? options.runtime : role.plan.runtime;
     const extensionFactory = { name: "koa", hidden: true, factory: agentExtension(agent.host, pi) };
     const services = await pi.createAgentSessionServices({
       cwd, agentDir, modelRuntime,
       settingsManager: pi.SettingsManager.create(cwd, agentDir, { projectTrusted }),
-      extensionFlagValues: flags,
+      extensionFlagValues: new Map(route ? [["runtime", route]] : []),
       resourceLoaderReloadOptions: resolveTrust ? {
         resolveProjectTrust: async ({ extensionsResult }: { extensionsResult: unknown }) => {
           const trusted = await sdk.resolveProjectTrusted({
-            cwd, trustStore, trustOverride: override, defaultProjectTrust: startupSettings.getDefaultProjectTrust(), extensionsResult,
+            cwd, trustStore, defaultProjectTrust: startupSettings.getDefaultProjectTrust(), extensionsResult,
             projectTrustContext: projectTrustContext ?? sdk.createProjectTrustContext({ cwd, mode: "rpc", settingsManager: startupSettings, hasUI: false }),
             onExtensionError: (message: string) => diagnostics.push({ type: "warning", message }),
           });
@@ -365,42 +371,27 @@ export function createTree(options: TreeOptions): Tree {
           return trusted;
         },
       } : undefined,
-      resourceLoaderOptions: role.kind === "root" ? {
-        additionalExtensionPaths: paths(parsed.extensions),
-        additionalSkillPaths: paths(parsed.skills),
-        additionalPromptTemplatePaths: paths(parsed.promptTemplates),
-        noExtensions: parsed.noExtensions,
-        disabledBuiltinExtensions: parsed.noMcp ? ["mcp"] : undefined,
-        noSkills: parsed.noSkills, noPromptTemplates: parsed.noPromptTemplates, noContextFiles: parsed.noContextFiles,
-        systemPrompt: parsed.systemPrompt, appendSystemPrompt: parsed.appendSystemPrompt,
-        extensionFactories: [...sdk.builtInExtensions, extensionFactory],
-      } : { extensionFactories: [...sdk.builtInExtensions, extensionFactory] },
+      resourceLoaderOptions: { extensionFactories: [...sdk.builtInExtensions, extensionFactory] },
     });
     const { settingsManager, resourceLoader } = services;
     diagnostics.push(...services.diagnostics, ...resourceLoader.getExtensions().errors.map(({ path, error }) => ({ type: "error" as const, message: `Failed to load extension "${path}": ${error}` })));
     let model: ReturnType<typeof modelRuntime.getModel>;
-    let thinkingLevel = role.kind === "root" ? parsed.thinking : undefined;
-    const modelArg = role.kind === "root" ? parsed.model : role.plan.model;
+    let thinkingLevel: AgentSession['thinkingLevel'] | undefined;
+    const modelArg = role.kind === "root" ? options.model : role.plan.model;
     if (modelArg) {
-      const resolved = pi.resolveCliModel({ cliProvider: role.kind === "root" ? parsed.provider : undefined, cliModel: modelArg, cliThinking: thinkingLevel, inlineApiKey: role.kind === "root" && Boolean(parsed.apiKey), modelRuntime });
+      const resolved = pi.resolveCliModel({ cliModel: modelArg, modelRuntime });
       if (resolved.error) throw Error(resolved.error);
       if (resolved.warning) diagnostics.push({ type: "warning", message: resolved.warning });
       model = resolved.model;
-      if (!thinkingLevel && resolved.thinkingLevel) thinkingLevel = resolved.thinkingLevel;
-    } else if (role.kind === "root" && parsed.provider) throw Error(`--provider requires --model (for example: --provider ${parsed.provider} --model <pattern>)`);
-    if (role.kind === "root" && parsed.apiKey && model) await modelRuntime.setRuntimeApiKey(model.provider, parsed.apiKey);
-    const patterns = role.kind === "root" ? parsed.models ?? settingsManager.getEnabledModels() : undefined;
+      thinkingLevel = resolved.thinkingLevel;
+    }
+    const patterns = role.kind === "root" ? settingsManager.getEnabledModels() : undefined;
     const scoped = patterns && patterns.length > 0 ? (await pi.resolveModelScopeWithDiagnostics(patterns, modelRuntime, { signal: AbortSignal.timeout(15_000) })).scopedModels : [];
     const created = await pi.createAgentSessionFromServices({
       services, sessionManager, sessionStartEvent, model, thinkingLevel,
       scopedModels: scoped.length > 0 ? scoped.map(entry => ({ model: entry.model, thinkingLevel: entry.thinkingLevel })) : undefined,
-      ...(role.kind === "root" ? {
-        tools: parsed.tools ? [...parsed.tools] : undefined,
-        excludeTools: parsed.excludeTools ? [...parsed.excludeTools] : undefined,
-        noTools: parsed.noTools ? "all" as const : parsed.noBuiltinTools ? "builtin" as const : undefined,
-      } : {}),
     });
-    if (role.kind === "root" && created.session.model && (parsed.thinking !== undefined || thinkingLevel !== undefined)) created.session.setThinkingLevel(created.session.thinkingLevel);
+    if (role.kind === "root" && created.session.model && thinkingLevel !== undefined) created.session.setThinkingLevel(created.session.thinkingLevel);
     for (const diagnostic of diagnostics) agent.view.hooks.notify(diagnostic.message, diagnostic.type);
     return { ...created, services, diagnostics };
   };
@@ -462,7 +453,7 @@ export function createTree(options: TreeOptions): Tree {
             const result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}) });
             return result === 'handled' ? 'none' : 'run';
           }
-          if (emittingSettled(owner) && await view.wait('agent_settled').done === 'stopped') return 'none';
+          if (emittingSettled(owner) && await view.waitForSettled() === 'stopped') return 'none';
           if (!alive(target, owner) || signal.aborted) return 'none';
           return new Promise<'run' | 'none'>((resolve, reject) => {
             let state: 'waiting' | 'accepted' | 'refused' = 'waiting';
@@ -513,7 +504,7 @@ export function createTree(options: TreeOptions): Tree {
       get id() { return agent.runtime?.session.sessionId ?? id ?? ""; },
       get session() { if (!agent.runtime) throw new Error("the agent is not started"); return agent.runtime.session; },
       parent, children: [], name, runtime: undefined, get extension() { return agent.host.extension; }, stopping: false, unsubscribe: undefined, torn: new WeakSet(),
-      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd, parent ? undefined : { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; agent.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } }),
+      view: parent ? options.makeView(() => agent, name, cwd) : options.rootView,
       host: makeHost(() => agent, trusted),
     };
     return agent;
@@ -521,6 +512,7 @@ export function createTree(options: TreeOptions): Tree {
 
   const instantiate = async (agent: Agent, sessionManager: SessionManager, role: Parameters<typeof create>[1]) => {
     const runtime = await pi.createAgentSessionRuntime(create(agent, role), { cwd: sessionManager.getCwd(), agentDir, sessionManager });
+    if (ended) { await runtime.dispose(); throw Error('koa is stopping'); }
     agent.runtime = runtime;
     runtime.setRebindSession(session => bind(agent, session));
     runtime.setBeforeSessionInvalidate(() => agent.torn.add(runtime.session));
@@ -628,6 +620,7 @@ export function createTree(options: TreeOptions): Tree {
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
+    topicModels: { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     openInbox: () => {
       if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }
       const deliver = async (agent: Agent | undefined, message: InProcessMessage): Promise<"ack" | "refuse"> => {
@@ -668,10 +661,9 @@ export function createTree(options: TreeOptions): Tree {
       frozen = previous ? previous.then(() => mine) : mine;
       return () => { release(); if (frozen === mine) frozen = undefined; };
     },
-    async start(args) {
-      parsed = args;
+    async start(selection) {
       if (root.runtime) { const old = root.runtime; root.runtime = undefined; await old.dispose().catch(() => {}); }
-      await instantiateRoot();
+      await instantiateRoot(selection);
       await bind(root, root.session);
     },
     newSession: () => replace(root, "new", () => root.runtime?.newSession() ?? Promise.reject(new Error("the agent is not started"))),
@@ -694,10 +686,10 @@ export function createTree(options: TreeOptions): Tree {
       records.close();
     },
   };
-  const instantiateRoot = async () => {
-    const sessionManager = await sessionManagerFor(sdk, parsed, options.cwd, dir);
-    if (parsed.name !== undefined) {
-      const name = parsed.name.trim();
+  const instantiateRoot = async (selection: RootStart) => {
+    const sessionManager = await sessionManagerFor(sdk, selection, options.cwd, dir);
+    if (options.name !== undefined) {
+      const name = options.name.trim();
       if (!name) throw Error("--name requires a non-empty value");
       sessionManager.appendSessionInfo(name);
     }
@@ -718,7 +710,7 @@ export function submitPrompt(notify: (message: string, level: "info" | "warning"
   });
 }
 
-export async function runBash(session: AgentSession, command: string, excludeFromContext: boolean, id: string) {
+export async function runBash(session: AgentSession, command: string, excludeFromContext: boolean, id: string): ReturnType<AgentSession['executeBash']> {
   const event = await session.extensionRunner.emitUserBash({ type: "user_bash", command, excludeFromContext, cwd: session.sessionManager.getCwd() });
   if (event?.result) { session.recordBashResult(command, event.result, { excludeFromContext }); return event.result; }
   return session.executeBash(command, undefined, { excludeFromContext, id, operations: event?.operations });

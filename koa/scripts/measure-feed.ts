@@ -28,7 +28,7 @@ async function run(browser: Browser, file: string, scenario: Case, mode: Mode) {
   try {
     const app = await realFixture({ after: hook => { hooks.push(hook); } }, {
       replies: scenario === 'D' ? child : scenario === 'B' ? [] : streaming,
-      args: ['--metrics', file, '--metrics-mode', mode],
+      args: ['--metrics', file], env: { KOA_METRICS_MODE: mode },
       ...(scenario === 'D' && { panes: [selfPane()] }),
       ...(scenario === 'B' && { setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 2000, 'saved')] }),
     });
@@ -214,7 +214,7 @@ async function burstRun(browser: Browser, program: string, file: string): Promis
   const hooks: (() => unknown)[] = [];
   try {
     const app = await realFixture({ after: hook => { hooks.push(hook); } }, {
-      program, replies: [], args: ['--metrics', file, '--metrics-mode', 'applied'],
+      program, replies: [], args: ['--metrics', file], env: { KOA_METRICS_MODE: 'applied' },
     });
     const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
     hooks.push(() => page.close());

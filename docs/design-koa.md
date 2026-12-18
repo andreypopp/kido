@@ -28,8 +28,10 @@ record shapes, command catalogs and tool schemas.
 
 ### Ownership
 
-`koa/koa-main.ts` connects the agent tree, the page's server
-functions and the runtime's `serve()`.
+`koa/koa-main.ts` is koa's one `onInit`: it connects the agent tree
+and the page's server functions to the runtime's start and stop.
+It imports the runtime by relative path, as koa's other modules do,
+because koa's tests run the sources outside the build.
 `koa/koa-agents.ts` owns the tree. Each agent has a pi
 `AgentSessionRuntime`, its own services and extension instance, and
 one view from `koa/koa-view.ts`. The process shares one
@@ -53,8 +55,15 @@ this harness; its classification belongs to the status model.
 ### Startup and the SDK boundary
 
 The launcher that `koapp build` writes checks Node before it starts
-the bundle, and the program exits 127 when no pi is on `PATH` and
-none is named. The host needs Node 24 or later and an installed pi. The client that
+the bundle. The init makes the root's view before pi loads, so the
+feed answers at once with `life: starting`, and an agent that no
+client shows runs too. pi's package, the SDK and the root then load
+in the background. A missing or old pi, or a failed SDK load, is
+the root view's `failed` state with its message, on stderr too, and
+Start again repeats the background start: koa stays, because a
+page pane that exits would remove itself. Until the tree exists,
+the root's feed comes from that view, another view is gone, and
+every call but Start again is refused. The host needs Node 24 or later and an installed pi. The client that
 shows the page needs neither. `koa/koa-child.ts` finds pi's package
 from its executable, including Homebrew's wrapper layout.
 `koa/koa-sdk.ts` loads that package, not a second installed copy,
@@ -74,13 +83,12 @@ The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types.
 
-`koa/koa-args.ts` is the accepted option table. koa parses strictly,
-then gives pi the reconstructed arguments. Options that bypass an
-interactive session are not accepted. Values that start with `-`
-use `--option=value`. File expansion through a positional `@file`
-is refused; the page's attachments supply files. Positional messages
-run once after startup, in order, with each turn settled before the
-next message. A page connection never starts them again.
+koa's options are the spec of its `onInit` in `koa/koa-main.ts`;
+the runtime parses them (docs/design-node-app.md, "Arguments").
+koa takes no positional messages and no pi pass-through options:
+the page is the input, and a test sets up pi through the
+environment and a private agent directory. `--session` with `--fork`
+is a `UsageError`, a rule that the spec cannot say.
 
 In a page pane koa reads the session from its location ("Views")
 before the root's session manager exists. A `session` whose file
@@ -88,9 +96,10 @@ exists wins over the start of the arguments (`--session`, `--fork`,
 `--continue`, `--resume` or a new session), so a koa that was
 created with `fork` or that switched its session in the page opens
 the session that it showed, and a fork does not fork again. Without
-such a file the arguments apply. The restart arguments of
-`koa/koa-args.ts` drop every competing start option when a session
-file is known.
+such a file the arguments apply. A restart reuses the arguments of
+the start, with `--session=FILE` in place of every competing start
+option when the root has a file; the runtime adds its own `--ko-`
+options again.
 
 The root's session manager is made before its services. At command-line
 startup the launch directory is authoritative, including when opening
@@ -159,12 +168,13 @@ ranking), so the newest match is the lowest row. Subagent files are
 outside pi's resume search tree. `koa/koa-session-dir.ts` supplies the directory rule to
 both pickers.
 
-`koa --resume` has a separate terminal picker, which runs after
-the webview opens and only when the surface names no session
-("Startup and the SDK boundary"). It fails without a terminal; a
-typed start names its session, so a page pane never reaches the
-picker. In `--browser` mode the terminal check runs before the
-webview opens. `koa/koa-resume.ts` runs as a pi extension in a child process
+`koa --resume` has a separate terminal picker, which runs in the
+background start and only when the surface names no session
+("Startup and the SDK boundary"). In a terminal pane koa hides the
+page while the picker owns the terminal, and shows it again after
+the choice. It fails without a terminal; a typed start names its
+session, so a page pane never reaches the picker. In browser mode
+the terminal check runs in the init, before the page opens. `koa/koa-resume.ts` runs as a pi extension in a child process
 that owns the terminal. `koa/koa-child.ts` bounds its readiness and
 exit, validates its reply, forwards signals and reports failures with
 pi's version. Cancellation exits without opening a page. This picker
@@ -239,9 +249,12 @@ on `PATH`, `/restart` reports an error and koa keeps running. Both commands
 are root-view commands. They are not an alternative HTTP access path
 for a session that is unavailable.
 
-A process replacement answers the request first, shuts down, drains
-stdout and stderr, then uses `process.execve`. The SDK closes without
-leaving webview mode. The pane remains while the app shows its
+A process replacement answers the request first; then koa calls the
+runtime's `restart`, which owns the sequence: the stop with the
+reason `restart`, the drain of stdout and stderr, the close without
+leaving webview mode, and `process.execve`. koa chooses only the
+command and its arguments, and its teardown puts `KOA_RELOAD` and
+the resume token back into the environment for the new process. The pane remains while the app shows its
 not-serving state, and the new serve stream loads a new document.
 The new process starts only the root. Saved children can resume on a
 message. Composer attachments and page-local scroll state do not
@@ -431,7 +444,7 @@ a row's size change is measured and placed before the paint.
 koa reads `view.surface` and runs on either. In a page pane (New
 Agent, a top-level spawn, a routed koa, a koa inside a runtime) the
 page shows from birth: koa never shows or hides.
-In a terminal pane (a typed `koa`, `--browser` in a pane) koa shows
+In a terminal pane (a typed `koa`, `--ko-browser` in a pane) koa shows
 on support. Without support both print
 a notice and keep serving. The surface decides only these edges:
 
@@ -460,7 +473,7 @@ a notice and keep serving. The surface decides only these edges:
   character, too long) is not sent.
 
 koa removes `OSC7577_TOKEN` from its environment at the start of
-`main`, before it loads the SDK or starts a child, and keeps the
+its init, before it loads the SDK or starts a child, and keeps the
 token only for its reports. So no job, tool, user shell command or
 helper of koa sees it, and no child can report for koa's pane. Only
 the `/restart` replacement, which is koa again, gets it back. The
@@ -504,7 +517,7 @@ koa uses the calls and one stream of `ko:app`, not a WebSocket
 `koa/koa-events.ts`. The page's requests are the server functions of
 `koa/koa-api.ts`, one line for each, which names its scope (root,
 agent or job) and its access; `koa/koa-program.ts` binds them to the
-program in `koa/koa.ts`, which resolves the view, refuses an agent
+program in `koa/koa-main.ts`, which resolves the view, refuses an agent
 action on a job view and applies the access before the body runs.
 Each function takes the call's signal, and the page joins its own
 with a deadline of 30 s. A refusal that the page reads is an
@@ -512,7 +525,7 @@ with a deadline of 30 s. A refusal that the page reads is an
 other failure is only its message. The types guarantee a request's
 shape, so koa checks only values: ids, ranges, limits and the
 session and state rules. A server module imports no pi type and no
-type that names one (`ResolvedView` stays in `koa/koa.ts`): `koapp
+type that names one (`ResolvedView` stays in `koa/koa-agents.ts`): `koapp
 check` follows the type imports of a server module into the page's
 check. An upload is `attach`, whose file is an `Upload` of the
 runtime, and the file reads are the byte calls of `koa/koa-files.ts`
@@ -2774,7 +2787,7 @@ started; a merged topic's children under its target. A child with no
 topic, or whose topic is not listed, is unfiled: it stands after the
 live topics, under a "no topic" label, before the archived topics. The
 root's children are the sidebar records themselves: `topicProjection`
-in `koa/koa.ts` reads the same walk as the record derivation
+in `koa/koa-main.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
 record's path as its id, its view's id (the id that a request's
@@ -3229,7 +3242,7 @@ not in it, so no job completion can restore that subtree. A report
 does not remove an agent's record; the agent stays a live member that
 can take another turn. Subagent records are selectable, closeable and
 promptable; job records are selectable and closeable. With
-`--browser` no record is selectable: no Kido.app page of the pane
+`--ko-browser` no record is selectable: no Kido.app page of the pane
 can show it. Paths encode
 tree nesting, but only the harness interprets their agent/job
 meaning. Root status is not part of the derivation ("Surfaces"
@@ -3276,7 +3289,7 @@ that returns to the earlier set. A failed revision is retried a
 bounded number of times and then logged and abandoned; the next
 change starts a new revision. Exit cleanup sends an empty
 replacement synchronously. Publication needs only the pane identity,
-also with `--browser`.
+also with `--ko-browser`.
 
 The budget is pane-wide: ko's `status_record_limit` and
 `status_record_byte_limit` from `GET /version`, less the root and the

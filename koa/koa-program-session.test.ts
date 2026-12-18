@@ -105,7 +105,7 @@ test("reply annotations reach events live and on a rebuild", async t => {
 
 test("an extension command runs while a turn is busy and a template expands before the provider", async t => {
   const app = await realFixture(t, {
-    replies: [...posted("aaaaaaaa", "slow", "turn"), { text: "templated" }], resources: true,
+    replies: [...posted("aaaaaaaa", "slow", "turn"), { text: "templated" }],
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("zzcmd", { description: "extension command", handler: async (_a, ctx) => { ctx.ui.notify("pong", "info"); } }); }\n` },
     setup: async ({ dir }) => {
       const agent = join(dir, "agent");
@@ -134,7 +134,7 @@ test("an extension command runs while a turn is busy and a template expands befo
 test("project trust: the startup context has no UI; an untrusted project does not load, a granted one does", async t => {
   for (const decision of ["undecided", "yes"]) {
     const app = await realFixture(t, {
-      replies: [], discover: true,
+      replies: [],
       extensions: { "trust.ts": `import { appendFileSync } from "node:fs"; export default function (pi) {
         pi.on("project_trust", (_e, ctx) => { appendFileSync(process.env.TRUST_LOG, JSON.stringify({ event: "trust", mode: ctx.mode, hasUI: ctx.hasUI }) + "\\n"); return { trusted: ${JSON.stringify(decision)} }; });
         pi.on("session_start", (_e, ctx) => { appendFileSync(process.env.TRUST_LOG, JSON.stringify({ event: "start", hasUI: ctx.hasUI }) + "\\n"); });

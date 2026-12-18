@@ -15,12 +15,12 @@ export async function scratch(t: TestContext) {
   return dir;
 }
 
-export function fakeBrowserPath(cwd: string): string {
+export function fakeBrowserPath(cwd: string, base = process.env.PATH ?? ''): string {
   const bin = join(cwd, "browser-bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, process.platform === "darwin" ? "open" : "xdg-open"),
     `#!/bin/sh\nif [ -n "$APP_OPEN_LOG" ]; then printf '%s\\n' "$1" > "$APP_OPEN_LOG"; fi\n`, { mode: 0o755 });
-  return `${bin}:${process.env.PATH}`;
+  return base ? `${bin}:${base}` : bin;
 }
 
 export function browserChild(t: TestContext, command: string, args: string[], { cwd, env }: { cwd: string; env?: NodeJS.ProcessEnv }) {

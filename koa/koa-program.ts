@@ -3,22 +3,23 @@ import type { Subscriber } from './koa-feed.ts';
 import type { FeedCursor, Refusal, Session } from './koa-records.ts';
 
 export type Api = typeof import('./koa-api.ts');
-export type Files = typeof import('./koa-files.ts');
+type Rpc = Omit<Api, 'agentStart'> & typeof import('./koa-files.ts');
 export type Access = 'ready' | 'session' | 'alive' | 'dialog' | 'failed' | 'any';
 type Scope = { scope: 'root' } | { scope: 'agent' | 'job'; access: Access };
 export type Program<Req> = {
   enter(session: Partial<Session>, scope: Scope): Req;
   closeDialog(request: Parameters<Api['dialog']>[0]): { token?: string } | undefined;
-  api: { [K in keyof (Api & Files)]: (req: Req, ...args: Parameters<(Api & Files)[K]>) => ReturnType<(Api & Files)[K]> };
+  agentStart: Api['agentStart'];
+  api: { [K in keyof Rpc]: (req: Req, ...args: Parameters<Rpc[K]>) => ReturnType<Rpc[K]> };
   events(subscriber: Subscriber, view: string | null, cursor: FeedCursor | null): void;
 };
 
-type Bound = Pick<Program<never>, 'closeDialog' | 'events'> & { run: typeof run };
+type Bound = Pick<Program<never>, 'closeDialog' | 'events' | 'agentStart'> & { run: typeof run };
 let bound: Bound | undefined;
 
 export function bind<Req>(p: Program<Req>): void {
   bound = {
-    closeDialog: p.closeDialog, events: p.events,
+    closeDialog: p.closeDialog, events: p.events, agentStart: p.agentStart,
     run(name, scope, ...args) {
       const request = args[0];
       const session = scope.scope === 'root' ? {} : { view: 'view' in request ? request.view : undefined, sessionId: 'sessionId' in request ? request.sessionId : undefined };
@@ -32,7 +33,7 @@ export function program(): Bound {
   return bound;
 }
 
-export function run<K extends keyof (Api & Files)>(name: K, scope: Scope, ...args: Parameters<(Api & Files)[K]>): ReturnType<(Api & Files)[K]> {
+export function run<K extends keyof Rpc>(name: K, scope: Scope, ...args: Parameters<Rpc[K]>): ReturnType<Rpc[K]> {
   return program().run(name, scope, ...args);
 }
 

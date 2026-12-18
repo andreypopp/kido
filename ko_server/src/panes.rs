@@ -186,7 +186,7 @@ pub(crate) fn program(
         }) => {
             let mut argv = vec![b"koa".to_vec()];
             if *browser {
-                argv.push(b"--browser".to_vec());
+                argv.push(b"--ko-browser".to_vec());
             }
             let mut flag = |flag: &str, value: &str| {
                 argv.push(format!("{flag}={value}").into_bytes());
@@ -1144,7 +1144,7 @@ mod tests {
     fn koa_option_values_are_single_arguments() {
         let mut config = config();
         config.bin_dir = Some(PathBuf::from("/ignored"));
-        for name in ["--browser", "--help"] {
+        for (name, browser) in [("--ko-browser", false), ("--help", true)] {
             let request = CreatePane {
                 command: Some(Command::Koa {
                     start: KoaStart::New {
@@ -1152,7 +1152,7 @@ mod tests {
                     },
                     name: Some(name.to_owned()),
                     model: Some("-x".to_owned()),
-                    browser: false,
+                    browser,
                 }),
                 cwd: None,
                 env: Vec::new(),
@@ -1175,6 +1175,9 @@ mod tests {
             )
             .unwrap();
             let mut expected = vec![b"koa".to_vec()];
+            if browser {
+                expected.push(b"--ko-browser".to_vec());
+            }
             expected.extend(
                 ["--session-id=-id", &format!("--name={name}"), "--model=-x"]
                     .map(|arg| arg.as_bytes().to_vec()),
@@ -1188,7 +1191,7 @@ mod tests {
                         b"shell".to_vec(),
                         b"--".to_vec()
                     ],
-                    expected
+                    expected.clone()
                 ]
                 .concat()
             );
@@ -1202,16 +1205,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(
-                made.record,
-                [
-                    "koa",
-                    "--session-id=-id",
-                    &format!("--name={name}"),
-                    "--model=-x"
-                ]
-                .map(|arg| arg.as_bytes().to_vec())
-            );
+            assert_eq!(made.record, expected);
         }
     }
 

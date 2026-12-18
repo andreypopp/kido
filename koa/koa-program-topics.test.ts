@@ -620,7 +620,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
 });
 
 test('a replacement failure clears old queued prompts and topics', async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--provider', 'fake', '--model', 'fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--model', 'fake/fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'heldB', B);

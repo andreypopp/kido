@@ -37,9 +37,11 @@ Start at these owners rather than duplicating their contracts:
 `koa/package.json` and its lockfile pin the build and test
 dependencies, including the real pi used by tests. Each target that
 needs them runs `npm ci` when the lockfile changed. TypeScript checks
-the Node side with `koa/tsconfig.json`, which also covers the
-program that `koapp` leaves to the app (`--main`). The page goes
-through `koapp check` with `--main koa-main.ts` and `--tsconfig
+the Node side with `koa/tsconfig.json`. `koapp check` checks the
+whole server program through the server modules, which reach
+`koa-main.ts`, so an exported value of koa's program needs a type
+that TypeScript can name (design-node-app.md, "The static checks").
+The page goes through `koapp check` with `--tsconfig
 koa/page/tsconfig.json`, so its options stay in that file, and
 `--node-path` for the UI packages of `webview/ui/`. The page check
 has DOM globals only, and it gets the types of the server modules
@@ -64,11 +66,11 @@ A checkout needs Node 24 or newer with npm:
 ```sh
 make -C koa
 koa/koa.ts --help
-koa/koa.ts --browser
+koa/koa.ts --ko-browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
-`make -C koa build` runs `koapp build` with `--main koa-main.ts`
+`make -C koa build` runs `koapp build`
 (design-node-app.md, "The build"). Its output in `build/koa/` is
 koapp's launcher and a share tree with the server bundle
 `server.js` and its map, the document, the manifest `build.json`,
@@ -268,7 +270,8 @@ The layers for a topic rule:
 ## Measurement
 
 `koa --metrics PATH` writes the page's rendering metrics
-(`koa/page/metrics.ts`); `--metrics-mode` selects the measure.
+(`koa/page/metrics.ts`); `KOA_METRICS_MODE` in the environment
+selects the measure.
 `make -C koa measure` measures the feed in headless WebKit and
 writes its report to `build/koa-measure/`; `KOA_MEASURE_CASE=E`
 runs only the burst (design-node-app.md, "koa's measured slice"). It takes about ten

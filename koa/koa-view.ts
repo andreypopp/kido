@@ -26,7 +26,7 @@ type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refu
 
 export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number };
 type ViewOptions = {
-  root?: TopicModels;
+  root?: () => TopicModels | undefined;
   sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages;
   dir: string;
   metrics: boolean;
@@ -99,7 +99,7 @@ export function createView(options: ViewOptions) {
   const lookupTopic = (id: TopicId) => topicRow(topics, resolveTopic(topics, id));
   const ensureTopic = (topic: TopicId) => { if (!hasTopic(topics, topic)) editTopic({ topic, change: { type: 'made' } }); };
   const named = (topic: TopicId, text: string) => {
-    const config = options.root;
+    const config = options.root?.();
     if (!config?.small || naming.has(topic) || !nameable(topics, topic)) return;
     const owner = options.agent().session, controller = new AbortController(); naming.set(topic, controller);
     void nameTopic(config.small, text, controller.signal, config.namingDeadlineMs).then(name => serial(async () => {
@@ -136,13 +136,10 @@ export function createView(options: ViewOptions) {
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
   let sessionStop = new AbortController();
-  let waiters: { event: 'agent_start' | 'agent_settled'; resolve(result: 'event' | 'stopped'): void }[] = [];
-  const wake = (event: 'agent_start' | 'agent_settled' | 'stopped') => {
+  let waiters: ((result: 'event' | 'stopped') => void)[] = [];
+  const wake = (result: 'event' | 'stopped') => {
     const ready = waiters; waiters = [];
-    for (const waiter of ready) {
-      if (event === 'stopped' || waiter.event === event) waiter.resolve(event === 'stopped' ? 'stopped' : 'event');
-      else waiters.push(waiter);
-    }
+    for (const resolve of ready) resolve(result);
   };
   const newSessionScope = () => { cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
@@ -356,11 +353,11 @@ export function createView(options: ViewOptions) {
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
       case "tool_execution_end": feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
-      case "agent_start": state.turn = { since: Date.now(), from: feed.items().length }; state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
+      case "agent_start": state.turn = { since: Date.now(), from: feed.items().length }; state.aborted = false; outcome = "done"; status("working", lastText); publish(); break;
       case "compaction_start": compaction ??= { value: root.value, ...(state.turn ? { turn: state.turn } : {}) }; state.turn ??= { since: Date.now(), from: feed.items().length }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish(); break;
       case "agent_settled":
         delete state.turn; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
-        stats(false); status(event.aborted ? "idle" : outcome, lastText); publish(); wake('agent_settled');
+        stats(false); status(event.aborted ? "idle" : outcome, lastText); publish(); wake('event');
         break;
       case "thinking_level_changed": state.thinking = event.level; publish(); break;
       case "session_info_changed": nameSession(event.name); options.title(own()); publish(); break;
@@ -566,15 +563,14 @@ export function createView(options: ViewOptions) {
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },
-    get sessionStop() { return sessionStop.signal; },
+    get sessionStop(): AbortSignal { return sessionStop.signal; },
     get compaction() { return compaction; },
     get compactRequest() { return compactRequest; },
     set compactRequest(next: { ended: boolean; topic?: TopicId; sendId?: string } | undefined) { compactRequest = next; },
-    wait(event: 'agent_start' | 'agent_settled') {
-      const { promise: done, resolve } = Promise.withResolvers<'event' | 'stopped'>();
-      const entry = { event, resolve };
-      if (sessionStop.signal.aborted) resolve('stopped'); else waiters.push(entry);
-      return { done, cancel: () => { waiters = waiters.filter(waiter => waiter !== entry); } };
+    waitForSettled(): Promise<'event' | 'stopped'> {
+      return new Promise(resolve => {
+        if (stopping() || sessionStop.signal.aborted) resolve('stopped'); else waiters.push(resolve);
+      });
     },
     nextBash: () => String(++bashSerial),
     title: () => options.title(own()),

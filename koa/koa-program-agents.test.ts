@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { contentText, isRecord } from "./text.ts";
-import { appendFile, readdir, readFile, mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, readdir, readFile, mkdtemp, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -368,7 +368,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   });
   await send(app, "spawn one");
   await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
-  const urls = () => [...app.stderr().matchAll(/koa: (http:\/\/127\.0\.0\.1:\d+\/)/g)].map(match => match[1] ?? "");
+  const urls = () => app.urls();
   assert.equal((await send(app, '/restart')).status, 200);
   await pollUntil(() => urls().length === 2, 15000, "the new koa incarnation");
   const base = urls()[1] ?? "";
@@ -417,19 +417,17 @@ test("opening a child cannot change a delayed root request", async t => {
   assert.equal((await child.call('quit')).status, 500);
 });
 
-// Children discover extensions as any pi does, from the agent directory; the root of these tests loads none.
-const inChildren = (source: string) => async ({ dir }: { dir: string }) => { await mkdir(join(dir, "agent", "extensions"), { recursive: true }); await writeFile(join(dir, "agent", "extensions", "probe.ts"), source); };
-const holdsSecond = (gate: string) => `export default async function () {
+const holdsGrandchild = (gate: string) => `export default async function () {
   const n = globalThis.__loads = (globalThis.__loads ?? 0) + 1;
-  if (n !== 2) return;
+  if (n !== 3) return;
   const fs = await import("node:fs");
   fs.writeFileSync(${JSON.stringify(gate + ".held")}, "");
   while (!fs.existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 10));
 }\n`;
-const failsFirstStart = `export default function (pi) {
+const failsChildStart = `export default function (pi) {
   pi.on("resources_discover", () => {
-    if (globalThis.__failed) return undefined;
-    globalThis.__failed = true;
+    const n = globalThis.__starts = (globalThis.__starts ?? 0) + 1;
+    if (n !== 2) return undefined;
     return { skillPaths: [123] };
   });
 }\n`;
@@ -438,7 +436,7 @@ test("a creation that is pending while its parent is stopped does not survive th
   const gate = join(await mkdtemp(join(tmpdir(), "koa-gate-")), "gate");
   const app = await realFixture(t, {
     panes: [selfPane()],
-    setup: inChildren(holdsSecond(gate)),
+    extensions: { "probe.ts": holdsGrandchild(gate) },
     replies: [
       { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
@@ -462,7 +460,7 @@ test("a creation that is pending while its parent is stopped does not survive th
 
 test("a child whose start failed starts again alone, from its saved session", async t => {
   const app = await realFixture(t, {
-    setup: inChildren(failsFirstStart),
+    extensions: { "probe.ts": failsChildStart },
     replies: [spawn("kid", "kidwork"), { when: "spawn", text: "spawned" }, { when: "kidwork", text: "kid done" }, { when: "notice from kid", text: "noted" }],
   });
   await send(app, "spawn one");

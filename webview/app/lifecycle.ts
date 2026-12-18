@@ -9,7 +9,8 @@ export type Teardown = (reason: StopReason) => void | Promise<void>;
 type Callback = (args: never, ctx: Init) => Promise<void | Teardown>;
 const inits: { spec: ArgSpec; run: Callback }[] = [];
 let registering = true;
-let shutdown: ((reason: StopReason) => Promise<void>) | undefined;
+type Halt = { reason: Exclude<StopReason, 'restart'> } | { reason: 'restart'; file: string; args: readonly string[]; env: Record<string, string> };
+let shutdown: ((halt: Halt) => Promise<void>) | undefined;
 
 export function onInit(run: (args: Args<{}>, ctx: Init) => Promise<void | Teardown>): void;
 export function onInit<const S extends ArgSpec>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Teardown>): void;
@@ -18,15 +19,18 @@ export function onInit(spec: ArgSpec | Callback, run?: Callback): void {
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
 }
 
-export function sealInit() { registering = false; }
-
 export function stop(reason: "user" | "shutdown"): void {
   if (!shutdown) throw new Error("App has not started");
-  void shutdown(reason);
+  void shutdown({ reason });
+}
+
+export function restart(file: string, args: readonly string[], env: Record<string, string>): void {
+  if (!shutdown) throw new Error("App has not started");
+  void shutdown({ reason: 'restart', file, args, env });
 }
 
 export async function start(raw = process.argv.slice(2)): Promise<void> {
-  sealInit();
+  registering = false;
   const report = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   const drain = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => stream.write("", () => resolve()))));
   let parsed: ReturnType<typeof parse>;
@@ -46,8 +50,9 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
   const teardowns: Teardown[] = [];
   let stopping = false;
   let opening: Promise<Webview>;
-  shutdown = async reason => {
+  shutdown = async halt => {
     if (stopping) return;
+    const { reason } = halt;
     stopping = true;
     admission.stop();
     let expired = false;
@@ -66,10 +71,19 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
     const view = await opening.catch(() => undefined);
     try { await view?.close(reason !== "restart"); }
     catch (error) { report(error); await drain(); }
+    if (halt.reason === 'restart') {
+      try {
+        if (!process.execve) throw Error('this node has no process.execve');
+        const args = [...halt.args];
+        const end = args.indexOf('--');
+        if (view?.url) args.splice(end === -1 ? args.length : end, 0, '--ko-browser');
+        process.execve(halt.file, [halt.file, ...args], { ...process.env, ...halt.env });
+      } catch (error) { report(error); await drain(); process.exitCode = 1; }
+    }
     process.exit();
   };
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-    process.on(signal, () => { void shutdown?.(signal === "SIGINT" ? "user" : "shutdown"); });
+    process.on(signal, () => { void shutdown?.({ reason: signal === "SIGINT" ? "user" : "shutdown" }); });
   }
   opening = serve({ target: parsed.browser ? "browser" : undefined, admission: admission.wait });
   try {
@@ -93,6 +107,6 @@ export async function start(raw = process.argv.slice(2)): Promise<void> {
     if (stopping) return;
     process.exitCode = error instanceof UsageError ? 124 : 1;
     report(error);
-    await shutdown("failed");
+    await shutdown({ reason: "failed" });
   } finally { inits.length = 0; }
 }
