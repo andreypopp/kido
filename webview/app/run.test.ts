@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { cp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { join } from "node:path";
+import { test } from "node:test";
+import { promisify } from "node:util";
+import { browserChild, buildId, scratch } from "./app-fixture.ts";
+
+const cli = join(import.meta.dirname, "cli.ts");
+
+test("run publishes and reuses a source install", { timeout: 20000 }, async t => {
+  const cwd = await scratch(t);
+  const tooling = join(cwd, "tooling/app");
+  await mkdir(tooling, { recursive: true });
+  for (const file of await readdir(import.meta.dirname, { withFileTypes: true })) {
+    if (file.isFile()) await cp(join(import.meta.dirname, file.name), join(tooling, file.name));
+  }
+  await cp(join(import.meta.dirname, "../document.ts"), join(tooling, "../document.ts"));
+  await cp(join(import.meta.dirname, "../index.ts"), join(tooling, "../index.ts"));
+  await symlink(join(import.meta.dirname, "node_modules"), join(tooling, "node_modules"));
+  const cli = join(tooling, "cli.ts");
+  const root = join(cwd, "app"), pages = join(root, "pages");
+  const page = join(pages, "page.ts"), html = join(pages, "page.html");
+  const server = join(root, "rpc.ts"), file = join(root, "support.txt");
+  const cache = join(cwd, "cache"), slots = join(cache, "koapp");
+  const packages = join(root, "node_modules"), lock = join(packages, ".package-lock.json");
+  const browser = 'import { read } from "../rpc.ts"; import { title } from "label"; import "fixture-pkg"; document.title = title; const unchecked: number = "unchecked"; void read;';
+  const base = join(pages, "base.json"), config = '{"compilerOptions":{"paths":{"label":["./label.ts"]}}}';
+  const rpc = '"use server"; import { onInit, refresh } from "ko:app"; export async function update() { return await refresh(); } if (process.env.FIXTURE_MAP_FAILURE) throw new Error("map check"); onInit({ options: { name: { type: "value", value: "NAME", help: "Set the name" } } }, async (args, ctx) => { process.stdout.write(`pid=${process.pid} ${args.name} ${ctx.argv.join(" ")}\\n`); }); export async function read() { return "first"; }';
+  await Promise.all([mkdir(pages, { recursive: true }), mkdir(join(packages, "fixture-pkg"), { recursive: true })]);
+  await Promise.all([
+    writeFile(join(root, "package.json"), '{"type":"module"}'), writeFile(page, browser), writeFile(server, rpc),
+    writeFile(html, '<title>Fixture HTML</title><!-- style --><!-- script -->'), writeFile(file, "first"),
+    writeFile(join(pages, "tsconfig.json"), '{"extends":"./base.json"}'), writeFile(base, config),
+    writeFile(join(pages, "label.ts"), 'export const title = "resolved by page config";'),
+    writeFile(join(packages, "fixture-pkg", "index.js"), 'globalThis.fixturePackage = true;'),
+  ]);
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache };
+  delete env.KO_PANE;
+  delete env.KO_PANE_TOKEN;
+  const flags = ["--ko-file", file];
+  const run = (entry = page, build = flags, node: string[] = []) => promisify(execFile)(process.execPath,
+    [...node, cli, "run", entry, ...build, "--help"], { cwd, env, timeout: 8000 });
+  await run();
+  const keys = await readdir(slots);
+  assert.equal(keys.length, 1);
+  const slot = join(slots, keys[0]), stamp = join(slot, "current");
+  const tree = async (dir = slot) => join(dir, "trees", JSON.parse(await readFile(join(dir, "current"), "utf8")).tree);
+  const initialTree = await tree();
+  const document = async () => readFile(join(await tree(), "index.html"), "utf8");
+  assert.match(await document(), /Fixture HTML/);
+  assert.match(await document(), /resolved by page config/);
+  assert.equal(await readFile(join(initialTree, "support.txt"), "utf8"), "first");
+  const child = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture", ...flags, "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  const [url, started] = await Promise.all([child.address(), child.stdout(/^pid=/)]);
+  assert.equal(started, `pid=${child.pid} fixture --name fixture`);
+  const served = await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+  assert.equal(served, await document());
+  const call = async (name: string, document: string) => {
+    const reply = await fetch(new URL(`/@rpc/rpc/${name}`, url), { method: "POST", body: "[]", signal: AbortSignal.timeout(2000),
+      headers: { "Content-Type": "application/json", "X-App-Build": buildId(document) } });
+    return reply.json();
+  };
+  assert.equal(await call("read", served), "first");
+
+  const identity = async () => (await stat(stamp)).ino;
+  const initial = await identity();
+  await utimes(initialTree, 1, 1);
+  const hook = join(cwd, "warm.mjs");
+  await writeFile(hook, `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (/esbuild|typescript|\\/build\\.ts$/.test(specifier)) throw new Error("Warm run tried to load " + specifier);
+  return next(specifier, context);
+} });`);
+  await writeFile(join(tooling, "dev-page.ts"), "throw new Error('not part of the build');");
+  await run(page, flags, ["--import", hook]);
+  assert.equal(await identity(), initial);
+  assert.ok((await stat(initialTree)).mtimeMs > 1000);
+  await utimes(page, 1, 1);
+  await run(page, flags, ["--import", hook]);
+  assert.notEqual(await identity(), initial);
+  assert.equal(await tree(), initialTree);
+  await writeFile(page, browser + ' document.body.id = "changed";');
+  await run();
+  const newer = await tree();
+  assert.notEqual(newer, initialTree);
+  assert.equal(await readFile(join(initialTree, "index.html"), "utf8"), served);
+  assert.equal(await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text(), served);
+  assert.equal(await call("update", served), "page");
+  const refreshed = await document();
+  assert.equal(await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text(), refreshed);
+  await writeFile(page, browser);
+  await run();
+  assert.equal(await tree(), initialTree);
+  assert.equal(await call("update", refreshed), "page");
+  assert.equal(await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text(), served);
+  await writeFile(page, browser + ' document.body.id = "changed";');
+  await run();
+  assert.equal(await call("update", served), "page");
+  const mapFailure = () => promisify(execFile)(process.execPath, [cli, "run", page, ...flags, "--help"],
+    { cwd, env: { ...env, FIXTURE_MAP_FAILURE: "1" }, timeout: 8000 });
+  await assert.rejects(mapFailure(), { code: 1, stderr: /map check[\s\S]*rpc\.ts:1:\d+/ });
+  await writeFile(server, `\n${rpc}`);
+  await assert.rejects(mapFailure(), { code: 1, stderr: /map check[\s\S]*rpc\.ts:2:\d+/ });
+  assert.notEqual(await tree(), newer);
+  assert.equal(await document(), refreshed);
+  await writeFile(server, rpc.replace("first", "second"));
+  await run();
+  assert.equal(await call("update", refreshed), "server");
+  assert.equal(await call("read", refreshed), "first");
+  const intermediate = await tree();
+  for (const [path, content] of [
+    [file, "second"], [html, '<title>New HTML</title><!-- style --><!-- script -->'], [lock, '{}'], [lock, '{"changed":true}'], [base, config + "\n"]]) {
+    const before = await identity();
+    await writeFile(path, content);
+    await run();
+    assert.notEqual(await identity(), before, path);
+  }
+  assert.equal(await readFile(join(await tree(), "support.txt"), "utf8"), "second");
+  assert.match(await document(), /New HTML/);
+  const before = await identity();
+  await writeFile(page, "export {");
+  await assert.rejects(run(), { code: 1, stdout: "", stderr: /page\.ts.*end of file/ });
+  assert.equal(await identity(), before);
+  await writeFile(page, browser);
+  await writeFile(join(packages, "fixture-pkg", "index.js"), 'module.exports = "external";');
+  await writeFile(server, rpc.replace('return "first"', 'return dependency').replace('"use server";', '"use server"; import dependency from "fixture-pkg";'));
+  const externalFlags = [...flags, "--ko-external", "fixture-pkg"];
+  await run(page, externalFlags);
+  const other = (await readdir(slots)).find(key => key !== keys[0]);
+  assert.ok(other);
+  const now = Date.now() / 1000;
+  const old = now - 31 * 86400, recent = now - 29 * 86400;
+  const externalTree = await tree(join(slots, other));
+  assert.ok((await readFile(join(externalTree, "server.js"), "utf8")).includes('/node_modules/fixture-pkg/index.js'));
+  const currentTree = await tree();
+  await utimes(newer, old, old);
+  await utimes(intermediate, recent, recent);
+  await utimes(currentTree, old, old);
+  await utimes(externalTree, old, old);
+  const checkout = join(cwd, "checkout"), copy = join(checkout, "pages/page.ts");
+  await cp(root, checkout, { recursive: true });
+  const copyFlags = ["--ko-file", join(checkout, "support.txt"), "--ko-external", "fixture-pkg"];
+  await Promise.all(Array.from({ length: 4 }, () => run(copy, copyFlags)));
+  await Promise.all(Array.from({ length: 4 }, () => run(copy, copyFlags, ["--import", hook])));
+  const remaining = await readdir(slots);
+  assert.equal(remaining.includes(keys[0]), true);
+  assert.equal(remaining.includes(other), false);
+  const concurrent = remaining.find(key => key !== keys[0]);
+  assert.ok(concurrent);
+  assert.equal(remaining.length, 2);
+  assert.equal(await stat(newer).catch((error: NodeJS.ErrnoException) => error.code), "ENOENT");
+  assert.ok((await stat(intermediate)).isDirectory());
+  assert.ok((await stat(currentTree)).isDirectory());
+  const published = await tree(join(slots, concurrent));
+  assert.deepEqual(await readdir(join(slots, concurrent, "trees")), [published.split("/").at(-1)]);
+  assert.deepEqual((await readdir(published)).sort(), ["build.json", "index.html", "server.js", "server.js.map", "support.txt"]);
+  const manifest = JSON.parse(await readFile(join(published, "build.json"), "utf8"));
+  assert.equal(manifest.build, buildId(await readFile(join(published, "index.html"), "utf8")));
+  assert.ok((await readFile(join(published, "server.js"), "utf8")).startsWith(`const __APP_SERVER__ = "${manifest.server}";`));
+
+  const noServer = join(cwd, "browser.ts");
+  await writeFile(noServer, 'document.title = "Browser only";');
+  const plain = browserChild(t, process.execPath, [cli, "run", noServer, "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  const origin = await plain.address();
+  assert.match(await (await fetch(origin, { signal: AbortSignal.timeout(2000) })).text(), /Browser only/);
+  await writeFile(join(cwd, "outside.ts"), rpc);
+  await writeFile(page, 'export { read } from "../../outside.ts";');
+  await assert.rejects(run(), { code: 1, stderr: /Server module outside app root/ });
+});
+
+test("publication keeps concurrent trees and rechecks an expired tree after retirement", { timeout: 15000 }, async t => {
+  const cwd = await scratch(t), cache = join(cwd, "cache"), page = join(cwd, "page.ts");
+  await writeFile(join(cwd, "package.json"), "{}");
+  const env = { ...process.env, XDG_CACHE_HOME: cache };
+  const invoke = (entry = page, node: string[] = [], extra = {}) => promisify(execFile)(process.execPath,
+    [...node, cli, "run", entry, "--help"], { cwd, env: { ...env, ...extra }, timeout: 7000 });
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  t.after(() => listener.close());
+  await once(listener, "listening");
+  const port = (listener.address() as AddressInfo).port;
+  const hook = join(cwd, "gate.mjs");
+  await writeFile(hook, `import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
+const gate = process.env.FIXTURE_GATE;
+async function wait() {
+  const socket = createConnection({ port: ${port}, host: '127.0.0.1' });
+  socket.resume();
+  await once(socket, 'end', { signal: AbortSignal.timeout(6000) });
+}
+for (const name of ['rename', 'rm', 'writeFile']) {
+  const action = fs[name];
+  fs[name] = async (...args) => {
+    if (gate === args[0] || gate === 'publish' && name === 'rename' && args[0].endsWith('/app') ||
+      gate === 'after-build' && name === 'writeFile' && args[0].includes('/app/index.html.')) await wait();
+    return action(...args);
+  };
+}
+syncBuiltinESMExports();`);
+  async function paused(gate: string, entry = page) {
+    let socket: Socket | undefined;
+    const connected = once(listener, "connection", { signal: AbortSignal.timeout(5000) });
+    const child = invoke(entry, ["--import", hook], { FIXTURE_GATE: gate });
+    void child.catch(() => {});
+    t.after(() => socket?.destroy());
+    [socket] = await Promise.race([connected, child.then(() => { throw new Error("Child exited before the gate"); })]);
+    return { release: () => socket?.end(), child };
+  }
+  const a = 'import { read } from "./rpc.ts"; document.title = "Tree A"; void read;';
+  const b = a.replace("Tree A", "Tree B");
+  const rpc = join(cwd, "rpc.ts");
+  await writeFile(rpc, '"use server"; export async function read() { return "ready"; }');
+  await writeFile(page, a);
+  const first = await paused("publish");
+  await writeFile(page, b);
+  await invoke();
+  const slots = join(cache, "koapp");
+  const dirs = (await readdir(slots)).filter(name => !name.startsWith("."));
+  const dir = join(slots, dirs[0]), pointer = join(dir, "current");
+  const current = async () => JSON.parse(await readFile(pointer, "utf8")).tree as string;
+  const latest = await current();
+  first.release();
+  await first.child;
+  const previous = await current();
+  assert.notEqual(previous, latest);
+  assert.match(await readFile(join(dir, "trees", latest, "index.html"), "utf8"), /Tree B/);
+  assert.match(await readFile(join(dir, "trees", previous, "index.html"), "utf8"), /Tree A/);
+  await invoke();
+  const expired = join(dir, "trees", previous);
+  const old = Date.now() / 1000 - 31 * 86400;
+  await utimes(expired, old, old);
+  const trigger = join(cwd, "trigger.ts");
+  await writeFile(trigger, 'document.title = "Sweep";');
+  const pruning = await paused(expired, trigger);
+  await writeFile(page, a);
+  await invoke();
+  pruning.release();
+  await pruning.child;
+  assert.equal(await current(), previous);
+  assert.match(await readFile(join(expired, "index.html"), "utf8"), /Tree A/);
+
+  await writeFile(page, b);
+  const deleting = await paused("after-build");
+  await rm(rpc);
+  deleting.release();
+  await assert.rejects(deleting.child, { code: 1, stderr: /Missing app input: .*rpc\.ts/ });
+  assert.equal(await current(), previous);
+});

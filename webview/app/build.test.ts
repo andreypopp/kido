@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { browserChild, buildId, fakeBrowserPath, scratch } from "./app-fixture.ts";
-import { assemble, buildApp, checkApp, checkDir, installApp, type AppOptions } from "./build.ts";
+import { assemble, buildApp, checkApp, installApp, type AppOptions } from "./build.ts";
+import { checkDir } from "./slot.ts";
 
 const root = import.meta.dirname;
 const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(root, "cli.ts"), ...args], { cwd: root, timeout: 8000 });
@@ -137,7 +138,7 @@ test("koapp build --watch keeps the last good install and republishes a correcte
     writeFile(join(dir, "tsconfig.json"), JSON.stringify({ files: ["page.ts", "types.ts"] })),
   ]);
   const child = browserChild(t, process.execPath,
-    [join(root, "cli.ts"), "build", "page.ts", "--out", out, "--tsconfig", "tsconfig.json", "--watch"], { cwd: dir });
+    [join(root, "cli.ts"), "build", "page.ts", "--out", out, "--watch"], { cwd: dir });
   const built = /^koapp: built page ([a-f0-9]{12}) in \d+ ms$/;
   const initialLine = await child.stderr(built);
   const first = await document();
@@ -260,8 +261,9 @@ test("koapp checks with the app's own Node types", async t => {
   await checkApp(options, await buildApp(options));
   const check = checkDir(options);
   const { fileNames } = JSON.parse(await readFile(join(check, "server.tsbuildinfo"), "utf8")) as { fileNames: string[] };
-  assert.deepEqual(fileNames.filter(file => file.endsWith("/node_modules/@types/node/index.d.ts")).map(file => join(check, file)),
-    [join(packages, "@types/node/index.d.ts")]);
+  const nodeTypes = fileNames.filter(file => file.endsWith("/node_modules/@types/node/index.d.ts"));
+  assert.equal(nodeTypes.length, 1);
+  assert.equal((await stat(join(check, nodeTypes[0]))).ino, (await stat(join(packages, "@types/node/index.d.ts"))).ino);
 });
 
 test("koapp checks the browser base project's roots and paths", async t => {
@@ -272,7 +274,7 @@ test("koapp checks the browser base project's roots and paths", async t => {
   await writeFile(join(dir, "shape.ts"), 'export type Shape = { text: string };\n');
   const extra = join(dir, "extra.ts");
   await writeFile(extra, 'import type { Shape } from "shape"; const extra: Shape = { text: "ready" };\n');
-  const args = ["check", page, "--tsconfig", config];
+  const args = ["check", page];
   await assert.rejects(cli(args), { code: 1, message: /extra\.ts.*'extra' is declared but its value is never read/ });
   await writeFile(extra, 'import type { Shape } from "shape"; export const extra: Shape = { text: "ready" };\n');
   await cli(args);

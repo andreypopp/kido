@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { appendFile, copyFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -14,6 +14,7 @@ test("the installed shelf lists, watches and transfers an image", async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   await cp(join(import.meta.dirname, "examples/shelf"), join(dir, shelf), { recursive: true });
   await copyFile(join(import.meta.dirname, "../theme.css"), join(dir, "theme.css"));
+  await writeFile(join(dir, "package.json"), '{"type":"module"}');
   const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(import.meta.dirname, "cli.ts"), ...args], { cwd: dir, timeout: 5000 });
   await cli(["build", `${shelf}/page.ts`, "--name", "shelf", "--out", out]);
   const launcher = join(out, "bin/shelf");

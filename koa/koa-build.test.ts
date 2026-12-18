@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { appPlugin } from '../webview/app/build.ts';
+import { share } from './koa-build-fixture.ts';
 
-
+test('koa installs the launcher, bundle and support files only', async () => {
+  assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'koa-shell.sh', 'package.json', 'server.js', 'server.js.map', 'skills']);
+  assert.notEqual((await stat(join(share, '../../bin/koa'))).mode & 0o111, 0);
+  assert.deepEqual((await readdir(join(share, 'skills'), { recursive: true })).sort(),
+    (await readdir(new URL('./skills/', import.meta.url), { recursive: true })).sort());
+});
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');
   const root = fileURLToPath(new URL('.', import.meta.url));

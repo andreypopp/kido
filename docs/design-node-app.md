@@ -122,7 +122,7 @@ URL, so the three cases of the SDK hold for every app.
 A built app is a launcher and a share tree with the
 document and the server bundle, and needs no `node_modules`: each
 bundle holds its runtime and its npm packages, except the packages
-that `--external` names. The launcher checks for Node 24 or later on
+that `--ko-external` names. The launcher checks for Node 24 or later on
 the PATH and runs Node with
 `--enable-source-maps`: the server bundle's map is installed beside
 it, without the sources and with paths relative to the app's root,
@@ -273,11 +273,65 @@ was 133 ms.
 A module that both graphs import is in both bundles. A module with
 state that both import is a fault that the build cannot see.
 
+## Run and the cache
+
+`koapp run PAGE [args…]` starts an app from its source. The page is
+the entry; no configuration file exists. The app's root, for the
+bundles' module ids, is the directory of the nearest `package.json`
+at or above the page, or the page's directory without one; koapp
+reads nothing from that file. The HTML file with the page's name
+beside it and a `tsconfig.json` beside it apply when they exist.
+The build options are the `--ko-` flags of `build`, `check` and
+`run`; `run` removes them before the app's arguments, which reach
+the app unchanged. A `--ko-file` is copied beside the bundle under
+its last path component, because an app reads it relative to its
+bundle.
+
+The build of a start is cached, not stored: it can be made again
+from the source, so it lives under `$XDG_CACHE_HOME/koapp` on macOS
+and Linux, not in the app's tree. A slot's key is the page's
+absolute path and the build flags, so two checkouts never share a
+slot. A slot holds immutable trees, each under the hash of all of
+its bytes, and one file `current`, which names the newest tree and
+records the inputs of its build with their sizes, times and hashes.
+A warm start reads `current`, compares the stats, and runs the tree
+without reading a source or loading esbuild or TypeScript; a
+changed stat with equal content is still a hit. A miss builds
+without the type check, publishes its tree by one rename, replaces
+`current` by a rename, and runs the tree that it built. A failed
+build exits 1 and never runs an older tree.
+
+No published tree is moved or changed, so starts at the same time
+never break each other: restoring a session starts many panes at
+once. Two misses at once both build, and each runs its own tree or
+the equal one that the other published; no lock exists. A tree's
+modification time is its last use: a start sets it, and a running
+app sets it each day. After a miss, the start removes the trees
+that `current` does not name and that were unused for 30 days, and
+a whole slot whose every tree was unused that long, so a deleted
+checkout does not leak. The sweep retires a tree by a rename and
+looks again before it removes it, and a miss that reuses a tree
+marks it used first, so a tree in use survives. One window stays
+on purpose: a start of a tree unused for 30 days can reach its
+`execve` while the tree is retired; it fails, and the next start
+works. The start then replaces its process with
+Node on the tree's bundle, so the pid stays and no build tool stays
+in memory.
+
+A slot's tree is a source install: `refresh()` reads `current`
+once and takes another tree's page when its server hash equals the
+running one, so `/reload` takes a page that another start of the
+same page published. A package that `--ko-external` names resolves
+from the app's root, because a cache tree is outside the app.
+
+The measured start of koa through `koapp run`, to its first URL:
+639 ms cold, 186 ms warm.
+
 ## The static checks
 
 The syntactic checks run in every build ("The build"). The type
 check runs in `koapp check` and `koapp build`, with incremental
-state under the app's `build/koapp/`; `koapp build` installs nothing
+state in the page's cache slot ("Run and the cache"); `koapp build` installs nothing
 when it fails, so no installed app skips it. It has three parts.
 
 **The server project** judges the signatures. It is composite, has
@@ -324,7 +378,7 @@ modules reach the server runtime's declarations, which import
 `node:http`, and a check of declaration files would fail every app.
 The page's own sources are checked in full, and no accepted
 signature can name a Node type, because the server project refuses
-it. An app passes its own page tsconfig with `--tsconfig`, which the
+it. An app's own page tsconfig is the `tsconfig.json` beside the page, which the
 browser project extends with its roots and options; koa does this
 for its page (docs/dev-koa.md, "Source layout and types").
 

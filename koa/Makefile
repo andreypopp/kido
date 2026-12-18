@@ -1,14 +1,15 @@
 .DEFAULT_GOAL := build
 OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
-KOAPP = ../webview/app/bin/koapp build page/page.ts --html page/page.html --tsconfig page/tsconfig.json --node-path ../webview/ui/node_modules --out $(OUT) --name koa
+KOAPP := ../webview/app/bin/koapp
+KOAPP_FLAGS := --ko-node-path ../webview/ui/node_modules --ko-file koa-shell.sh --ko-file package.json --ko-file skills
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa
-SUPPORT := $(addprefix $(SHARE)/,koa-shell.sh package.json)
+SUPPORT := koa-shell.sh package.json skills $(wildcard skills/* skills/*/*)
 SOURCES := $(filter-out koa.ts %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
 
-.PHONY: build watch install typecheck lint test check prompts visual verify measure
+.PHONY: build watch install typecheck lint test check koapp-check prompts visual verify measure
 typecheck lint prompts:
 	./scripts/test.sh $@
 
@@ -26,7 +27,10 @@ visual: build
 
 verify: check visual
 
-build: $(SHARE)/build.json $(SUPPORT) $(SHARE)/skills
+build: $(SHARE)/build.json
+
+koapp-check: $(DEPS)
+	$(KOAPP) check page/page.ts $(KOAPP_FLAGS)
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
@@ -38,24 +42,11 @@ node_modules/.package-lock.json: package-lock.json package.json
 ../webview/app/node_modules/.package-lock.json: ../webview/app/package-lock.json ../webview/app/package.json
 	$(MAKE) -C ../webview/app node_modules/.package-lock.json
 
-$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
-	$(KOAPP)
+$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) $(SUPPORT) ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+	$(KOAPP) build page/page.ts $(KOAPP_FLAGS) --out $(OUT) --name koa
 
-$(SUPPORT): $(SHARE)/%: %
-	mkdir -p $(@D)
-	cp $< $@.tmp
-	mv $@.tmp $@
-
-$(SHARE)/skills: skills $(wildcard skills/* skills/*/*)
-	mkdir -p $(@D)
-	rm -rf $@.tmp
-	cp -R skills $@.tmp
-	rm -rf $@
-	mv $@.tmp $@
-	touch $@
-
-watch: $(DEPS) $(SUPPORT) $(SHARE)/skills
-	$(KOAPP) --watch
+watch: $(DEPS)
+	$(KOAPP) build page/page.ts $(KOAPP_FLAGS) --out $(OUT) --name koa --watch
 
 install: build
 	mkdir -p $(PREFIX)/bin $(PREFIX)/share

@@ -297,7 +297,8 @@ cold, 2.1 s warm. Two consequences:
 There is no bare `koapp PAGE`, and no configuration file. The app's
 root, for the bundles' paths, is the directory of the nearest
 `package.json` at or above the page, as for esbuild (user); koapp
-reads nothing from it. The build
+reads nothing from it. Without one the root is the page's
+directory. A server module outside the root is a build error. The build
 options are defaults and `--ko-` flags, which `koapp build`, `check`
 and `run` take; `run` removes them before the app's arguments.
 
@@ -307,7 +308,14 @@ and `run` take; `run` removes them before the app's arguments.
 - `--ko-node-path DIR`, `--ko-external PKG` and `--ko-file PATH`
   repeat. `--ko-file` names a file or directory that the app reads
   beside its bundle (koa: the shell script, `package.json`,
-  `skills`); the build copies it. koa holds its flags in two
+  `skills`); the build copies it beside the bundle under its last
+  name, and two with one name are an error. A flag's path is
+  relative to the working directory. A `--ko-external` package
+  stays a bare import in `koapp build`'s tree, where the install
+  supplies it; in a tree of the cache, which has no `node_modules`,
+  the build writes the import as the absolute path that the name
+  has from the app's root, and a name that does not resolve there
+  is a build error. koa holds its flags in two
   places: `koa/Makefile`, which its check script inherits, and the
   launcher `koa/koa`.
 
@@ -316,50 +324,89 @@ and `run` take; `run` removes them before the app's arguments.
    build can be made again, so it is cache and not state, and it is
    not in the app's tree. The key is the hash of the page's absolute
    path and the `--ko-` build flags, so two checkouts never share a
-   slot. `app/` in it has the layout of `koapp build`'s share tree
-   and a stamp. The check state of `checkDir` moves there too, as
-   `check/`; `ROOT/build/koapp` goes.
-2. **The stamp** names koapp's `cli.ts`, the page, the build flags
-   (for `restart`) and each input with its size, mtime and content hash. The inputs:
+   slot. The check state of `checkDir` moves there too, as `check/`;
+   `ROOT/build/koapp` goes.
+2. **Trees are immutable.** A build is `trees/TREE/` in the slot,
+   with the layout of `koapp build`'s share tree. `TREE` is the hash
+   of the build identity, the document as written, the server
+   bundle's map and the `--ko-file` files: the name names every byte of the tree. A tree
+   appears by one rename of a whole directory and no file in it
+   changes after that. Only the sweep moves or removes a tree. Restoring a session starts many koa panes at once, so no
+   start may fail because another start published.
+3. **The stamp is the pointer**: the file `current` of the slot,
+   replaced by rename. It names the tree, koapp's `cli.ts`, the
+   page, the build flags (for `restart`) and each input with its
+   size, mtime and content hash. One read gives the inputs and the
+   tree's name together, so a hit never pairs the inputs of one
+   build with the tree of another; a symbolic link with a stamp in
+   the tree would need a file of the tree that changes. The inputs:
    the files of both graphs outside `node_modules`, the HTML, the
-   `--ko-file` files, the tsconfigs, `node_modules/.package-lock.json`
-   of each `node_modules` that a graph read, and koapp's build
-   sources with its own lock marker. A hit is:
-   every stat equal or, for a changed stat, an equal hash (the stamp
-   is then rewritten). A warm start reads no source and loads no
-   esbuild or TypeScript. A new file that changes a resolution and
-   no input is not seen; removing the slot clears it. Each
-   run sets the stamp's mtime, which is the slot's last use.
-3. **A miss** builds without the type check, writes the tree into a
-   temporary directory beside the slot and swaps the directories by
-   rename. A failed build prints its errors and exits 1; it never
-   starts the old build. Two starts that miss both build; each
-   publishes a whole tree, and the one that finds a tree in its way
-   validates that tree and takes it or builds again. No lock exists.
-4. **The sweep** runs after a miss's publish, where the start has
+   `--ko-file` files, the tsconfigs,
+   `node_modules/.package-lock.json` of each `node_modules` that a
+   graph read, and koapp's build sources with its own lock marker.
+   The tsconfigs are the ones the build read and each file that
+   they extend by a path. A lock marker that does not exist is
+   recorded as absent, and a hit needs it absent still; a change in
+   that `node_modules` is then not seen. A new file that changes a
+   resolution and no input is not seen either; removing the slot
+   clears it.
+4. **A hit** is: `current` read once; every stat equal or, for a
+   changed stat, an equal hash (a new `current` with the new stats
+   then replaces it); and the tree's directory takes a new mtime,
+   which is the tree's last use. If the tree is gone, it is a miss.
+   A warm start reads no source and loads no esbuild or TypeScript.
+5. **A miss** builds without the type check into a temporary
+   directory of the slot, renames it to `trees/TREE`, then replaces
+   `current`. When the tree exists already, it has the same content
+   by its name: the miss sets its mtime before it uses it or
+   replaces `current`, and removes its own copy. An input that goes
+   during the build fails the build. The start runs
+   the tree that it built or found, whatever `current` names by
+   then; so two starts that miss need no lock, no validation of the
+   other's tree and no second attempt. A failed build prints its
+   errors and exits 1, and `current` does not change.
+6. **The start** is `process.execve` of `node --enable-source-maps
+   SLOT/trees/TREE/server.js args…`: the start of an installed
+   launcher, with the pid kept and no build tool in the process. A
+   page with no server module has the same bundle with an empty
+   registry.
+7. **The sweep** runs after a miss's publish, where the start has
    paid for a build already; a warm start does not read the cache
-   directory. It removes each slot whose stamp is older than 30
-   days, or that has none and is that old itself: a rename to a
-   temporary name, then the removal. It is best effort: an error is
-   ignored. A run that hits a slot in the moment of its removal
-   fails at the load, and the next start builds.
-5. **The start** is `process.execve` of `node --enable-source-maps
-   SLOT/server.js args…`: the start of an installed launcher, with
-   the pid kept and no build tool in the process. A page with no
-   server module has the same bundle with an empty registry.
+   directory. The age is the last use, not the build time: a start
+   sets its tree's mtime, and the runtime of a source install sets
+   it again each day while it runs, so a tree that runs is never
+   old. The sweep takes a tree that `current` of its slot does
+   not name and that was not used for 30 days: it renames the tree
+   to a retired name, looks again at its mtime and at `current`,
+   and then removes it, or renames it back when it came into use.
+   So a tree goes in one step, and a miss that wants its name
+   either set the mtime first or finds no tree and publishes. A slot whose every
+   tree, the named one too, was not used for 30 days goes whole
+   (a checkout that is gone): `current` first, then a second look at
+   the mtimes, then the trees. It is best effort and ignores
+   errors. One window stays: a start of a slot that was idle for 30
+   days, in the moment of its removal, fails at the load; the next
+   start builds.
 
-A slot is a source install: its stamp is beside its bundle, and the
-runtime reads that at its start, as a case of its `Install` type.
+A tree of the cache is a source install, a case of the runtime's
+`Install` type: the runtime knows its own tree from its bundle's
+path and the slot two directories above. A built app has no slot,
+and nothing changes for it.
 
-- **`refresh()`** does not build; it answers from the manifest as
-  now. So `/reload` reloads the pi sessions and takes a page that is
-  already published: by an install, by another `koapp run` of the
-  page, or by the watcher.
+- **`refresh()`** does not build. A built app answers from the
+  manifest beside its bundle, as now. A source install reads
+  `current` once: its own tree is `current`; for another tree it
+  reads that tree's manifest, and answers `server` when the server
+  hash differs, or serves that tree's document and answers `page`.
+  A tree does not change, so the read needs no second look at the
+  manifest. So `/reload` reloads the pi sessions and takes a page
+  that is already published: by another `koapp run` of the page or
+  by the watcher.
 - **`restart(args, env)`** is new in `ko:app`: it stops with the
   reason `restart`, then replaces the process. `env` is added to the
   new process's environment only, never to this process's, so the
   stop's deadline cannot lose it and no child of the app sees it. A source install runs `koapp
-  run PAGE` with the stamp's page, flags and `args`, which builds on a
+  run PAGE` with the page and flags of `current` and `args`, which builds on a
   miss; a built app runs the launcher of its name that `PATH` names
   at that time (docs/design-koa.md, "Reload, restart and failure").
   The runtime adds its own `--ko-` options again. `KOA_CHECKOUT` and
@@ -447,14 +494,18 @@ of `make -C koa build`. Unit 2 changes ko with koa.
    of a server module, of a `--ko-file` file, of the HTML and of a
    lock marker each rebuild; another flag or another checkout is
    another slot; the slot is under `XDG_CACHE_HOME`, given in the
-   child's environment; a slot with a stamp of 31 days goes at the
-   next miss and one of 29 days stays; a failed build leaves the
+   child's environment; a second build of other content leaves the
+   first tree whole and a process that runs it serves on; many
+   starts at once, hits and misses, all start; a tree that
+   `current` does not name goes at the next miss after 31 days
+   without use and stays after 29; the named tree stays; a slot with
+   only old trees goes whole; a failed build leaves the
    slot and exits 1; two runs at once leave one whole tree; `run`
    keeps the pid; koa's built tree has the present files, less the
    picker's two.
 5. **Watch and restart; koa moves.** `dev` becomes `--ko-watch`; its
    tests move with it, and one passes `--resume` to the app.
-   `restart` runs `koapp run` again with the stamp's flags, and in a
+   `restart` runs `koapp run` again with the flags of `current`, and in a
    built app the launcher on `PATH`; `refresh()` takes a page that
    another run published. koa's reload and restart tests move from
    `KOA_CHECKOUT` to these; `koa/koa` starts koa in a browser.

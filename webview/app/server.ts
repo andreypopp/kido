@@ -4,9 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { webview, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
+import { readCurrent, touchTree, treePath, treeSlot } from "./slot.ts";
 import type { Upload } from "./types.ts";
 
 const MAX_TARGET = 8192;
@@ -447,7 +449,7 @@ async function runStream(response: ServerResponse, url: URL, stream: Module["str
 }
 
 type Build = { build: string; server: string };
-type Install = { type: "bundle"; server: string } | { type: "placeholder"; build: string };
+type Install = { type: "bundle"; server: string } | { type: "source"; server: string } | { type: "placeholder"; build: string };
 let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
 
 export function register(modules: Record<string, Module>, install: Install, document: URL) {
@@ -466,9 +468,9 @@ function replacePage(state: NonNullable<typeof serving>, modules: Record<string,
   return true;
 }
 
-async function publishedDocument(path: URL, manifest: URL, before: string): Promise<string> {
+async function publishedDocument(install: Exclude<Install, { type: "placeholder" }>, path: URL, manifest: URL, before: string): Promise<string> {
   const document = await readFile(path, "utf8");
-  if (before !== await readFile(manifest, "utf8")) throw new Error("App build changed while reading its page");
+  if (install.type === "bundle" && before !== await readFile(manifest, "utf8")) throw new Error("App build changed while reading its page");
   return document;
 }
 
@@ -500,14 +502,20 @@ export function devRuntime() {
 export async function refresh(): Promise<"current" | "page" | "server"> {
   if (!app || !serving) throw new Error("App is not serving");
   const { modules, install, document: path } = app;
-  if (install.type !== "bundle") throw new Error("App has no installed bundle");
+  if (install.type === "placeholder") throw new Error("App has no installed bundle");
   const state = serving;
-  const manifest = new URL("./build.json", path);
+  let selected = path;
+  if (install.type === "source") {
+    const slot = treeSlot(fileURLToPath(new URL("./", path)));
+    const { tree } = await readCurrent(slot);
+    selected = new URL("./index.html", pathToFileURL(treePath(slot, tree) + "/"));
+  }
+  const manifest = new URL("./build.json", selected);
   const before = await readFile(manifest, "utf8");
   const { build, server: installed } = JSON.parse(before) as Build;
   if (installed !== install.server) return "server";
   if (build === state.build) return "current";
-  const document = await publishedDocument(path, manifest, before);
+  const document = await publishedDocument(install, selected, manifest, before);
   return replacePage(state, modules, build, document) ? "page" : "current";
 }
 
@@ -554,7 +562,7 @@ export async function serve(options?: { target?: "pane" | "browser"; admission?:
     const installed = JSON.parse(before) as Build;
     if (installed.server !== install.server) throw new Error("Installed app server changed before startup");
     build = installed.build;
-    document = await publishedDocument(path, manifest, before);
+    document = await publishedDocument(install, path, manifest, before);
   }
   const { admission } = options ?? {};
   const state: NonNullable<typeof serving> = { build, route: routing(modules, build, undefined, admission), document, admission };
@@ -569,6 +577,10 @@ export async function serve(options?: { target?: "pane" | "browser"; admission?:
   const view = await webview(server, { target: options?.target ?? (process.env.KO_PANE ? "pane" : "browser") });
   if (!view) throw new Error("Webview is not available");
   state.view = view;
+  if (install.type === "source") {
+    const tree = fileURLToPath(new URL("./", path));
+    setInterval(() => { void touchTree(tree).catch(() => {}); }, 86400 * 1000).unref();
+  }
   if (view.surface?.type === "terminal") {
     view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
     if (view.supported) {

@@ -1,0 +1,103 @@
+import { createHash, randomUUID } from "node:crypto";
+import { link, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+export type BuildFlags = { external: string[]; nodePaths?: string[]; files?: string[] };
+export type Stamp = { tree: string; cli: string; page: string; flags: string[];
+  inputs: Record<string, { size: string; mtime: string; hash: string } | null> };
+
+const cacheKey = (value: string) => /^[0-9a-f]{64}$/.test(value);
+export const treesPath = (dir: string) => join(dir, "trees");
+export const treePath = (dir: string, tree: string) => join(treesPath(dir), tree);
+export const treeSlot = (tree: string) => dirname(dirname(tree));
+export const checkDir = (o: Parameters<typeof slot>[0] & { runtime: string }) => join(slot(o), o.runtime === "external" ? "dev" : "check");
+
+export function missing(error: NodeJS.ErrnoException) {
+  if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+}
+
+export function buildFlags(o: BuildFlags) {
+  return ([["--ko-node-path", o.nodePaths ?? []], ["--ko-external", o.external], ["--ko-file", o.files ?? []]] as const)
+    .flatMap(([flag, values]) => values.map(value => `${flag}=${value}`));
+}
+
+export function slot(o: BuildFlags & { root: string; entry: string }) {
+  const key = createHash("sha256").update(JSON.stringify([resolve(o.root, o.entry), buildFlags(o)])).digest("hex");
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "koapp", key);
+}
+
+export async function readCurrent(dir: string): Promise<Stamp> {
+  const stamp = JSON.parse(await readFile(join(dir, "current"), "utf8")) as Stamp;
+  if (!stamp || typeof stamp.tree !== "string" || !cacheKey(stamp.tree) || typeof stamp.cli !== "string" ||
+    typeof stamp.page !== "string" || !Array.isArray(stamp.flags) || !stamp.inputs) throw new Error("Invalid source install stamp");
+  return stamp;
+}
+
+export async function replaceCurrent(dir: string, stamp: Stamp) {
+  const temporary = join(dir, `.current-${randomUUID()}`);
+  try {
+    await writeFile(temporary, JSON.stringify(stamp), { flag: "wx" });
+    await rename(temporary, join(dir, "current"));
+  } finally { await rm(temporary, { force: true }); }
+}
+
+export async function touchTree(tree: string) {
+  const now = new Date();
+  return utimes(tree, now, now).then(() => true, error => { missing(error); return false; });
+}
+
+export async function publishTree(dir: string, stage: string, stamp: Stamp) {
+  const tree = treePath(dir, stamp.tree);
+  if (!await touchTree(tree)) {
+    await rename(stage, tree).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error;
+    });
+    if (!await touchTree(tree)) throw new Error(`Missing published app tree: ${tree}`);
+  }
+  await replaceCurrent(dir, stamp);
+  return tree;
+}
+
+export async function sweep(dir: string) {
+  const cache = dirname(dir), cutoff = Date.now() - 30 * 86400 * 1000;
+  const old = async (path: string) => (await stat(path)).mtimeMs < cutoff;
+  for (const entry of await readdir(cache, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !cacheKey(entry.name)) continue;
+    const dir = join(cache, entry.name);
+    try {
+      const current = await readCurrent(dir).catch(missing);
+      const entries = (await readdir(treesPath(dir)).catch(error => { missing(error); return []; })).filter(cacheKey);
+      const expired = await Promise.all(entries.map(name => old(treePath(dir, name))));
+      if (expired.every(Boolean) && (entries.length || await old(dir))) {
+        const pointer = join(dir, "current"), saved = join(dir, `.sweep-${randomUUID()}`);
+        const retired = join(cache, `.retired-${randomUUID()}`);
+        try {
+          await rename(pointer, saved).catch(missing);
+          const remaining = await readdir(treesPath(dir)).catch(error => { missing(error); return []; });
+          const busy = (await readdir(dir)).some(name => name === "current" || name.startsWith(".build-") || name.startsWith(".current-"));
+          if (!busy && (await Promise.all(remaining.map(name => old(treePath(dir, name))))).every(Boolean)) {
+            await rename(dir, retired);
+            await rm(retired, { recursive: true, force: true });
+          }
+        } finally {
+          await link(saved, pointer).catch(() => {});
+          await rm(saved, { force: true });
+        }
+      } else {
+        for (const [i, name] of entries.entries()) {
+          if (!expired[i] || name === current?.tree) continue;
+          const tree = treePath(dir, name), retired = treePath(dir, `.retired-${randomUUID()}`);
+          await rename(tree, retired);
+          const discard = await (async () => await old(retired) && (await readCurrent(dir).catch(missing))?.tree !== name)().catch(() => false);
+          if (!discard) {
+            await rename(retired, tree).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error;
+            });
+          }
+          await rm(retired, { recursive: true, force: true });
+        }
+      }
+    } catch { }
+  }
+}
