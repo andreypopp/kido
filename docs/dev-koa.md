@@ -250,7 +250,8 @@ The layers for a topic rule:
   widget that does not move at a view switch) and `InboxPreviewCuts`
   (the whole-line cut of a message in each block kind) and
   `InboxSendSlide` (painted frames of a send from a reply field, from
-  the Inbox's composer and with Reduce Motion). The list's
+  the Inbox's composer and with Reduce Motion) and `InboxBreadcrumb`
+  (the "Inbox" link before a topic's title, wide and narrow). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 

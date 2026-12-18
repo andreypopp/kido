@@ -2673,6 +2673,14 @@ shows above a head ("The top inset is paper" in the notes). In a
 narrow pane no title sticks: the pinned line shows "Inbox", or the
 name of the thread at the top, from the table in the same frame.
 
+A topic's chat in the root view, wide or narrow, has an "Inbox" link
+before its title, `Inbox › TITLE` (user request; the form is the
+designer's ruling). A click on it shows the Inbox through the same
+action as the widget's heading. The title yields room first, and when
+it would get less than 6ch the link is "‹" alone. A chat with no
+title, the Inbox and a child's view have no link: a child's path row
+is its breadcrumb.
+
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new
 topic of the Inbox's composer, or a child view. A topic's chat and

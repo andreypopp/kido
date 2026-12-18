@@ -27,6 +27,7 @@ function near(actual: number, expected: number, accuracy: number, message = ""):
 function requireLess(a: number, b: number, message = ""): void { require(a < b, message); }
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
+const topicPopupButton = '#topics > button.ko-topics-line,#topics > .ko-topics-line > .ko-topics-line-open';
 const interceptTopicState = `const Source = EventSource;
   window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
 async function captureThemes(context: Context, name: string) {
@@ -459,7 +460,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide'].includes(context.fixture)) {
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
   await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Release 0.32'");
   await capture('narrow-reading');
-  await web.locator('#topics .ko-topics-line').click();
+  await web.locator(topicPopupButton).click();
   const date = web.locator('#topics .ko-popup .ko-topic-date').first();
   await date.hover();
   await capture('popup');
@@ -528,10 +529,14 @@ if (context.fixture === 'ChildWidget') {
   await select('@planner');
   await context.until(web, "widgetStreams.length===2&&widgetStreams[0].view===null&&widgetStreams[0].states>0&&widgetStreams[1].view==='planner'&&widgetStreams[1].states===1&&document.querySelector('#scroll').inert"); await ready(web);
   equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'The child state cannot change the visible widget before its reset');
-  await advanceReplay(web); await selected('@planner'); await capture('agent');
+  await advanceReplay(web); await selected('@planner');
+  equal(await web.getByRole('link', { name: 'Inbox', exact: true }).count(), 0, 'Child views have no Inbox link');
+  await capture('agent');
   await select('@planner');
   await select('make e2e'); await selected('make e2e');
-  await context.until(web, "document.querySelector('#jobv').textContent.includes('server_keeps_clients')"); await capture('job');
+  await context.until(web, "document.querySelector('#jobv').textContent.includes('server_keeps_clients')");
+  equal(await web.getByRole('link', { name: 'Inbox', exact: true }).count(), 0, 'Job views have no Inbox link');
+  await capture('job');
   await web.locator('#topics .ko-topic[data-topic-colour="0"]').click();
   await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"); await ready(web);
   equal(await js(web, '(cancelAnimationFrame(window.widgetFrame),JSON.stringify(window.widgetFrames))'), '[]', 'Every paint preserves every widget row and rectangle');
@@ -603,7 +608,7 @@ if (context.fixture === 'ArchivedTopics') {
   await control(wide, 'show less').waitFor();
   await capture('open');
   await web.setViewportSize({ width: 520, height: 800 });
-  const line = web.locator('#topics > .ko-topics-line');
+  const line = web.locator(topicPopupButton);
   await line.click(); await control(popup, 'show less').waitFor();
   await web.keyboard.press('Escape'); await popup.waitFor({ state: 'detached' });
   await line.click(); await control(popup, 'show less').waitFor();
@@ -693,7 +698,9 @@ if (context.fixture === 'ProvisionalTopic') {
     topic = route.request().postDataJSON().topic;
     await route.fulfill({ json: { disposition: 'queued' } });
   });
+  const link = web.getByRole('link', { name: 'Inbox', exact: true });
   await wide.locator('.ko-topic-all.ko-topic-current').waitFor();
+  equal(await link.count(), 0, 'The empty wide view has no title or Inbox link');
   await js(web, "window.composer.setText('Check the new release notes.')");
   await web.locator('#prompt .cm-content').press('Enter');
   const neutral = wide.locator(current + '[data-topic-colour="new"]');
@@ -705,10 +712,14 @@ if (context.fixture === 'ProvisionalTopic') {
   equal(await neutral.locator('input').count(), 0);
   await ready(web);
   const wideBefore = await rects(wide);
+  await link.waitFor({ timeout: 5000 });
+  equal(await web.locator('#topics>.ko-topic-title .ko-topics-line-name').textContent(), 'New topic');
   await captureThemes(context, 'wide');
 
   await web.setViewportSize({ width: 520, height: 800 });
-  await web.locator('#topics > button.ko-topics-line').click();
+  await link.waitFor({ timeout: 5000 });
+  equal(await web.locator('#topics .ko-topics-line-open .ko-topics-line-name').textContent(), 'New topic');
+  await web.locator(topicPopupButton).click();
   await popup.locator(current + '[data-topic-colour="new"]').waitFor();
   equal(await popup.locator('.ko-topic').nth(1).getAttribute('data-topic-colour'), 'new');
   await ready(web);
@@ -726,6 +737,74 @@ if (context.fixture === 'ProvisionalTopic') {
   await wide.locator(current + '[data-topic-colour="5"]').waitFor();
   await ready(web);
   equal(await rects(wide), wideBefore, 'the widget keeps every row rect');
+  context.captured.add('geometry');
+  return;
+}
+if (context.fixture === 'InboxBreadcrumb') {
+  const initial = topicClock + interceptTopicState +
+    "history.replaceState({scroll:{positions:[]},topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');";
+  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
+  const link = web.getByRole('link', { name: 'Inbox', exact: true }), title = web.locator('#topics>.ko-topic-title .ko-topics-line-name');
+  const all = web.locator('#topics .ko-topic-all'), long = 'Protocol notes and verification for the release candidate. '.repeat(5).trim();
+  const rename = async (name: string) => {
+    await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
+      topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(name)}}:row)})}))`);
+    await context.until(web, `document.querySelector('#topics>.ko-topic-title .ko-topics-line-name')?.textContent===${JSON.stringify(name)}`);
+  };
+  const capture = (name: string) => captureThemes(context, name);
+  const titleGeometry = () => web.locator('#topics>.ko-topic-title').evaluate(row => {
+    const { top, height } = row.getBoundingClientRect(), trail = row.querySelector('.ko-topic-inbox'), name = row.querySelector('.ko-topics-line-name');
+    if (!trail || !name) throw Error('Missing breadcrumb or topic title');
+    const crumb = trail.querySelector<HTMLElement>('[aria-hidden]:not([class*=chevron]) .ko-topic-inbox-word');
+    const a = trail.getBoundingClientRect(), b = name.getBoundingClientRect(), c = crumb?.getBoundingClientRect();
+    return { top, height, hit: a.height, nameMiddle: b.top + b.height / 2, crumbMiddle: c && c.top + c.height / 2 };
+  });
+  const widget = () => web.locator('#topics>.ko-topics').evaluate(list => [list, ...list.querySelectorAll('.ko-topic,.ko-topic-date,.ko-topic-label')]
+    .map(node => { const { top, height } = node.getBoundingClientRect(); return [top, height]; }));
+  const widgetBefore = await widget();
+  for (const [form, width] of [['wide', 1080], ['narrow', 520]] as const) {
+    await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
+    await rename('Protocol');
+    const before = await titleGeometry();
+    equal([before.top, before.height, before.hit], [0, 40, 40], form + ': the hit area is the full unchanged title height');
+    near(requireValue(before.crumbMiddle), before.nameMiddle, .5, form + ': Inbox and title share the baseline');
+    equal(await link.getAttribute('tabindex'), '0');
+    await capture(form + '-short');
+    await rename(long);
+    await ready(web);
+    equal(await titleGeometry(), before, form + ': a long title does not move the line');
+    require(await title.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), form + ': the title yields with an ellipsis');
+    equal(await link.getAttribute('data-compact'), null, form + ': the word does not truncate');
+    await capture(form + '-long');
+    await link.locator('.ko-topic-inbox-chevron').hover();
+    equal(await link.locator('.ko-topic-inbox-full .ko-topic-inbox-word').evaluate(node => getComputedStyle(node).textDecorationLine), 'underline');
+    await capture(form + '-hover');
+    await web.mouse.move(8, 150);
+    if (form === 'narrow') {
+      await link.focus(); await web.keyboard.press('Tab');
+      equal(await js(web, "document.activeElement?.classList.contains('ko-topics-line-open')"), true, 'Tab goes from Inbox to the title control');
+      await web.locator('#prompt .cm-content').focus();
+      await web.setViewportSize({ width: 165, height: 800 });
+      await context.until(web, "!!document.querySelector('.ko-topic-inbox[data-compact=true]')");
+      equal(await link.locator('.ko-topic-inbox-compact:visible').textContent(), '‹');
+      await capture('compact');
+      await web.setViewportSize({ width: 520, height: 800 });
+      await context.until(web, "!document.querySelector('.ko-topic-inbox[data-compact]')");
+    }
+    await link.locator('.ko-topic-inbox-chevron').click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+    equal(await link.count(), 0, 'Inbox does not link to itself');
+    if (form === 'wide') equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
+    else await web.locator(topicPopupButton).click();
+    const back = web.locator('#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)').filter({ hasText: 'Protocol notes' });
+    await back.click(); await link.waitFor({ timeout: 5000 });
+    if (form === 'wide') {
+      await all.click();
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+      equal(await widget(), widgetBefore, 'The widget heading reaches the same stationary Inbox');
+      await back.click(); await link.waitFor({ timeout: 5000 });
+    }
+  }
   context.captured.add('geometry');
   return;
 }
@@ -783,7 +862,7 @@ if (context.fixture === 'TopicsWidget') {
       await ready(web);
     };
     for (const width of [1080, 800]) {
-      const narrow = width < 960, form = narrow ? 'narrow' : 'wide', line = web.locator('#topics>button.ko-topics-line');
+      const narrow = width < 960, form = narrow ? 'narrow' : 'wide', line = web.locator(topicPopupButton);
       const list = web.locator(narrow ? '#topics .ko-popup .ko-topics' : '#topics>.ko-topics');
       await web.setViewportSize({ width, height: 800 });
       await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
@@ -863,7 +942,7 @@ if (context.fixture === 'TopicsWidget') {
   await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
   await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items .waiting')?.textContent.includes('Use the short form')");equal(await js(web,"!document.querySelector('#dock').textContent.includes('Use the short form')"),true,'The queue belongs to this chat');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The narrow transcript uses the same title spacing');await capture('narrow');
-  await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
+  await web.locator(topicPopupButton).click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-name').hover();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-act').waitFor({ state: 'visible' }); await capture('narrow-hover');
   const currentName=web.locator('#topics .ko-popup .ko-topic[data-topic-colour="0"] .ko-topic-name');
@@ -872,14 +951,14 @@ if (context.fixture === 'TopicsWidget') {
   await currentName.dblclick();await web.locator('#topics .ko-popup input').fill('Cancelled');await web.locator('#topics .ko-popup input').press('Escape');equal(await currentName.textContent(),'Renamed stop');
   await currentName.dblclick();await web.locator('#topics .ko-popup input').fill('Rejected');await web.locator('#topics .ko-popup input').press('Enter');await context.until(web,"document.querySelector('#dock').textContent.includes('Rejected rename')");equal(await currentName.textContent(),'Renamed stop');
   await web.keyboard.press('Escape');await context.until(web,"!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true);
-  await web.locator('.ko-topics-line').click();
+  await web.locator(topicPopupButton).click();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
 if (context.fixture === 'TopicOrder') {
   const initial = `history.replaceState({scroll:{positions:[]},topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topic-messages', 'TopicOrder', context.replayRoot(), { width: 400, height: 900 }, [initial]);
   await context.until(web, "!!document.querySelector('.ko-topics-line-name')");
-  await web.locator('#topics button.ko-topics-line').click();
+  await web.locator(topicPopupButton).click();
   await context.until(web, "!!document.querySelector('#topics .ko-popup')");
   await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
   await context.until(web, "document.querySelector('#topics .ko-popup').textContent.includes('Checks')");
@@ -2282,7 +2361,7 @@ async function testKoaWebviewWorkLine() {
   const topics = [{ id: target, name: 'Protocol', colour: 1, archived: false }];
   const posted = [{ ...items[3], seq: 0, topic: target }, item(1, [postStep], { final: false, stop: '' })];
   await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},turn:{since:${start},from:0}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
-  const narrow = web.locator('#topics > button.ko-topics-line');
+  const narrow = web.locator(topicPopupButton);
   if (await narrow.count()) await narrow.click({ timeout: 5000 });
   await web.locator('#topics .ko-topic', { hasText: 'Protocol' }).click({ timeout: 5000 });
   await capture('post', "document.querySelector('.koa-work-line .koa-work-summary')?.textContent==='Protocol'");

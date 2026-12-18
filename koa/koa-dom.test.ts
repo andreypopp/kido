@@ -1350,17 +1350,18 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.deepEqual(calls,[['/topics/name',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topics/merge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
-test('wide topic titles are plain text and fresh topics have only a narrow title', async () => {
+test('topic titles link to Inbox and the fresh view has only a narrow Inbox heading', async () => {
   const root = fileURLToPath(new URL('.', import.meta.url));
   const compiled = await build({
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
       const host={},topics=mountTopics(host),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
-      const model={rows:[row],current:row.id,allId:'all',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
+      const all='all',model={rows:[row],current:row.id,inboxHref:'?topic=all',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
-      topics.render({...model,current:model.allId});const fresh=host.html;
-      topics.render({...model,current:model.allId,form:'narrow'});const narrow=host.html;
-      topics.render(undefined);globalThis.markup={wide,fresh,narrow,absent:host.html};
+      topics.render({...model,rows:[{type:'provisional',id:row.id}]});const provisional=host.html;
+      topics.render({...model,current:all});const fresh=host.html;
+      topics.render({...model,current:all,form:'narrow'});const narrow=host.html;
+      topics.render(undefined);globalThis.markup={wide,provisional,fresh,narrow,absent:host.html};
     `, resolveDir: root },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
     alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
@@ -1372,10 +1373,13 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
     } }],
   });
   const markup = runInNewContext(compiled.outputFiles[0].text + ';markup', { require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
-  assert.match(markup.wide, /<div class="ko-topics-line" data-topic-colour="0"><span class="ko-topics-line-name">Alpha<\/span><\/div>/);
-  assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line"/);
+  assert.match(markup.wide, /class="ko-topics-line ko-topic-title" data-topic-colour="0"/);
+  assert.match(markup.wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox".*<span class="ko-topics-line-name">Alpha<\/span>/);
+  assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line/);
+  assert.match(markup.provisional, /aria-label="Inbox".*<span class="ko-topics-line-name">New topic<\/span>/);
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
   assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*Inbox/);
+  assert.doesNotMatch(markup.narrow, /<a /);
   assert.equal(markup.absent, '');
 });
 test('a turn that ends before the next frame hides the work line instead of showing the stale open steps', async () => {

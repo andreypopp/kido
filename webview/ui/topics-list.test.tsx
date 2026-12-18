@@ -241,7 +241,8 @@ test('the no-topic group stands between live and archived topics', () => {
 
 test('the narrow line names the topic and counts the other live ones', () => {
   const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
-  assert.match(markup, /^<button type="button" tabindex="-1" class="ko-topics-line" data-topic-colour="1"/);
+  assert.match(markup, /^<div class="ko-topics-line ko-topic-title" data-topic-colour="1"/);
+  assert.match(markup, /aria-label="Inbox".*<button type="button" class="ko-topics-line-open" tabindex="0"/);
   assert.match(markup, /ko-topics-line-name">a</);
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);
@@ -249,9 +250,11 @@ test('the narrow line names the topic and counts the other live ones', () => {
   assert.equal(list([], 'missing', 'narrow'), '');
 });
 
-test('the title of the wide form is the topic\'s name in its colour, with no control', () => {
-  assert.equal(renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} />), '<div class="ko-topics-line" data-topic-colour="3"><span class="ko-topics-line-name">a</span></div>');
-  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} />), />New topic</);
+test('the wide title has an Inbox link and keeps the topic name and colour', () => {
+  const wide = renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} onInbox={() => {}} />);
+  assert.match(wide, /data-topic-colour="3"/);
+  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox".*<span class="ko-topics-line-name">a<\/span>/);
+  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
 });
 
 test('the selected topic lists its children as rows and the others show dots', () => {
