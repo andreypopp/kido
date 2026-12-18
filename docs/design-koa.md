@@ -2576,8 +2576,14 @@ field. Messages stand oldest first. Only posts and user messages
 show: no run, step, notice or topicless row, and no work line, no
 "new messages" line and no Latest (user decisions). The user
 message and a read post are cut after 3 lines and an unread post
-after 6, with a "more" control that opens it in place; a find match
-inside a cut opens it the same way. A time is a clock time for
+after 6. A cut message fades out over the last line height of its
+box through an alpha mask on its content, with no ellipsis and no
+line clamp, so a line that the edge slices is only a faint trace in
+every Markdown block and on every fill (user request; the stops are
+the designer's, in `koa/page/page.css`). The time, the dot, the bar
+and the band are outside the mask. A message that fits has no fade.
+Only the 6-line cut has a "more" control, which opens it in place; a
+find match inside a cut opens it the same way. A time is a clock time for
 today and the widget's day label for an earlier day.
 
 The Inbox reads nothing: no scroll, focus, "more" or find marks a
@@ -2637,7 +2643,12 @@ the pending switch.
 
 The new-topic composer is the first row of the Inbox, with its foot
 line, and it scrolls with the threads, in the wide and the narrow
-form (user decision); in a topic's chat it is the bottom dock.
+form (user decision); in a topic's chat it is the bottom dock. The
+widget has one top in every view, so no row of it moves at a view
+switch (user report). In the wide form the composer's band starts at
+the pane's top, and its first line has its middle on the head's
+centreline, with the "Inbox" heading and a topic's title (design
+ruling).
 
 The name of the thread at the top stays in sight while the user
 scrolls (design ruling). In a wide pane the title is `position:

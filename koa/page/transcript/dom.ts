@@ -109,25 +109,33 @@ export function inboxRow(ctx: Ctx, el: HTMLElement) {
         if (el.dataset.preview !== preview.type) el.dataset.preview = preview.type;
         const expanded = ctx.previewExpanded(row.key);
         el.classList.toggle('ko-inbox-expanded', expanded);
+        content = expanded ? undefined : body;
+        if (expanded) delete body.dataset.previewCut;
         if (preview.type === 'unread' && !expanded) {
-          content = body;
           if (!more) {
             more = node('button', 'more', 'ko-inbox-more');
             more.type = 'button'; more.hidden = true; more.setAttribute('aria-label', 'Show full reply');
           }
           more.onclick = () => ctx.expandPreview(row.key);
           if (more.parentElement !== el) el.append(more);
-        } else { more?.remove(); content = undefined; }
+        } else more?.remove();
         ctx.mark(el);
       } else if (el.dataset.preview !== undefined) {
+        if (content) delete content.dataset.previewCut;
         delete el.dataset.preview; el.classList.remove('ko-inbox-expanded'); more?.remove(); content = undefined; ctx.mark(el);
       }
     },
     measure() {
-      const button = more;
-      if (!button || !content) return;
-      const hidden = content.scrollHeight <= content.clientHeight + 1;
-      if (button.hidden !== hidden) return () => { button.hidden = hidden; };
+      const body = content;
+      if (!body) return;
+      const button = more?.parentElement === el ? more : undefined;
+      const cut = body.scrollHeight > body.clientHeight + 1;
+      if (cut === (body.dataset.previewCut !== undefined) && (!button || button.hidden === !cut)) return;
+      return () => {
+        if (cut) body.dataset.previewCut = '';
+        else delete body.dataset.previewCut;
+        if (button) button.hidden = !cut;
+      };
     },
   };
 }

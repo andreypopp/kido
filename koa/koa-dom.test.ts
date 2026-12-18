@@ -350,6 +350,29 @@ test('a built-in from all topics neither mints nor selects a topic', async () =>
   assert.equal(body?.topic, undefined);
   assert.equal(evaluate('topics.shown().type'), 'all');
 });
+test('Inbox masks only overflowing previews and offers more only on an unread reply', async () => {
+  const app = await page(undefined, 'raw');
+  const result = app.run(`JSON.stringify(['user','read','unread'].map(type => {
+    const row = node('div'), body = node('div');
+    let expanded = false;
+    const preview = inboxRow({...transcript.ctx, previewExpanded:()=>expanded}, row);
+    const data = {key:'preview',preview:{topic:'aaaaaaaa',type}};
+    const sample = () => ['previewCut' in body.dataset, row.children.some(child=>child.classList.contains('ko-inbox-more')&&!child.hidden)];
+    row.append(body); body.clientHeight = body.scrollHeight = type==='unread'?108:54;
+    preview.paint(data,body); preview.measure()?.();
+    const fits = sample();
+    body.scrollHeight += 18; preview.measure()?.();
+    const cut = sample();
+    expanded = true; preview.paint(data,body); preview.measure()?.();
+    return [fits,cut,sample()];
+  }))`);
+  assert.deepEqual(JSON.parse(String(result)), [
+    [[false, false], [true, false], [false, false]],
+    [[false, false], [true, false], [false, false]],
+    [[false, false], [true, true], [false, false]],
+  ]);
+});
+
 test('Inbox renders one stable thread per live topic and opens a thread on click', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });

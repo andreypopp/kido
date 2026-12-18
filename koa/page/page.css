@@ -55,7 +55,6 @@ body::before{content:'';position:fixed;inset:0 0 auto;height:var(--ko-inset-top,
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
 #items{isolation:isolate;--thread-time:round(calc(var(--px) * 64),1px)}
-body:has(#transcript > #dock) #topics[data-form=wide]>.ko-topics{top:calc(round(calc(var(--px) * 14),1px) + 2 * var(--s-3) + (var(--lh-ui) - var(--h-path)) / 2 + var(--ko-inset-top,0px))}
 #gauge{top:var(--ko-inset-top,0px);max-width:var(--h-title)}
 .ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg);gap:var(--s-4)}
 #items .ko-topic-group::before{display:none}
@@ -77,13 +76,20 @@ body:has(#topics[data-form=wide]) .ko-topic-group{position:sticky;top:var(--ko-i
 .row[data-preview]>.message-time>:is(.ko-time,.waiting-mode){font:var(--fs-mini)/var(--lh-ui) var(--code);min-width:0;white-space:nowrap}
 .row[data-preview]:not(.ko-inbox-expanded)>:is(.msg,.t){max-height:3lh;overflow:hidden}
 .row[data-preview=unread]:not(.ko-inbox-expanded)>.msg{max-height:6lh}
+[data-preview-cut]{
+  --preview-mask:linear-gradient(to bottom,#000 calc(100% - 1lh),rgb(0 0 0 / .35) calc(100% - .5lh),transparent calc(100% - .15lh));
+  -webkit-mask-image:var(--preview-mask);
+  mask-image:var(--preview-mask);
+}
+[data-preview-cut] :is(pre,table){overflow-x:hidden}
 .row[data-preview=read]{color:var(--secondary)}
 .waiting[data-preview] .waiting-remove{inset-inline:auto 100%;margin-inline-end:var(--s-2);margin-inline-start:0}
 .row[data-preview=unread]::before{content:'';position:absolute;width:var(--s-3);aspect-ratio:1;border-radius:50%;background:var(--ko-topic);left:calc(-1 * (round(calc(var(--px) * 10),1px) + var(--s-3) / 2));top:calc((1lh - var(--s-3)) / 2)}
 .ko-inbox-more{grid-column:1;justify-self:start;border:0;background:none;color:var(--secondary);padding:0;text-decoration:none}
 .ko-inbox-more:is(:hover,:focus-visible){text-decoration:underline}
 .ko-reply input,.ko-reply .cm-content{min-width:0}
-body:has(#dock[data-selection=all]):not(:has(#topics>.ko-topics-line)) #transcript{padding-top:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
+body:has(#topics[data-form=wide]) #transcript:has(> #dock){padding-top:var(--ko-inset-top,0px)}
+body:has(#topics[data-form=wide]) #transcript>#dock .koa-dock>.ko-band{padding-top:calc((var(--h-title) - var(--lh-ui)) / 2 - var(--s-3))}
 body:has(#topics>.ko-topics-line) #transcript:has(> #dock){padding-top:calc(var(--h-title) + var(--ko-inset-top,0px))}
 #transcript{--reply-height:round(calc(var(--px) * 28),1px)}
 .ko-reply{min-height:calc(var(--lh-ui) + 2 * var(--s-3));margin-inline:calc(var(--side) * -1);padding:var(--s-3) calc(var(--side) + var(--thread-time) + var(--s-6)) var(--s-3) var(--side)}

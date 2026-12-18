@@ -177,7 +177,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (context.fixture === 'Inbox') {
+if (context.fixture === 'Inbox' || context.fixture === 'InboxPreviewCuts') {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
@@ -205,6 +205,55 @@ if (context.fixture === 'Inbox') {
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
   await web.addStyleTag({ content: '.ko-topic-group::after,.ko-topics-line::after{transition:none!important}' });
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'InboxPreviewCuts') {
+    await context.until(web, "!!window.topicsState && document.querySelector('#dock').dataset.selection==='all'");
+    const at = 1700000012000;
+    const cases = [
+      { name: 'mixed', id: 'aaaaaaaa', unread: true, text: 'Here are the changes for the next release.\n\n' +
+        Array.from({ length: 10 }, (_, n) => '- Release check ' + (n + 1)).join('\n') },
+      { name: 'read', id: 'bbbbbbbb', text: 'The service exits without clients.  \nKeep the last active connections open.  \n' +
+        'The verification can now run.  \nSend the result to the team.' },
+      { name: 'user', id: 'cccccccc', user: 'Prepare the release notes.  \nInclude the new window commands.  \n' +
+        'Check the manual page.  \nSend the summary to the release team.' },
+      { name: 'code', id: 'dddddddd', unread: true, text: 'Use these commands to check the build.\n\n~~~sh\n' +
+        Array.from({ length: 12 }, (_, n) => 'make check_' + (n + 1) + ' ARG=' + 'check-argument-'.repeat(10)).join('\n') + '\n~~~' },
+      { name: 'exact', id: 'eeeeeeee', text: 'First line.  \nSecond line.  \nThird line.' },
+    ];
+    const topics = cases.map(({ id, name }, index) => ({ id, name, at: at - index, colour: index, archived: false }));
+    const items = cases.flatMap(({ id, user, text }, index) => [
+      { seq: 2 * index, kind: 'user', at: at - 100, topic: id, text: user ?? 'Check the result.', images: [], attachments: [], final: true, revision: 0 },
+      ...(text ? [{ seq: 2 * index + 1, kind: 'assistant', at, topic: id, blocks: [{ type: 'text', text }], final: true, revision: 0,
+        post: { call: 'check' }, stop: 'stop', error: '' }] : []),
+    ]);
+    const unread = cases.flatMap(({ id, unread }, index) => unread ? [{ topic: id, at: at - 1, count: 1, first: 2 * index + 1 }] : []);
+    await push(`push({...topicsState,sessionId:'inbox-cuts',topics:${JSON.stringify(topics)},turn:undefined});
+      push({type:'reset',epoch:'inbox-cuts',items:${JSON.stringify(items)},more:false});
+      push({type:'unread',epoch:'inbox-cuts',topics:${JSON.stringify(unread)}})`);
+    for (const [{ name, user, unread }, index] of cases.map((entry, index) => [entry, index] as const)) {
+      const selector = '#items>[data-key="' + (user ? 'u' + (2 * index) : 't' + (2 * index + 1) + '.0') + '"]';
+      const row = web.locator(selector), clipped = name !== 'exact', lines = unread ? 6 : 3;
+      await row.waitFor({ timeout: 5000 });
+      const body = row.locator(user ? ':scope>.t' : ':scope>.msg');
+      await context.until(web, `document.querySelector(${JSON.stringify(selector)})?.querySelector(':scope>${user ? '.t' : '.msg'}')?.hasAttribute('data-preview-cut')===${clipped}`);
+      const box = await body.evaluate(el => {
+        const style = getComputedStyle(el), stamp = el.parentElement?.querySelector('.message-time');
+        const code = el.querySelector('pre');
+        return { height: el.clientHeight, line: parseFloat(style.lineHeight), mask: style.maskImage, stamp: stamp && getComputedStyle(stamp).maskImage,
+          horizontal: code && getComputedStyle(code).overflowX };
+      });
+      near(box.height, lines * box.line, .5, name + ' keeps the expected line-height budget');
+      equal(box.mask !== 'none', clipped, name + ' fades only if clipped');
+      equal(box.stamp, 'none', name + ' leaves the timestamp unmasked');
+      equal(await row.locator('.ko-inbox-more:visible').count(), unread ? 1 : 0, name + ' only offers more for unread overflow');
+      if (name === 'code') equal(box.horizontal, 'hidden', 'A clipped code block does not scroll sideways');
+      await row.scrollIntoViewIfNeeded();
+      for (const theme of ['light', 'dark'] as const) {
+        await context.setTheme(theme);
+        await context.pageSnapshot(name + '-' + theme, context.fixture, selector, { top: 4, bottom: 4, left: 16, right: 4 });
+      }
+    }
+    return;
+  }
   const capture = (name: string) => captureThemes(context, name);
   const a = '#items>[data-key="reply:aaaaaaaa"]';
   const firstExtra = '#items>[data-key="reply:00000001"]';
@@ -634,6 +683,49 @@ if (context.fixture === 'TopicsWidget') {
     return;
   }
   await advance(); await context.until(web, `!!document.querySelector('#topics .ko-topic[data-topic-colour="1"] .ko-dots')`);
+  if (!context.selection || context.selection.has('stationary')) {
+    const topic = '#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)', inbox = '#topics .ko-topic-all';
+    const rows = (list: ReturnType<Page['locator']>) => list.evaluate(node => ({
+      top: node.getBoundingClientRect().top,
+      rows: [...node.querySelectorAll('.ko-topic,.ko-topic-date,.ko-topic-label')].map(row => {
+        const label = row.querySelector('.ko-topic-name')?.textContent ?? row.firstChild?.textContent;
+        const { top, height } = row.getBoundingClientRect();
+        return [label, top, height];
+      }),
+    }));
+    const middle = (selector: string) => web.locator(selector).evaluate(node => {
+      const { top, height } = node.getBoundingClientRect();
+      return top + height / 2;
+    });
+    const switchTo = async (target: string, selection: string) => {
+      await web.locator(target).click();
+      await web.mouse.move(8, 8);
+      await context.until(web, `document.querySelector('#dock').dataset.selection===${JSON.stringify(selection)}&&!document.querySelector('#presentation')`);
+      await ready(web);
+    };
+    for (const width of [1080, 800]) {
+      const narrow = width < 960, form = narrow ? 'narrow' : 'wide', line = web.locator('#topics>button.ko-topics-line');
+      const list = web.locator(narrow ? '#topics .ko-popup .ko-topics' : '#topics>.ko-topics');
+      await web.setViewportSize({ width, height: 800 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
+      const open = async () => { if (narrow) await line.click(); await list.waitFor(); await web.mouse.move(8, 8); await ready(web); };
+      await open(); await switchTo(inbox, 'all'); await open();
+      equal(await list.locator('.ko-topic-kid').count(), 0, 'Use a topic with no children for the full-widget comparison');
+      const start = await rows(list);
+      const heading = narrow ? undefined : await middle(inbox);
+      if (heading !== undefined) near(await middle('#prompt .cm-line'), heading, .5, 'The first composer line centres on the Inbox heading');
+      await switchTo(topic, 'topic'); await open();
+      const chat = await rows(list);
+      if (heading !== undefined) near(await middle('#topics>div.ko-topics-line'), heading, .5, 'The topic title centres on the same line');
+      await switchTo(inbox, 'all'); await open();
+      equal(await rows(list), start, `${form}: the widget rows return to the same positions in Inbox`);
+      equal(chat, start, `${form}: the widget rows stay in place when opening a topic without children`);
+      await switchTo(topic, 'topic');
+    }
+    context.captured.add('stationary');
+    await web.setViewportSize({ width: 1080, height: 800 });
+    await context.until(web, "!!document.querySelector('#topics>div.ko-topics-line')"); await ready(web);
+  }
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The wide transcript starts 14 px below the 40 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===40&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),row=document.querySelector('#topics>.ko-topics .ko-topic').getBoundingClientRect();return Math.abs(title.top+title.height/2-row.top-row.height/2)<=1})()"),true,'The title and first widget row share a centre line');

@@ -246,7 +246,9 @@ The layers for a topic rule:
   Inbox mockup in the wide and the narrow form, "more", a filled
   reply field, a waiting prompt, a stuck title, the popup, a long
   windowed list, a resize with a focused field and an empty Inbox,
-  with a geometry check of the mockup's edges and gaps). The list's
+  with a geometry check of the mockup's edges and gaps, and of a
+  widget that does not move at a view switch) and `InboxPreviewCuts`
+  (the fade of a cut message in each block kind). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 
