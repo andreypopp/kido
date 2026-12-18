@@ -63,13 +63,13 @@ function args(body: string): unknown[] | undefined {
   }
 }
 
-function routing(modules: Record<string, Module>, build: string, idleMs = 30_000) {
+function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, admission?: RpcAdmission["wait"]) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
   return {
     handle(request: IncomingMessage, response: ServerResponse): boolean {
       const target = request.url;
       if (!target?.startsWith("/@rpc/")) return false;
-      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal).catch((error: unknown) => {
+      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, admission).catch((error: unknown) => {
         if (response.destroyed) return;
         if (response.headersSent) response.destroy();
         else json(response, 500, errorBody(error));
@@ -87,7 +87,7 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
   return routing(modules, build, idleMs).handle;
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal) {
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, admission?: RpcAdmission["wait"]) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -97,6 +97,10 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     response.write(diagnosticsFrame(diagnostic));
     streams.add(response);
     response.once("close", () => streams.delete(response));
+    return;
+  }
+  if (admission && !await admission(response)) {
+    if (!response.destroyed) response.writeHead(503).end();
     return;
   }
   const uploadPath = /^\/@rpc\/@upload\/([^/]+)\/([^/]+)$/.exec(url.pathname);
@@ -450,7 +454,7 @@ export function register(modules: Record<string, Module>, install: Install, docu
   app = { modules, install, document };
 }
 
-let serving: { build: string; document: string; route: ReturnType<typeof routing>; view?: Webview } | undefined;
+let serving: { build: string; document: string; route: ReturnType<typeof routing>; admission?: RpcAdmission["wait"]; view?: Webview } | undefined;
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
@@ -458,7 +462,7 @@ const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnos
 function replacePage(state: NonNullable<typeof serving>, modules: Record<string, Module>, build: string, document: string): boolean {
   if (state.build === build) return false;
   state.route.retire();
-  Object.assign(state, { build, document, route: routing(modules, build) });
+  Object.assign(state, { build, document, route: routing(modules, build, undefined, state.admission) });
   return true;
 }
 
@@ -507,7 +511,37 @@ export async function refresh(): Promise<"current" | "page" | "server"> {
   return replacePage(state, modules, build, document) ? "page" : "current";
 }
 
-export async function serve(options?: { target?: "pane" | "browser" }): Promise<Webview> {
+type RpcAdmission = ReturnType<typeof rpcAdmission>;
+
+export function rpcAdmission() {
+  let state: "pending" | "ready" | "stopped" = "pending";
+  const pending = new Set<() => void>();
+  return {
+    wait(response: ServerResponse) {
+      if (state !== "pending") return state === "ready";
+      return new Promise<boolean>(resolve => {
+        const wake = () => {
+          pending.delete(wake);
+          response.off("close", wake);
+          resolve(state === "ready" && !response.destroyed);
+        };
+        pending.add(wake);
+        response.once("close", wake);
+      });
+    },
+    ready() {
+      if (state !== "pending") return;
+      state = "ready";
+      for (const wake of pending) wake();
+    },
+    stop() {
+      state = "stopped";
+      for (const wake of pending) wake();
+    },
+  };
+}
+
+export async function serve(options?: { target?: "pane" | "browser"; admission?: RpcAdmission["wait"] }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
   let build: string, document: string;
@@ -522,7 +556,8 @@ export async function serve(options?: { target?: "pane" | "browser" }): Promise<
     build = installed.build;
     document = await publishedDocument(path, manifest, before);
   }
-  const state: NonNullable<typeof serving> = { build, route: routing(modules, build), document };
+  const { admission } = options ?? {};
+  const state: NonNullable<typeof serving> = { build, route: routing(modules, build, undefined, admission), document, admission };
   serving = state;
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];
@@ -536,7 +571,10 @@ export async function serve(options?: { target?: "pane" | "browser" }): Promise<
   state.view = view;
   if (view.surface?.type === "terminal") {
     view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
-    if (view.supported) await view.show();
+    if (view.supported) {
+      try { await view.show(); }
+      catch (error) { await view.close(false); throw error; }
+    }
   }
   return view;
 }

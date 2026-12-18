@@ -21,18 +21,23 @@ test("koapp dev swaps documents, checks edits and restarts the server in place",
   const notes = join(dir, "notes.ts");
   const extra = join(dir, "extra.ts");
   const server = (text: string) => `"use server";
-let count = 0;
-export async function read() { return { text: ${JSON.stringify(text)}, count: ++count, pid: process.pid }; }
+let count = 0, text: string;
+export async function read() { return { text, count: ++count, pid: process.pid }; }
 export async function fail(): Promise<void> {
   try { throw new Error("map check"); }
   catch (error) { process.stderr.write((error as Error).stack + "\\n"); throw error; }
 }
 export async function refreshBuild() {
-  const { refresh } = await import("@kido/app");
+  const { refresh } = await import("ko:app");
   const { readFile } = await import("node:fs/promises");
   const { build } = JSON.parse(await readFile(new URL("./build.json", import.meta.url), "utf8")) as { build: string };
   return { build, result: await refresh() };
 }
+import { onInit } from "ko:app";
+onInit(async (_, { argv }) => {
+  if (argv.length) throw new Error("Dev flags reached the app");
+  text = ${JSON.stringify(text)};
+});
 `;
   const browser = (text: string) => `import { read } from "./notes.ts"; document.title = ${JSON.stringify(text)} + (await read()).text;`;
   const hook = join(dir, "hook.mjs");

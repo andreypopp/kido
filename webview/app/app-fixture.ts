@@ -1,11 +1,30 @@
 import assert from "node:assert/strict";
 import { spawn, type SpawnOptionsWithStdioTuple } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 
+export async function scratch(t: TestContext) {
+  const build = join(import.meta.dirname, "build");
+  await mkdir(build, { recursive: true });
+  const dir = await mkdtemp(join(build, "test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export function fakeBrowserPath(cwd: string): string {
+  const bin = join(cwd, "browser-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, process.platform === "darwin" ? "open" : "xdg-open"),
+    `#!/bin/sh\nif [ -n "$APP_OPEN_LOG" ]; then printf '%s\\n' "$1" > "$APP_OPEN_LOG"; fi\n`, { mode: 0o755 });
+  return `${bin}:${process.env.PATH}`;
+}
+
 export function browserChild(t: TestContext, command: string, args: string[], { cwd, env }: { cwd: string; env?: NodeJS.ProcessEnv }) {
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env, TMPDIR: cwd };
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: fakeBrowserPath(cwd), ...env, TMPDIR: cwd };
   delete childEnv.KO_PANE;
   delete childEnv.KO_PANE_TOKEN;
   const child = spawn(command, args, { cwd, env: childEnv,

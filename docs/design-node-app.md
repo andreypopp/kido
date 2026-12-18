@@ -1,4 +1,4 @@
-# Node apps: `@kido/app` and `koapp`
+# Node apps: `ko:app` and `koapp`
 
 An app is TypeScript. Its primary runtime is the browser: the entry
 runs in the page pane's WebKit view. A module whose first statement
@@ -31,15 +31,19 @@ the port of the rest of koa and of kodiff is plans/node-app.md.
 
 ## The pieces
 
-The package is `webview/app/`, `@kido/app`, beside the webview SDK
+The package is `webview/app/`, `ko:app`, beside the webview SDK
 (`webview/index.ts`), which it uses. It is not published.
 
 - `client.ts`: the browser runtime: the stub factories, `url`,
   `onProgress` and `RpcError`.
-- `server.ts`: the Node runtime: the dispatcher, `serve`, `encoded`,
-  `RpcError`, and the registration and dev hooks of the runner.
-- `app.ts`: the server side of `@kido/app`, with only the names that
-  an app uses. The runner's hooks are not in it, so `@kido/app`
+- `server.ts`: the Node runtime: the dispatcher, the served page,
+  `encoded`, `RpcError`, and the registration and dev hooks of the
+  runner.
+- `lifecycle.ts`: `onInit`, `stop`, and the runtime's start and
+  stop.
+- `args.ts`: the argument spec, its types and the runtime's parser.
+- `app.ts`: the server side of `ko:app`, with only the names that
+  an app uses. The runner's hooks are not in it, so `ko:app`
   gives an app no way to enable the dev route.
 - `types.ts`: `Upload`, the one type that both halves export. It
   has no imports.
@@ -52,8 +56,10 @@ The package is `webview/app/`, `@kido/app`, beside the webview SDK
 - `examples/shelf/`: an example app that uses every form of the API.
 - `webview/document.ts`: the inline document and its hash.
 
-`@kido/app` resolves through the build, not through `package.json`:
+`ko:app` resolves through the build, not through `package.json`:
 an app outside the package has no `node_modules` link to it. The
+scheme says so, as `node:` does, and no npm package can take the
+name. The
 plugin maps the name to `client.ts` in the browser bundle and to
 `app.ts` in the server bundle, and each generated tsconfig has
 the same mapping in `paths`. A module that both halves import and
@@ -133,17 +139,53 @@ that shows the page.
 
 **The start.** The generated server entry imports every server
 module statically and registers each under its id, so no request
-runs before every module is evaluated. It then calls `serve()`, or
-imports the app's own server main (`--main`), which calls `serve`
-itself. `serve` makes the `node:http` server and gives it to the
-SDK's `webview()`, so the surface, `status`, `end` and `close` stay
-the SDK's. It answers `/@rpc/` and serves the document for a GET of
-`/` with any query; everything else is 404. It has no raw handler:
+runs before every module is evaluated. A module of the server graph
+registers its startup with `onInit` while the bundle evaluates; a
+later call throws, because the start has already read the specs.
+The entry then starts the app, or imports the app's own server main
+(`--main`, until koa moves to `onInit`), which serves itself. The
+server is a `node:http` server that the runtime gives to the SDK's
+`webview()`, so the surface, `status`, `end` and `close` stay the
+SDK's. It answers `/@rpc/` and serves the document for a GET of `/`
+with any query; everything else is 404. It has no raw handler:
 calls, streams, uploads and byte calls carry everything. In a
-terminal pane, `serve` shows the page over the terminal, so an app
-started in a shell appears.
+terminal pane the runtime shows the page over the terminal, so an
+app started in a shell appears.
 
-An installed server serves only a page built beside it. `serve`
+**Arguments.** The runtime parses the arguments against the specs
+of every `onInit` and its own `--ko-` options before it serves
+anything, so a usage error (124) or `--help` (0) never opens a
+page. One parser and one help text serve every module of the app,
+so a conflict between two specs is the app's fault and exits 1 at
+the start. The grammar is strict on purpose: short options take no
+clusters and no attached values, and a value that starts with `-`
+needs `--name=VALUE`, so a mistyped option never becomes a value.
+The runtime's own options have the prefix `--ko-` and never reach
+the app's `argv`, which an app keeps only to restart itself with
+the same arguments.
+
+**Init.** The runtime serves and shows the page first, then runs
+the inits one after the other in the bundle's evaluation order.
+Calls and streams wait until the last init resolves, so a function
+never sees a half-started app; once a stop starts, they get 503 and
+the held ones are released, so no function runs against resources
+that a teardown releases. The document does not wait: a page
+shows its own starting state, and an init stays short and moves
+long work to the background. A rejected init stops the start: the
+teardowns of the inits before it run with the reason `failed`, and
+the exit is 1, or 124 for `UsageError`, the rule between options
+that a spec cannot say.
+
+**Stop.** The runtime owns `SIGTERM`, `SIGINT`, `SIGHUP` and the
+view's end, so an app installs no handler of its own; an app stops
+itself with `stop`. The teardowns run in reverse order under one
+deadline of 5 s for all, so a hung teardown cannot keep a pane's
+program alive. The reason is the teardown's argument and not state
+of the app, because it exists only at the stop. The close keeps
+webview mode only for `restart`, where the next process shows the
+same page. A second signal during a stop changes nothing.
+
+An installed server serves only a page built beside it. The start
 reads the manifest, the document and the manifest again ("The
 build"); a manifest that names another server hash, or none, makes
 the start fail, so an old server never serves a new page that would
@@ -153,7 +195,7 @@ page-only rebuild made it newer than the bundle's own. Dev's
 placeholder after a failed first build is its own case, with no
 manifest.
 
-**Refresh.** `refresh()` (server side, in `@kido/app`) takes a
+**Refresh.** `refresh()` (server side, in `ko:app`) takes a
 newer install without a restart, for an app with a reload command
 such as koa's `/reload`. It answers from the installed manifest:
 `server` when the server hash differs, and then nothing changes,
@@ -302,7 +344,7 @@ functions and calls them.
 
 ```ts
 "use server";
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 export async function read(path: string): Promise<{ text: string }> { … }
 export async function* watch(path: string, signal?: AbortSignal): AsyncGenerator<{ text: string }> { … }
 export async function attach(name: string, file: Upload): Promise<{ bytes: number }> { … }
@@ -310,7 +352,7 @@ export async function image(id: string): Promise<Blob> { return openAsBlob(pathO
 ```
 
 ```ts
-import { url, onProgress } from "@kido/app";
+import { url, onProgress } from "ko:app";
 import { read, watch, attach, image } from "./notes.ts";
 const { text } = await read("/tmp/a.md");
 for await (const { text } of watch("/tmp/a.md")) show(text);
@@ -528,4 +570,4 @@ and the 95th percentile of received, applied and frame within 5% or
 - Streamed request bodies in ko's proxy. With them, `Upload` uses one
   request in place of the chunks, with no change for an app.
 - The loopback WebSocket bridge, until an app needs it.
-- Publication of `@kido/app` or `koapp` outside this repository.
+- Publication of `ko:app` or `koapp` outside this repository.

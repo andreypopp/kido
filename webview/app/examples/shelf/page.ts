@@ -1,4 +1,4 @@
-import { onProgress, url } from "@kido/app";
+import { onProgress, url } from "ko:app";
 import { add, changes, image, list, remove } from "./shelf.ts";
 import "./page.css";
 

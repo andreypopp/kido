@@ -1,6 +1,6 @@
 "use server";
 
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 
 export interface Note {
   text: string;

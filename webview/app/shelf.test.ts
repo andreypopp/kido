@@ -16,7 +16,10 @@ test("the installed shelf lists, watches and transfers an image", async t => {
   await copyFile(join(import.meta.dirname, "../theme.css"), join(dir, "theme.css"));
   const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(import.meta.dirname, "cli.ts"), ...args], { cwd: dir, timeout: 5000 });
   await cli(["build", `${shelf}/page.ts`, "--name", "shelf", "--out", out]);
-  const child = browserChild(t, join(out, "bin/shelf"), [], { cwd: dir, env: { SHELF_DIR: join(dir, "images") } });
+  const launcher = join(out, "bin/shelf");
+  await assert.rejects(promisify(execFile)(launcher, ["extra"], { cwd: dir, timeout: 5000 }),
+    { code: 124, stdout: "", stderr: /Extra positional argument: extra/ });
+  const child = browserChild(t, launcher, [], { cwd: dir, env: { SHELF_DIR: join(dir, "images") } });
   const origin = await child.address();
   const native = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (path: string, init?: RequestInit) => native(new URL(path, origin), {

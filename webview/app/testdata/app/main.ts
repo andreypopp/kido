@@ -1,4 +1,4 @@
-import { refresh, serve } from "@kido/app";
+import { refresh, serve } from "../../server.ts";
 import { read } from "./notes.ts";
 
 if (process.argv.includes("--fail")) throw new Error("installed stack check");

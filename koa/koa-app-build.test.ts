@@ -35,7 +35,7 @@ test('the app plugin identifies upload positions and byte results', async t => {
   const kinds: unknown[] = [];
   const compile = (bundle: boolean) => build({
     absWorkingDir: dir, entryPoints: [file], bundle, write: false, format: 'esm', logLevel: 'silent',
-    plugins: [appPlugin({ root: dir, tsconfig: config, typescript, build: 'test', found: ({name, kind}) => kinds.push([name, kind]) })],
+    plugins: [appPlugin({ root: dir, tsconfig: config, typescript, build: 'test', found: ({ exports }) => kinds.push(...exports.map(({ name, kind }) => [name, kind])) })],
   });
   const { outputFiles } = await compile(false);
   assert.deepEqual(kinds, [

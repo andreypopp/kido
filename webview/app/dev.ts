@@ -27,9 +27,9 @@ export async function dev(o: AppOptions & { runtime: "external" }, resume: boole
   const inputs = ({ browserInputs, serverInputs, html }: State) => [...browserInputs, ...serverInputs, ...(html ? [html] : [])];
   async function build() {
     const result = await buildApp(o);
-    const { exports, browserInputs, serverInputs } = result;
+    const { modules, browserInputs, serverInputs } = result;
     const assembled = await assemble(o, { ...result, script: script + result.script });
-    const newer: State = { exports, browserInputs, serverInputs, build: assembled.build, server: assembled.server, html: htmlInput };
+    const newer: State = { modules, browserInputs, serverInputs, build: assembled.build, server: assembled.server, html: htmlInput };
     return { assembled, newer };
   }
   function buildError(error: unknown) {

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout } from "node:timers/promises";
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 
 const configured = process.env.SHELF_DIR;
 const dir = configured || await mkdtemp(join(tmpdir(), "kido-shelf-"));

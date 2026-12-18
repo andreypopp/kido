@@ -1,4 +1,4 @@
-import { RpcError, url } from "@kido/app";
+import { RpcError, url } from "ko:app";
 import "./page.css";
 import { events, nullable, picture, read, save } from "./notes.ts";
 

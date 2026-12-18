@@ -1,5 +1,5 @@
 {
-  "name": "@kido/app",
+  "name": "kido-app",
   "type": "module",
   "private": true,
   "exports": "./server.ts",

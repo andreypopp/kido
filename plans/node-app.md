@@ -163,7 +163,10 @@ the help text. `values` repeats. `one` positionals come first, then
 the start. The grammar is the present one: `--name VALUE` or
 `--name=VALUE`, where a value that starts with `-` needs the second
 form; `--` ends the options; an unknown option, a repeated `value`
-and a missing or extra positional are usage errors. An init gets
+and a missing or extra positional are usage errors. A short name
+is one letter: `-x`, or `-x VALUE`; a cluster (`-rc`) and an
+attached value (`-nNAME`, `-n=NAME`) are usage errors. `-h` is
+`--help`, so the short name `h` in a spec is a conflict. An init gets
 only the arguments of its own spec. The parser is the runtime's, so
 `node:util`'s is not used and `koa/koa-args.ts` goes.
 

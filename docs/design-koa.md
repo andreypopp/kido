@@ -499,7 +499,7 @@ it.
 
 ### Requests and delivery
 
-koa uses the calls and one stream of `@kido/app`, not a WebSocket
+koa uses the calls and one stream of `ko:app`, not a WebSocket
 (design-node-app.md, "The wire"). The feed is `events` of
 `koa/koa-events.ts`. The page's requests are the server functions of
 `koa/koa-api.ts`, one line for each, which names its scope (root,

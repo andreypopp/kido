@@ -1,24 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { browserChild, buildId } from "./app-fixture.ts";
+import { browserChild, buildId, scratch } from "./app-fixture.ts";
 import { assemble, buildApp, installApp, type AppOptions } from "./build.ts";
 
 const root = import.meta.dirname;
 const cli = (args: string[]) => promisify(execFile)(process.execPath, [join(root, "cli.ts"), ...args], { cwd: root, timeout: 8000 });
-
-async function scratch(t: TestContext) {
-  const build = join(root, "build");
-  await mkdir(build, { recursive: true });
-  const dir = await mkdtemp(join(build, "test-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 test("koapp installs one build and serves its document and RPCs", async t => {
   const out = await scratch(t);
@@ -188,7 +180,7 @@ test("koapp refuses invalid wire types without installing the app", async t => {
   const page = join(dir, "page.ts");
   await writeFile(page, 'export * from "./notes.ts";\n');
   await writeFile(join(dir, "notes.ts"), `"use server";
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 import type { Stats } from "node:fs";
 export async function buffer(value: Buffer) { return value.length; }
 export async function stats(): Promise<Stats> { throw new Error("fixture"); }
@@ -227,7 +219,7 @@ test("koapp refuses an upload parameter on a byte call", async t => {
   const page = join(dir, "page.ts");
   await writeFile(page, 'export { byteUpload } from "./notes.ts";\n');
   await writeFile(join(dir, "notes.ts"), `"use server";
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 export async function byteUpload(value: Upload): Promise<Blob> { return new Blob([value.type]); }
 `);
   await assert.rejects(cli(["build", page, "--out", join(dir, "out")]), { code: 1, message: /byteUpload/ });
@@ -242,11 +234,11 @@ test("koapp isolates Node from the browser graph", async t => {
   await assert.rejects(cli(["check", page]), { code: 1, message: /page\.ts -> .*bridge\.ts -> node:fs/ });
   await writeFile(bridge, 'document.title = process.version;\n');
   await assert.rejects(cli(["check", page]), { code: 1, message: /Cannot find name 'process'/ });
-  await writeFile(bridge, 'import type { serve } from "@kido/app"; export type Server = typeof serve;\n');
-  await assert.rejects(cli(["check", page]), { code: 1, message: /bridge\.ts.*has no exported member 'serve'/ });
+  await writeFile(bridge, 'import type { onInit } from "ko:app"; export type Server = typeof onInit;\n');
+  await assert.rejects(cli(["check", page]), { code: 1, message: /bridge\.ts.*has no exported member 'onInit'/ });
   await writeFile(bridge, 'import { save } from "./notes.ts"; void save(3);\n');
   await writeFile(join(dir, "notes.ts"), `"use server";
-import type { Upload } from "@kido/app";
+import type { Upload } from "ko:app";
 export async function save(source: Upload): Promise<number> { return source.size; }
 `);
   await assert.rejects(cli(["check", page]), { code: 1, message: /bridge\.ts.*number.*not assignable.*Upload/ });

@@ -31,7 +31,7 @@ Start at these owners rather than duplicating their contracts:
 
 - `webview/ko-api.d.ts` is generated from ko's schema (`make schemas`).
 - `webview/index.ts`: pane and browser transports.
-- `webview/app/`: `@kido/app` and `koapp` (design-node-app.md),
+- `webview/app/`: `ko:app` and `koapp` (design-node-app.md),
   which build and serve koa.
 
 `koa/package.json` and its lockfile pin the build and test
