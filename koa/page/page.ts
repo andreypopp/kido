@@ -23,7 +23,7 @@ import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type R
 import type { TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsURL, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
-import { element, node, setText } from './transcript/dom.ts';
+import { element, firstTextBox, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
 import { entries, stepsOf } from './transcript/row-run.ts';
@@ -1076,7 +1076,12 @@ function topicPresentation() {
   const dock = element('dock'), inbox = allTopics() && !sessionsOpen();
   if (root) dock.dataset.selection = topics.shown().type; else delete dock.dataset.selection;
   if (inbox && dock.parentElement !== element('transcript')) { element('transcript').prepend(dock); dockResized(0); }
-  else if (!inbox && dock.parentElement === element('transcript')) { document.body.append(dock); dockResized(dock.getBoundingClientRect().height); }
+  else if (!inbox && dock.parentElement === element('transcript')) {
+    const focused = bottomEditor.hasFocus();
+    document.body.append(dock);
+    if (focused) bottomEditor.focus();
+    dockResized(dock.getBoundingClientRect().height);
+  }
   const topic = activeTopic(), colour = root && topic !== undefined ? topicColour(topic) : undefined;
   for (const id of ['transcript', 'dock']) { if (colour !== undefined) element(id).dataset.topicColour = colour; else delete element(id).dataset.topicColour; }
 }
@@ -1646,7 +1651,7 @@ async function openEditor() {
   finally { editorOpening = false; refreshComposer(); }
 }
 function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
-let commandTopicSend: { topic: TopicId; room: Room; session: string | undefined; view: string; slide: boolean; phase: 'waiting' | 'ready' | 'requested' } | undefined;
+let commandTopicSend: { topic: TopicId; room: Room; session: string | undefined; view: string; slide?: { from?: number }; phase: 'waiting' | 'ready' | 'requested' } | undefined;
 function heldSendId() {
   const pending = commandTopicSend;
   return allTopics() && pending?.view === state.view.id && pending.session === state.sessionId ? pending.room.sendId : undefined;
@@ -1677,7 +1682,7 @@ function selectSentTopic() {
   }
   if (activeTopic() !== pending.topic) return;
   commandTopicSend = undefined;
-  if (pending.slide) transcript.landSend(pending.room);
+  if (pending.slide) transcript.landSend(pending.room, pending.slide.from);
 }
 function mintTopic(): TopicId {
   let id = newTopicId();
@@ -1693,6 +1698,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const slash = /^\s*\//.test(text), probe = target.type === 'new' && slash;
   let minted = target.type === 'new' && !probe ? mintTopic() : undefined;
   const sourceEditor = binding.editor, place = binding.place;
+  const firstLine = allTopics() ? binding.host.querySelector('.cm-line') : undefined;
+  const from = firstLine ? firstTextBox(firstLine).top : undefined;
   const sendingSession = binding.session, origin = binding.view;
   const sendScope = { view: origin, sessionId: sendingSession };
   owner.submitting.add(key);
@@ -1713,16 +1720,20 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     return true;
   };
   const track = (topic: TopicId | undefined) => {
+    if (user && from !== undefined) {
+      draft.sent(files, submitted.attachments);
+      clearDraft();
+    }
     if (place.type === 'reply' && topic && (user || bash)) showTopic(topic, 'sent');
     if (minted && user) {
       transcriptHistory.newTopic(minted);
       showTopic(minted, 'minted');
       submissionKey = draftKey({ type: 'topic', topic: minted }, origin, sendingSession);
       owner.submitting.delete(key); owner.submitting.add(submissionKey);
-    } else if (minted) commandTopicSend = { topic: minted, room, session: sendingSession, view: origin, slide: !!bash, phase: 'waiting' };
+    } else if (minted) commandTopicSend = { topic: minted, room, session: sendingSession, view: origin, slide: bash ? { from } : undefined, phase: 'waiting' };
     const prompt = { id: room.sendId, text, attachments: files, topic };
     const landing = !user && !(bash && !minted) ? { type: 'stay' } as const
-      : place.type === 'reply' ? { type: 'switch' } as const : { type: 'send', topic } as const;
+      : place.type === 'reply' ? { type: 'switch', from } as const : { type: 'send', topic, from } as const;
     transcript.submit(landing, room, () => {
       if (user) draft.sent(files, submitted.attachments);
       if (clearDraft()) {

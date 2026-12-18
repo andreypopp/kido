@@ -13,6 +13,17 @@ export const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: strin
   return result;
 };
 
+export function firstTextBox(el: Element): DOMRect {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), range = document.createRange();
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (!text.textContent?.trim()) continue;
+    range.selectNodeContents(text);
+    const box = range.getClientRects()[0];
+    if (box) return box;
+  }
+  return el.getBoundingClientRect();
+}
+
 export function disclosure(ctx: Ctx, line: HTMLElement, mark: HTMLElement, refs: () => readonly Ref[], open: () => void,
   status: (state: 'idle' | 'breathe' | 'error') => void) {
   type Pending = { type: 'pending'; timer: ReturnType<typeof setTimeout>; scope: string; address: string };
@@ -96,7 +107,7 @@ export type Ctx = {
 export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; dispose(): void };
 
 export function inboxRow(ctx: Ctx, el: HTMLElement) {
-  let content: HTMLElement | undefined, more: HTMLButtonElement | undefined;
+  let content: { body: HTMLElement; lines: number; key: string } | undefined, more: HTMLButtonElement | undefined;
   return {
     paint(row: Row, body?: HTMLElement) {
       const preview = 'preview' in row ? row.preview : undefined, topic = preview?.topic ?? ('topic' in row ? row.topic : undefined);
@@ -109,32 +120,52 @@ export function inboxRow(ctx: Ctx, el: HTMLElement) {
         if (el.dataset.preview !== preview.type) el.dataset.preview = preview.type;
         const expanded = ctx.previewExpanded(row.key);
         el.classList.toggle('ko-inbox-expanded', expanded);
-        content = expanded ? undefined : body;
-        if (expanded) delete body.dataset.previewCut;
-        if (preview.type === 'unread' && !expanded) {
-          if (!more) {
-            more = node('button', 'more', 'ko-inbox-more');
-            more.type = 'button'; more.hidden = true; more.setAttribute('aria-label', 'Show full reply');
-          }
-          more.onclick = () => ctx.expandPreview(row.key);
-          if (more.parentElement !== el) el.append(more);
-        } else more?.remove();
+        content = expanded ? undefined : { body, lines: preview.type === 'unread' ? 6 : 3, key: row.key };
+        if (expanded) { body.style.height = ''; more?.remove(); }
         ctx.mark(el);
       } else if (el.dataset.preview !== undefined) {
-        if (content) delete content.dataset.previewCut;
+        if (content) content.body.style.height = '';
         delete el.dataset.preview; el.classList.remove('ko-inbox-expanded'); more?.remove(); content = undefined; ctx.mark(el);
       }
     },
     measure() {
-      const body = content;
-      if (!body) return;
-      const button = more?.parentElement === el ? more : undefined;
-      const cut = body.scrollHeight > body.clientHeight + 1;
-      if (cut === (body.dataset.previewCut !== undefined) && (!button || button.hidden === !cut)) return;
+      if (!content) return;
+      const { body, lines, key } = content;
+      const limit = lines * parseFloat(getComputedStyle(body).lineHeight);
+      let height = '';
+      if (body.scrollHeight > limit) {
+        const origin = body.getBoundingClientRect().top, range = document.createRange();
+        let line: DOMRect | undefined, bottom = 0, last = 0;
+        const walk = (child: ChildNode): boolean => {
+          let rects: DOMRectList;
+          if (child.nodeType === 3) {
+            range.selectNodeContents(child);
+            rects = range.getClientRects();
+          } else if (child instanceof Element) {
+            if (!child.matches('img,svg,video,canvas,iframe,hr,tr,br,button')) return Array.from(child.childNodes).every(walk);
+            rects = child.getClientRects();
+          } else return true;
+          for (const rect of rects) {
+            if (rect.height <= 0) continue;
+            const centre = (rect.top + rect.bottom) / 2;
+            if (!line || centre <= line.top || centre >= line.bottom) {
+              last = bottom;
+              line = rect;
+            }
+            bottom = Math.max(bottom, rect.bottom - origin);
+            if (bottom > limit) return false;
+          }
+          return true;
+        };
+        if (!Array.from(body.childNodes).every(walk)) height = (last || limit) + 'px';
+      }
+      if (body.style.height === height && (!!height === (more?.parentElement === el))) return;
       return () => {
-        if (cut) body.dataset.previewCut = '';
-        else delete body.dataset.previewCut;
-        if (button) button.hidden = !cut;
+        body.style.height = height;
+        if (!height) { more?.remove(); return; }
+        if (!more) { more = node('button', 'show more', 'ko-more ko-inbox-more'); more.type = 'button'; }
+        more.onclick = event => { event.stopPropagation(); ctx.expandPreview(key); };
+        if (more.parentElement !== el) el.append(more);
       };
     },
   };

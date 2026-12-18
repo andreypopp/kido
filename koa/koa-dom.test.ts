@@ -350,27 +350,36 @@ test('a built-in from all topics neither mints nor selects a topic', async () =>
   assert.equal(body?.topic, undefined);
   assert.equal(evaluate('topics.shown().type'), 'all');
 });
-test('Inbox masks only overflowing previews and offers more only on an unread reply', async () => {
-  const app = await page(undefined, 'raw');
-  const result = app.run(`JSON.stringify(['user','read','unread'].map(type => {
-    const row = node('div'), body = node('div');
-    let expanded = false;
-    const preview = inboxRow({...transcript.ctx, previewExpanded:()=>expanded}, row);
-    const data = {key:'preview',preview:{topic:'aaaaaaaa',type}};
-    const sample = () => ['previewCut' in body.dataset, row.children.some(child=>child.classList.contains('ko-inbox-more')&&!child.hidden)];
-    row.append(body); body.clientHeight = body.scrollHeight = type==='unread'?108:54;
+test('Inbox offers show more for every cut preview without reading or switching topics', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate("for(const record of records)apply(record);renderDirty();window.requests=[];fetchJSON=async path=>{window.requests.push(path);return {}}");
+  const result = evaluate(`JSON.stringify(['user','read','unread'].map(type => {
+    const row = node('div'), body = node('div'), text = node('span');
+    const data = {key:'preview:'+type,preview:{topic:'aaaaaaaa',type}};
+    const preview = inboxRow({...transcript.ctx, expandPreview:key=>{transcript.expandPreview(key);preview.paint(data,body)}}, row);
+    const more = () => row.children.find(child=>child.classList.contains('ko-inbox-more'));
+    const lines = type==='unread'?6:3;
+    body.getBoundingClientRect = () => ({top:0}); Object.defineProperty(text,'nodeType',{value:3});
+    row.append(body); body.append(text); body.scrollHeight = lines * 20;
     preview.paint(data,body); preview.measure()?.();
-    const fits = sample();
-    body.scrollHeight += 18; preview.measure()?.();
-    const cut = sample();
-    expanded = true; preview.paint(data,body); preview.measure()?.();
-    return [fits,cut,sample()];
+    const fits = [body.style.height,more()?.textContent ?? null];
+    body.scrollHeight += 20;
+    text.rects = Array.from({length:lines+1},(_,i)=>({top:20*i,bottom:20*i+14,height:14}));
+    preview.measure()?.();
+    const cut = [body.style.height,more()?.textContent ?? null];
+    let stopped = false;
+    more()?.onclick({stopPropagation:()=>{stopped=true}});
+    renderDirty();
+    return [fits,cut,[body.style.height,more()?.textContent ?? null,stopped]];
   }))`);
   assert.deepEqual(JSON.parse(String(result)), [
-    [[false, false], [true, false], [false, false]],
-    [[false, false], [true, false], [false, false]],
-    [[false, false], [true, true], [false, false]],
+    [['', null], ['54px', 'show more'], ['', null, true]],
+    [['', null], ['54px', 'show more'], ['', null, true]],
+    [['', null], ['114px', 'show more'], ['', null, true]],
   ]);
+  assert.equal(evaluate("topics.shown().type"), 'all');
+  assert.equal(evaluate("JSON.stringify(window.requests)"), '[]');
 });
 
 test('Inbox renders one stable thread per live topic and opens a thread on click', async () => {

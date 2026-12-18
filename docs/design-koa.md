@@ -1369,7 +1369,11 @@ cannot fight the reader.
 - The *tail* is the landing's lead row (the sent row) and every row
   under it. It starts fully visible directly above the editor: on
   the top edge of the stack over the dock (Latest, the work line,
-  else the band). Its offset is that *distance*. A
+  else the band). A send from the Inbox, from a thread's reply field
+  or its composer, is different: only the sent row moves, from the
+  first text line of the field that sent it, read before the switch,
+  and every other row stands at its place from the first frame
+  (user request). Its offset is that *distance*. A
   distance under one line, a start above the landed place, or a row
   taller than the free view gives no slide: nothing moves down.
 - The *earlier rows* glide with the tail (user decision) by the
@@ -1395,8 +1399,9 @@ cannot fight the reader.
   mount, which is the frame after the Enter (user decision, after a
   report of a delay). The server's row takes the local row's place
   and starts nothing. A send from the Inbox switches to its topic in
-  that frame and slides there, above the topic chat's own composer, with
-  the distance and the duration of that view. A topic that the send mints, other than the first,
+  that frame and slides there, from the place of the field that sent
+  it, with the duration of its distance; under 8 px of distance and
+  with Reduce Motion it does not move. A topic that the send mints, other than the first,
   has no earlier history, so its view requests none and shows no
   "Load earlier" row: an empty answer that removed the row after the
   switch moved the scroll and ended the slide (user report, a large
@@ -2028,7 +2033,7 @@ forge controls. Question controls edit a draft; they do not send. In
 a topic view they edit the composer. In the Inbox they edit, and
 focus, the reply field of the thread of the answered post, and each
 control shows the answer of its own topic's draft; a control below
-a post's cut works after "more".
+a post's cut works after "show more".
 `koa/page/answers.ts` owns quote/answer text. A blank line separates
 an answer, or the draft after a quoted selection, from its quote, so
 every Markdown reader, the composer, the model and pi-infer included,
@@ -2576,23 +2581,23 @@ field. Messages stand oldest first. Only posts and user messages
 show: no run, step, notice or topicless row, and no work line, no
 "new messages" line and no Latest (user decisions). The user
 message and a read post are cut after 3 lines and an unread post
-after 6. A cut message fades out over the last line height of its
-box through an alpha mask on its content, with no ellipsis and no
-line clamp, so a line that the edge slices is only a faint trace in
-every Markdown block and on every fill (user request; the stops are
-the designer's, in `koa/page/page.css`). The time, the dot, the bar
-and the band are outside the mask. A message that fits has no fade.
-Only the 6-line cut has a "more" control, which opens it in place; a
-find match inside a cut opens it the same way. A time is a clock time for
+after 6. A cut ends under the last whole line at or under that
+limit, so no line is ever cut through (user decision, after a demo):
+the page reads the message's line boxes, of text and of replaced
+blocks, when it measures the row, and when the first box is taller
+than the limit it cuts at the limit. Every cut message has a "show
+more" control under its text, which opens it whole in place and
+reads nothing; a message that fits has none. A find match inside a
+cut opens it the same way. A time is a clock time for
 today and the widget's day label for an earlier day.
 
-The Inbox reads nothing: no scroll, focus, "more" or find marks a
+The Inbox reads nothing: no scroll, focus, "show more" or find marks a
 post read (user decision). A click in a thread shows its topic,
 where the usual read rule applies, except a click on a reply option,
-a link, "more", a code copy control or the reply field. A send from
+a link, "show more", a code copy control or the reply field. A send from
 a thread's reply field is a send of that topic's chat: the page
-switches to the topic first and the sent row slides there, above
-the topic's composer, as a new-topic send does ("The send"). A reply
+switches to the topic first and the sent row slides there from the
+field's place ("The slide"). A reply
 option in a shown post writes the quote and the answer to that
 thread's draft and focuses its field; it does not send and does not
 switch.

@@ -177,7 +177,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (context.fixture === 'Inbox' || context.fixture === 'InboxPreviewCuts') {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide'].includes(context.fixture)) {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
@@ -205,8 +205,68 @@ if (context.fixture === 'Inbox' || context.fixture === 'InboxPreviewCuts') {
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
   await web.addStyleTag({ content: '.ko-topic-group::after,.ko-topics-line::after{transition:none!important}' });
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'InboxSendSlide') {
+    await context.until(web, "document.querySelectorAll('#items [data-key^=title]').length===4");
+    const inbox = web.locator('#topics .ko-topic-all'), reply = web.locator('#items>[data-key="reply:bbbbbbbb"] .ko-reply');
+    for (const kind of ['reply', 'top', 'reduce'] as const) {
+      const reduce = kind === 'reduce', topComposer = kind === 'top', text = 'Inbox slide: ' + kind;
+      await web.emulateMedia({ reducedMotion: reduce ? 'reduce' : 'no-preference' });
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+      if (!topComposer) await reply.click({ timeout: 5000 });
+      const field = topComposer ? '#prompt' : '#items>[data-key="reply:bbbbbbbb"] .ko-reply-text';
+      const editor = web.locator(field + ' .cm-content');
+      await editor.fill(text, { timeout: 5000 });
+      await js(web, `(()=>{
+        const first=element=>{const walk=document.createTreeWalker(element,NodeFilter.SHOW_TEXT),range=document.createRange(),text=walk.nextNode();
+          range.selectNodeContents(text);return range.getClientRects()[0].top};
+        const editor=document.querySelector(${JSON.stringify(field + ' .cm-line')});
+        window.inboxSlide={start:first(editor),frames:[],done:false};
+        const sample=()=>{
+          if(document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')){
+            const list=document.querySelector('#items'),rows=[...list.children],row=rows.find(node=>node.querySelector('.t')?.textContent.includes(${JSON.stringify(text)}));
+            const animations=row?.getAnimations()??[],transform=row&&getComputedStyle(row).transform;
+            const y=row&&first(row.querySelector('.t')),draft=document.querySelector('#prompt .cm-content').cloneNode(true);
+            draft.querySelector('.cm-placeholder')?.remove();
+            inboxSlide.frames.push({y,transform,travelling:animations.length===1,duration:animations[0]?.effect.getTiming().duration,
+              other:rows.filter(node=>node!==row).map(node=>[node.dataset.key,node.getBoundingClientRect().top,getComputedStyle(node).transform]),
+              dock:document.querySelector('#dock').getBoundingClientRect().top,empty:!draft.textContent,
+              focused:!!document.activeElement?.closest('#prompt'),reply:!!list.querySelector('.ko-reply')});
+            if(row&&!animations.length){inboxSlide.done=true;return}
+          }
+          if(inboxSlide.frames.length<100)requestAnimationFrame(()=>setTimeout(sample,0));
+        };
+        document.addEventListener('keydown',()=>requestAnimationFrame(()=>setTimeout(sample,0)),{capture:true,once:true});
+      })()`);
+      await editor.press('Enter');
+      await context.until(web, 'window.inboxSlide.done');
+      type Frame = { y: number; transform: string; travelling: boolean; duration?: number; other: unknown[]; dock: number; empty: boolean; focused: boolean; reply: boolean };
+      const { start, frames } = await js<{ start: number; frames: Frame[] }>(web, 'window.inboxSlide');
+      const first = requireValue(frames[0]), last = requireValue(frames.at(-1)), distance = start - last.y;
+      const wrong = frames.find(frame => !Number.isFinite(frame.y) || !frame.empty || !frame.focused || frame.reply);
+      require(!wrong, kind + ': every chat frame owns the sent text once: ' + JSON.stringify(wrong));
+      for (const frame of frames) {
+        equal(frame.other, last.other, kind + ': other rows stand at the landing');
+        equal(frame.dock, last.dock, kind + ': the dock stands at the landing');
+      }
+      equal(first.travelling, !reduce, kind + ': only full motion starts travel');
+      equal(last.transform, 'none', kind + ': the last frame is at the normal landing');
+      if (reduce) near(first.y, last.y, 1, 'Reduce Motion paints the final landing first');
+      else {
+        require(topComposer ? distance < -8 : distance > 8, kind + ': travel has the expected direction: ' + distance);
+        near(first.y, start, 1, kind + ': the first chat frame starts on the old text line');
+        const viewport = await js<number>(web, "document.querySelector('#scroll').clientHeight");
+        near(requireValue(first.duration), Math.min(360, 180 + 180 * Math.abs(distance) / viewport), 1, kind + ': duration scales with travel');
+      }
+      context.log('Inbox send slide ' + kind + ': ' + JSON.stringify({ start, first: first.y, last: last.y, frames: frames.length }));
+      await inbox.click({ timeout: 5000 });
+    }
+    context.captured.add('motion');
+    return;
+  }
   if (context.fixture === 'InboxPreviewCuts') {
     await context.until(web, "!!window.topicsState && document.querySelector('#dock').dataset.selection==='all'");
+    await web.route('**/images/**', route => route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120"><rect width="50" height="120" fill="blue"/><rect x="50" width="50" height="120" fill="red"/></svg>' }));
     const at = 1700000012000;
     const cases = [
       { name: 'mixed', id: 'aaaaaaaa', unread: true, text: 'Here are the changes for the next release.\n\n' +
@@ -218,10 +278,12 @@ if (context.fixture === 'Inbox' || context.fixture === 'InboxPreviewCuts') {
       { name: 'code', id: 'dddddddd', unread: true, text: 'Use these commands to check the build.\n\n~~~sh\n' +
         Array.from({ length: 12 }, (_, n) => 'make check_' + (n + 1) + ' ARG=' + 'check-argument-'.repeat(10)).join('\n') + '\n~~~' },
       { name: 'exact', id: 'eeeeeeee', text: 'First line.  \nSecond line.  \nThird line.' },
+      { name: 'tall', id: 'ffffffff', user: '', image: true },
     ];
     const topics = cases.map(({ id, name }, index) => ({ id, name, at: at - index, colour: index, archived: false }));
-    const items = cases.flatMap(({ id, user, text }, index) => [
-      { seq: 2 * index, kind: 'user', at: at - 100, topic: id, text: user ?? 'Check the result.', images: [], attachments: [], final: true, revision: 0 },
+    const items = cases.flatMap(({ id, user, text, image }, index) => [
+      { seq: 2 * index, kind: 'user', at: at - 100, topic: id, text: user ?? 'Check the result.', attachments: [], final: true, revision: 0,
+        images: image ? [{ id: '10.0', width: 100, height: 120, revision: 0, bytes: 100, mimeType: 'image/svg+xml' }] : [] },
       ...(text ? [{ seq: 2 * index + 1, kind: 'assistant', at, topic: id, blocks: [{ type: 'text', text }], final: true, revision: 0,
         post: { call: 'check' }, stop: 'stop', error: '' }] : []),
     ]);
@@ -230,21 +292,38 @@ if (context.fixture === 'Inbox' || context.fixture === 'InboxPreviewCuts') {
       push({type:'reset',epoch:'inbox-cuts',items:${JSON.stringify(items)},more:false});
       push({type:'unread',epoch:'inbox-cuts',topics:${JSON.stringify(unread)}})`);
     for (const [{ name, user, unread }, index] of cases.map((entry, index) => [entry, index] as const)) {
-      const selector = '#items>[data-key="' + (user ? 'u' + (2 * index) : 't' + (2 * index + 1) + '.0') + '"]';
+      const isUser = user !== undefined;
+      const selector = '#items>[data-key="' + (isUser ? 'u' + (2 * index) : 't' + (2 * index + 1) + '.0') + '"]';
       const row = web.locator(selector), clipped = name !== 'exact', lines = unread ? 6 : 3;
       await row.waitFor({ timeout: 5000 });
-      const body = row.locator(user ? ':scope>.t' : ':scope>.msg');
-      await context.until(web, `document.querySelector(${JSON.stringify(selector)})?.querySelector(':scope>${user ? '.t' : '.msg'}')?.hasAttribute('data-preview-cut')===${clipped}`);
+      const body = row.locator(isUser ? ':scope>.t' : ':scope>.msg'), more = row.getByRole('button', { name: 'show more', exact: true });
+      if (clipped) await more.waitFor({ timeout: 5000 });
       const box = await body.evaluate(el => {
-        const style = getComputedStyle(el), stamp = el.parentElement?.querySelector('.message-time');
-        const code = el.querySelector('pre');
-        return { height: el.clientHeight, line: parseFloat(style.lineHeight), mask: style.maskImage, stamp: stamp && getComputedStyle(stamp).maskImage,
-          horizontal: code && getComputedStyle(code).overflowX };
+        const { top, bottom, height, left } = el.getBoundingClientRect();
+        const style = getComputedStyle(el), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), rects: DOMRect[] = [];
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          const range = document.createRange(); range.selectNodeContents(text); rects.push(...range.getClientRects());
+        }
+        const image = el.querySelector('img')?.getBoundingClientRect();
+        const control = el.parentElement?.querySelector('.ko-inbox-more')?.getBoundingClientRect(), code = el.querySelector('pre');
+        return { height, top, bottom, left, line: parseFloat(style.lineHeight), mask: style.maskImage,
+          endsAtLine: rects.some(rect => Math.abs(rect.bottom - bottom) <= .1),
+          crossesLine: rects.some(rect => rect.top < bottom - .1 && rect.bottom > bottom + .1),
+          imageBottom: image?.bottom, control, horizontal: code && getComputedStyle(code).overflowX };
       });
-      near(box.height, lines * box.line, .5, name + ' keeps the expected line-height budget');
-      equal(box.mask !== 'none', clipped, name + ' fades only if clipped');
-      equal(box.stamp, 'none', name + ' leaves the timestamp unmasked');
-      equal(await row.locator('.ko-inbox-more:visible').count(), unread ? 1 : 0, name + ' only offers more for unread overflow');
+      equal(box.mask, 'none', name + ' does not use a mask');
+      equal(await more.count(), clipped ? 1 : 0, name + ' only offers show more if clipped');
+      if (name === 'tall') {
+        near(box.height, lines * box.line, .5, 'The first image falls back to the full budget');
+        require((box.imageBottom ?? 0) > box.bottom, 'The first image is taller than the budget');
+        continue;
+      }
+      if (clipped) {
+        require(box.height <= lines * box.line + .1 && box.endsAtLine && !box.crossesLine, name + ' stops at a whole line: ' + JSON.stringify(box));
+        const control = requireValue(box.control);
+        near(control.top, box.bottom, .5, name + ' places the control directly under the text');
+        near(control.left, box.left, .5, name + ' aligns the control with the text');
+      } else near(box.height, lines * box.line, .5, 'Exactly three lines keep their natural height');
       if (name === 'code') equal(box.horizontal, 'hidden', 'A clipped code block does not scroll sideways');
       await row.scrollIntoViewIfNeeded();
       for (const theme of ['light', 'dark'] as const) {
@@ -1561,7 +1640,7 @@ async function testKoaSendSlide() {
         const row=[...list.children].find(r=>r.matches('.user,.waiting')&&r.textContent.includes(text));
         const editor=document.querySelector(field+' .cm-content')?.cloneNode(true);
         editor?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
-        window.firstSendPaint={row:!!row,slide:list.getAnimations().some(animation=>animation.playState==='running'),empty:!editor?.textContent,
+        window.firstSendPaint={row:!!row,slide:[...list.getAnimations(),...(row?.getAnimations()??[])].some(animation=>animation.playState==='running'),empty:!editor?.textContent,
           selection:document.querySelector('#dock').dataset.selection,earlier:!document.querySelector('#older').hidden};
       },0)),{capture:true,once:true});
       if(${kind === 'new'}){
@@ -1590,7 +1669,7 @@ async function testKoaSendSlide() {
           const before=row.previousElementSibling, stack=['#latest.show:not([hidden])','#dock .koa-work-line','#dock'].map(sel=>box(document.querySelector(sel))).filter(r=>r?.height>0);
           const draft=document.querySelector(field+' .cm-content')?.cloneNode(true);
           draft?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
-          const animations=list.getAnimations(),animation=animations[0];
+          const animations=${newTopic}?[...list.getAnimations(),...row.getAnimations()]:list.getAnimations(),animation=animations[0];
           if(animation&&!firstAnimation){
             firstAnimation=animation;
             animation.finished.then(()=>{window.slideFinished=true},()=>{window.slideFinished=true});
@@ -1705,7 +1784,7 @@ async function testKoaSendSlide() {
         equal(first.selection, 'topic', kind + ': first paint is in the new topic');
         equal(await webviewJS(web, 'window.emptyNewTopic'), false, kind + ': no frame shows an empty new topic');
         equal(first.waiting, queuedTopic, kind + ': switch paints the sent row');
-        near(first.row[2], first.edge, 1, kind + ': starts above the new topic composer');
+        require(first.row[1] < last.row[1] - 8, kind + ': starts near the Inbox composer and moves down to the landing');
         require(frames.findIndex(frame => !frame.marker && frame.count === 0) > 0, kind + ': animation ends');
         let moved = false;
         for (const [i, frame] of frames.entries()) {
@@ -1714,9 +1793,9 @@ async function testKoaSendSlide() {
           near(frame.row[0], first.row[0], 1, kind + ': layout stays landed');
           require(frame.count <= 1 && (!frame.count || frame.clock && frame.playState === 'running'), kind + ': only one running animation');
           if (frame.currentTime !== undefined && i) require(frame.currentTime >= (frames[i - 1].currentTime ?? 0), kind + ': the clock never restarts');
-          if (i) require(frame.row[1] <= frames[i - 1].row[1] + 1, kind + ': painted row moves down');
-          if (moved) require(frame.row[1] < first.row[1] - 1, kind + ': never repeats the start');
-          moved ||= frame.row[1] < first.row[1] - 1;
+          if (i) require(frame.row[1] >= frames[i - 1].row[1] - 1, kind + ': painted row moves down');
+          if (moved) require(frame.row[1] > first.row[1] + 1, kind + ': never repeats the start');
+          moved ||= frame.row[1] > first.row[1] + 1;
         }
         near(offset(last.row), 0, 1, kind + ': tail finishes at its landed top');
       } catch (error) { newTopicFaults.push(String(error)); }

@@ -243,12 +243,14 @@ The layers for a topic rule:
   a step in another, a failed post, a turn with no post) and
   `TopicOrder` (a geometry check with no capture: the popup's order
   holds through a Control-Tab walk) and `Inbox` (the states of the
-  Inbox mockup in the wide and the narrow form, "more", a filled
+  Inbox mockup in the wide and the narrow form, "show more", a filled
   reply field, a waiting prompt, a stuck title, the popup, a long
   windowed list, a resize with a focused field and an empty Inbox,
   with a geometry check of the mockup's edges and gaps, and of a
   widget that does not move at a view switch) and `InboxPreviewCuts`
-  (the fade of a cut message in each block kind). The list's
+  (the whole-line cut of a message in each block kind) and
+  `InboxSendSlide` (painted frames of a send from a reply field, from
+  the Inbox's composer and with Reduce Motion). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 
