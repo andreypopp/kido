@@ -143,14 +143,14 @@ code changed, and the page loads again.
 ```ts
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function* ticks(ms: number, signal: AbortSignal): AsyncGenerator<{ time: string }> {
+export async function* ticks(ms: number, signal?: AbortSignal): AsyncGenerator<{ time: string }> {
   try {
-    while (!signal.aborted) {
+    while (!signal?.aborted) {
       yield { time: new Date().toLocaleTimeString() };
       await sleep(ms, undefined, { signal });
     }
   } catch (error) {
-    if (!signal.aborted) throw error;
+    if (!signal?.aborted) throw error;
   }
 }
 ```
@@ -234,9 +234,12 @@ type `Json` in `json.d.ts`. In short:
   (`Date`, `Map`, `Buffer`, a class) are refused.
 - An object property can be optional or `undefined`. An array
   element cannot.
-- Every parameter is required: a parameter cannot be optional, and
-  a rest parameter is refused. Use `null` for a value that is
-  absent.
+- A parameter can be optional, as in any TypeScript function. An
+  argument that the page omits or gives as `undefined` arrives as
+  `undefined`, so a default value applies. A rest parameter is
+  refused, and an `Upload` parameter is required.
+- A call with more arguments than the function's parameters is
+  refused, and the function does not run.
 - A call can return nothing (`Promise<void>`).
 
 The check is static. Nothing validates a value at run time: a value
@@ -254,15 +257,15 @@ sent.
 ### Cancel
 
 A function of any form can end with the parameter
-`signal: AbortSignal`. As every parameter, it is required: the page
-passes its own signal in that position. `url(fn, …)` takes the
-arguments without the signal. The
-server function gets a signal of the server, which aborts when the
-page aborts or when the request closes. In `examples/shelf/`:
+`signal?: AbortSignal`. The page passes its own signal in that
+position, or omits it when it does not cancel; `url(fn, …)` takes the
+arguments without the signal. The server function always gets a
+signal of the server, which aborts when the page aborts or when the
+request closes. In `examples/shelf/`:
 
 ```ts
 // shelf.ts
-export async function add(file: Upload, signal: AbortSignal): Promise<{ id: string }> { … }
+export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: string }> { … }
 ```
 
 ```ts

@@ -116,21 +116,19 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   assert.deepEqual(JSON.parse((await readFile(file, "utf8")).trim()).samples, samples);
 });
 
-test('wrong RPC stream arities do not open a feed', async t => {
+test('excess RPC stream arguments do not open a feed', async t => {
   const dir = await mkdtemp('/tmp/koa-rpc-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'metrics');
   const app = await realFixture(t, { replies: [], args: ['--metrics', file] });
   await app.until(ofType('flush'));
-  for (const parameters of [[null], [null, null, null]]) {
-    const response = await fetch(rpcUrl(app.base, 'koa-events/events', parameters), { signal: AbortSignal.timeout(5000) });
-    assert.equal(response.status, 200);
-    assert.match(await response.text(), /^event: fail\ndata: {"message":"RPC events require a signal/);
-    assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
-    const counters = JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1) ?? '{}');
-    assert.equal(counters.opens, 1);
-    assert.equal(counters.subscribers, 1);
-  }
+  const response = await fetch(rpcUrl(app.base, 'koa-events/events', [null, null, null]), { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'event: fail\ndata: {"message":"Invalid RPC stream arguments"}\n\n');
+  assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
+  const counters = JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1) ?? '{}');
+  assert.equal(counters.opens, 1);
+  assert.equal(counters.subscribers, 1);
 });
 
 test('the program feed sends a burst of notices in order', async t => {

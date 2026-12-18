@@ -389,11 +389,15 @@ An error names the export and the parameter or the result.
   A type with the same members as `Upload`, or an `Upload` inside a
   value, fails `Json`.
   A byte call takes JSON parameters only.
-- Every parameter is required and does not include `undefined`, and
-  there is no rest parameter: the dispatcher maps arguments by
-  position, and a skipped optional one would still arrive as `null`.
-  A cancellable function ends with `signal: AbortSignal`, which the
-  caller passes as every other argument. A missing value is `null`.
+- A parameter is plain TypeScript: it may be optional or include
+  `undefined`, and its type without `undefined` is JSON, or `Upload`
+  at an upload position, which stays required. There is no rest
+  parameter. A last parameter whose type without `undefined` is
+  `AbortSignal` is the signal; the others are the values that the
+  page fills. The build records their count for each export, and the
+  check and the server both take it from there, so they cannot
+  disagree on the signal's place: the server puts its signal at that
+  index, whatever the page passed, and refuses more arguments.
 - A signature that is not JSON reports one line for each fault, with
   the export's place, the value's path and the reason, not the
   generated check's TS2344: the check reads the faults from the
@@ -431,7 +435,7 @@ functions and calls them.
 "use server";
 import type { Upload } from "ko:app";
 export async function read(path: string): Promise<{ text: string }> { … }
-export async function* watch(path: string, signal: AbortSignal): AsyncGenerator<{ text: string }> { … }
+export async function* watch(path: string, signal?: AbortSignal): AsyncGenerator<{ text: string }> { … }
 export async function attach(name: string, file: Upload): Promise<{ bytes: number }> { … }
 export async function image(id: string): Promise<Blob> { return openAsBlob(pathOf(id), { type: "image/png" }); }
 ```
@@ -463,7 +467,7 @@ img.src = url(image, id);
   not a member `fn.url`, because the page sees the server function's
   own type, which has no such member. The proxy's CSP has no `blob:`
   image source (`ko_wire/src/http.rs`), so an element needs the URL.
-- **Cancel.** A function that ends with `signal: AbortSignal` can be
+- **Cancel.** A function that ends with `signal?: AbortSignal` can be
   cancelled in every form; a `break` out of a
   stream's loop also cancels. The page passes its signal; the server
   function gets the server's own signal, aborted when the request
@@ -494,7 +498,14 @@ a call.
 
 **A call** is `POST /@rpc/MODULE/EXPORT` with `Content-Type:
 application/json`, which a cross-origin form cannot send, the build
-identity in `X-App-Build`, and the arguments as one JSON array. The
+identity in `X-App-Build`, and the arguments as one JSON array.
+JSON has no `undefined`, so in every form the client drops trailing
+`undefined` arguments, writes `null` for the others and lists their
+positions, ascending, in the query parameter `u`; the server
+restores `undefined` there and for the missing trailing ones. A `u`
+position outside the list, out of order or with a value that is not
+`null`, and more arguments than the export's values, are the
+refusal of bad arguments before the function runs. The
 browser target of the SDK strips request headers that start with
 `kido-`, so the header has another name. A call without the header
 is refused, so no request that another origin can make is a call;

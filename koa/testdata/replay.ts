@@ -214,24 +214,24 @@ async function call(fn: string, value: unknown, signal: AbortSignal) {
   return result.result;
 }
 
-const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, (value: unknown, signal: AbortSignal) => call(fn, value, signal)]));
+const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, { values: 1, run: (value: unknown, signal: AbortSignal) => call(fn, value, signal) }]));
 const fileCalls = {
-  attach: (upload: Upload, signal: AbortSignal) => attached.add(upload, signal),
-  detach: async ({ id }: { id: string }) => { attached.remove(id); return {}; },
+  attach: { values: 1, run: (upload: Upload, signal: AbortSignal) => attached.add(upload, signal) },
+  detach: { values: 1, async run({ id }: { id: string }) { attached.remove(id); return {}; } },
 };
 const rpc = dispatcher({ 'koa-files': {
   calls: {},
   streams: {},
   bytes: {
-    attachment: ({ id }: { id: string }) => attached.file(id),
-    image: (_: unknown, id: string, key: { epoch: string; revision: number }) => {
+    attachment: { values: 1, run: ({ id }: { id: string }) => attached.file(id) },
+    image: { values: 3, run(_: unknown, id: string, key: { epoch: string; revision: number }) {
       const file = files[`${key.epoch}:${id}:${key.revision}`];
       if (!file) throw Error('Image is not available');
       return fileBlob(file, basename(file));
-    },
-    stepFile: ({ view }: { view?: string }, seq: number, index: number) => stepFileAt(pathAt(view ?? null, seq, index), dir, dir),
+    } },
+    stepFile: { values: 3, run: ({ view }: { view?: string }, seq: number, index: number) => stepFileAt(pathAt(view ?? null, seq, index), dir, dir) },
   },
-}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events }, bytes: {} } }, pageBuild);
+}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events: { values: 2, run: events } }, bytes: {} } }, pageBuild);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });

@@ -55,14 +55,24 @@ test('the checkout launcher serves koa in a browser', async t => {
     { cwd: dir, env: { XDG_CACHE_HOME: dir, APP_OPEN_LOG: log, PI_CODING_AGENT_DIR: join(dir, 'agent') } });
   const url = await child.address();
   assert.equal((await readFile(log, 'utf8')).trim(), url);
-  const html = await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+  const html = await fetch(url, { signal: AbortSignal.timeout(2000) }).then(response => response.text()).catch(cause => {
+    throw new Error(`Could not read the checkout document\n${child.errors.join('\n')}`, { cause });
+  });
   assert.match(html, /<title>koa<\/title>/);
-  const stream = sse(await fetch(eventsUrl(url, null, null, buildId(html)), { signal: AbortSignal.timeout(5000) }));
+  const response = await fetch(eventsUrl(url, null, null, buildId(html)), { signal: AbortSignal.timeout(5000) }).catch(cause => {
+    throw new Error(`Could not open the checkout feed\n${child.errors.join('\n')}`, { cause });
+  });
+  assert.equal(response.status, 200);
+  const stream = sse(response);
+  let frame = '';
   try {
-    let frame: string;
     do { frame = await stream.frame(); } while (!frame.includes('"type":"state"'));
-    assert.match(frame, /"life":\{"type":"picking"/);
-  } finally { await stream.close(); }
+  } catch (cause) {
+    await stream.close().catch(() => {});
+    throw new Error(`Could not read checkout state; last frame: ${frame}\n${child.errors.join('\n')}`, { cause });
+  }
+  await stream.close();
+  assert.match(frame, /"life":\{"type":"picking"/);
   const [slot] = await readdir(join(dir, 'koapp'));
   assert.ok((await readFile(join(dir, 'koapp', slot, 'current'), 'utf8')).includes('/page/page.ts'));
 });

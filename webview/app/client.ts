@@ -49,13 +49,25 @@ const uploadQueue: (() => void)[] = [];
 const progress = new WeakMap<Blob, (sent: number) => void>();
 const bytePaths = new WeakMap<object, string>();
 
-function post(target: string, signal?: AbortSignal, payload?: { json: unknown } | { bytes: Uint8Array<ArrayBuffer> }) {
+function argumentsFor(args: unknown[]) {
+  let end = args.length;
+  while (end > 0 && args[end - 1] === undefined) end--;
+  const missing: number[] = [];
+  const list = args.slice(0, end).map((value, index) => {
+    if (value !== undefined) return value;
+    missing.push(index);
+    return null;
+  });
+  return { list, u: missing.join(",") };
+}
+
+function post(target: string, signal?: AbortSignal, payload?: { json: unknown; u: string } | { bytes: Uint8Array<ArrayBuffer> }) {
   const raw = payload && "bytes" in payload;
   const body = raw ? payload.bytes : payload ? JSON.stringify(payload.json) : undefined;
   if (typeof body === "string" && new TextEncoder().encode(body).length > MAX_BODY) {
     throw new TransportError("RPC body exceeds 1 MiB");
   }
-  return fetch(target, {
+  return fetch(payload && "u" in payload && payload.u ? `${target}?u=${payload.u}` : target, {
     method: "POST",
     headers: { "Content-Type": raw ? "application/octet-stream" : "application/json", "X-App-Build": __APP_BUILD__ },
     body, signal,
@@ -63,7 +75,8 @@ function post(target: string, signal?: AbortSignal, payload?: { json: unknown } 
 }
 
 function getTarget(target: string, args: unknown[]) {
-  const address = `${target}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(__APP_BUILD__)}`;
+  const { list, u } = argumentsFor(args);
+  const address = `${target}?a=${encodeURIComponent(JSON.stringify(list))}&b=${encodeURIComponent(__APP_BUILD__)}${u ? `&u=${u}` : ""}`;
   if (address.length > MAX_TARGET) throw new TransportError("RPC target exceeds 8 KiB");
   return address;
 }
@@ -88,7 +101,8 @@ export function call(module: string, name: string): (...args: unknown[]) => Prom
   return async (...args) => {
     const signal = splitSignal(args);
     try {
-      return await readResult(await post(path(module, name), signal, { json: args }));
+      const { list, u } = argumentsFor(args);
+      return await readResult(await post(path(module, name), signal, { json: list, u }));
     } catch (error) {
       throw callError(error);
     }
@@ -136,7 +150,8 @@ export function upload(module: string, name: string, positions: number[]): (...a
       }
       acquired = true;
       signal?.throwIfAborted();
-      const opening = post(path(module, name), signal, { json: { call, args, uploads: positions } });
+      const { list, u } = argumentsFor(args);
+      const opening = post(path(module, name), signal, { json: { call, args: list, uploads: positions }, u });
       opened = true;
       let response = await opening;
       await checkResponse(response, 200);
@@ -200,7 +215,9 @@ export function bytes(module: string, name: string): (...args: unknown[]) => Pro
   return fn;
 }
 
-export function url<A extends unknown[]>(fn: (...args: A) => Promise<Blob>, ...args: A extends [...infer P, AbortSignal] ? P : A): string {
+export function url<A extends unknown[]>(fn: (...args: A) => Promise<Blob>, ...args: A extends [...infer P, (infer L)?]
+  ? [Exclude<L, undefined>] extends [never] ? A : [Exclude<L, undefined>] extends [AbortSignal] ? P : A
+  : A): string {
   const target = bytePaths.get(fn);
   if (!target) throw new TransportError("Expected a byte call");
   return getTarget(target, args);

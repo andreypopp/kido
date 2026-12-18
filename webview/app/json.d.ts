@@ -2,7 +2,6 @@ import type { Upload } from "./types.ts";
 
 type IsAny<T> = 0 extends 1 & T ? true : false;
 type Exact<A, B> = IsAny<A> extends true ? false : [A] extends [B] ? [B] extends [A] ? true : false : false;
-type Optional<T, K extends keyof T> = {} extends Pick<T, K> ? true : false;
 
 type Property<Path extends string, K extends string | number> = {} extends Record<K, unknown> ? `${Path}[*]` : `${Path}.${K}`;
 
@@ -20,26 +19,22 @@ type Json<T, Path extends string> = IsAny<T> extends true ? `${Path}: not JSON (
   : `${Path}: not JSON`;
 
 type Index<P extends readonly unknown[]> = Extract<keyof P, `${number}`>;
-type Last<P extends unknown[]> = P extends [...unknown[], infer T] ? T : never;
-type Values<P extends unknown[]> = Exact<Last<P>, AbortSignal> extends true
-  ? P extends [...infer A, unknown] ? Index<A> : never
-  : Index<P>;
-type ParametersCheck<P extends unknown[], Uploads extends number[], Name extends string> = {
-  [K in Index<P>]: Optional<P, K> extends true ? `${Name} parameter ${K}: optional` :
-    K extends `${Uploads[number]}` ? Exact<P[K], Upload> extends true ? never : `${Name} parameter ${K}: expected Upload`
-    : K extends Values<P> ? Json<P[K], `${Name} parameter ${K}`> : never;
-}[Index<P>] | (number extends P["length"] ? `${Name} rest parameter: not supported` : never);
+type ParametersCheck<P extends unknown[], V extends number, Uploads extends number[], Name extends string> = {
+  [K in Index<P>]: K extends `${V}` ? Exact<Exclude<P[K], undefined>, AbortSignal> extends true ? never : `${Name} parameter ${K}: expected AbortSignal`
+    : K extends `${Uploads[number]}` ? Exact<P[K], Upload> extends true ? never : `${Name} parameter ${K}: expected Upload`
+    : Json<Exclude<P[K], undefined>, `${Name} parameter ${K}`>;
+}[Index<P>];
 
 type ByteResult<T> = Exact<T, Blob> extends true ? true : Exact<T, File>;
 
-export type Call<F, Uploads extends number[], Name extends string> = F extends (...args: infer P) => Promise<infer T>
-  ? ByteResult<T> extends true ? Bytes<F, Name> : ParametersCheck<P, Uploads, Name> | Json<Exclude<T, void>, `${Name} result`>
+export type Call<F, V extends number, Uploads extends number[], Name extends string> = F extends (...args: infer P) => Promise<infer T>
+  ? ByteResult<T> extends true ? Bytes<F, V, Name> : ParametersCheck<P, V, Uploads, Name> | Json<Exclude<T, void>, `${Name} result`>
   : `${Name} result: expected Promise`;
 
-export type Bytes<F, Name extends string> = F extends (...args: infer P) => Promise<infer T>
-  ? ParametersCheck<P, [], Name> | (ByteResult<T> extends true ? never : `${Name} result: expected Blob or File`)
+export type Bytes<F, V extends number, Name extends string> = F extends (...args: infer P) => Promise<infer T>
+  ? ParametersCheck<P, V, [], Name> | (ByteResult<T> extends true ? never : `${Name} result: expected Blob or File`)
   : `${Name} result: expected Promise`;
 
-export type Stream<F, Name extends string> = F extends (...args: infer P) => AsyncGenerator<infer T>
-  ? ParametersCheck<P, [], Name> | Json<T, `${Name} yield`>
+export type Stream<F, V extends number, Name extends string> = F extends (...args: infer P) => AsyncGenerator<infer T>
+  ? ParametersCheck<P, V, [], Name> | Json<T, `${Name} yield`>
   : `${Name} result: expected AsyncGenerator`;

@@ -34,9 +34,9 @@ test("koapp reports one line for each invalid RPC value", async t => {
 export async function created() { return { created: new Date() }; }
 export async function nested(value: { callbacks: (() => void)[] }) { return value.callbacks.length; }
 export async function both(value: any, other?: string) { return ""; }
-export async function call(signal?: AbortSignal) {}
-export async function* stream(signal?: AbortSignal) { yield 1; }
-export async function bytes(signal?: AbortSignal): Promise<Blob> { return new Blob([]); }
+export async function call(value?: Date) {}
+export async function* stream(signal: AbortSignal, value?: string) { yield 1; }
+export async function bytes(value: string | undefined, signal?: AbortSignal): Promise<Blob> { return new Blob([]); }
 export async function dictionary(): Promise<Record<string, bigint>> { return { value: 1n }; }
 const wrong: string = 42;
 `);
@@ -46,10 +46,8 @@ const wrong: string = 42;
       "notes.ts(2): error: notes.created result.created: not JSON (an object with methods)",
       "notes.ts(3): error: notes.nested parameter 0.callbacks[]: not JSON (function)",
       "notes.ts(4): error: notes.both parameter 0: not JSON (any)",
-      "notes.ts(4): error: notes.both parameter 1: optional",
-      "notes.ts(5): error: notes.call parameter 0: optional",
-      "notes.ts(6): error: notes.stream parameter 0: optional",
-      "notes.ts(7): error: notes.bytes parameter 0: optional",
+      "notes.ts(5): error: notes.call parameter 0: not JSON (an object with methods)",
+      "notes.ts(6): error: notes.stream parameter 0: not JSON (an object with methods)",
       "notes.ts(8): error: notes.dictionary result[*]: not JSON (bigint)",
       "notes.ts(9,7): error TS2322: Type 'number' is not assignable to type 'string'.",
     ]);
@@ -178,7 +176,6 @@ export async function missing(value: string | undefined) { return value ?? ""; }
 export async function date(value: Date) { return value.getTime(); }
 export async function map() { return new Map<string, string>(); }
 export async function optional(value?: string) { return value ?? ""; }
-export async function rest(...values: string[]) { return values.length; }
 export async function nested(value: { upload: Upload }) { return value.upload.size; }
 interface UploadLike {
   readonly name?: string;
@@ -192,14 +189,24 @@ export async function imitation(value: UploadLike) { return value.size; }
   await assert.rejects(cli(["build", page, "--out", out]), (error: unknown) => {
     assert(error instanceof Error && "code" in error);
     assert.equal(error.code, 1);
-    for (const name of ["buffer parameter", "stats result", "array result", "tuple parameter", "missing parameter",
-      "date parameter", "map result", "optional parameter", "rest rest parameter", "nested parameter", "imitation parameter"]) {
+    for (const name of ["buffer parameter", "stats result", "array result", "tuple parameter",
+      "date parameter", "map result", "nested parameter", "imitation parameter"]) {
       assert.ok(error.message.includes(name), error.message);
     }
     return true;
   });
   await assert.rejects(readFile(join(out, "share/page/server.js")), { code: "ENOENT" });
   await assert.rejects(cli(["check", page, "--out", out]), { code: 124, message: /Usage: koapp/ });
+});
+
+test("koapp refuses a fixed tuple rest parameter", async t => {
+  const dir = await scratch(t);
+  const page = join(dir, "page.ts");
+  await writeFile(page, 'export { read } from "./notes.ts";\n');
+  await writeFile(join(dir, "notes.ts"), `"use server";
+export async function read(...args: [string, AbortSignal, string?]) { return args[0]; }
+`);
+  await assert.rejects(cli(["check", page]), { code: 1, stderr: /read rest parameter: not supported/ });
 });
 
 test("koapp refuses an upload parameter on a byte call", async t => {

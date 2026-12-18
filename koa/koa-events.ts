@@ -6,7 +6,6 @@ import { encoded } from "../webview/app/server.ts";
 import type { FeedCursor, PageRecord } from "./koa-records.ts";
 
 export async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal): AsyncGenerator<PageRecord> {
-  if (!(signal instanceof AbortSignal)) throw new Error('RPC events require a signal after the two arguments');
   if (signal.aborted) return;
   const queue = queueFeed(signal);
   try {

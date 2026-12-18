@@ -23,11 +23,11 @@ test("a served build swap aborts an upload before refusing its next chunk", asyn
   await writeFile(path, "<p>initial</p>");
   await writeFile(manifest, JSON.stringify({ build: "old", server }));
   const aborted = Promise.withResolvers<void>();
-  register({ fixture: { calls: { async put(source: Upload, signal: AbortSignal) {
+  register({ fixture: { calls: { put: { values: 1, async run(source: Upload, signal: AbortSignal) {
     signal.addEventListener("abort", () => aborted.resolve(), { once: true });
     const reader = source.stream().getReader();
     try { await reader.read(); } finally { reader.releaseLock(); }
-  } }, streams: {}, bytes: {} } }, { type: "bundle", name: "fixture", server }, pathToFileURL(path));
+  } } }, streams: {}, bytes: {} } }, { type: "bundle", name: "fixture", server }, pathToFileURL(path));
   const view = await serve({ target: "browser" });
   t.after(() => view.close());
   const id = "39d64382-e6e2-44e1-9a4f-377291313b76";
@@ -53,22 +53,22 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   let pulls = 0, calls = 0, streams = 0;
   const multibyte = Array.from({ length: 32 }, (_, i) => `${i}:${'é'.repeat(300)}`);
   const { socketPath, server } = await rpcFixture(t, { fixture: { calls: {
-    sum: async (a: number, b: number) => { calls++; return a + b; },
-    empty: async () => {},
-    length: async (text: string) => Buffer.byteLength(text),
-    fail: async () => { throw new RpcError("bad call", 10); },
+    sum: { values: 2, async run(a: number, b: number) { calls++; return a + b; } },
+    empty: { values: 0, async run() {} },
+    length: { values: 1, async run(text: string) { return Buffer.byteLength(text); } },
+    fail: { values: 0, async run() { throw new RpcError("bad call", 10); } },
   }, streams: {
-    async *values(fail: boolean) {
+    values: { values: 1, async *run(fail: boolean) {
       streams++;
       yield encoded("{ \"value\" : 1 }");
       if (fail) throw new RpcError("bad stream", 20);
       yield 2;
-    },
-    async *burst(large: boolean) {
+    } },
+    burst: { values: 1, async *run(large: boolean) {
       if (large) yield* multibyte;
       else for (let i = 0; i < 32; i++) yield i;
-    },
-    async *bulk() {
+    } },
+    bulk: { values: 0, async *run() {
       const record = encoded(JSON.stringify('a'.repeat(1024 * 1024)));
       try {
         while (pulls < 16) {
@@ -78,17 +78,18 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
       } finally {
         stalled.resolve();
       }
-    },
-    async *watch(signal: AbortSignal) {
+    } },
+    watch: { values: 1, async *run(value = 1, signal?: AbortSignal) {
+      assert(signal instanceof AbortSignal);
       try {
-        yield 1;
+        yield value;
         await once(signal, "abort");
       } finally {
         assert.equal(signal.aborted, true);
         closed.resolve();
       }
-    },
-  }, bytes: {} }, '@upload/photos': { calls: { async view() { return 'photo'; } }, streams: {}, bytes: {} } }, dir);
+    } },
+  }, bytes: {} }, '@upload/photos': { calls: { view: { values: 0, async run() { return 'photo'; } } }, streams: {}, bytes: {} } }, dir);
   const burstWrites: number[] = [];
   server.prependListener('request', (req, res) => {
     if (!req.url?.startsWith('/@rpc/fixture/burst?')) return;
@@ -120,7 +121,7 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   assert.deepEqual(await send("values", "POST", "[]", build), [405, ""]);
   assert.deepEqual(await send("missing?a=[]&b=test", "GET"), [404, ""]);
   for (const query of ['b=test', 'a=not-json&b=test', 'a=%7B%7D&b=test']) {
-    assert.deepEqual(await send(`values?${query}`, "GET"), [200, 'event: fail\ndata: {"message":"RPC stream arguments must be a JSON array"}\n\n']);
+    assert.deepEqual(await send(`values?${query}`, "GET"), [200, 'event: fail\ndata: {"message":"Invalid RPC stream arguments"}\n\n']);
   }
   assert.equal(streams, 0);
   assert.deepEqual(await send('length', 'POST', JSON.stringify([maxBody]), build), [200, String((1 << 20) - 4)]);
@@ -142,7 +143,8 @@ test("the dispatcher frames calls and streams and cancels a closed reader", asyn
   const result = once(req, "response");
   req.end();
   const [res] = await result;
-  await once(res, "data");
+  const [record] = await once(res, "data");
+  assert.equal(record.toString(), "data: 1\n\n");
   req.destroy();
   await closed.promise;
   const slow = request({ socketPath, path: "/@rpc/fixture/bulk?a=[]&b=test" });
@@ -303,11 +305,11 @@ function limitUploadFetches(t: import('node:test').TestContext, send: (path: str
 
 test('upload can read its third argument first with only two fetch slots', { timeout: 5000 }, async t => {
   const { send } = await rpcFixture(t, { fixture: { calls: {
-    async reverse(first: Upload, second: Upload, third: Upload) {
+    reverse: { values: 3, async run(first: Upload, second: Upload, third: Upload) {
       const thirdText = await new Response(third.stream()).text();
       const firstText = await new Response(first.stream()).text();
       return thirdText + firstText + await new Response(second.stream()).text();
-    },
+    } },
   }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-slot-'));
   const peak = limitUploadFetches(t, send);
   const signal = AbortSignal.timeout(1000);
@@ -323,16 +325,16 @@ test('only one upload call uses the two slots left by open streams', { timeout: 
   const read = Promise.withResolvers<void>();
   const order: (string | undefined)[] = [];
   const { send, sent } = await rpcFixture(t, { fixture: { calls: {
-    async owner(first: Upload) {
+    owner: { values: 1, async run(first: Upload) {
       const value = await new Response(first.stream()).text();
       locked.resolve();
       return value;
-    },
-    async waiter(first: Upload) {
+    } },
+    waiter: { values: 1, async run(first: Upload) {
       order.push(first.name);
       await locked.promise;
       return new Response(first.stream()).text();
-    },
+    } },
   }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-slot-budget-'));
   const peak = limitUploadFetches(t, send);
   const slow = new class extends Blob {
@@ -374,21 +376,21 @@ test('upload sends only requested bytes, reports progress, and handles concurren
   const early = Promise.withResolvers<void>();
   const returnEarly = Promise.withResolvers<void>();
   const { sent, send } = await rpcFixture(t, { fixture: { calls: {
-    async reverse(first: Upload, text: string, second: Upload) {
+    reverse: { values: 3, async run(first: Upload, text: string, second: Upload) {
       assert.deepEqual(await collecting(second).bytes(), Uint8Array.of(9));
       assert.deepEqual(await collecting(first).bytes(), Uint8Array.from(large));
       return { name: first.name, type: first.type, size: first.size, text };
-    },
-    async early(_first: Upload) { early.resolve(); await returnEarly.promise; return 7; },
-    async empty(first: Upload) { return (await collecting(first).bytes()).length; },
-    async seven(...inputs: Upload[]) {
+    } },
+    early: { values: 1, async run(_first: Upload) { early.resolve(); await returnEarly.promise; return 7; } },
+    empty: { values: 1, async run(first: Upload) { return (await collecting(first).bytes()).length; } },
+    seven: { values: 7, async run(...inputs: Upload[]) {
       const values = await Promise.all(inputs.slice(0, 7).reverse().map(input => collecting(input).text()));
       return values.reverse().join('');
-    },
-    async partial(first: Upload) {
+    } },
+    partial: { values: 1, async run(first: Upload) {
       return (await first.stream().getReader().read()).value?.length;
-    },
-    async error(_first: Upload) { throw new RpcError('upload failed', 9); },
+    } },
+    error: { values: 1, async run(_first: Upload) { throw new RpcError('upload failed', 9); } },
   }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-upload-'));
   const first = new File([large], 'upload.bin', { type: 'application/octet-stream' });
   const second = new Blob([Uint8Array.of(9)]);
@@ -450,15 +452,15 @@ test('the client cancels an in-flight request and posts abort before a stalled s
   const networkAborted = Promise.withResolvers<void>();
   const serverAborted = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const { send, sent } = await rpcFixture(t, { fixture: { calls: {
-    async wait(_first: Upload, signal: AbortSignal) {
+    wait: { values: 1, async run(_first: Upload, signal: AbortSignal) {
       entered.resolve();
       await once(signal, 'abort');
       serverAborted[0]!.resolve();
-    },
-    async receive(first: Upload, signal: AbortSignal) {
+    } },
+    receive: { values: 1, async run(first: Upload, signal: AbortSignal) {
       signal.addEventListener('abort', () => serverAborted[1]!.resolve(), { once: true });
       await first.stream().getReader().read();
-    },
+    } },
   }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-cancel-'));
   let aborts = 0;
   t.mock.method(globalThis, 'fetch', async (path: string, init?: RequestInit) => {
@@ -510,17 +512,17 @@ test('upload admission rejects bad chunks, aborts closed requests, and expires u
     signal.addEventListener('abort', () => resolve(), { once: true });
   };
   const { send, server, socketPath } = await rpcFixture(t, { fixture: { calls: {
-    async receive(first: Upload, _second: Upload, signal: AbortSignal) {
+    receive: { values: 2, async run(first: Upload, _second: Upload, signal: AbortSignal) {
       mark(signal);
       return (await new Response(first.stream()).text()).length;
-    },
-    async stall(first: Upload, second: Upload, signal: AbortSignal) {
+    } },
+    stall: { values: 2, async run(first: Upload, second: Upload, signal: AbortSignal) {
       mark(signal);
       await second.stream().cancel();
       await new Response(first.stream()).text();
       if (!signal.aborted) await once(signal, 'abort');
-    },
-    async early(_first: Upload, _second: Upload, signal: AbortSignal) { mark(signal); return 7; },
+    } },
+    early: { values: 2, async run(_first: Upload, _second: Upload, signal: AbortSignal) { mark(signal); return 7; } },
   }, streams: {}, bytes: {} } }, await mkdtemp('/tmp/app-admit-'), 100);
   const headers = { 'X-App-Build': build };
   const post = (path: string, body?: string) => send(path, { method: 'POST', headers, body });
@@ -577,16 +579,90 @@ test('upload admission rejects bad chunks, aborts closed requests, and expires u
   assert.equal((await post(`${target}/0?last=1`, 'xy')).status, 410);
 });
 
+test('RPC arguments preserve undefined and refuse excess values', { timeout: 5000 }, async t => {
+  let runs = 0;
+  function value(a: string, b?: string, c = 'default') {
+    runs++;
+    return [a, b === undefined ? 'undefined' : b, c];
+  }
+  const { send } = await rpcFixture(t, { fixture: { calls: {
+    value: { values: 3, async run(a: string, b?: string, c?: string) { return value(a, b, c); } },
+    put: { values: 4, async run(a: string, b: string | undefined, file: Upload, c?: string) {
+      assert.equal(await new Response(file.stream()).text(), 'upload');
+      return value(a, b, c);
+    } },
+  }, streams: {
+    events: { values: 3, async *run(a: string, b?: string, c?: string) { yield value(a, b, c); } },
+  }, bytes: {
+    file: { values: 3, async run(a: string, b?: string, c = 'default', signal?: AbortSignal) {
+      assert(signal instanceof AbortSignal);
+      return new Blob([JSON.stringify(value(a, b, c))]);
+    } },
+  } } }, await mkdtemp('/tmp/app-arguments-'));
+  let target = '';
+  class Source extends EventTarget {
+    constructor(url: string) { super(); target = url; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: Source });
+  t.after(() => Reflect.deleteProperty(globalThis, 'EventSource'));
+  async function events(...args: unknown[]) {
+    const reader = stream('fixture', 'events')(...args)[Symbol.asyncIterator]();
+    const pending = reader.next();
+    try { return await (await send(target)).text(); }
+    finally { await reader.return?.(); await pending; }
+  }
+  const rpc = call('fixture', 'value');
+  const file = bytes('fixture', 'file') as (a: string, b?: string, c?: string, signal?: AbortSignal) => Promise<Blob>;
+  const put = upload('fixture', 'put', [2]);
+  const source = new Blob(['upload']);
+  const expected = ['a', 'undefined', 'c'];
+  const refused = { cause: { type: 'failed', status: 400 } };
+  await t.test('call', async () => {
+    assert.deepEqual(await rpc('a', undefined, 'c'), expected);
+    assert.deepEqual(await rpc('a'), ['a', 'undefined', 'default']);
+    const before = runs;
+    await assert.rejects(rpc('a', 'b', 'c', 'extra'), refused);
+    for (const u of ['0', '3', '2,1', '1,1']) {
+      assert.equal((await send(`/@rpc/fixture/value?u=${u}`, {
+        method: 'POST', headers: { 'X-App-Build': build }, body: '["a",null,null]',
+      })).status, 400, `u=${u}`);
+    }
+    assert.equal(runs, before);
+  });
+  await t.test('stream', async () => {
+    assert.equal(await events('a', undefined, 'c'), `data: ${JSON.stringify(expected)}\n\nevent: end\ndata:\n\n`);
+    const before = runs;
+    assert.match(await events('a', 'b', 'c', 'extra'), /^event: fail\n/);
+    assert.equal(runs, before);
+  });
+  await t.test('byte call and URL', async () => {
+    assert.deepEqual(JSON.parse(await (await file('a', undefined, 'c')).text()), expected);
+    assert.deepEqual(JSON.parse(await (await file('a')).text()), ['a', 'undefined', 'default']);
+    assert.deepEqual(await (await send(url(file, 'a', undefined, 'c'))).json(), expected);
+    const before = runs;
+    await assert.rejects(bytes('fixture', 'file')('a', 'b', 'c', 'extra'), refused);
+    assert.equal((await send(url(bytes('fixture', 'file'), 'a', 'b', 'c', 'extra'))).status, 400);
+    assert.equal(runs, before);
+  });
+  await t.test('upload', async () => {
+    assert.deepEqual(await put('a', undefined, source, 'c'), expected);
+    const before = runs;
+    await assert.rejects(put('a', 'b', source, 'c', 'extra'), refused);
+    assert.equal(runs, before);
+  });
+});
+
 test('byte calls serve a file and ranges, and cancel a closed reader', { timeout: 5000 }, async t => {
   const dir = await mkdtemp('/tmp/app-bytes-');
   const cancelled = Promise.withResolvers<void>();
   const file = join(dir, 'data');
   await writeFile(file, '0123456789');
-  const { send, sent, socketPath } = await rpcFixture(t, { fixture: { calls: { async json() {} }, streams: {}, bytes: {
-    async data() { return openAsBlob(file, { type: 'text/plain' }); },
-    async named() { return new File(['abc'], 'résumé.txt'); },
-    async error() { throw new RpcError('no file', 3); },
-    async unreadable() {
+  const { send, sent, socketPath } = await rpcFixture(t, { fixture: { calls: { json: { values: 0, async run() {} } }, streams: {}, bytes: {
+    data: { values: 0, async run() { return openAsBlob(file, { type: 'text/plain' }); } },
+    named: { values: 0, async run() { return new File(['abc'], 'résumé.txt'); } },
+    error: { values: 0, async run() { throw new RpcError('no file', 3); } },
+    unreadable: { values: 0, async run() {
       return new class extends Blob {
         override stream() {
           return new ReadableStream<Uint8Array<ArrayBuffer>>({
@@ -594,8 +670,8 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
           });
         }
       }(['x']);
-    },
-    async slow() {
+    } },
+    slow: { values: 0, async run() {
       return new class extends Blob {
         override stream() {
           return new ReadableStream<Uint8Array<ArrayBuffer>>({
@@ -604,7 +680,7 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
           });
         }
       }([new Uint8Array(4096)]);
-    },
+    } },
   } } }, dir);
   const data = bytes('fixture', 'data');
   const blob = await data();

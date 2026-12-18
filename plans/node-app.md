@@ -673,30 +673,72 @@ answers its page first; a rejection cancels the restart.
   the request, where a throw is the present error notice with no
   reload action, and gives `left.resolve` to `prepareStop`.
 
-### 6. Every parameter is required
+### 6. Parameters are plain TypeScript parameters
 
-**The rule.** No parameter is optional. A function that can be
-cancelled declares `signal: AbortSignal` as its last parameter: the
-caller passes its signal there, and the function gets the server's.
+The first form of this item, every parameter required, is built
+(commit 6b49040ab). The user replaced it: a caller of a cancellable
+function had to pass a signal always.
 
-- The cost: a caller of such a function always passes a signal. In
-  return the page's argument count is fixed, so no argument can
-  land in the signal's place, and the rule has no exception.
-  Optional trailing parameters for all were rejected: the registry
-  would need each function's arity, and `f(a, undefined, c)` would
-  still arrive as `null`.
-- `webview/app/json.d.ts` (19-27): `Last` and `Values` lose
-  `Required`; the optional test of `ParametersCheck` covers every
-  parameter, the signal too, with the message `parameter N:
-  optional`.
-- **Delete:** nothing else; `url(fn, …)` keeps its form without the
-  signal.
-- **Tests that fail first:** `signal?: AbortSignal` fails the check
-  for a call, a stream and a byte call, with the one-line message of
-  item 8.
-- **koa.** `pathPreview` of `koa/koa-files.ts` (13) takes `signal:
-  AbortSignal`, and its `await` callers pass one. The shelf example
-  (`shelf.ts` 46, 60) and its page change the same way.
+**The rule.** A parameter may be optional, as in any TypeScript
+function: an argument that the page omits, or gives as `undefined`,
+arrives as `undefined`, and a default value applies. A function that
+can be cancelled declares `signal?: AbortSignal` as its last
+parameter; a caller that does not cancel omits it, and the function
+gets the server's signal always.
+
+- **The signal's place is the build's fact.** `kindOf`
+  (`webview/app/build.ts` 21-46) records `values`, the count of the
+  parameters that the page fills: all of them, less a last parameter
+  whose type without `undefined` is the platform's `AbortSignal`
+  (the declaration test of `Blob`, line 26-28). `ServerExport` (16)
+  carries it. The registry entry of a function (258-262) is `{ run,
+  values }`; `Module` (`server.ts` 19-22) has that record for each
+  kind.
+- **The server** (`server.ts` 138, 318, 345, 405, through one
+  function beside `args`, 50) makes the argument list: more than
+  `values` arguments from the page is a refusal (400; in a stream
+  the `fail` event of bad arguments); a missing trailing argument is
+  `undefined`; the positions that the page marked are `undefined`;
+  the server's signal is at index `values`. So an argument can never
+  land in the signal's place, and a function without a signal
+  parameter ignores it.
+- **`undefined` on the wire.** JSON has none, so the page sends the
+  positions: the query parameter `u`, a comma list of ascending
+  indexes, absent when there is none, on every form that carries
+  arguments (the call's POST, the upload open, the stream, the byte
+  call and `url(fn, …)`). The JSON list has `null` there. A position
+  outside the list, out of order, or whose value is not `null` is
+  the refusal of bad arguments. `client.ts`: one function strips the
+  trailing `undefined` arguments and gives the list and `u`; `post`
+  (54), `getTarget` (65-66) and the four factories (89-91, 104-139,
+  190-192, 211-243) use it. `url`'s type (203) drops a last signal,
+  optional or not.
+- **The check** (`json.d.ts` 22-30; the generated line,
+  `build.ts` 392-393): `Call`, `Stream` and `Bytes` take `values`
+  from the build, as `Call` takes the upload positions. A parameter
+  below `values` is `Json` of its type without `undefined`, or
+  `Upload` at an upload position; a parameter at `values` is exactly
+  `AbortSignal`, optional or not. `Last`, `Values` and the message
+  `parameter N: optional` go. A rest parameter stays refused, and an
+  `Upload` parameter stays required (`build.ts` 39).
+- **Delete:** the optional diagnostic and its tests; `splitSignal`'s
+  users keep it (the page's signal is still its last argument when
+  it is an `AbortSignal`).
+- **Tests that fail first:** `f(a, undefined, c)` gives `undefined`
+  at the second parameter, not `null`, for a call, a stream, a byte
+  call, an upload call and through `url`; an omitted trailing
+  parameter is `undefined` and its default value applies; a function
+  with `signal?` whose caller passes none gets a signal that aborts
+  when the request closes; one argument too many is refused in each
+  form and the function does not run; a `u` that names a position
+  with a value is refused; the check accepts `x?: string` and `x:
+  string | undefined`, and still refuses `x?: Date` and an
+  `AbortSignal` that is not last.
+- **koa.** `pathPreview` (`koa/koa-files.ts` 13) and the shelf
+  example take `signal?: AbortSignal` again, and their callers that
+  do not cancel pass none. The guard of `events`
+  (`koa/koa-events.ts` 9), which refused a call without a signal,
+  goes: the server places the signal now.
 
 ### 7. A usage error of `koapp` exits 124
 

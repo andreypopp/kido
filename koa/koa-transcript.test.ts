@@ -1402,7 +1402,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 test("image references keep disk bytes beyond the feed window and serve missing and unknown images", async t => {
   const dir = directory(t);
   const view = transcript({ sessionEntryToContextMessages, dir, flushMs: 1 });
-  const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: { image: (_: object, id: string, key: Parameters<typeof view.imageFile>[1]) => view.imageFile(id, key) } } }, buildId());
+  const rpc = dispatcher({ 'koa-files': { calls: {}, streams: {}, bytes: { image: { values: 3, run: (_: object, id: string, key: Parameters<typeof view.imageFile>[1]) => view.imageFile(id, key) } } } }, buildId());
   const server = createServer((request, response) => { rpc(request, response); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => { view.close(); server.closeAllConnections(); server.close(() => resolve()); }));

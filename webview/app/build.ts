@@ -13,12 +13,12 @@ import type { Diagnostic } from "./dev-diagnostics.ts";
 import { checkDir, type BuildFlags } from "./slot.ts";
 
 type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
-type ServerExport = { name: string; kind: Kind; line: number };
+type ServerExport = { name: string; kind: Kind; values: number; line: number };
 type ServerModule = { id: string; path: string; exports: ServerExport[] };
 
 const types = fileURLToPath(new URL("./types.ts", import.meta.url));
 
-function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclaration, checker: Sync.Checker, typescript: typeof Sync): Kind {
+function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclaration, checker: Sync.Checker, typescript: typeof Sync): Pick<ServerExport, "kind" | "values"> {
   const type = checker.getTypeOfSymbol(exported);
   const signature = type && checker.getSignaturesOfType(type, typescript.SignatureKind.Call)[0];
   const result = signature && checker.getReturnTypeOfSignature(signature);
@@ -34,16 +34,23 @@ function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclarati
   };
   const uploads: number[] = [];
   const parameters = decl.parameters.filter(({ name }) => !("text" in name && name.text === "this"));
+  let values = parameters.length;
   parameters.forEach((parameter, index) => {
+    if (parameter.dotDotDotToken) throw new Error(`${path}: ${exported.name} rest parameter: not supported`);
     const type = checker.getTypeAtLocation(parameter);
+    if (index === parameters.length - 1) {
+      const members = type?.isUnionType() ? type.getTypes().filter(t => !(t.flags & typescript.TypeFlags.Undefined)) : [type];
+      const signal = members.length === 1 ? members[0]?.getSymbol() : undefined;
+      if (signal?.name === "AbortSignal" && signal.declarations.some(declaration =>
+        /\/(?:@typescript\/typescript-[^/]+\/lib\/lib\.(?:dom|webworker)|@types\/node\/web-globals\/abortcontroller)\.d\.ts$/.test(declaration.resolve()?.getSourceFile().fileName ?? ""))) values--;
+    }
     const upload = isUpload(type);
-    if ((type?.isUnionType() && type.getTypes().some(isUpload)) || (upload && (parameter.questionToken || parameter.initializer || parameter.dotDotDotToken || bytes || decl.asteriskToken))) {
+    if ((type?.isUnionType() && type.getTypes().some(isUpload)) || (upload && (parameter.questionToken || parameter.initializer || bytes || decl.asteriskToken))) {
       throw new Error(`${path}: ${exported.name} must use Upload as a required call parameter`);
     }
     if (upload) uploads.push(index);
   });
-  if (decl.asteriskToken) return { type: "stream" };
-  return bytes ? { type: "bytes" } : { type: "call", uploads };
+  return { values, kind: decl.asteriskToken ? { type: "stream" } : bytes ? { type: "bytes" } : { type: "call", uploads } };
 }
 
 function stubLine(id: string, e: ServerExport, names: { call: string; stream: string; upload: string; bytes: string }): string {
@@ -176,7 +183,7 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
             throw new Error(`${path}: ${exported.name} must be a named async function declaration`);
           }
           const line = file.getLineAndCharacterOfPosition(decl.getStart(file)).line + 1;
-          const entry = { name: exported.name, kind: kindOf(path, exported, decl, checker, typescript), line };
+          const entry = { name: exported.name, ...kindOf(path, exported, decl, checker, typescript), line };
           contents.push(stubLine(id, entry, locals));
           entries.push(entry);
         }
@@ -256,7 +263,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const registry = modules.map(({ id, path, exports }, i) => {
       imports.push(`import * as m${i} from ${quote(path)};`);
       const maps = (["call", "stream", "bytes"] as const).map(kind => {
-        const bindings = exports.filter(e => e.kind.type === kind).map(({ name }) => `[${quote(name)}]: m${i}[${quote(name)}]`);
+        const bindings = exports.filter(e => e.kind.type === kind).map(({ name, values }) => `[${quote(name)}]: { run: m${i}[${quote(name)}], values: ${values} }`);
         return `${kind === "bytes" ? kind : `${kind}s`}: { ${bindings.join(", ")} }`;
       });
       return `[${quote(id)}]: { ${maps.join(", ")} }`;
@@ -388,10 +395,10 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, config, 
       .concat(client, join(runtime, "css.d.ts"), textTypes, declarations))] };
   const rules = quote(join(runtime, "json.d.ts"));
   const exports = modules.flatMap(({ id, path, exports }) => exports.map(e => ({ ...e, id, path })));
-  const checks = exports.map(({ id, path, name, kind }, i) => {
+  const checks = exports.map(({ id, path, name, kind, values }, i) => {
     const test = kind.type === "stream" ? "Stream" : kind.type === "bytes" ? "Bytes" : "Call";
     const positions = kind.type === "call" ? `${quote(kind.uploads)}, ` : "";
-    return `export type _${i} = Check<import(${rules}).${test}<typeof import(${quote(path)})[${quote(name)}], ${positions}${quote(`${id}.${name}`)}>>;`;
+    return `export type _${i} = Check<import(${rules}).${test}<typeof import(${quote(path)})[${quote(name)}], ${values}, ${positions}${quote(`${id}.${name}`)}>>;`;
   });
   const discovery = join(dir, "discovery.json");
   await Promise.all([
