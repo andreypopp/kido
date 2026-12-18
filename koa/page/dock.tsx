@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { Band } from '../../webview/ui/band.tsx';
@@ -13,9 +14,10 @@ export type Dock = {
   draftOff: boolean;
   picking: 'model' | 'thinking' | undefined;
   sessions: { shown: number; total: number; scope: SessionScope } | undefined;
-  bar: 'accent' | 'warning' | 'error' | 'none';
+  bar: ComponentProps<typeof Band>['bar'];
   latest: { unread: number } | undefined;
-  foot: { model: string; thinking: string; tokens: string; percent: string; part: number; high: boolean; extras: readonly [key: string, text: string][]; cwd: readonly [lead: string, name: string] };
+  cwd: readonly [lead: string, name: string];
+  foot: { model: string; thinking: string; tokens: string; percent: string; part: number; high: boolean; extras: readonly [key: string, text: string][] } | undefined;
   job: JobFoot | undefined;
   alert: string;
   drop: boolean;
@@ -39,7 +41,7 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   const questionSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.question); };
   const exitSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.exit); };
   const workSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.work); };
-  return Object.assign((dock: Dock) => { flushSync(() => root.render(
+  return Object.assign((dock: Dock) => { const { foot } = dock; flushSync(() => root.render(
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       <div className="koa-over"><button key={dock.view} type="button" tabIndex={-1} id="latest" hidden={!!dock.sessions || dock.job !== undefined} inert={!dock.latest} className={`koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()} onClick={actions.latest}><span>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</span></button><div ref={workSlot} /></div>
       <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
@@ -53,10 +55,12 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
           <div ref={attachmentSlot} hidden={!!dock.sessions} />
           <div ref={draftSlot} />
           <FootCells cells={[
-            { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onPointerDown={dock.picking === 'model' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('model')}>{dock.foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onPointerDown={dock.picking === 'thinking' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('thinking')}>{dock.foot.thinking ? '· ' + dock.foot.thinking : ''}</button></span> },
-            { key: 'context', content: <span className="koa-context"><span id="context-bar"><Meter part={dock.foot.part} tone={dock.foot.high ? 'warning' : 'rest'} /></span><span id="tokens" className="koa-tokens">{dock.foot.tokens}</span><span id="percent" className="koa-percent">{dock.foot.percent}</span></span> },
-            ...dock.foot.extras.map(([key, text]) => ({ key: 'extra:' + key, content: <span className="koa-extra"><span>{key}</span> {text}</span> })),
-            { key: 'cwd', content: <span id="cwd" className="koa-cwd"><span className="lead">{dock.foot.cwd[0]}</span>{dock.foot.cwd[1]}</span> },
+            ...(foot ? [
+              { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onPointerDown={dock.picking === 'model' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('model')}>{foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onPointerDown={dock.picking === 'thinking' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('thinking')}>{foot.thinking ? '· ' + foot.thinking : ''}</button></span> },
+              { key: 'context', content: <span className="koa-context"><span id="context-bar"><Meter part={foot.part} tone={foot.high ? 'warning' : 'rest'} /></span><span id="tokens" className="koa-tokens">{foot.tokens}</span><span id="percent" className="koa-percent">{foot.percent}</span></span> },
+              ...foot.extras.map(([key, text]) => ({ key: 'extra:' + key, content: <span className="koa-extra"><span>{key}</span> {text}</span> })),
+            ] : []),
+            { key: 'cwd', content: <span id="cwd" className="koa-cwd"><span className="lead">{dock.cwd[0]}</span>{dock.cwd[1]}</span> },
           ]} />
         </div></div>
       </Band>

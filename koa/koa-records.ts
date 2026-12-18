@@ -75,7 +75,7 @@ export type WireItem = FullItem | Work | Digest;
 export const through = (item: WireItem) => item.kind === 'work' ? item.through : item.seq;
 export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) }[Item['kind']];
 export type AbortTarget = 'command' | 'turn';
-export type Life = { type: "starting" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
+export type Life = { type: "starting" } | { type: "picking" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "select"; options: string[]; timeout?: number } |
   { method: "confirm"; message: string; timeout?: number } |

@@ -8,7 +8,6 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
 import { homedir, tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
 import type { AgentSession, SlashCommandSource } from "@earendil-works/pi-coding-agent";
 import { bashResult } from "./koa-transcript.ts";
 import { later } from "./koa-timer.ts";
@@ -18,9 +17,8 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 
-import { bind, refuse, type Access, type Api, type Program } from "./koa-program.ts";
+import { bind, refuse, type Access, type Api, type PickerScope, type Program, type Scope } from "./koa-program.ts";
 import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
-import { pauseAutoShow } from "../webview/app/server.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -28,8 +26,8 @@ import type { RootStatus } from "../webview/index.ts";
 import { complete, findFd } from "./koa-complete.ts";
 import { exportParts, findSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic, type Source } from './runs.ts';
-import { pickSession, piPackage } from "./koa-child.ts";
-import { loadSdk, type Sdk } from "./koa-sdk.ts";
+import { piPackage } from "./koa-child.ts";
+import { loadSdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
@@ -41,12 +39,12 @@ import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
-import { alive, clearPrompts, commandList, createTree, hostFacts, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
+import { alive, clearPrompts, commandList, createTree, hostFacts, listSessions, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
 
 type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
@@ -106,8 +104,13 @@ onInit({ options: {
   if (args.session !== undefined && args.fork !== undefined) throw new UsageError("--session and --fork conflict");
   const browser = view.url !== undefined;
   const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
-  const resume = reloaded === undefined && args.resume && args.session === undefined && args.fork === undefined && args['session-id'] === undefined;
-  if (resume && browser && (!process.stdin.isTTY || !process.stdout.isTTY)) throw Error("--resume requires a terminal; use --session FILE");
+  const surfaceSession = surfaceQuery?.get('session');
+  const file = (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false) ? surfaceSession : undefined) ?? args.session;
+  const id = args['session-id'];
+  let selection: RootStart | undefined = file !== undefined ? { type: 'session', file }
+    : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
+    : args.resume && id === undefined ? undefined
+    : args.continue ? { type: 'continue' } : { type: 'new', id };
   const metricsMode = process.env.KOA_METRICS_MODE;
   const metricsFile = args.metrics;
   if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new UsageError("KOA_METRICS_MODE requires applied, frame or probe");
@@ -144,7 +147,16 @@ onInit({ options: {
     pendingStop = { token, timer: later(() => leave(token), QUIT_REPLY_MS), stop };
     return { token };
   };
-  let loaded: { sdk: Sdk; tree: Tree; packageRoot: string; agentDir: string; fd: string | undefined } & Awaited<ReturnType<typeof commandCatalog>> | undefined;
+  const loadPi = async (packageRoot: string) => {
+    lifetime.signal.throwIfAborted();
+    const sdk = await loadSdk(packageRoot);
+    lifetime.signal.throwIfAborted();
+    const agentDir = sdk.pi.getAgentDir(), configured = process.env.PI_CODING_AGENT_SESSION_DIR;
+    const sessionDirectory = configured ? resolve(configured.replace(/^~(?=\/|$)/, homedir())) : sdk.pi.SettingsManager.create(process.cwd(), agentDir).getSessionDir();
+    return { sdk, packageRoot, agentDir, sessionDirectory };
+  };
+  let pendingPi: { packageRoot: Promise<string>; settings: ReturnType<typeof loadPi> } | undefined;
+  let loaded: Awaited<ReturnType<typeof loadPi>> & { tree: Tree; fd: string | undefined } & Awaited<ReturnType<typeof commandCatalog>> | undefined;
   const active = () => {
     if (!loaded) throw Error(ageError(rootView));
     return loaded;
@@ -156,12 +168,10 @@ onInit({ options: {
   teardown.push(() => { removeDir(); process.off("exit", removeDir); });
   const lifetime = new AbortController();
   const stopping = () => lifetime.signal.aborted;
-  let picker: ReturnType<typeof pickSession> | undefined;
   const shutdown = async (reason: StopReason) => {
     lifetime.abort();
     clearTimeout(pendingStop?.timer); pendingStop = undefined;
     if (reason === 'user') reportResume('clear=1');
-    await picker?.catch(() => {});
     const tree = loaded?.tree;
     for (const agent of tree?.all() ?? []) agent.view.cancelDialogs();
     await tree?.dispose().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
@@ -346,8 +356,8 @@ onInit({ options: {
       return open.feed;
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
-    const buildTree = (sdk: Sdk, agentDir: string) => createTree({
-      sdk, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), agentDir, facts, browser, pathEditor, rootView,
+    const buildTree = (pi: Awaited<ReturnType<typeof loadPi>>) => createTree({
+      ...pi, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), facts, browser, pathEditor, rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -376,7 +386,7 @@ onInit({ options: {
       },
     });
     teardown.push(() => { for (const child of loaded?.tree.all().slice(1) ?? []) child.view.close(); rootView.close(); });
-    const ageError = (view: AgentView) => view.life.type === "starting" ? "pi is starting" : "pi is not ready";
+    const ageError = (view: AgentView) => view.life.type === "starting" ? "pi is starting" : view.life.type === "picking" ? "select a session first" : "pi is not ready";
     const checkSession = (view: AgentView, id: unknown) => { if (id !== view.state.sessionId) throw refuse("pi session changed", { kind: "stale" }); };
     const checkFailed = (view: AgentView, id: unknown) => {
       checkSession(view, id);
@@ -391,7 +401,7 @@ onInit({ options: {
           if (stopping() || agent.stopping || life.type === "failed") throw new Error("pi is not running");
           break;
         case "session": case "ready": checkSession(agent.view, sessionId); if (!running) throw new Error(ageError(agent.view)); break;
-        case "alive": checkSession(agent.view, sessionId); if (stopping() || agent.stopping || life.type === "failed" || life.type === "switching" || life.type === "reloading") throw new Error("pi is not running"); break;
+        case "alive": checkSession(agent.view, sessionId); if (stopping() || agent.stopping || life.type === "failed" || life.type === "picking" || life.type === "switching" || life.type === "reloading") throw new Error("pi is not running"); break;
         case "failed": checkFailed(agent.view, sessionId); break;
         case "any": checkSession(agent.view, sessionId); break;
         default: { const unexpected: never = mode; throw new Error(unexpected); }
@@ -419,52 +429,33 @@ onInit({ options: {
     };
     const reloadBusy = () => active().tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
     let started = false;
-    let pickedSession: string | undefined;
     const startRoot = async () => {
-      const v = rootView;
-      const file = v.state.sessionFile;
-      v.life = { type: "starting" }; v.resetSession(); v.newSessionScope(); v.publish(true);
+      const v = rootView, file = v.state.sessionFile;
+      const start = file === undefined ? selection : { type: 'session', file } as const;
+      v.life = { type: start ? 'starting' : 'picking' }; v.resetSession(); v.newSessionScope(); v.publish(true);
+      if (!start) {
+        const packageRoot = piPackage(args.pi, process.env.PATH ?? '');
+        const settings = packageRoot.then(loadPi);
+        pendingPi = { packageRoot, settings };
+        try { await settings; }
+        catch (error) {
+          if (v.life.type === 'picking' && !stopping()) { pendingPi = undefined; v.fail(error); }
+        }
+        return;
+      }
       try {
         if (!loaded) {
-          const { executable, packageRoot } = await piPackage(args.pi, process.env.PATH ?? '');
-          lifetime.signal.throwIfAborted();
-          const [sdk, commands] = await Promise.all([loadSdk(packageRoot), commandCatalog(packageRoot)]);
-          const agentDir = sdk.pi.getAgentDir();
-          const fd = findFd(process.env.KOA_FD, agentDir, process.env.PATH ?? "");
-          lifetime.signal.throwIfAborted();
+          const packageRoot = pendingPi?.packageRoot ?? piPackage(args.pi, process.env.PATH ?? '');
+          const [pi, commands] = await Promise.all([pendingPi?.settings ?? packageRoot.then(loadPi), packageRoot.then(commandCatalog)]);
+          const fd = findFd(process.env.KOA_FD, pi.agentDir, process.env.PATH ?? "");
           if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
           if (metricsFile) await writeFile(metricsFile, "");
-          const surfaceSession = surfaceQuery?.get('session');
-          if (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false)) pickedSession = surfaceSession;
-          if (resume && !pickedSession) {
-            if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error("--resume requires a terminal; use --session FILE");
-            const terminal = view.surface?.type === 'terminal';
-            const unpause = terminal ? pauseAutoShow(view) : undefined;
-            picker = (async () => {
-              try {
-                if (terminal) await view.hide();
-                return await pickSession(executable, fileURLToPath(new URL('./koa-resume.ts', import.meta.url)), 10000, lifetime.signal);
-              } finally {
-                unpause?.();
-                if (terminal && view.supported && !stopping()) await view.show();
-              }
-            })();
-            const result = await picker.finally(() => { picker = undefined; });
-            if (result.type === 'cancel') { process.stderr.write('No session selected\n'); stop('shutdown'); return; }
-            pickedSession = result.path;
-          }
           lifetime.signal.throwIfAborted();
-          loaded = { sdk, tree: buildTree(sdk, agentDir), packageRoot, agentDir, fd, ...commands };
+          loaded = { ...pi, tree: buildTree(pi), fd, ...commands };
         }
         const { tree } = loaded;
-        const session = file ?? pickedSession ?? args.session;
-        const id = args['session-id'];
-        const selection: RootStart = session !== undefined ? { type: 'session', file: session }
-          : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
-          : args.continue ? { type: 'continue' } : { type: 'new', id };
-        await tree.start(selection);
+        await tree.start(start);
         if (stopping()) return;
-        pickedSession = undefined;
         v.refresh();
         refreshRows(root());
         if (!started) {
@@ -472,6 +463,7 @@ onInit({ options: {
           if (reloaded !== undefined) v.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", parseTopicId(surfaceQuery?.get('topic')));
         }
       } catch (error) { if (!stopping()) v.fail(error); }
+      finally { pendingPi = undefined; }
     };
     const reload = async (agent: Agent, topic?: TopicId, sendId?: string): Promise<PromptResult> => {
       const busy = reloadBusy();
@@ -585,6 +577,7 @@ onInit({ options: {
       });
     };
     type Req = ResolvedView & { valid(): boolean };
+    type PickerReq = { type: 'picking'; pi: NonNullable<typeof pendingPi> } | { type: 'agent'; agent: Agent };
     const topicRoute = (req: Req, handle: (view: AgentView) => ReturnType<AgentView['nameTopic']>) => {
       const { agent } = req, view = agent.view, owner = agent.session;
       return view.serial(async () => {
@@ -608,7 +601,7 @@ onInit({ options: {
       if (!id) throw new Error('A valid topic id is required');
       return id;
     };
-    const api: Program<Req>['api'] = {
+    const api: Program<Req, PickerReq>['api'] = {
       async attach(_req, file, signal) {
         if (stopping()) throw Error('koa is stopping');
         if (typeof file?.stream !== 'function') throw Error('Expected an upload');
@@ -722,19 +715,6 @@ onInit({ options: {
         } });
         if (signal.aborted || owner !== agent.session || ownerSession !== v.state.sessionId || !valid()) throw refuse('pi session changed', { kind: 'stale' });
         return result;
-      },
-      async sessionsList({ agent }, { scope }, signal) {
-        if (!isRoot(agent)) throw new Error(`/resume: only in @${rootName()}'s view`);
-        return { rows: await active().tree.list(scope, AbortSignal.any([signal, lifetime.signal])) };
-      },
-      async sessionsSwitch({ agent }, { path }) {
-        if (!path) throw new Error('A session path is required');
-        if (!isRoot(agent)) throw new Error(`/resume: only in @${rootName()}'s view`);
-        return switchSession(path);
-      },
-      async sessionsNew({ agent }) {
-        if (!isRoot(agent)) throw new Error(`/new: only in @${rootName()}'s view`);
-        return switchSession(undefined);
       },
       async models({ agent }) { return { models: agent.session.modelRuntime.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
       async prompt(req, value, signal) {
@@ -909,12 +889,32 @@ onInit({ options: {
         return {};
       },
     };
-    const switchSession = (file: string | undefined) => {
+    const switchSession = async (target: PickerReq, file: string | undefined, signal: AbortSignal) => {
+      if (target.type === 'picking') {
+        if (file !== undefined && !await stat(file).then(value => value.isFile(), () => false)) throw Error('That session file is gone');
+        signal.throwIfAborted();
+        if (stopping() || rootView.life.type !== 'picking' || pendingPi !== target.pi) throw refuse('pi session changed', { kind: 'stale' });
+        selection = file !== undefined ? { type: 'session', file } : { type: 'new', id: undefined };
+        await startRoot();
+        return { cancelled: false };
+      }
       const { tree } = active();
-      if (rootView.state.bash.some(item => item.phase !== 'completed')) root().session.abortBash();
+      if (rootView.state.bash.some(item => item.phase !== 'completed')) target.agent.session.abortBash();
       return file ? tree.switchSession(file) : tree.newSession();
     };
-    const enter: Program<Req>['enter'] = (session, scope) => {
+    function enter(session: Partial<Session>, scope: Scope): Req;
+    function enter(session: Session, scope: PickerScope): PickerReq;
+    function enter(session: Partial<Session>, scope: Scope | PickerScope): Req | PickerReq {
+      if (scope.scope === 'picker') {
+        if (!stopping() && rootView.life.type === 'picking' && pendingPi) {
+          if (session.view) throw refuse('that view is gone', { kind: 'view_gone', view: session.view });
+          checkSession(rootView, session.sessionId);
+          return { type: 'picking', pi: pendingPi };
+        }
+        const { agent } = enter(session, { scope: 'agent', access: scope.access });
+        if (!isRoot(agent)) throw new Error(`Session selection: only in @${rootName()}'s view`);
+        return { type: 'agent', agent };
+      }
       const { tree } = active();
       if (scope.scope === 'root') return { type: 'agent', agent: tree.root, valid: () => !tree.root.stopping };
       const id = session.view ?? tree.root.id, target = tree.resolveView(id);
@@ -925,9 +925,23 @@ onInit({ options: {
       if (!valid()) throw refuse('pi session changed', { kind: 'stale' });
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
-    };
-    bind<Req>({
+    }
+    bind<Req, PickerReq>({
       enter,
+      picker: {
+        async sessionsList(target, request, signal) {
+          const scan = AbortSignal.any([signal, lifetime.signal]);
+          const { sdk, sessionDirectory } = target.type === 'picking' ? await target.pi.settings : active();
+          scan.throwIfAborted();
+          const cwd = target.type === 'picking' ? process.cwd() : target.agent.session.sessionManager.getCwd();
+          return { rows: await listSessions(sdk, cwd, sessionDirectory, request.scope, scan) };
+        },
+        sessionsSwitch(target, { path }, signal) {
+          if (typeof path !== 'string' || !path) throw new Error('A session path is required');
+          return switchSession(target, path, signal);
+        },
+        sessionsNew: (target, _request, signal) => switchSession(target, undefined, signal),
+      },
       async agentStart(session) {
         if (!loaded) {
           if (session.view) throw refuse('that view is gone', { kind: 'view_gone', view: session.view });

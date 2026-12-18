@@ -237,9 +237,11 @@ onInit({ options: {
 terminal picker goes: `koa/koa-resume.ts`, `pickSession`, its fd 3
 result and `KOA_RESUME_ARGS`.
 
-- `Life` gets the case `picking`. With `--resume` and no `session`
-  in the view's page path, the init publishes it, and the background
-  start loads only pi's package, the SDK and the settings, which the
+- `Life` gets the case `picking`. With `--resume`, the init
+  publishes it, unless a session is named already: by the `session`
+  of the view's page path whose file exists, or by `--session`,
+  `--fork` or `--session-id`, which win over `--resume` as now. In
+  `picking` the background start loads only pi's package, the SDK and the settings, which the
   list needs. No session manager, pi session, extension or inbox
   exists before the choice.
 - The page opens the list of `/resume` (`koa/page/sessions.tsx`) on
@@ -249,7 +251,10 @@ result and `KOA_RESUME_ARGS`.
 - **Cancel** (Escape) starts a new session (user): the list is the
   one of `/resume`, whose cancel returns to the composer, and a quit
   from a key would remove a page pane.
-- `/restart` before a choice shows the picker again.
+- While the picker of the start shows, the composer's text is its
+  search, as in `/resume`; no command runs there, also not
+  `/restart`. A koa that starts again before a choice (a restored
+  pane) has its original arguments and shows the picker again.
 
 **The options outside the first set**, as decided (user):
 

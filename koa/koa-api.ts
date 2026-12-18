@@ -3,7 +3,7 @@
 import './koa-main.ts';
 
 import type { Upload } from '../webview/app/types.ts';
-import { program, run } from './koa-program.ts';
+import { program, run, runPicker } from './koa-program.ts';
 import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
@@ -17,9 +17,9 @@ export async function complete(request: Session & CompletionQuery, signal: Abort
 export async function history(request: Session, signal: AbortSignal): Promise<{ entries: string[] }> { return run('history', { scope: 'agent', access: 'any' }, request, signal); }
 export async function items(request: Session & { before: number; topic?: TopicId | 'all' }, signal: AbortSignal): Promise<{ epoch: string; from: number; more: boolean; items: WireItem[] }> { return run('items', { scope: 'agent', access: 'any' }, request, signal); }
 export async function runs(request: RunsRequest, signal: AbortSignal): Promise<RunsReply> { return run('runs', { scope: 'agent', access: 'any' }, request, signal); }
-export async function sessionsList(request: Session & { scope: SessionScope }, signal: AbortSignal): Promise<{ rows: SessionRow[] }> { return run('sessionsList', { scope: 'agent', access: 'ready' }, request, signal); }
-export async function sessionsSwitch(request: Session & { path: string }, signal: AbortSignal): Promise<{ cancelled: boolean }> { return run('sessionsSwitch', { scope: 'agent', access: 'session' }, request, signal); }
-export async function sessionsNew(request: Session, signal: AbortSignal): Promise<{ cancelled: boolean }> { return run('sessionsNew', { scope: 'agent', access: 'session' }, request, signal); }
+export async function sessionsList(request: Session & { scope: SessionScope }, signal: AbortSignal): Promise<{ rows: SessionRow[] }> { return runPicker('sessionsList', { scope: 'picker', access: 'ready' }, request, signal); }
+export async function sessionsSwitch(request: Session & { path: string }, signal: AbortSignal): Promise<{ cancelled: boolean }> { return runPicker('sessionsSwitch', { scope: 'picker', access: 'session' }, request, signal); }
+export async function sessionsNew(request: Session, signal: AbortSignal): Promise<{ cancelled: boolean }> { return runPicker('sessionsNew', { scope: 'picker', access: 'session' }, request, signal); }
 export async function models(request: Session, signal: AbortSignal): Promise<{ models: readonly { id: string; provider: string }[] }> { return run('models', { scope: 'agent', access: 'ready' }, request, signal); }
 export async function model(request: Session & { provider: string; modelId: string }, signal: AbortSignal): Promise<{ id: string; provider: string }> { return run('model', { scope: 'agent', access: 'session' }, request, signal); }
 export async function thinking(request: Session & { level: ThinkingLevel }, signal: AbortSignal): Promise<Empty> { return run('thinking', { scope: 'agent', access: 'session' }, request, signal); }

@@ -5,7 +5,7 @@ KOAPP = ../webview/app/bin/koapp build page/page.ts --html page/page.html --tsco
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa
-SUPPORT := $(addprefix $(SHARE)/,koa-shell.sh package.json koa-resume.ts koa-session-dir.ts)
+SUPPORT := $(addprefix $(SHARE)/,koa-shell.sh package.json)
 SOURCES := $(filter-out koa.ts %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
 
 .PHONY: build watch install typecheck lint test check prompts visual verify measure

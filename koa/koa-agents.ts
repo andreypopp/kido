@@ -4,7 +4,6 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionRuntime, ExtensionUIContext, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Sdk } from "./koa-sdk.ts";
 import { agentExtension, createJobs, type BackgroundJob, type Jobs, type JobSink } from "./koa-agent.ts";
-import { sessionDir } from "./koa-session-dir.ts";
 import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
@@ -135,12 +134,12 @@ export type Tree = {
   start(selection: RootStart): Promise<void>;
   newSession(): Promise<{ cancelled: boolean }>;
   switchSession(file: string): Promise<{ cancelled: boolean }>;
-  list(scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]>;
 };
 
 export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id: string | undefined } | { type: 'continue' } | { type: 'new'; id: string | undefined };
 
 type TreeOptions = {
+  sessionDirectory: string | undefined;
   sdk: Sdk;
   namingDeadlineMs?: number;
   name: string | undefined;
@@ -268,13 +267,18 @@ function childSessionDir(agentDir: string, cwd: string): string {
   return join(agentDir, "ko-subagents", `--${resolve(cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
 }
 
+export async function listSessions({ pi }: Sdk, cwd: string, dir: string | undefined, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
+  const rows = await (scope === "current" ? pi.SessionManager.list(cwd, dir, undefined, signal) : pi.SessionManager.listAll(dir, undefined, signal));
+  return rows.map(row => ({ path: row.path, id: row.id, cwd: row.cwd, name: row.name, firstMessage: (row.firstMessage.split(/\r?\n/, 1)[0] ?? "").slice(0, 200), modified: row.modified.getTime(), messageCount: row.messageCount }));
+}
+
 export function createTree(options: TreeOptions): Tree {
   const { sdk, facts } = options;
   const { pi } = sdk;
   patchQueue(pi.AgentSession);
   if (process.env.PI_OFFLINE) process.env.PI_SKIP_VERSION_CHECK = "1";
   const { agentDir } = options;
-  const dir = sessionDir(() => pi.SettingsManager.create(options.cwd, agentDir).getSessionDir());
+  const dir = options.sessionDirectory;
   let records: ReturnType<typeof createPublisher>;
   let modelRuntimeCache: Awaited<ReturnType<typeof pi.ModelRuntime.create>> | undefined;
   const getModelRuntime = async () => modelRuntimeCache ??= await pi.ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), signal: AbortSignal.timeout(15_000) });
@@ -668,11 +672,6 @@ export function createTree(options: TreeOptions): Tree {
     },
     newSession: () => replace(root, "new", () => root.runtime?.newSession() ?? Promise.reject(new Error("the agent is not started"))),
     switchSession: file => replace(root, "resume", () => root.runtime?.switchSession(file) ?? Promise.reject(new Error("the agent is not started"))),
-    list: async (scope, signal) => {
-      const cwd = root.session.sessionManager.getCwd();
-      const rows = await (scope === "current" ? pi.SessionManager.list(cwd, dir, undefined, signal) : pi.SessionManager.listAll(dir, undefined, signal));
-      return rows.map(row => ({ path: row.path, id: row.id, cwd: row.cwd, name: row.name, firstMessage: (row.firstMessage.split(/\r?\n/, 1)[0] ?? "").slice(0, 200), modified: row.modified.getTime(), messageCount: row.messageCount }));
-    },
     async dispose() {
       ended = true;
       inbox?.close();

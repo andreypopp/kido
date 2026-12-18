@@ -74,8 +74,7 @@ make -C koa install PREFIX=/path/to/prefix
 (design-node-app.md, "The build"). Its output in `build/koa/` is
 koapp's launcher and a share tree with the server bundle
 `server.js` and its map, the document, the manifest `build.json`,
-the shell script, the skill and the two source files that run beside
-the bundle, `koa-resume.ts` and `koa-session-dir.ts`. The release
+the shell script and the skill. The release
 ships this tree prebuilt, so an installed host runs no npm. The
 bundle is unminified for WebKit inspection and is not committed.
 `make -C koa install` copies the tree under `PREFIX`, default

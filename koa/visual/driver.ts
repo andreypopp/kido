@@ -1238,6 +1238,8 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
       return { selector: "#items > [data-seq=\"1\"] .msg.ko-prose", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
     case "questions/questions-ordered":
       return { selector: "#items > [data-seq=\"3\"] .msg.ko-prose", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
+    case "sessions/startup-loading":
+    case "sessions/startup-picker":
     case "sessions/sessions-pick":
     case "sessions/sessions-empty":
     case "sessions/sessions-filtered":
@@ -3005,6 +3007,8 @@ echo release
         const advance = () => advanceReplay(web);
         if (scenario == "failed" || (scenario == "composer" && composerState == "exited")) {
             await webviewUntil(web, "!document.querySelector('#exited').hidden&&document.querySelector('#exited pre').textContent.length>0")
+        } else if (key === 'StartupResume') {
+            await webviewUntil(web, "!document.querySelector('#sessions').hidden&&!!document.querySelector('#sessions .ko-dots')")
         } else {
             const idle = `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`;
             await webviewUntil(web, scenario === 'reveal' ? `(koaStep(0), ${idle})` : idle)
@@ -3207,7 +3211,28 @@ echo release
             return
         }
         if (scenario == "sessions") {
-
+                if (key === 'StartupResume') {
+                    const plain = "!document.querySelector('#sessions .ko-path-row,#topics > *,#model,#thinking,#context-bar,#percent')&&!!document.querySelector('#cwd')&&getComputedStyle(document.querySelector('#dock .ko-band'),'::before').backgroundColor===getComputedStyle(document.querySelector('.koa-session-controls')).color"
+                    const foot = "JSON.stringify([document.querySelector('#dock .ko-foot-cells').getBoundingClientRect().height,document.querySelector('#dock .ko-band').getBoundingClientRect().height,document.querySelector('#cwd').getBoundingClientRect().right,getComputedStyle(document.querySelector('#dock .ko-band'),'::before').width])"
+                    await webviewUntil(web, plain)
+                    const startupFoot = await webviewJS(web, foot)
+                    await capture('startup-loading')
+                    await release('session-list')
+                    await webviewUntil(web, "document.querySelectorAll('#sessions [role=option]').length===9&&document.activeElement===document.querySelector('.cm-content')")
+                    equal(await webviewJS(web, plain), true, 'The loaded startup list still shows no session chrome')
+                    equal(await webviewJS(web, foot), startupFoot, 'The foot and band stay the same height when rows arrive')
+                    await capture('startup-picker')
+                    await resizeKoa(web, 448, height)
+                    equal(await webviewJS(web, plain), true, 'The narrow startup list also shows no session chrome')
+                    await resizeKoa(web, width, height)
+                    await web.keyboard.press('Escape')
+                    await webviewUntil(web, "document.querySelector('#sessions').hidden&&document.querySelector('#model')?.textContent==='claude-opus-5-5'")
+                    await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
+                    await webviewUntil(web, "!!document.querySelector('#sessions .ko-path-row')&&!!document.querySelector('#sessions .ko-dots')")
+                    equal(await webviewJS(web, foot), startupFoot, 'The startup foot and band share /resume geometry')
+                    await release('session-list')
+                    return
+                }
                 const prefix = width < 600 ? "narrow-sessions-" : "sessions-"
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewJS(web, "window.composer.setText('!printf first\\nsecond\\nthird')")
@@ -4093,6 +4118,7 @@ const entries: Record<string, () => Promise<void>> = {
   "Questions": () => koaWebview("Questions", 960, 557, "questions", true, ["questions-reply"]),
   "Completion": () => koaWebview("Completion", 960, 557, "completion", true, []),
   "Sessions": () => koaWebview("Sessions", 960, 557, "sessions", true, []),
+  "StartupResume": () => koaWebview("StartupResume", 960, 557, "sessions"),
 };
 await requireValue(entries[context.fixture])();
 }

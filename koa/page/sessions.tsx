@@ -10,7 +10,7 @@ import type { Marked } from './session-match.ts';
 export type Sessions = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'list'; rows: readonly { path: string; name: Marked; first: Marked; directory: Marked; count: number; time: string; current: boolean }[]; marked: number; query: string; scope: SessionScope };
 type Actions = { open(index: number): void; mark(index: number): void; retry(): void; close(): void };
 
-function SessionPage({ model, root, actions }: { model: Sessions; root: string; actions: Actions }) {
+function SessionPage({ model, root, actions }: { model: Sessions; root: string | undefined; actions: Actions }) {
   const scroll = useRef<HTMLDivElement>(null);
   const rows = model.kind === 'list' ? model.rows : undefined;
   const query = model.kind === 'list' ? model.query : undefined;
@@ -25,7 +25,7 @@ function SessionPage({ model, root, actions }: { model: Sessions; root: string; 
   }, [marked]);
   const match = (parts: Marked) => parts.map((part, index) => part.match ? <span className="ko-match" key={index}>{part.text}</span> : part.text);
   return <>
-    <PathRow crumbs={[{ label: root, onClick: actions.close }, { label: 'Sessions' }]} onBack={actions.close} />
+    {root !== undefined && <PathRow crumbs={[{ label: root, onClick: actions.close }, { label: 'Sessions' }]} onBack={actions.close} />}
     <div className="koa-sessions-scroll" ref={scroll} onMouseDown={event => event.preventDefault()}>
       <div className={'koa-sessions-bottom' + (model.kind === 'list' ? ' koa-sessions-scope-' + model.scope : '')}>
         {model.kind === 'loading' ? <span className="ko-dots" role="status" aria-label="Loading sessions"><span /><span /><span /></span> : model.kind === 'error' ? <><div className="ko-notice ko-notice-error"><span className="ko-notice-text">{model.message}</span></div><TextButton kind="rest" onClick={actions.retry}>Try again</TextButton></> : model.rows.length ? <List rows={model.rows} marked={model.marked} from="bottom" label="Sessions" onMark={actions.mark} onChoose={actions.open} row={row => <span className={'ko-columns koa-session-columns koa-session-scope-' + model.scope}>
@@ -40,7 +40,7 @@ function SessionPage({ model, root, actions }: { model: Sessions; root: string; 
   </>;
 }
 
-export function mountSessions(host: HTMLElement, actions: Actions): (sessions: Sessions | undefined, root: string) => void {
+export function mountSessions(host: HTMLElement, actions: Actions): (sessions: Sessions | undefined, root?: string) => void {
   const root = createRoot(host);
   return (sessions, name) => { host.hidden = !sessions; flushSync(() => root.render(sessions ? <SessionPage model={sessions} root={name} actions={actions} /> : null)); };
 }

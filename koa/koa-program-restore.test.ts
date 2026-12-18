@@ -78,6 +78,35 @@ test('a missing surface session falls back to startup arguments', async t => {
   assert.equal(app.records().filter(ofType('state')).at(-1)?.sessionFile, saved);
 });
 
+for (const option of ['session', 'fork', 'session-id']) test(`--${option} takes precedence over --resume`, async t => {
+  const id = '00000000-0000-7000-8000-000000000123';
+  let saved = '';
+  const app = await realFixture(t, {
+    replies: [],
+    setup: async ({ cwd, sessions }) => {
+      if (option !== 'session-id') saved = await writeSession(cwd, sessions, 1, 'saved');
+      return ['--resume', `--${option}`, option === 'session-id' ? id : saved];
+    },
+  });
+  const states = app.records().filter(ofType('state'));
+  assert.equal(states[0]?.life.type, 'starting');
+  const started = states.at(-1);
+  assert.ok(started?.sessionId);
+  if (option === 'session-id') assert.equal(started.sessionId, id);
+  else {
+    const savedId = JSON.parse((await readFile(saved, 'utf8')).split('\n')[0]).id;
+    if (option === 'session') {
+      assert.equal(started.sessionId, savedId);
+      assert.equal(started.sessionFile, saved);
+    } else {
+      assert.notEqual(started.sessionId, savedId);
+      assert.ok(started.sessionFile);
+      assert.notEqual(started.sessionFile, saved);
+      assert.match(await readFile(started.sessionFile, 'utf8'), /saved answer 0/);
+    }
+  }
+});
+
 for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surface session overrides ${start}`, async t => {
   let saved = '';
   const app = await realFixture(t, {
@@ -88,7 +117,9 @@ for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surf
       return start === 'new' ? [] : start === 'session' || start === 'fork' ? [`--${start}`, other] : [`--${start}`];
     },
   });
-  const state = app.records().filter(ofType('state')).at(-1);
+  const states = app.records().filter(ofType('state'));
+  assert.equal(states[0]?.life.type, 'starting');
+  const state = states.at(-1);
   assert.equal(state?.sessionFile, saved);
   assert.equal(state?.sessionId, JSON.parse((await readFile(saved, 'utf8')).split('\n')[0]).id);
   assert.equal((await readdir(app.sessions)).filter(path => path.endsWith('.jsonl')).length, 2);

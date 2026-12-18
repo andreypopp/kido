@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen, writeSession } from "./koa-program-fixture.ts";
+import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { share } from './koa-build-fixture.ts';
 import { userParts } from "./koa-fake-provider.ts";
 test('a standalone installed bundle serves its own document', async t => {
@@ -63,14 +63,6 @@ test('the checkout build does not inherit server credentials or restart state', 
   assert.equal((await once(child, 'close'))[0], 0);
   assert.deepEqual(JSON.parse(await readFile(received, 'utf8')), {});
   assert.deepEqual(JSON.parse(stdout), { env: { ...values, KOA_CHECKOUT: await realpath(launcher) }, args: ['--ko-browser'] });
-});
-
-test('a terminal resume picker can skip when a session is explicit', async t => {
-  const dir = await mkdtemp('/tmp/koa-resume-skip-'); t.after(() => rm(dir, { recursive: true, force: true }));
-  const program = join(dir, 'terminal.mjs');
-  await writeFile(program, `process.stdin.isTTY=true;process.stdout.isTTY=true;await import(${JSON.stringify(new URL('server.js', 'file://' + share).href)});`);
-  const app = await realFixture(t, { program, replies: [], setup: async ({ cwd, sessions }) => ['--resume', '--session', await writeSession(cwd, sessions, 1, 'saved')] });
-  assert.equal((await fetch(app.base)).status, 200);
 });
 
 test('a malformed request target does not stop koa', async t => {

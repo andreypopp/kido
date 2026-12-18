@@ -57,7 +57,7 @@ test('component markup reports controls, labels and all semantic states', () => 
     assert.match(markup, new RegExp('ko-meter-' + tone));
   }
   assert.match(renderToStaticMarkup(<Page>Content</Page>), /class="ko-ui ko-page"/);
-  for (const tint of ['accent', 'neutral', 'none'] as const) for (const bar of ['accent', 'warning', 'error', 'none'] as const) for (const width of ['measure', 'pane'] as const) {
+  for (const tint of ['accent', 'neutral', 'none'] as const) for (const bar of ['accent', 'neutral', 'warning', 'error', 'none'] as const) for (const width of ['measure', 'pane'] as const) {
     const markup = renderToStaticMarkup(<Band tint={tint} bar={bar} width={width}>Content</Band>);
     assert.match(markup, new RegExp('ko-band-tint-' + tint + ' ko-band-bar-' + bar + ' ko-band-width-' + width));
   }

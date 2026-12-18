@@ -691,7 +691,8 @@ test('dock model carries the neutral focus, alert and editor state without a sta
   assert.equal(model.bar, 'accent');
   assert.equal(model.alert, 'Problem');
   assert.equal('queue' in model, false);
-  assert.deepEqual(model.foot, {model:'model',thinking:'high',tokens:'88k / 200k',percent:'76%',part:.76,high:true,extras:[['tests','ok']],cwd:['~/','project']});
+  assert.deepEqual(model.foot, {model:'model',thinking:'high',tokens:'88k / 200k',percent:'76%',part:.76,high:true,extras:[['tests','ok']]});
+  assert.deepEqual(model.cwd, ['~/','project']);
   evaluate("state={...state,edit:{editor:'nano',pane:'p'}};refreshComposer()");
   assert.equal(evaluate('window.dockShown.editing'), 'nano');
   assert.equal(evaluate('window.dockShown.bar'), 'none');
@@ -1017,7 +1018,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { const now = context.performance.now(); historyCalls = historyCalls.filter(at => now - at < 10000); historyCalls.push(now); if (historyCalls.length > 100) throw Error('SecurityError: too many history writes'); this.state = state; if (url) location.href = new URL(url, location).href; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
-  const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
+  const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown, name?: string) => { Object.assign(context.window, { sessionsShown: sessions, sessionHead: name }); }; };
   const mountQuestion = (_host: unknown, actions: unknown) => { Object.assign(context.window, { questionActions: actions }); return (question: unknown) => { Object.assign(context.window, { questionShown: question }); }; };
   const mountExit = (_host: unknown, start: unknown) => { Reflect.set(context.window, 'exitStart', start); return (exit: unknown) => { Reflect.set(context.window, 'exitShown', exit); }; };
   const mountChips = (host: Node) => (chips: unknown, notice: unknown) => { const model = { chipsShown: chips, chipNotice: notice }; Object.assign(host, model); if (host.id === 'attachments') Object.assign(context.window, model); };
@@ -2594,6 +2595,52 @@ test('session search clears before it closes and Return opens the marked session
   run("globalThis.chosen=undefined;chooseSession=async choice=>chosen=choice");
   app.captures.get('keydown')?.({ key: 'Enter', preventDefault() {}, stopImmediatePropagation() {} });
   assert.equal(run('chosen.path'), '/one');
+});
+
+test('Escape from the startup picker starts a new session', async () => {
+  const app = await page(), run = app.repl();
+  run(`globalThis.requests=[];
+    callApi=async path=>{requests.push(path);return path==='/sessionsList'?new Promise(()=>{}):{cancelled:false}};
+    applyState({...state,life:{type:'picking'}});`);
+  assert.equal(run('sessionsOpen()'), true);
+  assert.equal(run('sessionsModel().kind'), 'loading');
+  run('renderTopics()');
+  assert.equal(run('window.sessionHead'), undefined);
+  assert.equal(run("element('topics').hidden"), true);
+  assert.equal(run('window.topicsShown'), undefined);
+  assert.equal(run('window.dockShown.foot'), undefined);
+  assert.equal(run('window.dockShown.bar'), 'neutral');
+  run("editor.setText('unmatched search')");
+  app.captures.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(run('requests.join(",")'), '/sessionsList,/sessionsNew');
+});
+
+test('the startup picker treats /restart as search', async () => {
+  const app = await page(), run = app.repl();
+  await run(`globalThis.requests=[];
+    callApi=async path=>{requests.push(path);return {rows:[]}};
+    applyState({...state,life:{type:'picking'}});
+    editor.setText('/restart');`);
+  app.captures.get('keydown')?.({ key: 'Enter', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(app.text(), '/restart');
+  assert.equal(run('sessionsOpen()'), true);
+  assert.equal(run('requests.join(",")'), '/sessionsList');
+});
+
+test('a late startup choice refusal does not reopen Sessions over the winner', async () => {
+  const app = await page(), run = app.repl();
+  await run(`globalThis.requests=[];
+    callApi=async path=>{
+      requests.push(path);
+      if(path==='/sessionsSwitch')return new Promise((_resolve,reject)=>globalThis.lose=reject);
+      return {rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'hello',modified:1,messageCount:2}]};
+    };
+    applyState({...state,life:{type:'picking'}});`);
+  const choosing = run("chooseSession({type:'switch',path:'/one'})");
+  run("applyState({...state,life:{type:'ready'},sessionId:'winner'});lose(Error('pi session changed'))");
+  await choosing;
+  assert.equal(run('requests.join(",")'), '/sessionsList,/sessionsSwitch');
+  assert.equal(run('sessionsOpen()'), false);
 });
 
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {

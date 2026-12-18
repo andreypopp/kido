@@ -857,7 +857,7 @@ test('the composer foot has no status cell and the job foot has its dot and word
       const job = {};
       const host = {ownerDocument:{createElement:()=>job}};
       const render = mountDock(host, {}, {});
-      render({view:'root',draftOff:false,bar:'none',queue:[],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[],cwd:['','']},alert:'',drop:false});
+      render({view:'root',draftOff:false,picking:undefined,sessions:undefined,bar:'none',latest:undefined,cwd:['',''],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[]},job:undefined,alert:'',drop:false,editing:undefined});
       const composer = host.html;
       render.job({word:'running',tone:'rest',dot:true,time:'1s',count:'863 B',act:'Stop'});
       globalThis.markup = {composer,job:job.html};

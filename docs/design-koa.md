@@ -76,9 +76,7 @@ hook. It is one bundle (`server.js`) with its packages, such as
 The values of the selected pi's SDK come from `loadSdk` and reach
 the code that uses them as arguments, because a bundled import of
 pi would carry pi's CommonJS dependencies, and an external one would
-load before `loadSdk` can name the pi. `koa/koa-resume.ts` is the
-exception: it runs as its own source file beside the bundle and
-imports pi itself. Node's compile cache is enabled before the SDK loads.
+load before `loadSdk` can name the pi. Node's compile cache is enabled before the SDK loads.
 The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types.
@@ -165,20 +163,28 @@ keys, and an open picker has the keys first. The search matches the
 letters of the query in order, case-blind, in the name, the first
 message or the directory, and keeps the newest-first order (no
 ranking), so the newest match is the lowest row. Subagent files are
-outside pi's resume search tree. `koa/koa-session-dir.ts` supplies the directory rule to
-both pickers.
+outside pi's resume search tree. A nonempty
+`PI_CODING_AGENT_SESSION_DIR` wins over pi's settings, as in pi.
 
-`koa --resume` has a separate terminal picker, which runs in the
-background start and only when the surface names no session
-("Startup and the SDK boundary"). In a terminal pane koa hides the
-page while the picker owns the terminal, and shows it again after
-the choice. It fails without a terminal; a typed start names its
-session, so a page pane never reaches the picker. In browser mode
-the terminal check runs in the init, before the page opens. `koa/koa-resume.ts` runs as a pi extension in a child process
-that owns the terminal. `koa/koa-child.ts` bounds its readiness and
-exit, validates its reply, forwards signals and reports failures with
-pi's version. Cancellation exits without opening a page. This picker
-is not a second harness.
+`koa --resume` opens the same list at the start, when no
+`--session`, `--fork` or `--session-id` and no existing location
+`session` names the session. The root view's life is then
+`picking`: the init publishes it before pi loads, and the
+background start loads only pi's package, the SDK and the settings
+that the list needs. No session manager, pi session, extension or
+inbox exists before the choice, so a picker that the user leaves
+open costs nothing and runs no extension. The list, the switch and
+the new session answer in `picking`; every other call that needs a
+session refuses. A choice starts the root on that file, and Escape
+starts a new session, because a quit from a key would remove a
+page pane. The composer's text is only the search, so no command
+runs in the picker, also not `/restart`. Before a session exists
+the page shows only the list: no head, no topics widget and no
+model in the foot, because no agent, topic or model exists yet. The
+list, the band and the main column keep the geometry of `/resume`,
+so nothing moves when the chosen session opens. A koa that starts again
+before a choice, such as a restored pane, has its original
+arguments and shows the picker again.
 
 ### Reload, restart and failure
 

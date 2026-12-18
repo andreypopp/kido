@@ -526,8 +526,9 @@ function refreshComposer() {
   updateAnswers();
   const blocked = composerBlocked(), working = !!state.turn && !blocked;
   syncReplies();
-  const available = element('field').inert && !blocked;
-  element('field').inert = blocked;
+  const inert = blocked && !(state.life.type === 'picking' && sessionsOpen());
+  const available = element('field').inert && !inert;
+  element('field').inert = inert;
   if (available) focusComposer();
   const running = bashHere().some(item => item.phase !== 'completed') && !working && activeBinding().editor.empty();
   activeBinding().editor.running(running);
@@ -946,7 +947,9 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   if (record.sessionId !== undefined && state.sessionId !== record.sessionId) {
     persistDrafts(record.sessionId);
   }
+  const wasPicking = state.life.type === 'picking';
   state = record;
+  if (wasPicking && record.life.type !== 'picking' && sessionsOpen()) closeSessions();
   if (record.view.type === 'root' && 'topics' in record) setWidgetRoot(record);
   else if (widgetRoot?.view.id !== record.view.path[0]?.id) widgetRoot = undefined;
   pendingSubmissions(); invalidateTopics();
@@ -985,6 +988,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   showJobView();
   if (scopeChanged) rescopeImages(element('items'));
   renderBar(); refreshComposer(); dialogs(); exited();
+  if (!wasPicking && record.life.type === 'picking') void openSessions();
   if (viewChanged && record.view.type === 'root') bottomEditor.focus();
   const owner = pendingSubmissions(), result = state.editor, target = owner.editorTarget;
   if (state.life.type === 'ready' && result && owner.editorId !== result.id && (result.opener === undefined || result.opener === target?.opener)) {
@@ -1082,7 +1086,7 @@ function shownTopicRow() {
 function topicPresentation() {
   if (localTopicPaint) return;
   const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
-  host.hidden = !widgetRoot;
+  host.hidden = !widgetRoot || state.life.type === 'picking';
   host.dataset.form = topicsForm;
   if (root) element('dock').dataset.selection = topics.shown().type; else delete element('dock').dataset.selection;
   const topic = shownTopicRow();
@@ -1141,7 +1145,7 @@ function renderTopics() {
   if (!topicsDirty || localTopicPaint) return;
   topicsDirty = false; topicPresentation();
   const root = widgetRoot;
-  if (!root) { clearTimeout(kidTick); topicsView.render(undefined); return; }
+  if (!root || state.life.type === 'picking') { clearTimeout(kidTick); topicsView.render(undefined); return; }
   const child = state.view.type !== 'root', selection = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
   const unread = topicUnread();
   const now = Date.now(), listed = listedTopics(root);
@@ -1493,7 +1497,7 @@ const renderSessionPage = mountSessions(element('sessions'), {
 });
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
-const dockBar = (drop: boolean): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none';
+const dockBar = (drop: boolean): Dock['bar'] => state.life.type === 'picking' ? 'neutral' : state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
   const context = state.context, percent = context?.percent;
   const path = displayPath(state.cwd, state.home).replace(/\/$/, ''), slash = path.lastIndexOf('/');
@@ -1505,13 +1509,13 @@ function dockModel(): Dock {
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
     bar: dockBar(drop),
     latest: latestShown,
-    foot: {
+    cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
+    foot: state.life.type === 'picking' ? undefined : {
       model: state.model?.id ?? '', thinking: state.thinking ?? '',
       tokens: context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '',
       percent: percent === null || percent === undefined ? '—' : Math.round(percent) + '%',
       part: (percent ?? 0) / 100, high: percent !== null && percent !== undefined && percent > 75,
       extras: Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)),
-      cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
     },
     job: state.view.type === 'job' ? jobFoot : undefined, alert: alertText, drop, editing: state.edit?.editor,
   };
@@ -1525,6 +1529,10 @@ const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: a
 });
 function renderDock(dock: Dock) { if (!localTopicPaint) { commitDock(dock); renderWork(); } }
 renderDock(dockModel());
+function cancelSessions() {
+  if (state.life.type === 'picking') void chooseSession({ type: 'new' });
+  else closeSessions();
+}
 function closeSessions() {
   if (sessionPicker === 'confirm') renderQuestion(undefined);
   sessionAnswer = undefined;
@@ -1534,7 +1542,7 @@ function closeSessions() {
   sessionPicker = 'closed';
   topicPresentation();
   dialogs();
-  renderSessionPage(undefined, '');
+  renderSessionPage(undefined);
   if (sessionSearching) { sessionSearching = false; const { editor, draft } = activeBinding(); editor.plain(false); editor.setText(draft.text, draft.selection); }
   refreshComposer(); focusComposer();
 }
@@ -1557,7 +1565,7 @@ function sessionsModel(): Sessions {
 }
 function refreshSessions() {
   topicPresentation();
-  if (sessionsOpen()) renderSessionPage(sessionsModel(), '@' + (state.view.path[0]?.name ?? 'koa'));
+  if (sessionsOpen()) renderSessionPage(sessionsModel(), state.life.type === 'picking' ? undefined : '@' + (state.view.path[0]?.name ?? 'koa'));
 }
 function markSession(index: number) {
   const model = sessionsModel();
@@ -1572,7 +1580,7 @@ function openSessionRow(index: number) {
 function sessionKeys(event: KeyboardEvent) {
   if (!sessionsOpen() || pickerModel || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || !['ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab', 'Enter', 'Escape'].includes(event.key)) return;
   event.preventDefault(); event.stopImmediatePropagation();
-  if (event.key === 'Escape') { if (activeBinding().editor.text()) activeBinding().editor.setText(''); else closeSessions(); }
+  if (event.key === 'Escape') { if (state.life.type !== 'picking' && activeBinding().editor.text()) activeBinding().editor.setText(''); else cancelSessions(); }
   else if (event.key === 'Tab') void openSessions(sessionScope === 'current' ? 'all' : 'current');
   else if (event.key === 'Enter') openSessionRow(sessionList?.model.marked ?? 0);
   else { const model = sessionsModel(); if (model.kind === 'list') { const next = listKey(event.key, model.marked, model.rows.length, 'bottom'); if (next !== undefined) markSession(next); } }
@@ -1597,9 +1605,15 @@ async function openSessions(scope: SessionScope = 'current') {
   }
 }
 async function chooseSession(choice: { type: 'switch'; path: string } | { type: 'new' }) {
+  const life = state.life.type, session = sessionOf(state);
   closeSessions(); sessionPicker = 'switching'; refreshComposer();
-  try { await (choice.type === 'switch' ? calls.sessionsSwitch({ ...sessionOf(state), path: choice.path }, callSignal()) : calls.sessionsNew(sessionOf(state), callSignal())); }
-  catch (error) { reportError(error); if (choice.type === 'switch') await openSessions(sessionScope); }
+  try { await (choice.type === 'switch' ? calls.sessionsSwitch({ ...session, path: choice.path }, callSignal()) : calls.sessionsNew(session, callSignal())); }
+  catch (error) {
+    if (state.life.type === life && state.sessionId === session.sessionId && sessionOf(state).view === session.view) {
+      reportError(error);
+      if (life === 'picking' || choice.type === 'switch' && life === 'ready') await openSessions(sessionScope);
+    }
+  }
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
 async function sessionCommand(kind: 'resume' | 'new') {
