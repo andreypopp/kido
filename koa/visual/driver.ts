@@ -761,7 +761,18 @@ if (context.fixture === 'InboxBreadcrumb') {
   });
   const widget = () => web.locator('#topics>.ko-topics').evaluate(list => [list, ...list.querySelectorAll('.ko-topic,.ko-topic-date,.ko-topic-label')]
     .map(node => { const { top, height } = node.getBoundingClientRect(); return [top, height]; }));
-  const widgetBefore = await widget();
+  const widgetBefore = await widget(), bars: boolean[] = [];
+  const word = (selector: string) => web.locator(selector).evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const { x, y, width, height } = range.getBoundingClientRect();
+    return { x, y, width, height, weight: getComputedStyle(node).fontWeight };
+  });
+  let words: { chat: Awaited<ReturnType<typeof word>>; inbox: Awaited<ReturnType<typeof word>> } | undefined;
+  const room = () => web.locator('#topics>.ko-topic-title').evaluate(row => {
+    const width = (selector: string) => row.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+    return width('.ko-topics-line-name') + width('.ko-topic-inbox') - width('.ko-topic-inbox-full') - width('.ko-topic-title-min');
+  });
   for (const [form, width] of [['wide', 1080], ['narrow', 520]] as const) {
     await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
     await rename('Protocol');
@@ -769,6 +780,11 @@ if (context.fixture === 'InboxBreadcrumb') {
     equal([before.top, before.height, before.hit], [0, 40, 40], form + ': the hit area is the full unchanged title height');
     near(requireValue(before.crumbMiddle), before.nameMiddle, .5, form + ': Inbox and title share the baseline');
     equal(await link.getAttribute('tabindex'), '0');
+    bars.push(await web.locator('#topics>.ko-topic-title').evaluate(row => {
+      const bar = getComputedStyle(row, '::before');
+      return bar.content !== 'none' && bar.display !== 'none' && parseFloat(bar.width) > 0;
+    }));
+    const breadcrumb = form === 'narrow' ? await word('.ko-topic-inbox-full .ko-topic-inbox-word') : undefined;
     await capture(form + '-short');
     await rename(long);
     await ready(web);
@@ -787,15 +803,23 @@ if (context.fixture === 'InboxBreadcrumb') {
       await web.setViewportSize({ width: 165, height: 800 });
       await context.until(web, "!!document.querySelector('.ko-topic-inbox[data-compact=true]')");
       equal(await link.locator('.ko-topic-inbox-compact:visible').textContent(), '‹');
+      require(await room() < 0, 'Use ‹ only when the full link leaves less than 6ch for the title');
       await capture('compact');
       await web.setViewportSize({ width: 520, height: 800 });
       await context.until(web, "!document.querySelector('.ko-topic-inbox[data-compact]')");
+      require(await room() >= 0, 'Restore the full link when it leaves at least 6ch for the title');
     }
     await link.locator('.ko-topic-inbox-chevron').click();
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
     equal(await link.count(), 0, 'Inbox does not link to itself');
-    if (form === 'wide') equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
-    else await web.locator(topicPopupButton).click();
+    if (form === 'wide') {
+      equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
+      equal(await web.locator('#topics>.ko-topics-line').count(), 0, 'Wide Inbox has no title line');
+    } else {
+      words = { chat: requireValue(breadcrumb), inbox: await word('#topics>.ko-topics-line-all .ko-topics-line-name') };
+      await capture('narrow-inbox');
+      await web.locator(topicPopupButton).click();
+    }
     const back = web.locator('#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)').filter({ hasText: 'Protocol notes' });
     await back.click(); await link.waitFor({ timeout: 5000 });
     if (form === 'wide') {
@@ -805,6 +829,9 @@ if (context.fixture === 'InboxBreadcrumb') {
       await back.click(); await link.waitFor({ timeout: 5000 });
     }
   }
+  const geometry = requireValue(words);
+  equal({ bars, word: geometry.chat }, { bars: [false, false], word: geometry.inbox },
+    'Topic headers have no bars and the narrow Inbox word keeps the same box and weight');
   context.captured.add('geometry');
   return;
 }
@@ -882,7 +909,7 @@ if (context.fixture === 'TopicsWidget') {
     }
     context.captured.add('stationary');
     await web.setViewportSize({ width: 1080, height: 800 });
-    await context.until(web, "!!document.querySelector('#topics>div.ko-topics-line')"); await ready(web);
+    await context.until(web, "!!document.querySelector('#topics[data-form=wide]>.ko-topics')"); await ready(web);
   }
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'54px','The wide transcript starts 14 px below the 40 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===40&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');

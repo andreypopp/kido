@@ -14,7 +14,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   { name: 'InboxBreadcrumb', captures: { 'wide-short-light': 'light', 'wide-short-dark': 'dark', 'wide-long-light': 'light', 'wide-long-dark': 'dark',
     'wide-hover-light': 'light', 'wide-hover-dark': 'dark', 'narrow-short-light': 'light', 'narrow-short-dark': 'dark',
     'narrow-long-light': 'light', 'narrow-long-dark': 'dark', 'narrow-hover-light': 'light', 'narrow-hover-dark': 'dark',
-    'compact-light': 'light', 'compact-dark': 'dark', geometry: 'geometry' } },
+    'compact-light': 'light', 'compact-dark': 'dark', 'narrow-inbox-light': 'light', 'narrow-inbox-dark': 'dark', geometry: 'geometry' } },
   {"name":"ChildWidget","captures":{"geometry":"geometry","root-light":"light","root-dark":"dark","agent-light":"light","agent-dark":"dark","job-light":"light","job-dark":"dark","unfiled-light":"light","unfiled-dark":"dark","narrow-light":"light","narrow-dark":"dark","narrow-open-light":"light","narrow-open-dark":"dark"}},
   {"name":"TopicOrder","captures":{"order":"geometry"}},
   { name: 'ProvisionalTopic', captures: { 'wide-light': 'light', 'wide-dark': 'dark', 'popup-light': 'light', 'popup-dark': 'dark', geometry: 'geometry' } },

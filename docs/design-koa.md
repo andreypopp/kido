@@ -2676,7 +2676,10 @@ name of the thread at the top, from the table in the same frame.
 A topic's chat in the root view, wide or narrow, has an "Inbox" link
 before its title, `Inbox › TITLE` (user request; the form is the
 designer's ruling). A click on it shows the Inbox through the same
-action as the widget's heading. The title yields room first, and when
+action as the widget's heading. The word has the weight of the Inbox's own
+title, so it stands on the same pixels in both views and nothing
+moves at a switch, and a topic's title line has no band bar (user
+decisions; the bar stays on the messages). The title yields room first, and when
 it would get less than 6ch the link is "‹" alone. A chat with no
 title, the Inbox and a child's view have no link: a child's path row
 is its breadcrumb.
