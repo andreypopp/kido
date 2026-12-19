@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa: the topics widget in a subagent or job view (proposal 2026-12-14)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 5%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace;--side:24px;--measure:620px}
+.t0{--t:var(--accent)}.t1{--t:oklch(from var(--accent) l c calc(h + 300))}.t2{--t:oklch(from var(--accent) l c calc(h + 50))}
+.t0,.t1,.t2{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;width:960px;min-height:64px}.col.n p{width:460px}
+.pane{position:relative;width:960px;height:360px;background:var(--bg);color:var(--fg);font:13px/18px var(--prose);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.pane.n{width:460px;--measure:460px}
+.top{position:absolute;top:0;left:0;width:100%;max-width:var(--measure);box-sizing:border-box;height:36px;padding:0 var(--side);display:flex;align-items:center;gap:8px;white-space:nowrap}
+.top::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.top.title{font:600 15px/22px var(--prose);color:var(--ink)}
+.top.path{font-size:12px;color:var(--sec)}.top.path b{color:var(--fg);font-weight:600}.top.path i{font-style:normal;color:var(--faint)}
+.top .rest{margin-left:auto;font:10px/18px var(--code);color:var(--faint);font-weight:400}.top .rest b{font-weight:400;color:var(--accent)}
+.body{position:absolute;top:44px;left:0;width:100%;max-width:var(--measure)}
+.user{position:relative;margin-top:8px;padding:6px var(--side);background:color-mix(in srgb,var(--t) 9%,var(--bg));display:flex;gap:12px}.user::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.user.plain{background:var(--band)}.user.plain::before{background:var(--sec)}
+.x{flex:1}.time{font:10px/18px var(--code);color:var(--faint)}
+.run{margin-top:12px;padding:0 var(--side);color:var(--sec);font-size:12px}.reply{margin-top:6px;padding:0 var(--side)}
+.out{margin-top:8px;padding:0 var(--side);font:11px/16px var(--code);color:var(--sec);white-space:pre}
+.dock{position:absolute;left:0;bottom:0;width:100%;max-width:var(--measure);box-sizing:border-box;padding:10px var(--side) 6px;background:var(--band)}
+.dock::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--sec)}.dock .d{color:var(--faint)}.dock .f{font:10px/18px var(--code);color:var(--faint);margin-top:6px;display:flex;gap:14px}
+.w{position:absolute;top:7px;left:calc(var(--measure) + 16px);right:8px;max-width:300px;font:11px/18px var(--prose)}
+.row,.kid{position:relative;height:22px;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;white-space:nowrap}
+.kid{height:20px;padding-left:calc(24px + var(--d,0)*12px);color:var(--sec)}
+.row::before{content:"";position:absolute;inset:4px auto 4px 0;width:2px;background:var(--t)}
+.kid::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.row.all::before{content:none}.row.all .nm{color:var(--sec)}
+.row.cur{background:color-mix(in srgb,var(--t) 12%,var(--bg))}.row.cur::before{inset-block:0;width:3px}.row.cur .nm{color:var(--fg)}
+.row.own{background:color-mix(in srgb,var(--t) 5%,var(--bg))}.row.own::before{inset-block:0;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.kid.in{background:color-mix(in srgb,var(--t) 5%,var(--bg))}
+.kid.cur{background:color-mix(in srgb,var(--t) 12%,var(--bg));color:var(--fg)}.kid.cur::before{width:3px;background:var(--t)}
+.nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:color-mix(in srgb,var(--ink) 85%,var(--bg))}.kid .nm{color:inherit}
+.m{flex:none;font:10px/18px var(--code);color:var(--faint)}.m b{font-weight:400;color:var(--ink)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}.dot.on{background:var(--c2)}
+.pop{position:absolute;top:36px;right:8px;width:300px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.2);padding:4px 0;font:11px/18px var(--prose);z-index:3}
+.th.dark .pop{box-shadow:0 0 0 1px color-mix(in srgb,var(--fg) 30%,var(--bg))}
+</style>
+<div class="controls"><b>Koa: the topics widget in a subagent or job view</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-14. Not approved. @planner and "make e2e" belong to the topic "Stop the server only without clients".</span></div>
+<div class="grid" id="g"></div>
+<script>
+const run='<i class="dot on"></i>';
+const R=(c,cls,name,mark)=>`<div class="row t${c} ${cls}"><span class="nm">${name}</span><span class="m">${mark}</span></div>`;
+const K=(cls,d,name,t)=>`<div class="kid t0 ${cls}" style="--d:${d}"><span class="nm">${name}</span><span class="m">${t}</span>${run}</div>`;
+const list=(topic,p,e,j)=>`<div class="row all"><span class="nm">all topics</span><span class="m"><b style="color:var(--accent)">3</b></span></div>`
+ +R(0,topic,'Stop the server only without clients','14:32')+K(p,0,'@planner','4m12s')+K(e,1,'@explore-router','2m03s')+K(j,0,'make e2e','1m05s')
+ +R(1,'','Protocol docs, section 4','<b>3</b>')+R(2,'','Release 0.32','14:06');
+const dock=(ph)=>`<div class="dock"><div class="d">${ph}</div><div class="f"><span>fable-5.2 · high</span><span>42%</span></div></div>`;
+const rootBody=`<div class="user t0"><span class="x">Make ko kill-server refuse while clients are attached.</span><span class="time">14:01</span></div><div class="run">Worked for 58s</div><div class="reply">The stop now waits for the clients. I asked @planner for the plan of the flag.</div>`;
+const subBody=`<div class="user plain"><span class="x">message from @kido-main: plan the --force flag of kill-server.</span><span class="time">14:28</span></div><div class="run">Worked for 2m 10s</div><div class="reply">The flag belongs in <code>stop::begin</code>. I read the router next.</div>`;
+const jobBody=`<div class="out">   Compiling ko_e2e v0.32.0
+     Running tests/stop.rs
+test stop_refuses_with_clients ... ok
+test stop_force_ends_visits ... </div>`;
+const P=(c,inner)=>`<div class="pane th ${c}">${inner}</div>`;
+const title=`<div class="top title t0">Stop the server only without clients</div>`;
+const path=(rest,extra='')=>`<div class="top path t0"><i>‹</i> @kido-main <i>›</i> ${rest}${extra}</div>`;
+const cols=[
+ ['1. The root view, as today','For comparison. The topic on the screen has the strong band; its subagents and jobs stand under it.',
+  P('',title+`<div class="body">${rootBody}</div><div class="w">${list('cur','in','in','in')}</div>`+dock('Message koa…')),''],
+ ['2. A click on @planner: the subagent\'s view, the widget stays','Only the chat column changes: the path row takes the title\'s place and the chat is the subagent\'s. The widget does not move or blink; its rows are the same rows. The mark moves: @planner\'s row has the strong band, and its topic keeps the pale band and bar ("you are inside this topic"). A click on a topic or on "all topics" goes back to the root view with that topic; a click on another child row shows that child. The path row keeps its own back arrow.',
+  P('',path('<b>@planner</b>')+`<div class="body">${subBody}</div><div class="w">${list('own','cur','in','in')}</div>`+dock('Message @planner…')),''],
+ ['3. A job\'s view','The same: the job\'s row has the strong band. The job view has no composer of its own; its foot is as today.',
+  P('',path('<b>make e2e</b>')+`<div class="body">${jobBody}</div><div class="w">${list('own','in','in','cur')}</div><div class="dock"><div class="f" style="margin:0"><span>running</span><span>1m05s</span><span style="margin-left:auto;color:var(--c1)">Stop</span></div></div>`),''],
+ ['4. Narrow: the path row gets the widget\'s marks','The narrow form has no room for the list, and today the path row replaces the topic\'s title line. Proposal: the path row keeps the title line\'s marks at its right (the count and "N topics"); a click on them opens the same popup, with the current child marked. The path\'s own crumbs work as today.',
+  P('n',path('<b>@planner</b>','<span class="rest"><b>3</b> &nbsp;3 topics</span>')+`<div class="body">${subBody}</div><div class="pop">${list('own','cur','in','in')}</div>`+dock('Message @planner…')),'n'],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col ${c[3]}"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replace('pane th','pane th dark'):c[2]}</div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

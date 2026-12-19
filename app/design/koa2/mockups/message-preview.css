@@ -1,0 +1,16 @@
+.ko-preview { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--thread-time); column-gap: var(--s-6); }
+.ko-thread > .ko-preview { padding: 0 var(--side); }
+.ko-preview-body { grid-column: 1; overflow: hidden; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.ko-preview-body :is(pre, table) { overflow-x: hidden; }
+.ko-preview > .ko-time { grid-area: 1 / 2; align-self: start; text-align: end; }
+.ko-preview-read { color: var(--secondary); }
+.ko-preview-waiting { color: color-mix(in srgb, var(--secondary) 50%, var(--ko-bg)); }
+.ko-preview-unread::before {
+  content: ""; position: absolute; width: var(--s-3); aspect-ratio: 1; border-radius: 50%; background: var(--ko-topic);
+  left: calc(var(--side) - round(calc(var(--px) * 10), 1px) - var(--s-3) / 2); top: calc((var(--lh-ui) - var(--s-3)) / 2);
+}
+.ko-preview-more {
+  grid-column: 1; justify-self: start; margin: 0; padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--accent); font: var(--fs-mini)/var(--lh-ui) var(--prose); text-decoration: none;
+}
+.ko-preview-more:is(:hover, :focus-visible) { outline: 0; text-decoration: underline; }

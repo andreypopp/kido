@@ -1066,10 +1066,9 @@ have them.
 A sealed run's steps load when the reader opens it, through one
 detail reader (`koa/page/transcript/engine.ts`) for the three
 disclosures: a run, a standalone digest and a post that opens its
-trailing run. The design is in `app/design/koa2/NOTES.md`
-(2026-12-15). A click is a pending intent, not an open state: the
-row keeps its whole folded look and height, with no dots, body or
-spacer. After 200 ms the mark breathes (with reduced motion it holds
+trailing run. See "Lazy folded runs" in `app/design/koa2/NOTES.md`.
+A click is a pending intent, not an open state: the row keeps its
+whole folded look and height, with no dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
 at 35% opacity). A second click cancels the open and keeps a
 successful answer. On success the mark turns, and the steps mount,
 are measured, anchored and placed in one engine frame, from the
@@ -1180,8 +1179,8 @@ No dots stand in the chat.
 A steer or a follow-up that the user sends while the session works
 is a row of the chat at once, a `waiting` row of the projection
 (`koa/page/transcript/rows.ts`), not a row of the dock. The design is
-the last section of `app/design/koa2/NOTES.md` (approved by the
-user), with the order that the user set after the demo: the chat
+in `app/design/koa2/NOTES.md`, "A waiting message in the chat", with
+the order that the user set after the demo: the chat
 works like a messenger. A send stands at once directly after the
 content that the page knew at the submit, and all later work and
 output of the agent come under it, in the order they arrive. Several
@@ -1872,9 +1871,9 @@ finished command shows its exit status but no duration.
 
 Running work shows in one line above the dock, out of flow, so it
 moves no row when it shows, changes or goes (`koa/page/work.ts`;
-the design is the work line in `app/design/koa2/NOTES.md` of the
-design repository). Its source is the state that runs now: the turn
-(`state.turn`, with its start time and the feed length at its
+see "The work line, redesign" in `app/design/koa2/NOTES.md`). Its
+source is the state that runs now: the turn (`state.turn`, with its
+start time and the feed length at its
 `agent_start`, kept through a compaction and cleared at settle), a
 running `!` command, a compaction. Its headline says "Working" for a
 turn, "Running" for a `!` command alone and "Compacting" for a
@@ -2657,8 +2656,8 @@ the Inbox. An archived topic can still be selected and read, from
 its row; only the Inbox and Control-Tab leave it out.
 
 The Inbox shows one thread for each live topic; the mockup
-`app/design/koa2/inbox.html` draws its states, and the last section
-of `app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
+`app/design/koa2/inbox.html` draws its states, and
+`app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
 its rounds) gives the rules. The thread projection
 (`koa/page/transcript/rows.ts`) makes, for each topic, a title row
 (the name, its unread count and the time of its last activity), the
@@ -2839,8 +2838,8 @@ title, in every view and state (user
 decision); the bars stay on the messages and the reply fields. While
 content is behind a head, its 1 px line shows with a shadow under
 it, a fixed gradient of the designer's whose opacity follows the
-line (user decision, option B in `app/design/koa2/NOTES.md`); it
-changes no layout and no read area.
+line (user decision, option B in "Scroll edge" in
+`app/design/koa2/NOTES.md`); it changes no layout and no read area.
 
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new

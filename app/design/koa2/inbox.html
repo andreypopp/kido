@@ -1,0 +1,191 @@
+<!doctype html><meta charset=utf-8><title>Koa Inbox (All topics as threads)</title><style>
+*{box-sizing:border-box}
+body{margin:0;font:13px/20px system-ui,sans-serif;background:#888}
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--ok:#008550;--acc:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--ok:#05ab69;--acc:#2466b5}
+.th{--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));--line:color-mix(in srgb,var(--fg) 18%,var(--bg));--code:"SF Mono",Menlo,monospace;background:var(--bg);color:var(--fg);padding:16px 0 0}
+.cap{padding:0 20px 10px;font:600 12px/18px system-ui;color:var(--sec)}
+[data-c=new]{--t:var(--sec)}[data-c="0"]{--t:var(--acc)}
+[data-c="1"]{--t:oklch(from var(--acc) l c calc(h + 300))}[data-c="2"]{--t:oklch(from var(--acc) l c calc(h + 50))}
+[data-c="3"]{--t:oklch(from var(--acc) l c calc(h + 215))}
+[data-c]{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+.pane{position:relative;width:1100px;height:900px;overflow:hidden;border-top:1px solid var(--line)}
+.main{width:760px;padding:0 20px}
+/* new-topic composer, at the top */
+.new{position:relative;margin:0 -20px;padding:10px 20px 8px;background:color-mix(in srgb,var(--fg) 5%,var(--bg))}
+.new::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--acc)}
+.new .ph{height:20px;color:var(--faint)}
+.new .ph{position:relative}.new .ph::before{content:"";position:absolute;left:-1px;top:3px;width:1px;height:15px;background:var(--fg)}
+.foot{display:flex;gap:8px;margin-top:8px;height:20px;font:11px/20px var(--code);color:var(--faint)}
+.foot b{font-weight:400;color:var(--sec)}.foot .sp{flex:1}
+.bar{width:44px;height:4px;border-radius:2px;background:var(--line);align-self:center;position:relative}
+.bar::after{content:"";position:absolute;inset:0 58% 0 0;border-radius:2px;background:var(--faint)}
+/* a thread */
+.t{position:relative;margin-top:28px;cursor:pointer}
+.tt{display:flex;align-items:baseline;gap:8px;height:24px;font:600 15px/24px system-ui;color:var(--ink)}
+.tt .cnt{font:600 11px/16px system-ui;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tt .when{margin-left:auto;font:400 11px/20px var(--code);color:var(--faint)}
+.u{position:relative;margin:6px -20px 0;padding:6px 20px;background:color-mix(in srgb,var(--t) 9%,var(--bg));display:flex;gap:16px}
+.u::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.u p,.a.read p{margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;flex:1}
+.u time,.a time,.pend time,.tt .when{flex:none;width:64px;text-align:right}.u time,.a time{font:11px/20px var(--code);color:var(--faint)}
+.a{position:relative;margin-top:10px;display:flex;gap:16px}
+.a .b{flex:1;min-width:0}.a .b p{margin:0}.a .b p+p{margin-top:8px}
+.a.unread::before{content:"";position:absolute;left:-13px;top:7px;width:6px;height:6px;border-radius:50%;background:var(--t)}
+.a.read{color:var(--sec)}
+.a.cut .b>div{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:6;overflow:hidden}
+.more{margin-top:2px;color:var(--sec);font-size:12px}
+.a code{font:12px/20px var(--code)}
+.work{display:flex;align-items:center;gap:8px;height:22px;margin-top:8px;color:var(--sec);font-size:12px}
+.work i{display:inline-flex;gap:3px}.work i::before,.work i::after,.work i b{content:"";width:3px;height:3px;border-radius:50%;background:var(--sec)}
+.work span{color:var(--faint)}
+.reply{position:relative;margin:10px -20px 0;padding:6px 20px;height:32px;color:var(--faint)}
+.reply::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.reply.focus{background:color-mix(in srgb,var(--t) 9%,var(--bg))}.reply.focus::before{background:var(--t)}
+/* widget */
+.w{position:absolute;left:784px;top:7px;width:300px;font:11px/18px system-ui}
+.w .h{height:26px;padding:4px 0;font:600 13px/18px system-ui;color:var(--fg)}
+
+.w .r{display:flex;height:22px;padding:2px 8px 2px 0;color:color-mix(in srgb,var(--ink) 85%,var(--bg))}
+.w .r span{flex:1;font-weight:600}.w .r em{font-style:normal;color:var(--faint);font-variant-numeric:tabular-nums}
+.w .r em.c{color:var(--ink);font-weight:600}
+.w .dh{display:flex;height:22px;margin-top:8px;padding:2px 8px 2px 0;color:var(--faint)}.w .dh span{flex:1}.w .dh em{font-style:normal;color:var(--sec);visibility:hidden}.w .dh.hov em{visibility:visible}.w .dh.hov span{color:var(--sec)}
+.w.st{position:relative;left:28px;top:0;margin-bottom:24px}.w .r.cur{margin:0 -8px;padding:2px 16px 2px 8px;background:color-mix(in srgb,var(--t) 12%,var(--bg))}.w .r.cur{position:relative}.w .r.cur::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}.w .h.off{color:var(--sec)}
+
+.states{display:flex;flex-wrap:wrap;gap:28px 40px;padding:0 20px 28px}.states figure{margin:0}.states figcaption{font:11px/16px system-ui;color:var(--faint);margin-bottom:8px;max-width:420px}
+.box{position:relative;border:1px solid var(--line);overflow:hidden}.box .main{width:auto}
+.q{display:flex;align-items:center;gap:8px;height:22px;margin-top:8px;font-size:12px}.q::before{content:"";width:6px;height:6px;border-radius:50%;background:#d98a00}.q span{color:var(--sec)}
+.opt{color:var(--acc);text-decoration:underline;text-underline-offset:3px}
+.pend{position:relative;margin:10px -20px 0;padding:6px 20px;background:color-mix(in srgb,var(--fg) 6%,var(--bg));display:flex;gap:16px;color:color-mix(in srgb,var(--sec) 50%,var(--bg))}
+.pend::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--line)}.pend p{margin:0;flex:1}.pend time{font:11px/20px var(--code)}
+.reply.tall{height:auto}.chips{display:flex;gap:6px;margin-bottom:6px}.chip{border:1px solid var(--line);border-radius:6px;padding:0 8px;font-size:12px;color:var(--sec)}
+.reply .txt{color:var(--fg)}
+.pin{display:flex;align-items:center;height:40px;padding:0 20px;font:600 15px/24px system-ui;border-bottom:1px solid var(--line)}.pin em{margin-left:auto;font:400 11px/18px system-ui;color:var(--sec);border:1px solid var(--line);border-radius:9px;padding:0 8px}
+.pop{position:absolute;right:8px;top:36px;width:280px;padding:8px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.pop.w{left:auto}.w.in{position:relative;left:0;top:0}
+.w .kid{display:flex;height:22px;margin:0 -8px;padding:2px 16px 2px 20px;position:relative;color:var(--sec);background:color-mix(in srgb,var(--t) 5%,var(--bg))}.w .kid span{flex:1}
+.w .kid::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.w .kid.n2{padding-left:32px}.w .kid i{width:6px;height:6px;border-radius:50%;background:var(--ok);align-self:center}
+.w .dots{display:inline-flex;gap:4px;margin:0 8px;align-self:center}.w .dots i{width:6px;height:6px;border-radius:50%;background:var(--ok)}.w .dots i.g{background:var(--faint)}
+.w .r span.fx{flex:none}.w .r .sp{flex:1}
+.notes{background:#fff;color:#222;padding:16px 20px;font:13px/20px system-ui;max-width:1100px}
+.notes li{margin:2px 0}
+</style>
+<div id=out></div>
+<template id=tpl>
+<div class=cap>Inbox · wide pane · newest thread at the top</div>
+<div class=pane>
+ <div class=main>
+  <div class=new><div class=ph>New topic…</div>
+   <div class=foot><b>claude-opus-5-5</b>· high <span class=bar></span>84k / 200k <b>42%</b><span class=sp></span>~/Workspace/<b>kido</b></div></div>
+
+  <div class=t data-c=1>
+   <div class=tt>Release 0.32 <span class=cnt>2</span><span class=when>09:41</span></div>
+   <div class=u><p>Cut 0.32 from main once CI is green. Check that the schemas did not change since 0.31; if they did, Kido.app goes first. Then ko, then koa, and kow last, as the release prompt says. Tell me before you push any tag so I can look at the notes.</p><time>09:12</time></div>
+   <div class="a unread"><div class=b><p>CI is green on <code>4be1c07</code>. The schemas changed (one new route), so Kido.app must go first.</p></div><time>09:38</time></div>
+   <div class="a unread"><div class=b><p>The release notes are ready. Nothing is tagged yet.</p><p>Do you want me to tag Kido.app 0.32 now?</p></div><time>09:41</time></div>
+   <div class=reply>Reply</div>
+  </div>
+
+  <div class=t data-c=0>
+   <div class=tt>Sidebar drag targets <span class=when>09:30</span></div>
+   <div class=u><p>The spring-load on window rows fires too early when I drag fast across the list. Make it wait the full 600ms on one row.</p><time>09:27</time></div>
+   <div class=reply>Reply</div>
+  </div>
+
+  <div class=t data-c=2>
+   <div class=tt>Flaky e2e client_resume <span class=cnt>1</span><span class=when>08:55</span></div>
+   <div class=u><p>client_resume failed on the Linux runner again. Find the cause from the log, do not loop it.</p><time>08:40</time></div>
+   <div class="a unread cut"><div class=b><div>The test reads the welcome frame and discards the bytes after it, then waits for those bytes. On the Linux runner the server writes the welcome and the first view frame in one segment, so the tail is always in the same read; on macOS they arrive in two reads, which is why it passes there. I rewrote the wait to keep the tail and to read from it first. The test that forces the order fails before the fix and passes after it. I also looked for the same pattern in the other client tests: client_attach and client_reconnect read the welcome through the same helper, so the one fix covers them. The helper now returns the unread tail with the frame, and no caller discards it. make checks passes for ko_e2e; I did not run the full suite a second time.</div><div class=more>more</div></div><time>08:55</time></div>
+   <div class="reply focus">Reply</div>
+  </div>
+
+  <div class=t data-c=3>
+   <div class=tt>Docs for page panes <span class=when>Yesterday</span></div>
+   <div class=u><p>Move the page pane rules out of the plan into docs/design-webview.md and delete the plan.</p><time>Yesterday</time></div>
+   <div class="a read"><p>Done. The section "Page panes" now holds the lifetime rules, the supervisor and the escalation margin; the plan file is deleted and scripts/lint.sh docs passes. Nothing else referred to the plan.</p><time>Yesterday</time></div>
+   <div class=reply>Reply</div>
+  </div>
+ </div>
+ <div class=w>
+  <div class=h>Inbox</div>
+  <div class=g>
+   <div class=r data-c=1><span>Release 0.32</span><em class=c>2</em></div>
+   <div class=r data-c=0><span>Sidebar drag targets</span><em>09:30</em></div>
+   <div class=r data-c=2><span>Flaky e2e client_resume</span><em class=c>1</em></div>
+   <div class="dh hov"><span>Yesterday</span><em>archive all</em></div>
+   <div class=r data-c=3><span>Docs for page panes</span><em>17:42</em></div>
+   <div class=r data-c=1><span>Topic rail colours</span><em>11:05</em></div>
+   <div class=dh><span>16 Dec</span><em>archive all</em></div>
+   <div class=r data-c=0><span>Startup session picker</span><em>21:14</em></div>
+   <div class=r data-c=2><span>koapp dev overlay</span><em class=c>3</em></div>
+   <div class=dh><span>12 Dec</span><em>archive all</em></div>
+   <div class=r data-c=3><span>Bench allocations</span><em>08:20</em></div>
+  </div>
+  <div class=h style="margin-top:8px;color:var(--sec)">Archived</div>
+  <div class=g>
+   <div class=r data-c=1 style="opacity:.45"><span>Release 0.31</span><em>Dec 9</em></div>
+  </div>
+ </div>
+</div>
+<div class=cap style="padding-top:20px">Widget while the topic "Sidebar drag targets" is shown</div>
+<div class="w st">
+  <div class="h off">Inbox</div>
+  <div class=g>
+   <div class=r data-c=1><span>Release 0.32</span><em class=c>2</em></div>
+   <div class="r cur" data-c=0><span>Sidebar drag targets</span><em>09:30</em></div>
+   <div class=r data-c=2><span>Flaky e2e client_resume</span><em class=c>1</em></div>
+   <div class=dh><span>Yesterday</span><em>archive all</em></div>
+   <div class=r data-c=3><span>Docs for page panes</span><em>17:42</em></div>
+  </div>
+</div>
+<div class=cap style="padding-top:8px">Parts the first mockup did not cover (proposals)</div>
+<div class=states>
+<figure><figcaption>1. Reply options in an unread reply work in place: a click puts the question and the answer in this thread's Reply field. It does not send and does not open the topic. Sending the reply then opens the topic.</figcaption>
+<div class=box style="width:420px"><div class=main><div class=t data-c=2 style="margin-top:12px">
+ <div class=tt>Flaky e2e client_resume <span class=cnt>1</span><span class=when>08:55</span></div>
+ <div class=u><p>Find the cause from the log, do not loop it.</p><time>08:40</time></div>
+ <div class="a unread"><div class=b><p>The fix is ready. Should I also change client_attach? <span class=opt>Yes</span> · <span class=opt>No, only this test</span></p></div><time>08:55</time></div>
+ <div class="reply focus tall"><div class=txt style="color:var(--sec)">&gt; Should I also change client_attach?</div><div class=txt>Yes</div></div></div></div></div></figure>
+
+<figure><figcaption>2. A waiting message (steer or follow-up) shows as a gray row before "Reply". Files show as chips above the text of that thread's Reply field.</figcaption>
+<div class=box style="width:420px"><div class=main><div class=t data-c=0 style="margin-top:12px">
+ <div class=tt>Sidebar drag targets <span class=when>09:30</span></div>
+ <div class=u><p>Make it wait the full 600ms on one row.</p><time>09:27</time></div>
+ <div class=pend><p>Also check the floating sidebar.</p><time>follow-up</time></div>
+ <div class="reply focus tall"><div class=chips><span class=chip>drag.mov</span><span class=chip>shot.png</span></div><div class=txt>Here is how it looks</div></div></div></div></div></figure>
+
+<figure><figcaption>3. Narrow pane: the pinned line reads "Inbox" (or the name of the thread you read); the new-topic composer is the first thing under it and scrolls away with the list. The popup has the same list as the wide widget.</figcaption>
+<div class=box style="width:420px;height:330px"><div class=pin>Inbox <em>4 topics ▾</em></div><div class=main>
+ <div class=new><div class=ph>New topic…</div><div class=foot><b>claude-opus-5-5</b><span class=sp></span>~/Workspace/<b>kido</b></div></div>
+ <div class=t data-c=1 style="margin-top:20px"><div class=tt>Release 0.32 <span class=cnt>2</span><span class=when>09:41</span></div>
+ <div class=u><p>Cut 0.32 from main once CI is green. Check that the schemas did not change since 0.31.</p><time>09:12</time></div>
+ <div class="a unread"><div class=b><p>CI is green. The schemas changed, so Kido.app must go first.</p></div><time>09:38</time></div>
+ <div class="a unread"><div class=b><p>The release notes are ready.</p></div><time>09:41</time></div></div></div>
+ <div class="pop w"><div class=h>Inbox</div>
+   <div class=r data-c=1><span>Release 0.32</span><em class=c>2</em></div>
+   <div class=r data-c=0><span>Sidebar drag targets</span><em>09:30</em></div>
+   <div class="dh hov"><span>Yesterday</span><em>archive all</em></div>
+   <div class=r data-c=3><span>Docs for page panes</span><em>17:42</em></div>
+   <div class=h style="margin-top:8px;color:var(--sec)">Archived</div>
+   <div class=r data-c=1 style="opacity:.45"><span>Release 0.31</span><em>Dec 9</em></div></div>
+</div></figure>
+
+<figure><figcaption>4. Widget, subagents and jobs: the shown topic lists its children under it, inside a paler tint, and its bar continues beside them. Other topics show dots after the name. Children with no topic get a gray "No topic" header.</figcaption>
+<div style="width:300px;padding-left:8px"><div class="w in">
+  <div class="h off">Inbox</div>
+   <div class=r data-c=1><span class=fx>Release 0.32</span><span class=dots><i></i><i class=g></i></span><span class=sp></span><em class=c>2</em></div>
+   <div class="r cur" data-c=0><span>Sidebar drag targets</span><em>09:30</em></div>
+   <div class=kid data-c=0><span>@drag-impl</span><i></i></div>
+   <div class="kid n2" data-c=0><span>make checks</span><i></i></div>
+   <div class=kid data-c=0><span>@drag-review</span><em style="font-style:normal;color:var(--faint)">2m</em></div>
+   <div class=r data-c=2><span>Flaky e2e client_resume</span><em class=c>1</em></div>
+   <div class=dh><span>No topic</span></div>
+   <div class=r data-c=new><span style="font-weight:400">@scratch</span><em>08:02</em></div>
+</div></div></figure>
+</div>
+</template>
+<script>
+const dark=location.hash=='#dark';const t=document.getElementById('tpl');
+const d=document.createElement('div');d.className='th'+(dark?' dark':'');d.append(t.content.cloneNode(true));out.append(d);
+</script>

@@ -1,0 +1,74 @@
+<!doctype html><meta charset=utf-8><title>Koa popups: corners and padding</title><style>
+*{box-sizing:border-box}
+body{margin:0;font:13px/18px -apple-system,sans-serif}
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--ok:#008550;--acc:#014ca6;background:var(--bg);color:var(--fg);padding:20px 24px 28px}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--ok:#05ab69;--acc:#2466b5}
+.th{--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));--line:color-mix(in srgb,var(--fg) 18%,var(--bg));--prose:-apple-system,sans-serif;--code:"SF Mono",Menlo,monospace}
+h3{margin:0 0 12px;font:600 12px/18px var(--prose);color:var(--sec)}
+section+section{margin-top:28px}
+.row{display:flex;gap:40px}
+figure{margin:0;width:300px}
+figcaption{margin-top:10px;font:11px/16px var(--prose);color:var(--faint)}
+[data-c=new]{--t:var(--sec)}[data-c="0"]{--t:var(--acc)}
+[data-c="1"]{--t:oklch(from var(--acc) l c calc(h + 300))}[data-c="2"]{--t:oklch(from var(--acc) l c calc(h + 50))}
+[data-c="3"]{--t:oklch(from var(--acc) l c calc(h + 215))}[data-c="4"]{--t:oklch(from var(--acc) l c calc(h + 90))}
+[data-c="5"]{--t:oklch(from var(--acc) l c calc(h + 150))}
+[data-c]{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+.w{position:relative;font:11px/18px var(--prose)}
+.r,.k{position:relative;display:flex;align-items:center;white-space:nowrap}
+.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.r .n{color:color-mix(in srgb,var(--ink) 85%,var(--bg))}
+.r.all .n{color:var(--sec)}.r.cur .n{color:var(--fg)}
+.arch .n{opacity:.45}
+.m{flex:none;display:inline-flex;justify-content:flex-end;align-items:center;color:var(--faint)}
+.count{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.d{flex:none;width:6px;height:6px;border-radius:50%}.d.ok{background:var(--ok)}
+.dots{display:inline-flex;gap:4px;margin-left:8px;flex:none}
+.chk{flex:none;width:6px;color:var(--ok)}
+.k{gap:6px;color:var(--sec)}.k.end .n{color:var(--faint)}
+/* before */
+.before .r{height:22px;padding:0 8px 0 12px}
+.before .r::before{content:"";position:absolute;inset:4px auto 4px 0;width:2px;background:var(--t)}
+.before .r.all::before{content:none}
+.before .r.cur{background:color-mix(in srgb,var(--t) 12%,var(--bg))}
+.before .r.cur::before{content:"";inset-block:0;width:3px}
+.before .r.own{background:color-mix(in srgb,var(--t) 5%,var(--bg))}
+.before .r.own::before{inset-block:0;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.before .m{width:44px;font:10px/18px var(--code)}
+.before .l{height:22px;padding:4px 12px 0;color:var(--faint);font:10px/18px var(--prose)}
+.before .more{height:18px;padding:0 12px;color:var(--faint);font:10px/18px var(--prose)}
+.before .k{height:20px;padding:0 8px 0 24px;background:color-mix(in srgb,var(--t) 5%,var(--bg))}
+.before .k::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.before .k .m,.before .chk{width:auto;font:10px/18px var(--code)}
+.before .k.kcur{background:color-mix(in srgb,var(--t) 12%,var(--bg));color:var(--fg)}
+.before .k.kcur::before{width:3px;background:var(--t)}
+/* after */
+.after .g{position:relative}.after .g::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--line)}
+.after .r,.after .k,.after .l,.after .more{height:22px;padding:2px 8px 2px 12px}
+.after .k{padding-left:24px}
+.after .l{margin-top:8px}
+.after .l,.after .more{color:var(--faint)}
+.after .m,.after .chk{font:11px/18px var(--prose);font-variant-numeric:tabular-nums}
+.after .r .m{min-width:44px}
+.after .r.cur{background:color-mix(in srgb,var(--t) 12%,var(--bg))}
+.after .r.all.cur{background:color-mix(in srgb,var(--fg) 8%,var(--bg))}
+.after .r.cur::before,.after .k.kcur::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.after .k.kcur{background:color-mix(in srgb,var(--t) 12%,var(--bg));color:var(--fg)}
+
+.after .r.all,.after .l{height:26px;padding:4px 8px 4px 0;font:600 13px/18px var(--prose)}
+.after .r.all .n{color:var(--sec)}.after .r.all.cur .n{color:var(--fg)}
+.after .r.all.cur{background:none}.after .r.all.cur::before{content:none}
+.after .l{margin-top:12px;color:var(--faint)}
+
+.pop{width:300px;border:1px solid var(--line);background:var(--bg);box-shadow:0 4px 12px color-mix(in srgb,var(--fg) 18%,transparent);overflow:hidden}
+.dark .pop{border-color:color-mix(in srgb,var(--fg) 30%,var(--bg));box-shadow:none}
+.new .pop{border-radius:8px;padding:8px 12px}
+.line{width:300px;height:36px;display:flex;align-items:center;gap:8px;padding:0 0 0 12px;margin-bottom:4px;font:600 15px/22px var(--prose);position:relative}
+.line::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.line span{color:var(--ink)}.line small{margin-left:auto;font:11px/18px var(--prose);color:var(--sec)}
+.menu{width:200px;margin-top:28px}
+.menu div{height:22px;padding:2px 8px;font:12px/18px var(--prose);white-space:nowrap}
+.menu .sel{background:color-mix(in srgb,var(--fg) 8%,var(--bg))}
+.new .menu{padding:4px}.new .menu div{padding:2px 8px;border-radius:4px}
+.new .pop.menu{padding:4px}
+</style><div class="th "><section class="after new"><h3>Proposal: 8px corners, padding</h3><div class="row"><figure><div class="line" data-c="3"><span>Hide Idle Circles for Top-Level…</span><small>6 more</small></div><div class="pop"><div class="w"><div class="r all" data-c="new"><span class="n">All topics</span></div><div class="g"><div class="r" data-c="0"><span class="n">The result of the post_message tool</span><span class="m">17:44</span></div><div class="r" data-c="1"><span class="n">Unread Logic When Merging Topics</span><span class="m"><span class="count">3</span></span></div><div class="r" data-c="2"><span class="n">General</span><span class="m">10:02</span></div><div class="r cur" data-c="2"><span class="n">Hide Idle Circles for Top-Level Sidebar Items</span><span class="m">09:55</span></div><div class="k" data-c="2"><span class="n">@impl</span><span class="m">4m 12s</span><i class="d ok"></i></div><div class="k" data-c="2"><span class="n">make checks</span><span class="m">38s</span><i class="d ok"></i></div><div class="k end" data-c="2"><span class="n">@reviewer</span><span class="m">09:58</span><span class="chk">✓</span></div><div class="r" data-c="3"><span class="n">Per-Client Topic State</span><span class="m">09:41</span></div><div class="r" data-c="4"><span class="n">Use a Proportional Font for the Sidebar Location</span><span class="m">08:38</span></div><div class="r" data-c="0"><span class="n">Koa Extension Points</span><span class="m">Dec 13</span></div></div><div class="l">Archived</div><div class="g"><div class="r arch" data-c="5"><span class="n">Archived font styling inconsistency</span><span class="m">08:18</span></div><div class="r arch" data-c="5"><span class="n">Tools widget font preference</span><span class="m">03:14</span></div><div class="r arch" data-c="1"><span class="n">Review documentation freshness</span><span class="m">01:30</span></div><div class="r arch" data-c="0"><span class="n">Topic records with state</span><span class="m">01:20</span></div><div class="more">show 47 more</div></div></div></div><figcaption>topics popup under the narrow title line</figcaption></figure><figure><div class="pop menu"><div>claude-fable-5-2</div><div class="sel">claude-opus-5-5</div><div>gpt-6.3-astra</div></div><figcaption>any other popup (a picker)</figcaption></figure></div></section><section class="after old"><h3>Now</h3><div class="row"><figure><div class="line" data-c="3"><span>Hide Idle Circles for Top-Level…</span><small>6 more</small></div><div class="pop"><div class="w"><div class="r all" data-c="new"><span class="n">All topics</span></div><div class="g"><div class="r" data-c="0"><span class="n">The result of the post_message tool</span><span class="m">17:44</span></div><div class="r" data-c="1"><span class="n">Unread Logic When Merging Topics</span><span class="m"><span class="count">3</span></span></div><div class="r" data-c="2"><span class="n">General</span><span class="m">10:02</span></div><div class="r cur" data-c="2"><span class="n">Hide Idle Circles for Top-Level Sidebar Items</span><span class="m">09:55</span></div><div class="k" data-c="2"><span class="n">@impl</span><span class="m">4m 12s</span><i class="d ok"></i></div><div class="k" data-c="2"><span class="n">make checks</span><span class="m">38s</span><i class="d ok"></i></div><div class="k end" data-c="2"><span class="n">@reviewer</span><span class="m">09:58</span><span class="chk">✓</span></div><div class="r" data-c="3"><span class="n">Per-Client Topic State</span><span class="m">09:41</span></div><div class="r" data-c="4"><span class="n">Use a Proportional Font for the Sidebar Location</span><span class="m">08:38</span></div><div class="r" data-c="0"><span class="n">Koa Extension Points</span><span class="m">Dec 13</span></div></div><div class="l">Archived</div><div class="g"><div class="r arch" data-c="5"><span class="n">Archived font styling inconsistency</span><span class="m">08:18</span></div><div class="r arch" data-c="5"><span class="n">Tools widget font preference</span><span class="m">03:14</span></div><div class="r arch" data-c="1"><span class="n">Review documentation freshness</span><span class="m">01:30</span></div><div class="r arch" data-c="0"><span class="n">Topic records with state</span><span class="m">01:20</span></div><div class="more">show 47 more</div></div></div></div><figcaption>topics popup under the narrow title line</figcaption></figure><figure><div class="pop menu"><div>claude-fable-5-2</div><div class="sel">claude-opus-5-5</div><div>gpt-6.3-astra</div></div><figcaption>any other popup (a picker)</figcaption></figure></div></section></div><div class="th dark"><section class="after new"><h3>Proposal: 8px corners, padding</h3><div class="row"><figure><div class="line" data-c="3"><span>Hide Idle Circles for Top-Level…</span><small>6 more</small></div><div class="pop"><div class="w"><div class="r all" data-c="new"><span class="n">All topics</span></div><div class="g"><div class="r" data-c="0"><span class="n">The result of the post_message tool</span><span class="m">17:44</span></div><div class="r" data-c="1"><span class="n">Unread Logic When Merging Topics</span><span class="m"><span class="count">3</span></span></div><div class="r" data-c="2"><span class="n">General</span><span class="m">10:02</span></div><div class="r cur" data-c="2"><span class="n">Hide Idle Circles for Top-Level Sidebar Items</span><span class="m">09:55</span></div><div class="k" data-c="2"><span class="n">@impl</span><span class="m">4m 12s</span><i class="d ok"></i></div><div class="k" data-c="2"><span class="n">make checks</span><span class="m">38s</span><i class="d ok"></i></div><div class="k end" data-c="2"><span class="n">@reviewer</span><span class="m">09:58</span><span class="chk">✓</span></div><div class="r" data-c="3"><span class="n">Per-Client Topic State</span><span class="m">09:41</span></div><div class="r" data-c="4"><span class="n">Use a Proportional Font for the Sidebar Location</span><span class="m">08:38</span></div><div class="r" data-c="0"><span class="n">Koa Extension Points</span><span class="m">Dec 13</span></div></div><div class="l">Archived</div><div class="g"><div class="r arch" data-c="5"><span class="n">Archived font styling inconsistency</span><span class="m">08:18</span></div><div class="r arch" data-c="5"><span class="n">Tools widget font preference</span><span class="m">03:14</span></div><div class="r arch" data-c="1"><span class="n">Review documentation freshness</span><span class="m">01:30</span></div><div class="r arch" data-c="0"><span class="n">Topic records with state</span><span class="m">01:20</span></div><div class="more">show 47 more</div></div></div></div><figcaption>topics popup under the narrow title line</figcaption></figure><figure><div class="pop menu"><div>claude-fable-5-2</div><div class="sel">claude-opus-5-5</div><div>gpt-6.3-astra</div></div><figcaption>any other popup (a picker)</figcaption></figure></div></section><section class="after old"><h3>Now</h3><div class="row"><figure><div class="line" data-c="3"><span>Hide Idle Circles for Top-Level…</span><small>6 more</small></div><div class="pop"><div class="w"><div class="r all" data-c="new"><span class="n">All topics</span></div><div class="g"><div class="r" data-c="0"><span class="n">The result of the post_message tool</span><span class="m">17:44</span></div><div class="r" data-c="1"><span class="n">Unread Logic When Merging Topics</span><span class="m"><span class="count">3</span></span></div><div class="r" data-c="2"><span class="n">General</span><span class="m">10:02</span></div><div class="r cur" data-c="2"><span class="n">Hide Idle Circles for Top-Level Sidebar Items</span><span class="m">09:55</span></div><div class="k" data-c="2"><span class="n">@impl</span><span class="m">4m 12s</span><i class="d ok"></i></div><div class="k" data-c="2"><span class="n">make checks</span><span class="m">38s</span><i class="d ok"></i></div><div class="k end" data-c="2"><span class="n">@reviewer</span><span class="m">09:58</span><span class="chk">✓</span></div><div class="r" data-c="3"><span class="n">Per-Client Topic State</span><span class="m">09:41</span></div><div class="r" data-c="4"><span class="n">Use a Proportional Font for the Sidebar Location</span><span class="m">08:38</span></div><div class="r" data-c="0"><span class="n">Koa Extension Points</span><span class="m">Dec 13</span></div></div><div class="l">Archived</div><div class="g"><div class="r arch" data-c="5"><span class="n">Archived font styling inconsistency</span><span class="m">08:18</span></div><div class="r arch" data-c="5"><span class="n">Tools widget font preference</span><span class="m">03:14</span></div><div class="r arch" data-c="1"><span class="n">Review documentation freshness</span><span class="m">01:30</span></div><div class="r arch" data-c="0"><span class="n">Topic records with state</span><span class="m">01:20</span></div><div class="more">show 47 more</div></div></div></div><figcaption>topics popup under the narrow title line</figcaption></figure><figure><div class="pop menu"><div>claude-fable-5-2</div><div class="sel">claude-opus-5-5</div><div>gpt-6.3-astra</div></div><figcaption>any other popup (a picker)</figcaption></figure></div></section></div>

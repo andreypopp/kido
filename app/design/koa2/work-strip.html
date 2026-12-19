@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa: running work above the composer (approved 2026-12-14)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 5%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace;--side:24px}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;position:sticky;top:0;z-index:9}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;width:720px;min-height:80px}
+.col.n p{width:400px}
+.pane{position:relative;width:720px;height:430px;background:var(--bg);color:var(--fg);font:13px/18px var(--prose);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.pane.n{width:400px}
+.tr{position:absolute;left:0;right:0;bottom:var(--dock,66px)}
+.tr.up{bottom:-40px}
+.user{position:relative;margin-top:14px;padding:6px var(--side);background:color-mix(in srgb,var(--accent) 9%,var(--bg));display:flex;gap:12px;align-items:baseline}
+.user::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.x{flex:1;min-width:0}.time{font:10px/18px var(--code);color:var(--faint);flex:none}
+.run{position:relative;margin-top:14px;padding:0 var(--side);height:22px;display:flex;align-items:center;gap:12px;color:var(--sec);font-size:12px}
+.run::before{content:"›";position:absolute;left:9px;color:var(--faint)}
+.run.err{color:var(--c1)}
+.reply{padding:0 var(--side);margin-top:6px;display:flex;gap:12px;align-items:baseline}
+.slot{height:30px}
+.slot.mark{}
+.cur{display:inline-block;width:2px;height:13px;background:var(--fg);vertical-align:-2px}
+/* dock */
+.dock{position:absolute;left:0;right:0;bottom:0;background:var(--band);padding:6px var(--side) 6px}
+.dock::before,.strip::before,.latest::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.draft{padding:6px 0;color:var(--faint)}
+.foot{display:flex;gap:14px;font:10px/18px var(--code);color:var(--faint);margin-top:2px}
+.q{display:flex;gap:10px;height:22px;align-items:center;color:var(--sec)}.q .x{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.q span:last-child{font:10px var(--code);color:var(--faint)}
+/* the strip and Latest: out of flow, above the band */
+.over{position:absolute;left:0;right:0;bottom:100%;display:flex;flex-direction:column}
+.strip,.latest{position:relative;background:var(--band);padding:0 var(--side)}
+.latest{height:30px;box-sizing:border-box;padding-top:12px;color:var(--sec)}.latest b{font-weight:400;color:var(--accent)}
+.sl{height:30px;box-sizing:border-box;padding-top:12px;display:flex;gap:8px;align-items:baseline;white-space:nowrap;cursor:pointer}
+.sl .w{color:var(--sec)}.sl .e{font:11px/18px var(--code);color:var(--sec);font-variant-numeric:tabular-nums}
+.sl .n{font:11px/18px var(--code);color:var(--fg)}.sl .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint);font:11px/18px var(--code)}
+.sl .m{color:var(--faint);font:10px/18px var(--code);flex:none}
+.sl::after{content:"›";position:absolute;left:9px;color:var(--faint)}.strip.open .sl::after{content:"⌄";top:8px}
+.dots{display:inline-flex;gap:3px;align-self:center}.dots i{width:4px;height:4px;border-radius:50%;background:var(--faint)}
+.steps{max-height:176px;overflow:hidden;padding:6px 0 0;box-shadow:inset 0 -1px 0 var(--line);margin:0 calc(-1*var(--side));padding-inline:var(--side)}
+.st{height:22px;display:flex;gap:8px;align-items:center;white-space:nowrap;font:11px/18px var(--code);color:var(--sec)}
+.st .n{color:var(--fg)}.st .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint)}.st .t{color:var(--faint);font-size:10px}
+.st.fail .n,.st.fail .a{color:var(--c1)}.st.more{color:var(--faint)}
+</style>
+<div class="controls"><b>Koa: running work above the composer</b><label><input type="checkbox" id="dk"> Dark</label><span>Approved by the user, 2026-12-14; the decisions are in NOTES.md.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const dots='<span class="dots"><i></i><i></i><i></i></span>';
+const U=(x,t)=>`<div class="user"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const RUN=(x,c='')=>`<div class="run ${c}"><span class="x">${x}</span></div>`;
+const A=(x,t='')=>`<div class="reply"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const foot=n=>`<div class="foot"><span>fable-5.2${n?'':' · high'}</span><span>42%</span>${n?'':'<span style="margin-left:auto">~/Workspace/kido</span>'}</div>`;
+const SL=(e,n,a,m='')=>`<div class="sl">${dots}<span class="w">Working</span><span class="e">${e}</span><span class="n">${n}</span><span class="a">${a}</span><span class="m">${m}</span></div>`;
+const ST=(n,a,t,c='')=>`<div class="st ${c}"><span class="n">${n}</span><span class="a">${a}</span>${t===null?dots:`<span class="t">${t}</span>`}</div>`;
+const strip=(line,steps)=>`<div class="strip${steps?' open':''}">${steps?`<div class="steps">${steps}</div>`:''}${line}</div>`;
+const dock=(over,inner='',n)=>`<div class="dock"><div class="over">${over}</div>${inner}<div class="draft">Steer koa…</div>${foot(n)}</div>`;
+const old=U('Make ko kill-server refuse while clients are attached.','14:01')+RUN('Worked for 58s')+A('The stop now waits for the clients. <code>stop::begin</code> refuses while a client is attached, unless the request has <code>force</code>.','14:02');
+const ask=U('Run the e2e suite and fix what fails.','14:09');
+const steps=ST('thinking','The suite needs a build first','3s')+ST('bash','make build','41s')+ST('read','ko_e2e/src/stop.rs','1s')+ST('bash','make e2e E2E=stop_','12s','fail')+ST('edit','ko_server/src/stop.rs','1s')+ST('bash','make e2e E2E=stop_',null)+ST('bash','make lint',null)+ST('@reviewer','message: check the refusal path',null);
+const P=(c,body)=>`<div class="pane th ${c||''}">${body}</div>`;
+const cols=[
+ ['1. A turn works: one line above the composer','The running work is not in the chat. It is one line on the composer\'s band, out of the layout, as "↓ Latest" is: the dots, "Working", the turn\'s time, the step that runs now, and "+2" when three run at once. It shows in the frame in which the turn starts and goes in the frame in which it ends; no fade. The transcript always ends in an empty slot as high as this line (see state 6, the space above the composer), so at the end of the chat the line covers only that slot and never text.',
+  P('',`<div class="tr">${old}${ask}<div class="slot"></div></div>`+dock(strip(SL('1m 02s','bash','make e2e E2E=stop_','+2')),'')),''],
+ ['2. Opened: the steps of the open part','A click on the line opens the list: the steps since the last message or post, oldest first, with the time of each that ended and the dots on each that runs; a failed step is red. It grows upward over the chat and moves nothing. At most 8 rows (or 40% of the pane), then it scrolls and keeps to its end. A second click closes it. Open or closed is kept for the page.',
+  P('',`<div class="tr">${old}${ask}<div class="slot"></div></div>`+dock(strip(SL('1m 02s','bash','make e2e E2E=stop_','+2'),steps),'')),''],
+ ['3. A message closes the part: the finished work enters the chat once','When the model starts to write (or posts, or the turn ends), the finished steps become one "Worked for 1m 14s" row in the chat, in the same frame as the first line of the text under it. That row's collapsed height is final; trailing output and a later report can join it while it is collapsed, and only its time changes. The reply streams in the chat as today. The line above the composer stays while the turn works, with no step name while the model writes.',
+  P('',`<div class="tr">${ask}${RUN('Worked for 1m 14s','err')}${A('Two tests failed because the stop did not wait for the last client. The fix is in <code>stop::begin</code>: <span class="cur"></span>')}<div class="slot"></div></div>`+dock(strip(SL('1m 21s','','','')),'')),''],
+ ['4. Scrolled up, with a queue','"↓ Latest" stands above the work line; both are rows of the band and both are out of the layout. The queue\'s rows are inside the band as today.',
+  P('',`<div class="tr up">${old}${ask}${RUN('Worked for 1m 14s','err')}${A('Two tests failed because the stop did not wait for the last client. The fix is in stop::begin, which now counts the visits as clients.')}${A('The suite passes now.')}</div>`+dock(`<div class="latest">↓ <b>1</b> new</div>`+strip(SL('2m 40s','bash','make verify','')),`<div class="q"><span class="x">Also update docs/protocol.md, section 4</span><span>steer ×</span></div>`).replace('class="dock"','class="dock" style="--x:0"')),''],
+ ['5. Narrow pane','The same line; the step\'s text is cut at its end, the time and "+2" stay.',
+  P('n',`<div class="tr">${ask}<div class="slot"></div></div>`+dock(strip(SL('1m 02s','bash','make e2e E2E=stop_ --nocapture','+2')),'',true)),'n'],
+ ['6. The turn ended','The line is gone. The chat did not move: the last row, the text and the slot are where they were.',
+  P('',`<div class="tr">${ask}${RUN('Worked for 1m 14s','err')}${A('Two tests failed because the stop did not wait for the last client. The fix is in <code>stop::begin</code>, which now counts the visits as clients.')}${RUN('Worked for 1m 31s')}${A('The suite passes now.','14:12')}<div class="slot"></div></div>`+`<div class="dock"><div class="draft">Message koa…</div>${foot()}</div>`),''],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col ${c[3]}"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replace('pane th','pane th dark'):c[2]}</div>`).join('');
+ document.querySelectorAll('.pane').forEach(p=>{const k=p.querySelector('.dock'),t=p.querySelector('.tr');if(!t.classList.contains('up'))t.style.bottom=k.offsetHeight+'px'})}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

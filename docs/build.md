@@ -64,6 +64,16 @@ directory, with the underscore.
 - `ko_bench/` is the binary `ko-bench`, the benchmark modes, which
   `make build-bench` builds into `target/release` and never installs.
 
+`fuzz/`, `ko_e2e/` and `fake_ko` are the workspace members outside
+`default-members`.
+
+**Unsafe.** `unsafe` is permitted in `ko_sys`, `ko_vt_sys`, `ko_vt`,
+`ko_pane_wire::ring::mapping` and `ring::model`, `ko_client::ffi`
+with its submodules except `ffi::engine`, which denies it, and
+`ko_bench/src/alloc.rs`. Every other crate and module denies it
+(AGENTS.md, "Unsafe", holds the rules of a block and of its safe
+wrapper).
+
 ko has no C of its own; the only C is the measurement helpers of
 `bench/`, which `make build-bench` compiles. Every C file of `bench/`
 starts with `#define _DARWIN_C_SOURCE` and `#define _GNU_SOURCE`,
@@ -81,8 +91,10 @@ PATH, and Kido does not ask the user to change PATH. The Makefile is
 the one place that finds cargo: it puts that `bin` first on PATH, and
 it calls `$(CARGO)` by its full path, because make 3.81 on macOS looks
 up a recipe's command through its own PATH, not the exported one.
-Thus, every cargo command runs through a Makefile target. CI's
-toolchain install and `cargo fetch` steps are the exception.
+Thus, every cargo command runs through a Makefile target, which
+passes `--locked`; scripts call make, never cargo, and `Cargo.lock`
+is committed. CI's toolchain install and `cargo fetch` steps are the
+exception.
 
 zig comes from PATH, at the release that `scripts/install-zig.sh`
 pins with its checksums; it must equal the `.minimum_zig_version` of
@@ -398,6 +410,51 @@ first connection, and writes the guest's address to the folder's
 `address`; `ssh` and `down` act as `me` through the same
 configuration.
 
+## The Ghostty fork
+
+`third_party/ghostty` (the `kido-upstream` branch of
+andreypopp/ghostty, a git submodule) is the one Ghostty checkout of
+ko and Kido.app: libghostty-vt for ko, GhosttyKit for the app. A pin
+bump moves both, so it passes ko's verification and the app's build
+and tests. Only the top-level session moves a submodule pin.
+
+The stack is linear on upstream, with one commit for each feature
+and each fix folded into its feature. Before a force-push, its
+previous head is pushed as a dated branch
+`kido-upstream-YYYY-MM-DD`. A folded commit keeps the
+`Co-authored-by` and `Based on` trailers of every commit in it. The
+stack keeps only what the app or ko calls; an API whose last caller
+goes leaves the stack.
+
+A pin bump changes `Ko-Vt`, so it is a coordinated release of ko and
+Kido.app (release.md, "Kido.app"). It regenerates
+`ko_vt_sys/src/bindings.rs` (`make bindgen`) in the same commit
+("The toolchain"). A bump that changes `.minimum_zig_version` also
+changes `scripts/install-zig.sh`. known-issues-app.md, "Embedding
+fork pin bumps carry risk", gives the risk.
+
+## Worktrees
+
+Each unit of work has its own worktree `~/Workspace/kido-<unit>`
+(AGENTS.md, "Worktrees"), which the top-level session creates with
+`git worktree add --detach ~/Workspace/kido-<unit> <base>`.
+`.pi/extensions/no-git-writes/policy.ts` permits `git worktree add
+--detach` only to an absolute path there or under `/tmp`. For a unit
+that does not change Ghostty, the session clones the main checkout's
+built GhosttyKit for the worktree's pin (`cp -Rc
+app/build/ghosttykit/<pin>-*` into the worktree's
+`app/build/ghosttykit/`): the directory's name is the pin, the
+submodule's diff and the flags, so a match is the same build. A unit
+that runs app targets first runs `make build` under
+`scripts/quiet-limit 600`, because the app's ko phase hides the
+build's output and a cold build there can trip a 60 s limit. The
+submodule makes `git worktree remove` refuse: remove the directory
+with `rm -rf`, then `git worktree prune`. The quick worktree
+`~/Workspace/kido-quick` is permanent: it keeps the submodule, its
+GhosttyKit and a warm `make build`, and the session resets it to
+`origin/main` before each trivial unit, so the unit starts without
+setup or a cold build.
+
 ## The source trees and the scripts
 
     share/ko/           the source of share/ko as installed:
@@ -439,7 +496,7 @@ configuration.
                         build-quic-test-image.sh and quic-test-image/,
                         the image of the QUIC network tests
                         (verification.md); quiet-limit
-    third_party/ghostty the Ghostty fork, a git submodule (AGENTS.md, "One Ghostty")
+    third_party/ghostty the Ghostty fork, a git submodule ("The Ghostty fork")
     website/            the kido.tools site
     bench/              the benchmark scripts, streams and C helpers
     app/                Kido.app (design-app.md)

@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido sidebar: a paler tint on the focused row's hierarchy (proposal 2026-12-13)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--strong:color-mix(in srgb,var(--fg) 30%,var(--bg));
+ --band:color-mix(in srgb,var(--accent) 12%,var(--bg));--pale:color-mix(in srgb,var(--accent) 5%,var(--bg));--palebar:color-mix(in srgb,var(--accent) 35%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col{width:292px}.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.4;min-height:78px}
+.side{background:var(--bg);color:var(--fg);padding:4px 0 14px;font:14px/19px var(--prose);box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.head{height:34px;display:flex;align-items:center;padding:0 8px 0 12px;font:600 16px/22px var(--prose)}
+.head .sp{flex:1}.head .plus{color:var(--faint);font:400 10px var(--code)}
+.r{position:relative;height:23px;display:flex;align-items:center;gap:6px;padding:0 8px 0 calc(12px + var(--d,0)*15px);white-space:nowrap}
+.r.two{height:37px;align-items:flex-start;padding-top:2px;box-sizing:border-box}
+.r .num{font:10px var(--code);color:var(--faint);width:7px;text-align:right;flex:none;margin-right:1px}
+.r .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.r .t small{display:block;font:10px/14px var(--prose);color:var(--sec)}
+.r .k{font:10px var(--code);color:var(--faint);flex:none}
+.r.nonum{padding-left:calc(26px + var(--d,0)*15px)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}.dot.run{background:var(--c2)}.dot.wait{background:var(--c3)}
+.r.two .dot,.r.two .k{margin-top:7px}
+.r::before{content:"";position:absolute;inset:0 auto 0 0;width:0}
+.r.on{background:var(--band)}.r.on::before{width:3px;background:var(--accent)}
+.r.win::before{width:2px;background:var(--strong)}
+.r.pale{background:var(--pale)}.r.pale::before{width:2px;background:var(--palebar)}
+.gap{height:6px}
+</style>
+<div class="controls"><b>Kido sidebar: the focused row's hierarchy</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-13, after Koa's topics widget. The flat sidebar; window 1 has two panes, and the focused pane has children.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const run='<i class="dot run"></i>',idle='<i class="dot"></i>',wait='<i class="dot wait"></i>';
+const R=(cls,d,num,title,sub,right,mark)=>`<div class="r ${cls} ${sub?'two':''} ${num?'':'nonum'}" style="--d:${d}">${num?`<span class="num">${num}</span>`:''}<span class="t">${title}${sub?`<small>${sub}</small>`:''}</span><span class="k">${right}</span>${mark}</div>`;
+const list=(focus,kid,other)=>`<div class="head">main<span class="sp"></span><span class="plus">+</span></div>`+
+ R(focus,0,'1','@ko','Reviewing the session heads','',run)+
+ R(kid,1,'','@planner','reading SidebarRow.swift','4m12s',run)+
+ R(kid,2,'','@explore-router','','2m03s',run)+
+ R(kid,2,'','rg ServerStop','','8s',run)+
+ R(kid,1,'','@reviewer','waits for you','',wait)+
+ R(other,0,'','Terminal','','',idle)+
+ `<div class="gap"></div>`+R('',0,'2','make test','','1m05s',run)+
+ `<div class="gap"></div>`+R('',0,'3','@docs','idle','',idle);
+const cols=[
+ ['Today','The focused pane\'s row has the accent tint and the 3 pt accent bar. Every other row of the same window, the children too, has only the thin gray bar of the active window.',list('on','win','win')],
+ ['A. The focused pane\'s children (recommended)','As the topics widget: the focused row keeps its tint and bar; its children, at every depth, get the accent at 5% and a 2 pt bar at 35%. The window\'s other pane keeps the gray bar, so "this pane and what it runs" reads apart from "the same window".',list('on','pale','win')],
+ ['B. The whole window','Every other row of the focused window gets the paler tint and bar, panes and children alike. The gray bar goes: one colour says "the window on the screen". The children of the focused pane are not told apart from the pane beside it.',list('on','pale','pale')],
+];
+function render(){document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p><div class="side th${document.getElementById('dk').checked?' dark':''}">${c[2]}</div></div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

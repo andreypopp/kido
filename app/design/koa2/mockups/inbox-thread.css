@@ -1,0 +1,15 @@
+.ko-thread { --thread-time: round(calc(var(--px) * 64), 1px); position: relative; max-width: var(--measure); cursor: pointer; }
+.ko-thread + .ko-thread, .ko-inbox-composer + .ko-thread { margin-top: round(calc(var(--px) * 28), 1px); }
+.ko-thread > * + * { margin-top: round(calc(var(--px) * 10), 1px); }
+.ko-thread > .ko-thread-title + * { margin-top: var(--s-3); }
+.ko-thread-title {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--s-4);
+  box-sizing: border-box; height: var(--h-title); padding: 0 var(--side); background: var(--ko-bg);
+}
+.ko-thread-name {
+  min-width: 0; overflow: hidden; padding: 0; border: 0; background: none; cursor: inherit;
+  color: var(--ko-topic-ink); text-overflow: ellipsis; white-space: nowrap; text-align: start;
+  font: 600 round(calc(var(--px) * 15), 1px)/round(calc(var(--px) * 22), 1px) var(--prose);
+}
+.ko-thread-count { color: var(--ko-topic-ink); font: 600 var(--fs-small)/var(--lh-ui) var(--prose); font-variant-numeric: tabular-nums; }
+.ko-thread-time { flex: none; width: var(--thread-time); margin-inline-start: auto; color: var(--faint-text); text-align: end; white-space: nowrap; font: var(--fs-mini)/var(--lh-ui) var(--code); }

@@ -430,8 +430,12 @@ it in the same shell, without priming ("The login environment").
 
 The bash integration uses `PS0` for command-start markers and
 `PROMPT_COMMAND` for prompt markers. Sourcing it a second time causes
-no action. The integrations blank control characters and limit the
-command line to 1024 characters. At each prompt, before the prompt
+no action. The integrations blank control characters in the command
+line, limit it to 1024 characters, and encode only `%` as `%25` and
+`;` as `%3B` in it; the OSC 7 report below has its own encoding.
+`share/ko/zsh/integration.zsh` names no local `status`: it is a zsh
+special parameter, and shadowing it silently stops the precmd hook.
+The local is called `ret`. At each prompt, before the prompt
 marker, both report the directory as OSC 7, `file://HOST/PATH`, with
 the shell's own hostname (`$HOST`, `$HOSTNAME`) and every byte of the
 path outside `[A-Za-z0-9/._~-]` percent-encoded, so a split or a new

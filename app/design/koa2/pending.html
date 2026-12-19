@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa: a waiting message in the chat (proposal 2026-12-14)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 5%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace;--side:24px}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;position:sticky;top:0;z-index:9}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;width:720px;min-height:80px}
+.col.n p{width:400px}
+.pane{position:relative;width:720px;height:430px;background:var(--bg);color:var(--fg);font:13px/18px var(--prose);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.pane.n{width:400px}
+.tr{position:absolute;left:0;right:0;bottom:var(--dock,66px)}
+.tr.up{bottom:-40px}
+.user{position:relative;margin-top:14px;padding:6px var(--side);background:color-mix(in srgb,var(--accent) 9%,var(--bg));display:flex;gap:12px;align-items:baseline}
+.user::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.x{flex:1;min-width:0}.time{font:10px/18px var(--code);color:var(--faint);flex:none}
+.run{position:relative;margin-top:14px;padding:0 var(--side);height:22px;display:flex;align-items:center;gap:12px;color:var(--sec);font-size:12px}
+.run::before{content:"›";position:absolute;left:9px;color:var(--faint)}
+.run.err{color:var(--c1)}
+.reply{padding:0 var(--side);margin-top:6px;display:flex;gap:12px;align-items:baseline}
+.slot{height:30px}
+.slot.mark{}
+.cur{display:inline-block;width:2px;height:13px;background:var(--fg);vertical-align:-2px}
+.pend{position:relative;margin-top:14px;padding:6px var(--side);background:var(--band);display:flex;gap:12px;align-items:baseline;color:var(--sec)}
+.pend::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--faint)}
+
+.kind{font:10px/18px var(--code);color:var(--faint);flex:none}.kind b{font-weight:400;color:var(--fg);margin-left:8px}
+.gt{position:relative;height:36px;margin-top:18px;padding:0 var(--side);display:flex;align-items:center;font:600 15px/22px var(--prose);color:color-mix(in srgb,var(--accent) 55%,var(--fg))}
+.gt::before{content:"";position:absolute;inset:7px auto 7px 0;width:2px;background:var(--accent)}
+.rp{position:relative;margin-top:10px;height:28px;padding:0 var(--side);display:flex;align-items:center;color:var(--faint)}
+.rp::before{content:"";position:absolute;inset:7px auto 7px 0;width:2px;background:color-mix(in srgb,var(--accent) 35%,var(--bg))}
+.mark{outline:1px dashed color-mix(in srgb,var(--c3,#dc682a) 70%,var(--bg));outline-offset:2px}
+/* dock */
+.dock{position:absolute;left:0;right:0;bottom:0;background:var(--band);padding:6px var(--side) 6px}
+.dock::before,.strip::before,.latest::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.draft{padding:6px 0;color:var(--faint)}
+.foot{display:flex;gap:14px;font:10px/18px var(--code);color:var(--faint);margin-top:2px}
+.q{display:flex;gap:10px;height:22px;align-items:center;color:var(--sec)}.q .x{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.q span:last-child{font:10px var(--code);color:var(--faint)}
+/* the strip and Latest: out of flow, above the band */
+.over{position:absolute;left:0;right:0;bottom:100%;display:flex;flex-direction:column}
+.strip,.latest{position:relative;background:var(--band);padding:0 var(--side)}
+.latest{height:30px;box-sizing:border-box;padding-top:12px;color:var(--sec)}.latest b{font-weight:400;color:var(--accent)}
+.sl{height:30px;box-sizing:border-box;padding-top:12px;display:flex;gap:8px;align-items:baseline;white-space:nowrap;cursor:pointer}
+.sl .w{color:var(--sec)}.sl .e{font:11px/18px var(--code);color:var(--sec);font-variant-numeric:tabular-nums}
+.sl .n{font:11px/18px var(--code);color:var(--fg)}.sl .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint);font:11px/18px var(--code)}
+.sl .m{color:var(--faint);font:10px/18px var(--code);flex:none}
+.sl::after{content:"›";position:absolute;left:9px;color:var(--faint)}.strip.open .sl::after{content:"⌄";top:8px}
+.dots{display:inline-flex;gap:3px;align-self:center}.dots i{width:4px;height:4px;border-radius:50%;background:var(--faint)}
+.steps{max-height:176px;overflow:hidden;padding:6px 0 0;box-shadow:inset 0 -1px 0 var(--line);margin:0 calc(-1*var(--side));padding-inline:var(--side)}
+.st{height:22px;display:flex;gap:8px;align-items:center;white-space:nowrap;font:11px/18px var(--code);color:var(--sec)}
+.st .n{color:var(--fg)}.st .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint)}.st .t{color:var(--faint);font-size:10px}
+.st.fail .n,.st.fail .a{color:var(--c1)}.st.more{color:var(--faint)}
+</style>
+<div class="controls"><b>Koa: a waiting message in the chat</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-14. Not approved. The work line is the approved one. The dashed frame marks what is new in a state; it is not drawn in the product.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const dots='<span class="dots"><i></i><i></i><i></i></span>';
+const U=(x,t)=>`<div class="user"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const PD=(x,k,h)=>`<div class="pend"><span class="x">${x}</span><span class="kind">${k}${h?'<b>×</b>':''}</span></div>`;
+const RUN=(x,c='')=>`<div class="run ${c}"><span class="x">${x}</span></div>`;
+const A=(x,t='',m='')=>`<div class="reply ${m}"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const foot=`<div class="foot"><span>fable-5.2 · high</span><span>42%</span><span style="margin-left:auto">~/Workspace/kido</span></div>`;
+const SL=(e,n,a)=>`<div class="strip"><div class="sl">${dots}<span class="w">Working</span><span class="e">${e}</span><span class="n">${n}</span><span class="a">${a}</span></div></div>`;
+const dock=(line,ph)=>`<div class="dock"><div class="over">${line}</div><div class="draft">${ph}</div>${foot}</div>`;
+const ask=U('Run the e2e suite and fix what fails.','14:09');
+const P=(body)=>`<div class="pane th">${body}</div>`;
+const tr=(x)=>`<div class="tr">${x}<div class="slot"></div></div>`;
+const cols=[
+ ['1. Two messages sent while the turn works','They are rows of the chat at once, at its end, in gray: the neutral band, a faint bar, the text in the secondary tone, and the word "steer" or "follow-up" in the time\'s place. Nothing is above the composer but the work line. The view goes to the end, as after any send.',
+  P(tr(ask+RUN('Worked for 41s')+A('The build is done. I run the suite now.','14:10')+`<div class="mark">`+PD('Also check that --force ends the visits.','steer')+PD('Then update docs/protocol.md, section 4.','follow-up')+`</div>`)+dock(SL('1m 02s','bash','make e2e E2E=stop_'),'Steer koa…'))],
+ ['2. Output comes while they wait','The waiting rows are the end of the chat, as the empty slot is. New output enters above them. While the view follows, they stay where they are above the composer and the chat above them moves up, as it does for all new text.',
+  P(tr(RUN('Worked for 41s')+A('The build is done. I run the suite now.','14:10')+RUN('Worked for 1m 14s','err mark')+A('Two tests fail. The stop does not wait for the last client.','14:11','mark')+PD('Also check that --force ends the visits.','steer')+PD('Then update docs/protocol.md, section 4.','follow-up'))+dock(SL('1m 40s','edit','ko_server/src/stop.rs'),'Steer koa…'))],
+ ['3. The agent has the steer','In one frame the row gets its topic\'s band and bar, the text colour and the time of delivery. Its height and its place do not change. The follow-up still waits under it, and later output enters between them.',
+  P(tr(RUN('Worked for 1m 14s','err')+A('Two tests fail. The stop does not wait for the last client.','14:11')+RUN('Worked for 22s')+`<div class="mark">`+U('Also check that --force ends the visits.','14:12')+`</div>`+PD('Then update docs/protocol.md, section 4.','follow-up'))+dock(SL('2m 05s','read','ko_e2e/src/stop.rs'),'Steer koa…'))],
+ ['4. The pointer on a waiting row','A "×" shows after the word; a click takes that message out of the queue and the chat. Option-Up takes all waiting messages back into the draft, as today. The rows that leave are the last rows, so no row of the chat moves.',
+  P(tr(RUN('Worked for 1m 14s','err')+A('Two tests fail. The stop does not wait for the last client.','14:11')+RUN('Worked for 22s')+U('Also check that --force ends the visits.','14:12')+PD('Then update docs/protocol.md, section 4.','follow-up',true))+dock(SL('2m 05s','read','ko_e2e/src/stop.rs'),'Steer koa…'))],
+ ['5. All topics','The waiting row is in its topic\'s last group, above that group\'s reply field. A message sent from the bottom composer waits in a new group at the end.',
+  P(tr(`<div class="gt"><span>Stop the server only without clients</span></div>`+ask+A('Two tests fail. The stop does not wait for the last client.','14:11')+PD('Also check that --force ends the visits.','steer')+`<div class="rp">Steer</div>`)+dock(SL('1m 40s','edit','ko_server/src/stop.rs'),'New topic'))],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replace('pane th','pane th dark'):c[2]}</div>`).join('');
+ document.querySelectorAll('.pane').forEach(p=>{p.querySelector('.tr').style.bottom=p.querySelector('.dock').offsetHeight+'px'})}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

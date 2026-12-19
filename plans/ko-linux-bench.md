@@ -1,6 +1,6 @@
 # ko: the Linux measurements
 
-Status: plan. The next step after the cut-over. ko builds, tests and
+Status: tabled (2026-12-20). ko builds, tests and
 verifies on Linux in CI, but every row of the performance table
 (docs/design-ko.md, "Performance") was measured on macOS.
 

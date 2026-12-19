@@ -74,3 +74,38 @@ Open questions:
 ## Measurements from the code
 
 Toolbar frame and hot zone from `App/PaneChrome.swift` `toolbarFrame` (x = max(0, paneWidth − 179), y = 8, width min(171, paneWidth), height 32; zone = frame + 24pt left and down, intersected with the pane). Float frame, radius and shadow in the preview are illustrative; match highlight colors (yellow, orange for the current match) are illustrative and the app's highlights are unchanged.
+
+## Input to a pane whose view has no link (designer's ruling, 2026-12-15)
+
+One rule: keep for 2 s, then refuse visibly.
+- **Keep.** From the moment the view's link drops, keys and pastes
+  to that pane are kept in order, up to 2 s after the drop and up to
+  4096 bytes. When the link opens inside the 2 s, they go first, in
+  order, then new input. Nothing shows: the user sees a short stall.
+  Mouse reports and focus reports are not kept.
+- **Refuse.** When 2 s pass with no link, or the cap is full, the
+  kept input is discarded and never sent later (keys that reach a
+  program seconds late can answer another prompt). From then each
+  key or paste is refused with the system beep, at most one beep a
+  second.
+- **The mark.** At the same moment (2 s without a link) the pane
+  shows a capsule of the pane's capsule family (as the breadcrumb:
+  22pt high, 8pt radius, 11pt system font, secondary colour, the
+  family's fill, edge and shadow) at the top-left, inset 8pt; right
+  of COPY with a 6pt gap when COPY shows. Text: "reconnecting". When
+  input was discarded or refused during this outage: "reconnecting ·
+  input not sent". It goes in the frame in which the link is up. It
+  does not show while the place's own outage banner shows.
+- **At the cap (agreed with the unit, 2026-12-15).** A unit (a key,
+  a paste, a reply) that does not fit is refused whole with the
+  beep, and the kept input stays; it is discarded only at 2 s. This
+  replaces "or the cap is full" above. After the first refusal of an
+  outage nothing more is kept: every later unit is refused too, so
+  what is sent on a reopen is always a prefix of what the user
+  typed, never keys with a hole before them. A refusal marks the
+  outage as "input not sent". The capsule shows only at 2 s, not at
+  a refusal before that; before 2 s a refusal is the beep alone.
+- **A view's first open (2026-12-15).** The same rule from the
+  view's open: keep 2 s, then refuse. The capsule at 2 s reads
+  "connecting", or "connecting · input not sent"; "reconnecting" is
+  only for a view that had a link before. Same capsule, same place.

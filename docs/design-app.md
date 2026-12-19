@@ -830,7 +830,7 @@ core, decides what happens to that input, because only the app's side
 knows the kind of an input, and the beep and the capsule are the app's.
 `KeptInput` (`app/App/Ko/KeptInput.swift`) is the one owner of the rule;
 the pane's terminal holds one, with one 2 s timer. The rule is the design
-agent's (`app/design/pane/NOTES.md` of the design checkout, "Input to a
+agent's (`app/design/pane/NOTES.md`, "Input to a
 pane whose view has no link"): keep for 2 s, then refuse visibly.
 
 - The link is not up from the view's open until its first
