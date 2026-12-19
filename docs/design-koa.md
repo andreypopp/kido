@@ -2650,10 +2650,8 @@ The new-topic composer is the first row of the Inbox, with its foot
 line, and it scrolls with the threads, in the wide and the narrow
 form (user decision); in a topic's chat it is the bottom dock. The
 widget has one top in every view, so no row of it moves at a view
-switch (user report). In the wide form the composer's band starts at
-the pane's top, and its first line has its middle on the head's
-centreline, with the "Inbox" heading and a topic's title (design
-ruling).
+switch (user report). In the wide form the Inbox has a title line in
+flow at its top, as a topic's chat has, and the composer follows it.
 
 The name of the thread at the top stays in sight while the user
 scrolls (design ruling). In a wide pane the title is `position:
@@ -2665,27 +2663,39 @@ inside the carrier. So the browser, not a script, moves the title: a
 position that the page writes in its frame follows an asynchronous
 scroll late, and the title would jitter. The browser also pushes the
 title off when the thread ends. The stuck title changes no layout;
-it has the opaque page fill, and its 1 px line shows while it is not
-at its flow place, also while it leaves. The host's top inset is
+it has the opaque page fill, and its 1 px line and a shadow under it
+show while it is not at its flow place, also while it leaves. The host's top inset is
 paper in every view: one fixed strip with the page fill, over the
 pane's whole width and under `#topics` and the popups, so no row
 shows above a head ("The top inset is paper" in the notes). In a
 narrow pane no title sticks: the pinned line names the last thread
 whose title has reached the line's bottom edge, from the table in the
 same frame, and keeps that name through the gap before the next
-title; it shows "Inbox" only above the first title (user decision:
-once a thread is named, the line never falls back to "Inbox").
+title; it shows the agent's name only above the first title (user
+decision: once a thread is named, the line never falls back).
 
-A topic's chat in the root view, wide or narrow, has an "Inbox" link
-before its title, `Inbox › TITLE` (user request; the form is the
-designer's ruling). A click on it shows the Inbox through the same
-action as the widget's heading. The word has the weight of the Inbox's own
-title, so it stands on the same pixels in both views and nothing
-moves at a switch, and a topic's title line has no band bar (user
-decisions; the bar stays on the messages). The title yields room first, and when
-it would get less than 6ch the link is "‹" alone. A chat with no
-title, the Inbox and a child's view have no link: a child's path row
-is its breadcrumb.
+The Inbox's title is the agent's name: the session's name as the
+terminal title shows it, "koa" when it has none, and it follows a
+rename. A topic's chat in the root view, wide or narrow, has the
+title `‹ AGENT / TOPIC` (user decisions; the form is the designer's
+ruling). The agent's name stands on the text edge with the box that
+it has in the Inbox, so it does not move at a switch, and "‹" hangs
+in the inset left of it. "‹" and the name are one link, named
+"Inbox", which shows the Inbox through the same action as the
+widget's heading; the widget's heading stays "Inbox". The topic has
+the room first: the agent's name shortens to four characters and
+"…", then the name and "/" go when the topic would get less than
+6ch, and only then is the topic cut. The marks at the line's right
+keep their width. A chat with no title and a child's view have no
+link: a child's path row is its breadcrumb.
+
+No head shows the band's bar: a topic's title line, a stuck thread
+title and the narrow pinned line, in every view and state (user
+decision); the bars stay on the messages and the reply fields. While
+content is behind a head, its 1 px line shows with a shadow under
+it, a fixed gradient of the designer's whose opacity follows the
+line (user decision, option B in `app/design/koa2/NOTES.md`); it
+changes no layout and no read area.
 
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new

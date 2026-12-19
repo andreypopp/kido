@@ -115,7 +115,7 @@ test('Inbox has a neutral heading without an unread count', () => {
 
 test('narrow all names and counts live topics, and hides an empty session', () => {
   const markup = allList([row('a', { waiting: true, unread: 2 }), row('b'), row('old', { archived: true, unread: 20 })], 'narrow');
-  assert.match(markup, />Inbox</);
+  assert.match(markup, /title="koa">koa</);
   assert.match(markup, /ko-dot-waiting/);
   assert.doesNotMatch(markup, /ko-count/);
   assert.match(markup, />2 topics</);
@@ -243,7 +243,7 @@ test('the narrow line names the topic and counts the other live ones', () => {
   const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
   assert.match(markup, /^<div class="ko-topics-line ko-topic-title" data-topic-colour="1"/);
   assert.match(markup, /aria-label="Inbox".*<button type="button" class="ko-topics-line-open" tabindex="0"/);
-  assert.match(markup, /ko-topics-line-name">a</);
+  assert.match(markup, /ko-topics-line-name" title="a">a</);
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);
   assert.match(markup, /<span>2 more<\/span>/);
@@ -251,10 +251,10 @@ test('the narrow line names the topic and counts the other live ones', () => {
 });
 
 test('the wide title has an Inbox link and keeps the topic name and colour', () => {
-  const wide = renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} onInbox={() => {}} />);
+  const wide = renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { colour: 3 })} onInbox={() => {}} />);
   assert.match(wide, /data-topic-colour="3"/);
-  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox".*<span class="ko-topics-line-name">a<\/span>/);
-  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
+  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox" title="Inbox".*‹.*<span class="ko-topics-line-name" title="a">a<\/span>/);
+  assert.match(renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
 });
 
 test('the selected topic lists its children as rows and the others show dots', () => {

@@ -178,7 +178,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(context.fixture)) {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow'].includes(context.fixture)) {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
@@ -204,8 +204,65 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(
     };
   ` + interceptTopicState;
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
-  await web.addStyleTag({ content: '.ko-topic-group::after,.ko-topics-line::after{transition:none!important}' });
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'InboxScrollShadow') {
+    const line = '#topics>.ko-topics-line', thread = '#items .ko-topic-group', stuck = '#items>.ko-topic-stuck .ko-topic-group';
+    const scroll = (top: number) => web.locator('#scroll').evaluate((node, value) => {
+      node.scrollTop = value; node.dispatchEvent(new Event('scroll'));
+    }, top);
+    const edge = async (selector: string, shown: boolean, name: string) => {
+      const shownOpacity = shown ? '1' : '0';
+      await context.until(web, `[...document.querySelectorAll(${JSON.stringify(selector)})].length>0&&[...document.querySelectorAll(${JSON.stringify(selector)})]
+        .every(row=>['::before','::after'].every(part=>getComputedStyle(row,part).opacity==='${shownOpacity}'))`);
+      for (const theme of ['light', 'dark'] as const) {
+        await context.setTheme(theme);
+        const box = await web.locator(selector).first().evaluate(row => {
+          const shadow = getComputedStyle(row, '::before'), rule = getComputedStyle(row, '::after');
+          return { height: shadow.height, top: shadow.top, rowHeight: row.getBoundingClientRect().height, rule: rule.height,
+            pointer: shadow.pointerEvents, strength: getComputedStyle(row).getPropertyValue('--edge-strength').trim(), fill: shadow.backgroundImage };
+        });
+        equal([box.height, box.rule, box.pointer], ['16px', '1px', 'none'], name + ': shadow and rule geometry');
+        require(box.top === '100%' || Math.abs(parseFloat(box.top) - box.rowHeight) <= .5, name + ': shadow is below the surface');
+        equal(box.strength, theme === 'dark' ? '4' : '1', name + ': uses the theme alpha');
+        require(box.fill.startsWith('linear-gradient('), name + ': uses the fixed gradient');
+        const bar = await web.locator(selector).first().evaluate(row => [row, ...row.querySelectorAll('.ko-topics-line-name')].some(node => {
+          const mark = getComputedStyle(node, '::before');
+          return mark.content !== 'none' && mark.display !== 'none' && parseFloat(mark.width) === 2 && parseFloat(mark.top) === 0;
+        }));
+        equal(bar, false, name + ': the header has no topic bar');
+        await context.pageSnapshot(name + '-' + theme, context.fixture);
+      }
+    };
+    await web.setViewportSize({ width: 1080, height: 360 });
+    await context.until(web, "document.querySelectorAll('#items [data-key^=title]').length>=2");
+    await scroll(0);
+    equal(await web.locator(stuck).count(), 0, 'No wide Inbox title is stuck at the top');
+    await edge(thread, false, 'thread-rest');
+    await scroll(180);
+    await edge(stuck, true, 'thread-stuck');
+    equal(await web.locator('#items>.row:not(.ko-topic-stuck) .ko-topic-group').evaluateAll(rows =>
+      rows.every(row => getComputedStyle(row, '::before').opacity === '0' && getComputedStyle(row, '::after').opacity === '0')), true,
+    'An in-flow Inbox title does not paint a shadow or line');
+
+    await web.locator('#topics .ko-topic-name').filter({ hasText: /^Release 0\.32$/ }).click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+    await scroll(0); await edge(line, false, 'topic-rest');
+    await scroll(90); await edge(line, true, 'topic-scrolled');
+
+    await web.locator('#topics .ko-topic-all').click();
+    await web.setViewportSize({ width: 420, height: 360 });
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&document.querySelector('#topics').dataset.form==='narrow'");
+    await scroll(0); await edge(line, false, 'pinned-rest');
+    await scroll(180); await edge(line, true, 'pinned-scrolled');
+    const shadowedBand = await web.locator(line).evaluate(row => {
+      const y = row.getBoundingClientRect().bottom + 2;
+      const band = document.elementFromPoint(1, y)?.closest('.ko-band-bar-accent');
+      return band?.closest('#items') !== null && !!band && getComputedStyle(band, '::before').content !== 'none';
+    });
+    equal(shadowedBand, true, 'The coloured bar below the pinned line belongs to a message under the shadow');
+    context.captured.add('geometry');
+    return;
+  }
   if (context.fixture === 'InboxStuckNames') {
     await web.setViewportSize({ width: 420, height: 360 });
     await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'&&document.querySelectorAll('#items [data-key^=title]').length>=2");
@@ -230,8 +287,9 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(
       near(sample.top, top, .5, 'The fixture reaches the requested offset');
       seen.push(sample);
     }
+    const sessionName = await js<string>(web, 'topicsState.name || "koa"');
     const wrong = seen.flatMap(({ top, title }) => {
-      const expected = top < first ? 'Inbox' : top < second ? names[0] : names[1];
+      const expected = top < first ? sessionName : top < second ? names[0] : names[1];
       return title === expected ? [] : [{ top, title, expected }];
     });
     context.log('Inbox title reaches the line: ' + JSON.stringify({ first, second, gap, seen }));
@@ -417,7 +475,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(
       widgetRight: [...get(widget).querySelectorAll('.ko-topic-mark')].map(mark => mark.getBoundingClientRect().right),
       widgetRows: [...get(widget).querySelectorAll('.ko-topic:not(.ko-topic-all), .ko-topic-date')].map(mark => mark.getBoundingClientRect().height),
       widgetGaps: [header.top - (boxDate.previousElementSibling?.getBoundingClientRect().bottom ?? 0),
-        archived.getBoundingClientRect().top - (archived.previousElementSibling?.getBoundingClientRect().bottom ?? 0)], centre: centre(inbox) - centre(field),
+        archived.getBoundingClientRect().top - (archived.previousElementSibling?.getBoundingClientRect().bottom ?? 0)], centre: centre(inbox) - centre(box('#inbox-title .ko-topics-line')),
       olderTitle: get(`${row('title:dddddddd')} .ko-thread-time`).textContent,
       olderMessage: olderClock.toString(),
       timeLines: [...get('#items').querySelectorAll('.ko-thread-time, [data-preview] > .message-time')].map(cell => {
@@ -488,7 +546,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(
 
   await web.setViewportSize({ width: 420, height: 640 });
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");
-  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Inbox'");
+  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent===(topicsState.name||'koa')");
   await capture('narrow');
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
   await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Release 0.32'");
@@ -777,94 +835,111 @@ if (context.fixture === 'InboxBreadcrumb') {
   const initial = topicClock + interceptTopicState +
     "history.replaceState({scroll:{positions:[]},topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');";
   const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
-  const link = web.getByRole('link', { name: 'Inbox', exact: true }), title = web.locator('#topics>.ko-topic-title .ko-topics-line-name');
-  const all = web.locator('#topics .ko-topic-all'), long = 'Protocol notes and verification for the release candidate. '.repeat(5).trim();
-  const rename = async (name: string) => {
-    await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
-      topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(name)}}:row)})}))`);
-    await context.until(web, `document.querySelector('#topics>.ko-topic-title .ko-topics-line-name')?.textContent===${JSON.stringify(name)}`);
-  };
+  const link = web.getByRole('link', { name: 'Inbox', exact: true }), arrow = link.locator('.ko-topic-back');
+  const topic = web.locator('#topics>.ko-topic-title .ko-topics-line-name'), agent = link.locator('.ko-header-agent');
+  const back = web.locator('#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)').first();
+  const update = (name: string, title: string) => js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
+    name:${JSON.stringify(name)},topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(title)}}:row)})}))`);
   const capture = (name: string) => captureThemes(context, name);
-  const titleGeometry = () => web.locator('#topics>.ko-topic-title').evaluate(row => {
-    const { top, height } = row.getBoundingClientRect(), trail = row.querySelector('.ko-topic-inbox'), name = row.querySelector('.ko-topics-line-name');
-    if (!trail || !name) throw Error('Missing breadcrumb or topic title');
-    const crumb = trail.querySelector<HTMLElement>('[aria-hidden]:not([class*=chevron]) .ko-topic-inbox-word');
-    const a = trail.getBoundingClientRect(), b = name.getBoundingClientRect(), c = crumb?.getBoundingClientRect();
-    return { top, height, hit: a.height, nameMiddle: b.top + b.height / 2, crumbMiddle: c && c.top + c.height / 2 };
+  const word = (selector: string) => web.locator(selector).evaluate(node => {
+    const range = document.createRange(); range.selectNodeContents(node);
+    const { x, right, y, width, height } = range.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { x, right, y, width, height, size: style.fontSize, weight: style.fontWeight };
   });
   const widget = () => web.locator('#topics>.ko-topics').evaluate(list => [list, ...list.querySelectorAll('.ko-topic,.ko-topic-date,.ko-topic-label')]
     .map(node => { const { top, height } = node.getBoundingClientRect(); return [top, height]; }));
-  const widgetBefore = await widget(), bars: boolean[] = [];
-  const word = (selector: string) => web.locator(selector).evaluate(node => {
-    const range = document.createRange();
+  const arrowInk = () => arrow.evaluate(node => {
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) throw Error('Cannot measure the arrow ink');
+    const style = getComputedStyle(node), range = document.createRange();
     range.selectNodeContents(node);
-    const { x, y, width, height } = range.getBoundingClientRect();
-    return { x, y, width, height, weight: getComputedStyle(node).fontWeight };
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const { actualBoundingBoxLeft, actualBoundingBoxRight } = context.measureText('‹'), { x, y } = range.getBoundingClientRect();
+    return { x: x - actualBoundingBoxLeft, right: x + actualBoundingBoxRight, y };
   });
-  let words: { chat: Awaited<ReturnType<typeof word>>; inbox: Awaited<ReturnType<typeof word>> } | undefined;
-  const room = () => web.locator('#topics>.ko-topic-title').evaluate(row => {
-    const width = (selector: string) => row.querySelector(selector)?.getBoundingClientRect().width ?? 0;
-    return width('.ko-topics-line-name') + width('.ko-topic-inbox') - width('.ko-topic-inbox-full') - width('.ko-topic-title-min');
+  const gaps = () => web.locator('#topics>.ko-topic-title').evaluate(row => {
+    const rect = (selector: string) => {
+      const node = row.querySelector(selector);
+      if (!node) throw Error('Missing header part ' + selector);
+      const range = document.createRange(); range.selectNodeContents(node);
+      return { ink: range.getBoundingClientRect(), box: node.getBoundingClientRect(), padding: parseFloat(getComputedStyle(node).paddingInlineStart) };
+    };
+    const agent = rect('.ko-header-agent'), slash = rect('.ko-topic-separator'), topic = rect('.ko-topics-line-name');
+    const marks = row.querySelector('.ko-topics-line-rest'), bounds = marks?.getBoundingClientRect(), style = getComputedStyle(row);
+    return { slash: slash.ink.left - agent.ink.right, slashToken: slash.padding,
+      gap: bounds ? bounds.left - Math.min(topic.box.right, topic.ink.right) : 0,
+      gapToken: marks?.parentElement ? parseFloat(getComputedStyle(marks.parentElement).columnGap) : 0,
+      visible: !bounds || (bounds.right <= row.getBoundingClientRect().right - parseFloat(style.paddingRight) + .1 &&
+        !!marks && marks.scrollWidth <= marks.clientWidth) };
   });
+  const widgetBefore = await widget();
   for (const [form, width] of [['wide', 1080], ['narrow', 520]] as const) {
-    await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
-    await rename('Protocol');
-    const before = await titleGeometry();
-    equal([before.top, before.height, before.hit], [0, 40, 40], form + ': the hit area is the full unchanged title height');
-    near(requireValue(before.crumbMiddle), before.nameMiddle, .5, form + ': Inbox and title share the baseline');
+    await web.setViewportSize({ width, height: 800 });
+    await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
+    await update('Build review', 'Protocol');
+    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='Build review'");
+    const topicBox = await word('#topics>.ko-topic-title .ko-header-agent'), arrowBox = await arrowInk();
+    const hit = requireValue(await link.boundingBox());
+    equal([hit.x, hit.y, hit.height], [0, 0, 40], form + ': the hit area starts at the pane edge and fills the unchanged title height');
+    near(topicBox.x - arrowBox.right, 6, .5, form + ': the arrow hangs 6px left of the text edge');
+    require(arrowBox.x >= 6, form + ': the arrow clears the pane edge by at least 6px');
+    equal(await link.getAttribute('title'), 'Inbox');
     equal(await link.getAttribute('tabindex'), '0');
-    bars.push(await web.locator('#topics>.ko-topic-title').evaluate(row => {
-      const bar = getComputedStyle(row, '::before');
-      return bar.content !== 'none' && bar.display !== 'none' && parseFloat(bar.width) > 0;
-    }));
-    const breadcrumb = form === 'narrow' ? await word('.ko-topic-inbox-full .ko-topic-inbox-word') : undefined;
     await capture(form + '-short');
-    await rename(long);
-    await ready(web);
-    equal(await titleGeometry(), before, form + ': a long title does not move the line');
-    require(await title.evaluate(node => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis'), form + ': the title yields with an ellipsis');
-    equal(await link.getAttribute('data-compact'), null, form + ': the word does not truncate');
-    await capture(form + '-long');
-    await link.locator('.ko-topic-inbox-chevron').hover();
-    equal(await link.locator('.ko-topic-inbox-full .ko-topic-inbox-word').evaluate(node => getComputedStyle(node).textDecorationLine), 'underline');
+    await arrow.hover();
+    equal(await agent.evaluate(node => getComputedStyle(node).textDecorationLine), 'none');
     await capture(form + '-hover');
     await web.mouse.move(8, 150);
+    const other = web.locator('#topics .ko-topic[data-topic-colour="2"]').first();
+    if (form === 'narrow') await web.locator(topicPopupButton).click();
+    await other.click();
+    await context.until(web, "document.querySelector('#topics>.ko-topic-title')?.dataset.topicColour==='2'");
+    equal(await arrowInk(), arrowBox, form + ': the arrow box is identical in another topic');
+    if (form === 'narrow') await web.locator(topicPopupButton).click();
+    await back.click();
+    const fullAgent = 'Build review and release verification '.repeat(5).trim();
+    await update(fullAgent, 'Protocol notes for release and verification');
+    await context.until(web, `(()=>{const name=document.querySelector('#topics .ko-header-agent');
+      return name?.title===${JSON.stringify(fullAgent)}&&name.textContent.endsWith('…')})()`);
+    require((await agent.textContent())?.endsWith('…'), form + ': shorten the agent at its end first');
+    require(await topic.evaluate(node => node.scrollWidth <= node.clientWidth), form + ': the topic still fits when the agent shortens');
+    const space = await gaps();
+    near(space.slash, space.slashToken, .5, form + ': the separator follows the visible ellipsis with the token gap');
+    require(space.visible && space.gap >= space.gapToken - .5, form + ': the right marks stay visible beyond the topic');
+    await capture(form + '-long');
     if (form === 'narrow') {
       await link.focus(); await web.keyboard.press('Tab');
-      equal(await js(web, "document.activeElement?.classList.contains('ko-topics-line-open')"), true, 'Tab goes from Inbox to the title control');
+      equal(await js(web, "document.activeElement?.classList.contains('ko-topics-line-open')"), true, 'Tab goes from the Inbox link to the title control');
       await web.locator('#prompt .cm-content').focus();
       await web.setViewportSize({ width: 165, height: 800 });
-      await context.until(web, "!!document.querySelector('.ko-topic-inbox[data-compact=true]')");
-      equal(await link.locator('.ko-topic-inbox-compact:visible').textContent(), '‹');
-      require(await room() < 0, 'Use ‹ only when the full link leaves less than 6ch for the title');
+      await context.until(web, "!!document.querySelector('.ko-topic-title[data-agent-hidden=true]')");
+      equal(await agent.isVisible(), false, 'The agent and separator drop before the topic truncates');
+      near((await word('#topics>.ko-topic-title .ko-topics-line-name')).x, topicBox.x, .5, 'The topic occupies the text edge');
+      const space = await gaps();
+      require(space.visible && space.gap >= space.gapToken - .5, 'The right marks keep their width and gap when the topic truncates');
       await capture('compact');
       await web.setViewportSize({ width: 520, height: 800 });
-      await context.until(web, "!document.querySelector('.ko-topic-inbox[data-compact]')");
-      require(await room() >= 0, 'Restore the full link when it leaves at least 6ch for the title');
     }
-    await link.locator('.ko-topic-inbox-chevron').click();
+    await update('Build review', 'Protocol');
+    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='Build review'");
+    await arrow.click();
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
     equal(await link.count(), 0, 'Inbox does not link to itself');
-    if (form === 'wide') {
-      equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
-      equal(await web.locator('#topics>.ko-topics-line').count(), 0, 'Wide Inbox has no title line');
-    } else {
-      words = { chat: requireValue(breadcrumb), inbox: await word('#topics>.ko-topics-line-all .ko-topics-line-name') };
-      await capture('narrow-inbox');
-      await web.locator(topicPopupButton).click();
-    }
-    const back = web.locator('#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)').filter({ hasText: 'Protocol notes' });
+    const inboxName = form === 'wide' ? '#inbox-title .ko-header-agent' : '#topics>.ko-topics-line .ko-header-agent';
+    const inboxBox = await word(inboxName);
+    for (const key of ['x', 'y', 'width', 'height'] as const) near(inboxBox[key], topicBox[key], .5, form + ': the agent box stays in place');
+    equal([inboxBox.size, inboxBox.weight], [topicBox.size, '600']);
+    await capture(form + '-inbox');
+    await update('Renamed agent', 'Protocol');
+    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='Renamed agent'`);
+    await update('', 'Protocol');
+    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='koa'`);
+    if (form === 'wide') equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
+    else await web.locator(topicPopupButton).click();
     await back.click(); await link.waitFor({ timeout: 5000 });
-    if (form === 'wide') {
-      await all.click();
-      await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
-      equal(await widget(), widgetBefore, 'The widget heading reaches the same stationary Inbox');
-      await back.click(); await link.waitFor({ timeout: 5000 });
-    }
+    equal(await agent.textContent(), 'koa', 'The topic header uses the same unnamed fallback');
   }
-  const geometry = requireValue(words);
-  equal({ bars, word: geometry.chat }, { bars: [false, false], word: geometry.inbox },
-    'Topic headers have no bars and the narrow Inbox word keeps the same box and weight');
   context.captured.add('geometry');
   return;
 }
@@ -931,7 +1006,7 @@ if (context.fixture === 'TopicsWidget') {
       equal(await list.locator('.ko-topic-kid').count(), 0, 'Use a topic with no children for the full-widget comparison');
       const start = await rows(list);
       const heading = narrow ? undefined : await middle(inbox);
-      if (heading !== undefined) near(await middle('#prompt .cm-line'), heading, .5, 'The first composer line centres on the Inbox heading');
+      if (heading !== undefined) near(await middle('#inbox-title .ko-topics-line'), heading, .5, 'The agent title centres on the Inbox heading');
       await switchTo(topic, 'topic'); await open();
       const chat = await rows(list);
       if (heading !== undefined) near(await middle('#topics>div.ko-topics-line'), heading, .5, 'The topic title centres on the same line');
@@ -2986,7 +3061,8 @@ echo release
         if (scenario == "failed" || (scenario == "composer" && composerState == "exited")) {
             await webviewUntil(web, "!document.querySelector('#exited').hidden&&document.querySelector('#exited pre').textContent.length>0")
         } else {
-            await webviewUntil(web, `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`)
+            const idle = `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`;
+            await webviewUntil(web, scenario === 'reveal' ? `(koaStep(0),${idle})` : idle)
         }
         await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
         if (scenario == "reveal") {

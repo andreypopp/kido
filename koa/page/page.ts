@@ -1036,7 +1036,8 @@ function showJobView() {
   if (current) job.show(current); else job.hide();
 }
 const pathRow = mountPath(element('path'));
-const topicsView = mountTopics(element('topics'), element('path-topics'));
+const inboxTitle = node('div'); inboxTitle.id = 'inbox-title';
+const topicsView = mountTopics(element('topics'), element('path-topics'), inboxTitle);
 let topicWalking = false;
 let paintedWorkTopic: TopicId | undefined;
 let topicsDirty = true, unreadDirty = false, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
@@ -1075,10 +1076,12 @@ function topicPresentation() {
   host.dataset.form = topicsForm;
   const dock = element('dock'), inbox = allTopics() && !sessionsOpen();
   if (root) dock.dataset.selection = topics.shown().type; else delete dock.dataset.selection;
-  if (inbox && dock.parentElement !== element('transcript')) { element('transcript').prepend(dock); dockResized(0); }
+  inboxTitle.hidden = topicsForm !== 'wide';
+  if (inbox && dock.parentElement !== element('transcript')) { element('transcript').prepend(inboxTitle, dock); dockResized(0); }
   else if (!inbox && dock.parentElement === element('transcript')) {
     const focused = bottomEditor.hasFocus();
     document.body.append(dock);
+    inboxTitle.remove();
     if (focused) bottomEditor.focus();
     dockResized(dock.getBoundingClientRect().height);
   }
@@ -1172,7 +1175,7 @@ function renderTopics() {
     waiting: !!root.dialogs.length && workTopic === topic.id || kids.get(topic.id)?.some(kid => kid.status === 'waits') === true, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });
-  topicsView.render({ rows, unfiled, inboxHref, current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, onDayChange: () => { if (allTopics()) transcript.refresh(); }, focus: () => bottomEditor.focus(), onShow: showTopic,
+  topicsView.render({ rows, unfiled, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, onDayChange: () => { if (allTopics()) transcript.refresh(); }, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { ...binding, topic, name }).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { ...binding, topic, archived }).catch(reportError); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { ...binding, from, into }).catch(reportError); },
