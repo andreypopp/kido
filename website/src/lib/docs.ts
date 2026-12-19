@@ -1,10 +1,10 @@
 import { url } from './site';
 
 export const groups = [
-  { name: 'Start', mark: 's-ok' },
-  { name: 'ko', mark: 's-fail' },
-  { name: 'Kido.app', mark: 's-run' },
-  { name: 'koa', mark: 's-wait' },
+  { name: 'Start', t: 5 },
+  { name: 'ko', t: 2 },
+  { name: 'Kido.app', t: 0 },
+  { name: 'koa', t: 1 },
 ] as const;
 export type Group = (typeof groups)[number]['name'];
 export type Frontmatter = { title: string; group: Group; order: number };

@@ -1,15 +1,15 @@
 ---
-import Canvas, { height } from '../components/Canvas.astro';
-import Symbols from '../components/Symbols.astro';
+import Header from '../components/Header.astro';
 import Shot from '../components/Shot.astro';
+import heroLight from '../assets/shot-hero-light.png';
+import heroDark from '../assets/shot-hero-dark.png';
 import koLight from '../assets/shot-ko-light.png';
 import koDark from '../assets/shot-ko-dark.png';
 import koaLight from '../assets/shot-koa-light.png';
 import koaDark from '../assets/shot-koa-dark.png';
 import appLight from '../assets/shot-app-light.png';
 import appDark from '../assets/shot-app-dark.png';
-import { description, github, install, title, url } from '../lib/site';
-import '@fontsource-variable/jost';
+import { description, install, title, url } from '../lib/site';
 import '../styles/base.css';
 import '../styles/site.css';
 const canonical = new URL(url(), Astro.site);
@@ -20,12 +20,16 @@ const canonical = new URL(url(), Astro.site);
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#EEF0E6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#262421" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#FFF9EC" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={new URL(url('og.png'), Astro.site)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <link rel="canonical" href={canonical} />
@@ -36,105 +40,64 @@ const canonical = new URL(url(), Astro.site);
     <title>{title}</title>
   </head>
   <body>
-    <Symbols />
-    <div class="page" style={`--h:${height}`}>
-      <Canvas />
-      <svg class="threads" preserveAspectRatio="none" viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="var(--line)" vector-effect="non-scaling-stroke"><path d="M96 2 2 30 98 55 2 78 50 96" stroke-width="1.5" vector-effect="non-scaling-stroke" opacity=".3"/><path d="M0 12 100 22M100 36 0 44M0 62 100 70M100 84 0 90" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".18"/></g></svg>
-<main>
-<section id="overview">
-  <div class="art-m"><svg viewBox="0 0 1100 830" role="img" aria-label="An abstract composition of lines, circles and triangles that forms the letter K"><use href="#hero-art"/></svg></div>
-  <h1 class="sr-only">Kido</h1>
-  <div class="b figure" style="--x:880;--y:400;--w:440">
-    <p><b>Kido</b> is</p>
-    <ul>
-      <li>an <b>integrated development environment</b>,</li>
-      <li>which takes a <b>terminal-first</b> approach,</li>
-      <li>provides a native <b>macOS app</b> <small>(iOS coming soon)</small>,</li>
-      <li>and a rich UI for the <b>pi coding agent</b>!</li>
-    </ul>
-    <button type="button" class="brew" data-copy={install} aria-label="Copy the install command of Kido.app"><code>{install}</code></button>
-    <p class="links"><a href={github}>GitHub</a></p>
-  </div>
-</section>
-<section id="ko">
-  <div class="b part" style="--x:150;--y:985;--w:450">
-    <svg viewBox="0 0 72 72"><rect x="6" y="6" width="60" height="60" fill="var(--red)"/><rect x="24" y="24" width="24" height="24" fill="var(--paper)"/></svg>
-    <h2>Terminal multiplexer</h2>
-    <p>
-    A terminal multiplexer, called <b>ko</b>, runs either locally or on a remote devbox.
-    It supervises your running processes and agents.
-    It is a <b>replacement for tmux</b>.
-    </p>
-    <p>
-    It uses the <b>HTTP</b> and <b>WebSocket</b> protocols.
-    This makes it trivial to build new clients for ko and to expose it over the internet. Just put it behind a reverse proxy and stick your favourite authorization method on it.
-    </p>
-    <p>Under the hood, ko uses <b>libghostty</b> for interacting with the terminal. This makes it possible to support modern terminal features &mdash; clipboard, images, status reporting and many more!</p>
-  </div>
-  <Shot light={koLight} dark={koDark} width={405} style="--x:858;--y:1154" alt="The Kido.app window: the sidebar with two panes, beside two terminal splits" />
-</section>
-<section id="kido-app">
-  <div class="b part" style="--x:810;--y:1670;--w:450">
-    <svg viewBox="0 0 72 72"><circle cx="36" cy="36" r="30" fill="var(--blue)"/><circle cx="36" cy="36" r="12" fill="var(--paper)"/></svg>
-    <h2>macOS app</h2>
-    <p>
-    A native macOS app, <b>Kido.app</b>, works as a client for ko.
-    It provides sessions, windows, splits and floating windows.</p>
-    <p>
-    The <b>sidebar</b> on the left shows an overview of all running processes.
-    It can be extended by applications running in panes.
-    </p>
-    <p>
-    Powered by <b>libghostty</b> for the terminal and the display, it provides all the modern terminal features, such as clipboard, images, drag and drop and many more.
-    </p>
-    <p>
-    On top, Kido.app provides <b>webview mode</b>, so programs running in the terminal can render rich UIs.
-    </p>
-  </div>
-  <Shot light={appLight} dark={appDark} width={366} style="--x:227;--y:1774" alt="The Kido.app window with three floating panes over it" />
-</section>
-<section id="koa">
-  <div class="b part" style="--x:200;--y:2250;--w:500">
-    <svg viewBox="0 0 72 72"><path d="M36 6 68 66H4Z" fill="var(--yellow)"/><path d="M36 34 47 54H25Z" fill="var(--paper)"/></svg>
-    <h2>Agent harness</h2>
-    <p>
-    A <b>pi</b>-based agent harness, called <b>koa</b>, implements a webview to
-    render long agent sessions efficiently and concisely.
-    </p>
-    <p>
-    It also provides <b>subagent</b> and <b>async bash</b> tools, which integrate nicely with the sidebar.
-    </p>
-  </div>
-  <Shot light={koaLight} dark={koaDark} width={385} style="--x:767;--y:2286" alt="The Kido.app window with a koa session: an agent spawns a subagent, and the sidebar shows both" />
-</section>
-<section id="remote">
-  <div class="b part" style="--x:760;--y:2860;--w:450">
-    <svg viewBox="0 0 72 72"><path d="M36 4 68 36 36 68 4 36Z" fill="var(--brown)"/><path d="M36 24 48 36 36 48 24 36Z" fill="var(--paper)"/></svg>
-    <h2>Remote ready</h2>
-    <p>
-    You can run ko <b>remotely</b> and connect using <b>Kido.app</b> or the upcoming <b>iOS</b> client.
-    </p>
-    <p>
-    We provide an example deployment to a DigitalOcean droplet,
-    exposed via Caddy &mdash; with <b>HTTP/3 and QUIC</b> for roaming &mdash; and with <b>mTLS</b> authentication.
-    </p>
-    <p>
-    Alternatively, ko can run purely via <b>SSH</b> by forwarding a Unix socket back to a local machine.
-    </p>
-  </div>
-</section>
-<section class="dome">
-  <div class="dome-grain"></div>
-  <footer class="b" style="--x:150;--y:3580;--w:1140"><a class="wordmark" href={url()} aria-label="Kido home"><svg><use href="#mark"/></svg>kido</a><span>Made in Leipzig, Germany.</span><a href={github}>GitHub</a></footer>
-</section>
-</main>
+    <div class="col">
+      <Header class="in" />
+      <h1 class="sr-only">Kido</h1>
+      <p class="in lead">Kido is an <b>integrated development environment</b>, which takes a <b>terminal-first</b> approach, provides a native <b>macOS app</b>, and a rich UI for the <b>pi coding agent</b>!</p>
+      <div class="in"><button type="button" class="brew" data-copy={install} aria-label="Copy the install command of Kido.app"><code>{install}</code></button></div>
     </div>
+    <div class="wide" style={`--w:${heroLight.width / 2}px`}><Shot light={heroLight} dark={heroDark} width={heroLight.width / 2} loading="eager" alt="The Kido.app window: a koa agent with three topics, beside an editor and a test run" /></div>
+    <main style={`--w:${heroLight.width / 2}px`}>
+<section id="ko" data-t="2">
+  <h2>Terminal multiplexer</h2>
+  <p>
+  A terminal multiplexer, called <b>ko</b>, runs either locally or on a remote devbox.
+  It supervises your running processes and agents.
+  It is a <b>replacement for tmux</b>.
+  </p>
+  <p>
+  It uses the <b>HTTP</b> and <b>WebSocket</b> protocols.
+  This makes it trivial to build new clients for ko and to expose it over the internet. Just put it behind a reverse proxy and stick your favourite authorization method on it.
+  </p>
+  <p>Under the hood, ko uses <b>libghostty</b> for interacting with the terminal. This makes it possible to support modern terminal features &mdash; clipboard, images, status reporting and many more!</p>
+  <Shot light={koLight} dark={koDark} width={heroLight.width / 2} loading="lazy" alt="The Kido.app window with three terminal panes: an editor, a test run, and a shell with an image and the answer of a ko api command" />
+</section>
+<section id="kido-app" data-t="0">
+  <h2>macOS app</h2>
+  <p>
+  A native macOS app, <b>Kido.app</b>, works as a client for ko.
+  It provides sessions, windows, splits and floating windows.</p>
+  <p>
+  The <b>sidebar</b> on the left shows an overview of all running processes.
+  It can be extended by applications running in panes.
+  </p>
+  <p>
+  Powered by <b>libghostty</b> for the terminal and the display, it provides all the modern terminal features, such as clipboard, images, drag and drop and many more.
+  </p>
+  <p>
+  On top, Kido.app provides <b>webview mode</b>, so programs running in the terminal can render rich UIs.
+  </p>
+  <Shot light={appLight} dark={appDark} width={heroLight.width / 2} loading="lazy" alt="The Kido.app window: the sidebar lists five windows with their statuses, and a floating pane lies over an editor" />
+</section>
+<section id="koa" data-t="1">
+  <h2>Agent harness</h2>
+  <p>
+  A <b>pi</b>-based agent harness, called <b>koa</b>, is implemented as a webview and blends into Kido.app.
+  </p>
+  <p>
+  Agent sessions are organized into <b>topics</b>, so it's easy to keep track of parallel work streams.
+  </p>
+  <p>
+  Agents within a single session can communicate with each other and collaborate.
+  </p>
+  <p>
+  On top of that, <b>subagent</b> and <b>async bash</b> tools are provided, which integrate nicely with the sidebar.
+  </p>
+  <Shot light={koaLight} dark={koaDark} width={heroLight.width / 2} loading="lazy" alt="A koa session in Kido.app: one topic of the conversation, with a table and code, and the sidebar shows the topic under its agent" />
+</section>
+      <div class="col"><footer class="in">Made in Leipzig, Germany.</footer></div>
+    </main>
     <script>
-      document.querySelectorAll('.shot').forEach((shot) => {
-        const zoom = shot.querySelector('dialog');
-        shot.querySelector('.shot-open').addEventListener('click', () => zoom.showModal());
-        zoom.addEventListener('click', () => zoom.close());
-      });
       document.querySelectorAll('[data-copy]').forEach((button) => {
         button.addEventListener('click', async () => {
           await navigator.clipboard.writeText(button.dataset.copy);

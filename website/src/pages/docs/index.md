@@ -15,7 +15,7 @@ Kido has three parts, and each part is one Homebrew package. This page is a samp
 | Kido.app | `brew install --cask andreypopp/tap/kido-app` | The macOS client |
 | koa | `brew install andreypopp/tap/koa` | The pi harness |
 
-> **Note.** A note is a pale plane with slanted edges. Use it for a fact that the reader must not miss.
+> **Note.** A note is a band with a bar at its left edge. Use it for a fact that the reader must not miss.
 
 ## Start the server
 

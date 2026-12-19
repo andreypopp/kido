@@ -1,0 +1,15 @@
+---
+import { github, url } from '../lib/site';
+type Props = { class: string; here?: 'docs' };
+const { class: name, here } = Astro.props;
+const dots = [[14, 14, 0], [14, 32, 2], [14, 50, 4], [32, 32, 5], [50, 14, 1], [50, 50, 3]];
+---
+<header class:list={['top', name]}>
+  <a class="wordmark" href={url()} aria-label="Kido home">
+    <svg viewBox="0 0 64 64" aria-hidden="true">{dots.map(([x, y, t]) => <circle cx={x} cy={y} r="7.5" fill={`var(--m${t})`} />)}</svg>kido
+  </a>
+  <nav aria-label="Site">
+    <a href={url('docs/')} aria-current={here === 'docs' ? 'true' : undefined}>Documentation</a>
+    <a href={github}>GitHub</a>
+  </nav>
+</header>

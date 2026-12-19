@@ -1,9 +1,8 @@
 ---
 import type { MarkdownHeading } from 'astro';
-import Symbols from '../components/Symbols.astro';
+import Header from '../components/Header.astro';
 import { groups, loadPages, type Frontmatter } from '../lib/docs';
-import { github, url } from '../lib/site';
-import '@fontsource-variable/jost';
+import { url } from '../lib/site';
 import '../styles/base.css';
 import '../styles/docs.css';
 type Props = { frontmatter: Frontmatter; headings: MarkdownHeading[] };
@@ -18,8 +17,8 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#EEF0E6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#262421" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#FFF9EC" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)" />
     <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
     <link rel="icon" href={url('favicon.ico')} sizes="32x32" />
     <link rel="icon" type="image/png" sizes="32x32" href={url('favicon-32.png')} />
@@ -28,19 +27,13 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
     <title>{frontmatter.title} — Kido</title>
   </head>
   <body>
-    <Symbols />
-    <header class="bar">
-      <a class="wordmark" href={url()} aria-label="Kido home"><svg><use href="#mark"/></svg>kido</a>
-      <span class="bar-here">Documentation</span>
-      <a href={github}>GitHub</a>
-    </header>
-    <div class="rule"></div>
+    <Header class="bar" here="docs" />
     <div class="shell">
       <details class="side" open>
         <summary>Menu</summary>
         <nav aria-label="Documentation">
           {groups.map((g) => (
-            <section>
+            <section data-t={g.t}>
               <h2>{g.name}</h2>
               <ul>
                 {pages.filter((page) => page.group === g.name).map((page) => (
@@ -52,7 +45,7 @@ const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
         </nav>
       </details>
       <main class="doc">
-        <p class="crumb"><svg><use href={`#${group.mark}`}/></svg>{group.name}</p>
+        <p class="crumb" data-t={group.t}>{group.name}</p>
         <h1>{frontmatter.title}</h1>
         <slot />
         <nav class="pager" aria-label="Pages">

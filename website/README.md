@@ -29,29 +29,34 @@ copied into the output.
 
 ## Design
 
-The page is one composition in the style of Kandinsky's geometric
-works. `src/components/Canvas.astro` draws it over the whole page at a
-fixed width of 1440 units; `src/lib/art.ts` holds its drawing helpers,
-and `src/components/Symbols.astro` holds the logo, the status marks and
-the section drawings. From 1100 px the text blocks sit at fixed
-positions on that canvas (`--x`, `--y`, `--w` on each `.b` block);
-below 1100 px the page is one column. `src/components/Shot.astro` shows
-a screenshot of `src/assets/` on a plane of the canvas, one file for
-light and one for dark mode, and enlarges it on a click.
-The texture is two tiled SVG noise layers in `src/styles/site.css`:
-the grain and the pigment clouds, with their sizes and strengths as
-custom properties on `:root`. The font is Jost, from
-`@fontsource-variable/jost`.
+The site follows the look of Kido.app: the backgrounds and the text
+colours of its standard light and dark themes, its six topic colours,
+the system font, and no decoration. `src/styles/base.css` holds these
+as custom properties (`--bg`, `--fg`, `--t0` to `--t5`), and the
+landing page and the documentation share it. An element with
+`data-t="N"` takes topic colour N. The mark is six dots in the six
+topic colours that form a K, in `src/components/Header.astro`, the
+header of every page; the favicons in `public/` show the same mark.
+
+The landing page is one centred column: the statement, the install
+command and one screenshot, then one section for each part. Every
+screenshot is wider than the column, at the size of its window. A
+section is a heading in its topic colour and paragraphs: the first is
+a band with a bar at its left edge, as a selected row of the app, and
+each next one has a dot. `src/components/Shot.astro` shows a
+screenshot of `src/assets/`, one file for light and one for dark mode.
+The four pairs (`shot-hero`, `shot-ko`, `shot-app`, `shot-koa`) are
+captures of one Kido.app window of 1200 by 760 points, with its
+shadow, on an invented project. The agent's text in them is scripted;
+the float of `shot-app` is a second capture, pasted at its position.
 
 The documentation is the markdown pages in `src/pages/docs/`, in the
 layout `src/layouts/Docs.astro`: the sidebar at the left, the page in
 the middle and the headings of the page at the right. A page names its
 `title`, its `group` and its `order` in its frontmatter;
 `src/lib/docs.ts` holds the groups and builds the sidebar from the
-pages. `src/styles/base.css` holds what the landing page and the
-documentation share: the colours, the font and the texture. The
-markdown pages are placeholders, and the landing page does not link to
-the documentation yet.
+pages, with the topic colour of each group. The markdown pages are
+placeholders.
 
 `src/pages/docs/ko-api.astro` is the reference of the server's HTTP API,
 in the same layout. The build generates it from `share/ko/openapi.json`
@@ -67,6 +72,8 @@ the `app` and `server` keys of `share/ko/config-schema.json`:
 each setting, with its full name, and `src/components/Settings.astro`
 shows them.
 
-`brand/kandinsky/` holds the app icon in this style, light and dark. The
+`brand/dots/` holds the app icon with this mark, light and dark, in the
+macOS shape and full-bleed for iOS; Kido.app and the iOS app take it
+from there. The
 recordings in `public/media/` and the `demo/` directory belong to the
 recording workstream; the page does not use them.
