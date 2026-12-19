@@ -25,7 +25,7 @@ import AppKit
                           "--ko-font-family": "\"\(family)\", monospace",
                           "--ko-font-size": "\(CGFloat(pane.font) * scale)px", "--ko-cell-width": "\(cell.width)px", "--ko-cell-height": "\(cell.height)px",
                           "--ko-appearance": runtime.background.isDark ? "dark" : "light",
-                          "--ko-inset-top": "0px"]
+                          "--ko-inset-top": "0px", "--ko-header-height": "\(Chrome.paneHeaderHeight)px"]
         for (index, color) in colors.palette.enumerated() { properties["--ko-color-\(index)"] = rgb(color) }
         return Payload(pane: pane.pane.description, theme: properties, cell: cell)
     }

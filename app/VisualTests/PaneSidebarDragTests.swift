@@ -96,12 +96,12 @@ import XCTest
             }
             list.layoutSubtreeIfNeeded()
             let image = familyImage(of: root, hosts: [driver.visualChipWindow].compactMap { $0 }, extend: true)
-            if let failure = verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: false, file: file, testName: testName) { XCTFail(failure) }
+            checkSnapshot { verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: $0, file: file, testName: testName) }
             if state == .arrival, let target = session.windows[destination]?.visualChromes.first {
                 let edge = target.convert(NSPoint(x: target.bounds.maxX - 4, y: target.bounds.midY), to: nil)
                 try driver.continueDrag(event(.leftMouseDragged, edge))
                 let image = familyImage(of: root, hosts: [driver.visualChipWindow].compactMap { $0 }, extend: true)
-                if let failure = verifySnapshot(of: image, as: .pixels, named: dark ? "dark-window-edge" : "light-window-edge", record: false, file: file, testName: testName) { XCTFail(failure) }
+                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: dark ? "dark-window-edge" : "light-window-edge", record: $0, file: file, testName: testName) }
             }
         }
         driver.cancelDrag()

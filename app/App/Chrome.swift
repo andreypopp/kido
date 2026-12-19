@@ -3,6 +3,8 @@ import KoModel
 import SidebarFeed
 
 enum Chrome {
+    static let paneHeaderHeight: CGFloat = 40
+
     struct Theme: Equatable {
         let paper, ink, secondary, faint, strong, line, edge: NSColor
         let accent, band, childBand, childBar, error, running, waiting: NSColor
