@@ -600,6 +600,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             shadow.isHidden = !isFloating
         }
         list.frame = isFloating ? dock.convert(cardEdge.bounds.insetBy(dx: separatorWidth, dy: separatorWidth), from: cardEdge) : dock.bounds
+        list.dockedPaneTop = hasPaneHeader ? nil : list.convert(terminalHost.bounds, from: terminalHost).minY
         list.clipsToBounds = true
         list.layer?.cornerRadius = isFloating ? 18 - separatorWidth : 0
         list.layer?.masksToBounds = isFloating

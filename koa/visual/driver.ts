@@ -1561,6 +1561,21 @@ if (context.fixture === 'TopicsWidget') {
   for (const width of [800, 1080]) {
     await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`); await ready(web);
     equal(await js(web,"(()=>{const title=document.querySelector('#topics>.ko-topics-line').getBoundingClientRect(),user=document.querySelector('#items .user').getBoundingClientRect(),column=document.querySelector('#transcript').getBoundingClientRect();return Math.abs(title.width-column.width)<.5&&Math.abs(title.width-user.width)<.5})()"),true,'The title and user band span the column in either form');
+    const [defaultLine, hostLine] = await web.locator('#topics>.ko-topics-line').evaluate(node => {
+      const line = () => {
+        const box = node.getBoundingClientRect(), top = parseFloat(getComputedStyle(node, '::after').top);
+        return { edge: box.top + top + 1, heightInsideHeader: box.height - top };
+      };
+      const root = document.documentElement.style, original = root.getPropertyValue('--ko-header-height');
+      root.removeProperty('--ko-header-height');
+      const defaultLine = line();
+      root.setProperty('--ko-header-height', '48px');
+      const hostLine = line();
+      root.setProperty('--ko-header-height', original);
+      return [defaultLine, hostLine];
+    });
+    equal([defaultLine.edge, hostLine.edge], [40, 48], 'The topic line follows the host header height');
+    equal([defaultLine.heightInsideHeader, hostLine.heightInsideHeader], [1, 1], 'The line starts one CSS pixel above the header bottom');
   }
   await js(web,"document.querySelector('#scroll').scrollTop=0"); await ready(web);
   await context.until(web,"document.querySelector('#topics').dataset.form==='wide'&&!!document.querySelector('#topics>.ko-topics .ko-topic')");await capture('main');

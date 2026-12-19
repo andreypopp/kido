@@ -223,9 +223,22 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         effectiveAppearance.performAsCurrentDrawingAppearance { layer?.borderColor = Chrome.floatingListHairline.cgColor }
     }
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsLayout = true }
+    var dockedPaneTop: CGFloat? { didSet {
+        guard dockedPaneTop != oldValue else { return }
+        needsLayout = true
+        if (oldValue == nil) != (dockedPaneTop == nil), !items.isEmpty {
+            let first = IndexSet(integer: 0)
+            resizeRows(first)
+            table.reloadData(forRowIndexes: first, columnIndexes: IndexSet(integer: 0))
+        }
+    } }
     override func layout() {
         super.layout()
-        let top = safeAreaInsets.top + (content.showsRuntimes ? 8 : 0)
+        let top = if let dockedPaneTop {
+            max(safeAreaInsets.top, dockedPaneTop + Chrome.paneHeaderHeight)
+        } else {
+            safeAreaInsets.top + (content.showsRuntimes ? 8 : 0)
+        }
         let footer = content.showsRuntimes ? runtimeSection.height : 0
         let bottom = content.showsRuntimes ? metrics.footerBottom : 0
         runtimeSection.isHidden = footer == 0
@@ -276,6 +289,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         }
     }
     private func gap(before index: Int, in rows: [SidebarEntry]) -> CGFloat {
+        if index == 0, dockedPaneTop != nil { return 0 }
         if case .location = rows[index] { return metrics.locationGap }
         if case .recent = rows[index] {
             if index > 0, case .recent = rows[index - 1] { return 0 }

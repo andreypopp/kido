@@ -6,6 +6,72 @@ import XCTest
 @testable import Kido
 
 @MainActor final class FloatingCardInsetTests: AppWindowCase {
+    func testDockedFirstRowAlignsWithPaneHeader() async throws {
+        let owner = try sidebarOwner()
+        let sidebar = owner.sidebar
+        sidebar.isCollapsed = false
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.window.makeKeyAndOrderFront(nil)
+        try await wait("sidebar owner key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
+        let snapshot = fixtureSnapshot(window: 1, pane: 10, [("main", [fixtureNode(10, window: 1, "Terminal", shellLifecycle())])])
+        let directory = try koServerDir()
+        let config = directory + "/all.yaml"
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let allRuntime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board))
+        let list = sidebar.list
+        func firstRowTop(allSessions: Bool) async throws -> CGFloat {
+            await mainQueueFence()
+            owner.window.layoutIfNeeded()
+            list.layoutSubtreeIfNeeded()
+            list.table.tile()
+            let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: 0, makeIfNecessary: false))
+            let gap = if allSessions { try XCTUnwrap(cell as? SessionHeaderCell).gap } else { try XCTUnwrap(cell as? SidebarCell).gap }
+            return cell.convert(NSPoint(x: cell.bounds.minX, y: cell.bounds.minY + gap), to: nil).y
+        }
+        func checkDocked() async throws {
+            for allSessions in [true, false] {
+                sidebar.updateAppearance(runtime: allSessions ? allRuntime : runtime)
+                if allSessions {
+                    let target = SessionMenuRow.Target(place: owner.connection.id, instance: snapshot.serverInstance, session: snapshot.client.session)
+                    list.show(.all([.local(owner.connection.id, .ready, [.init(target: target, name: "main", place: .local, content: .closed)])]))
+                } else {
+                    list.showFixture(snapshot)
+                }
+                let rowTop = try await firstRowTop(allSessions: allSessions)
+                let paneTop = sidebar.content.convert(sidebar.content.bounds, to: nil).maxY
+                let label = "fullscreen=\(owner.window.styleMask.contains(.fullScreen)) allSessions=\(allSessions) pane y=\(owner.window.frame.height - paneTop) row y=\(owner.window.frame.height - rowTop)"
+                XCTAssertLessThanOrEqual(list.safeAreaInsets.top, list.convert(sidebar.content.bounds, from: sidebar.content).minY + Chrome.paneHeaderHeight + 0.5, label)
+                XCTAssertEqual(paneTop - rowTop, Chrome.paneHeaderHeight, accuracy: 0.5, label)
+            }
+        }
+        func toggleFullscreen(_ notification: Notification.Name) async {
+            let transition = expectation(description: notification.rawValue)
+            let observer = NotificationCenter.default.addObserver(forName: notification, object: owner.window, queue: .main) { _ in transition.fulfill() }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            owner.window.toggleFullScreen(nil)
+            await fulfillment(of: [transition], timeout: 10)
+        }
+        try await checkDocked()
+        sidebar.toggleSidebar(nil)
+        try await wait("sidebar collapsed", within: 5) { sidebar.isCollapsed && (list.isHiddenOrHasHiddenAncestor || list.visibleRect.isEmpty) }
+        sidebar.focusSidebar(nil)
+        try await wait("sidebar floated", within: 5) { sidebar.isFloating && !list.visibleRect.isEmpty }
+        let floatingRowTop = try await firstRowTop(allSessions: false)
+        XCTAssertEqual(list.convert(list.bounds, to: nil).maxY - floatingRowTop, list.safeAreaInsets.top + 8, accuracy: 0.5)
+        sidebar.toggleSidebar(nil)
+        try await wait("sidebar docked", within: 5) { !sidebar.isCollapsed && !sidebar.isFloating && !list.visibleRect.isEmpty }
+        try await checkDocked()
+        await toggleFullscreen(NSWindow.didEnterFullScreenNotification)
+        try await checkDocked()
+        await toggleFullscreen(NSWindow.didExitFullScreenNotification)
+        try await checkDocked()
+    }
+
     func testSidebarEdgeIgnoresKeyboardFocus() async throws {
         try await start()
         let owner = try sidebarOwner()
