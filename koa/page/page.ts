@@ -4,6 +4,7 @@ import { mountQuestion } from './question.tsx';
 import { mountExit } from './exit.tsx';
 import { mountPath } from './path.tsx';
 import { mountTopics } from './topics.tsx';
+import { mountTopicSwipe } from './topic-swipe.ts';
 import { mountPicker, type Picker, type Choice } from './picker.tsx';
 import { mountSessions, type Sessions } from './sessions.tsx';
 import { marked } from './session-match.ts';
@@ -27,7 +28,7 @@ import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, newestActivityFirst, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
-import { canArchive, topicActivityOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
+import { topicActivityOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsRequest, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
 import { element, firstTextBox, node, setText } from './transcript/dom.ts';
@@ -265,7 +266,7 @@ const transcript = createTranscript({
   }, epoch: () => transcript.store.epoch, topicName, topicColour, showTopic: topic => showTopic(topic),
   topicArchive(id) {
     const row = topicsView.row(id);
-    return row?.type === 'listed' ? { available: canArchive(row), archived: row.archived } : undefined;
+    return row?.type === 'listed' ? { archived: row.archived } : undefined;
   },
   archiveTopic(id, archived, keyboard) { archiveThread(id, archived, keyboard); },
   openInboxTopics(word) { topicsView.openInbox(word); },
@@ -324,7 +325,7 @@ function afterFrame() {
   if (unreadDirty || paintedWorkTopic !== workTopic) { topicsDirty = true; unreadDirty = false; }
   renderTopics();
   if (archiveFocus) {
-    transcript.rowEl(archiveFocus)?.querySelector<HTMLElement>('.ko-title-act:not([data-unavailable])')?.focus({ preventScroll: true });
+    transcript.rowEl(archiveFocus)?.querySelector<HTMLElement>('.ko-title-act')?.focus({ preventScroll: true });
     archiveFocus = undefined;
   }
   reportSeen();
@@ -898,6 +899,7 @@ function saveBottomDraft(key = draftKey(bottomTarget())) {
   if (!sessionSearching) writeDraft(key, bottomEditor.text(), bottomEditor.selection());
 }
 function topicChanged(to: RootSelection, moves: readonly { from: TopicId; to: TopicId | undefined }[] = [], landing?: number) {
+  cancelTopicSwipe();
   activateInput();
   moveDrafts(moves);
   draft.view(draftKey(to.type === 'topic' ? to : { type: 'new' }));
@@ -991,6 +993,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   }
   if (aliasesChanged && !scopeChanged) transcript.merged(new Map(merged));
   if (scopeChanged || restore) {
+    cancelTopicSwipe();
     transcriptHistory.cancel();
     draft.view(draftKey(inputTarget()));
     if (!sessionSearching) {
@@ -1082,6 +1085,7 @@ function showJobView() {
 const pathRow = mountPath(element('path'));
 const inboxTitle = node('div'); inboxTitle.id = 'inbox-title';
 const topicsView = mountTopics(element('topics'), element('path-topics'), inboxTitle);
+const cancelTopicSwipe = mountTopicSwipe(() => activeTopic() !== undefined, () => showTopic('all'));
 let topicWalking = false;
 let paintedWorkTopic: TopicId | undefined;
 let topicsDirty = true, unreadDirty = false, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
@@ -1169,8 +1173,7 @@ function projectionScope() {
   if (selection.type === 'topic') return selection;
   const unread = topicUnread();
   if (inboxCache?.topics !== state.topics || inboxCache.unread !== unread) {
-    const activity = new Map(state.topics.map(row => [row.id, row.at]));
-    inboxCache = { topics: state.topics, unread, rows: topics.inbox(state.topics).map(id => ({ id, at: activity.get(id), unread: unread.get(id) ?? 0 })) };
+    inboxCache = { topics: state.topics, unread, rows: topics.inbox(state.topics).map(id => ({ id, unread: unread.get(id) ?? 0 })) };
   }
   return { type: 'inbox', topics: inboxCache.rows } as const;
 }
@@ -1213,11 +1216,9 @@ function renderTopics() {
     ? lastWorkTopic(sorted(stored.store), listed) : undefined;
   const workTopic = child ? hiddenWork : transcript.view.work?.topic;
   paintedWorkTopic = child ? undefined : workTopic;
-  const running = new Set(root.bash.flatMap(card => card.phase === 'completed' || !card.topic ? [] : [card.topic]));
   const active = topicActivityOrder(root.topics.filter(row => !row.archived), row => row.at);
   const archived = root.topics.filter(row => row.archived).sort((a, b) => newestActivityFirst(a.at, b.at));
   const rows: TopicRow[] = [...active, ...archived].map(topic => ({ ...topic, type: 'listed', name: topic.name,
-    working: !!root.turn && workTopic === topic.id || running.has(topic.id) || kids.get(topic.id)?.some(kid => kid.status === 'works') === true,
     waiting: !!root.dialogs.length && workTopic === topic.id || kids.get(topic.id)?.some(kid => kid.status === 'waits') === true, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });

@@ -752,8 +752,16 @@ test('question answers replace quotes and preserve selected options', async () =
   assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
 });
 
-async function allTopicsQuestions() {
-  const app = await page(undefined, 'raw'), evaluate = app.repl();
+async function allTopicsQuestions(clock?: () => number) {
+  const app = await page(undefined, 'raw');
+  if (clock) {
+    const now = clock;
+    Reflect.set(app.context, 'Date', class extends Date {
+      constructor(value: number | string = now()) { super(value); }
+      static now() { return now(); }
+    });
+  }
+  const evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(String.raw`
     globalThis.Text=class extends Node {
@@ -796,6 +804,26 @@ test('question controls in Inbox use the draft of their own topic', async () => 
   assert.ok(draftsBefore);
   assert.equal(evaluate('localStorage.getItem("koa.drafts."+state.sessionId)'), draftsBefore);
   assert.equal(app.text(), '');
+});
+
+test('Inbox message times include the time on older dates', async () => {
+  const { evaluate } = await allTopicsQuestions();
+  assert.equal(evaluate(`(() => {
+    const today = new Date('2026-12-19T12:00:00');
+    return ['2026-12-17T14:32:00', '2026-12-19T14:32:00'].map(at => timestamp(Date.parse(at), today, 'thread')).join('|');
+  })()`), '17 Dec 14:32|14:32');
+});
+
+test('an Inbox day refresh updates a mounted message time', async () => {
+  let now = 0;
+  const { evaluate } = await allTopicsQuestions(() => now);
+  const label = "transcript.rowEl('t0.0').querySelector('.message-time').firstElementChild.textContent";
+  const time = String(evaluate(label));
+  assert.match(time, /^\d{2}:\d{2}$/);
+  const tomorrow = new Date(now);
+  now = tomorrow.setDate(tomorrow.getDate() + 1);
+  evaluate('window.topicsShown.onDayChange(); transcript.frame()');
+  assert.equal(evaluate(label), 'Yesterday ' + time);
 });
 
 test('Inbox drops an archived thread and keeps its draft for the topic chat', async () => {
@@ -895,8 +923,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     closest(selector: string): Node | null { const data = /^\[data-([\w-]+)\]$/.exec(selector); if (data) { const key = data[1].replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase()); return this.dataset[key] === undefined ? this.parent?.closest(selector) ?? null : this; } if (selector === '.ko-reply') return this.classes.has('ko-reply') ? this : this.parent?.closest(selector) ?? null; if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
     setRangeText(text: string) { this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd); }
     dispatchEvent() { this.oninput?.(); }
-    querySelector(selector: string): Node | undefined { const match = selector.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/); if (!match) return undefined; const find = (node: Node): Node | undefined => { for (const child of node.children) { if (!(child instanceof Node)) continue; if (child.classes.has(match[1]) && !(match[2] && child.classes.has(match[2]))) return child; const found = find(child); if (found) return found; } }; return find(this); }
-    matches(selector: string) { return [...selector.matchAll(/\.([\w-]+)/g)].some(match => this.classes.has(match[1])); }
+    querySelector(selector: string): Node | undefined { if (selector.startsWith(':scope>')) return this.querySelectorAll(selector)[0]; const match = selector.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/); if (!match) return undefined; const find = (node: Node): Node | undefined => { for (const child of node.children) { if (!(child instanceof Node)) continue; if (child.classes.has(match[1]) && !(match[2] && child.classes.has(match[2]))) return child; const found = find(child); if (found) return found; } }; return find(this); }
+    matches(selector: string) { return [...selector.matchAll(/([.#])([\w-]+)/g)].some(([, kind, name]) => kind === '#' ? this.id === name : this.classes.has(name)); }
     querySelectorAll(selector = ''): Node[] {
       if (this.tagName === '#fragment' && selector === 'code') return this.children.flatMap(child => child.querySelectorAll('code'));
       if (selector === '*') return this.children.flatMap(child => child instanceof Node ? [child, ...child.querySelectorAll('*')] : []);
@@ -1092,12 +1120,64 @@ function viewRecord(record) { receive(childStream ?? rootStream, record); }
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
   const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
-    + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '');
+    + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '')
+    + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
   const hello = uploadLifetime === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(uploadLifetime) + "});\n";
   return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
+
+for (const start of ['horizontal', 'short', 'vertical', 'scroller', 'zero over scroller', 'composer', 'attachment', 'pinch', 'zero with Ctrl', 'Inbox', 'child', 'topic switch'] as const) {
+  test(`topic swipe: ${start}`, async () => {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords(), swipe: { inboxActions: 0 } });
+    evaluate(`for (const record of records) apply(record); showTopic(A);
+      swipe.root = state; swipe.select = showTopic;
+      showTopic = id => { if (id === 'all') swipe.inboxActions++; swipe.select(id); };`);
+    const scroller = start === 'scroller' || start === 'zero over scroller';
+    const leaf = app.context.document.createElement('span');
+    const ancestor = app.context.document.createElement(scroller ? 'pre' : 'div');
+    ancestor.append(leaf);
+    if (scroller) {
+      ancestor.scrollWidth = 640;
+      ancestor.clientWidth = 320;
+      const style = app.context.getComputedStyle;
+      Object.assign(app.context, { getComputedStyle: (node: typeof ancestor) => ({ ...style(node), overflowX: node === ancestor ? 'auto' : 'visible' }) });
+    }
+    if (start === 'composer') ancestor.classList.add('ko-draft');
+    if (start === 'attachment') { ancestor.id = 'composer'; leaf.classList.add('attach-chip'); }
+    const wheel = (timeStamp: number, x: number, y = 0, path: unknown[] = [], ctrlKey = false) =>
+      app.windowListeners.get('wheel')?.({ deltaMode: 0, deltaX: x, deltaY: y, timeStamp, ctrlKey, composedPath: () => path });
+    if (start === 'Inbox') evaluate("swipe.select('all')");
+    if (start === 'child') evaluate("state = {...state, view: {type: 'subagent', id: 'child', path: []}}");
+    if (start === 'horizontal') {
+      wheel(0, -42, 4);
+      assert.equal(evaluate('activeTopic()'), A);
+      wheel(10, -42, 4);
+      assert.equal(evaluate('topics.shown().type'), 'all', 'the swipe opens the Inbox');
+      evaluate('swipe.select(A)');
+      wheel(20, -100);
+      assert.equal(evaluate('activeTopic()'), A, 'the same burst cannot act again');
+      assert.equal(evaluate('swipe.inboxActions'), 1);
+    } else {
+      wheel(0, start.startsWith('zero') ? 0 : start === 'vertical' ? -5 : -35, start === 'vertical' ? 45 : 0,
+        scroller || start === 'composer' || start === 'attachment' ? [leaf, ancestor] : [], start === 'pinch' || start === 'zero with Ctrl');
+      if (start === 'topic switch') {
+        assert.equal(evaluate('swipe.select(B); activeTopic()'), B);
+        assert.equal(evaluate('swipe.select(A); activeTopic()'), A);
+      }
+      wheel(20, start === 'short' ? -44 : -100);
+      assert.equal(evaluate('swipe.inboxActions'), 0, `${start} does not open the Inbox`);
+      assert.equal(evaluate('state.view.type'), start === 'child' ? 'subagent' : 'root');
+      assert.equal(evaluate('topics.shown().type'), start === 'Inbox' ? 'all' : 'topic');
+      evaluate('state = swipe.root; swipe.select(A)');
+    }
+    wheel(220, -90);
+    assert.equal(evaluate('topics.shown().type'), 'all', 'a new swipe after a 200 ms gap opens the Inbox');
+    assert.equal(evaluate('swipe.inboxActions'), start === 'horizontal' ? 2 : 1);
+  });
+}
 
 test('the native selection hook switches root topics locally and subscribes only to the child view', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
@@ -1439,7 +1519,7 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
   });
   const markup = runInNewContext(compiled.outputFiles[0].text + ';markup', { require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
   assert.match(markup.wide, /class="ko-topics-line ko-topic-title" data-topic-colour="0"/);
-  assert.match(markup.wide, /aria-label="Inbox" title="Inbox".*‹.*Build review.*<span class="ko-topics-line-name" title="Alpha">Alpha<\/span>/);
+  assert.match(markup.wide, /aria-label="Inbox" title="Inbox".*class="ko-topic-chevron".*Build review.*<span class="ko-topics-line-name" title="Alpha">Alpha<\/span>/);
   assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line/);
   assert.match(markup.provisional, /aria-label="Inbox".*<span class="ko-topics-line-name" title="New topic">New topic<\/span>/);
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
@@ -1712,7 +1792,6 @@ test('the work line shows in both topic chats, with the working topic named in t
     assert.equal(evaluate('workHost.hidden'), false);
     const work = String(evaluate('transcript.view.work.topic'));
     assert.equal(evaluate("workHost.querySelector('.koa-work-topic')?.textContent"), work === topic ? undefined : evaluate(`topicName('${work}')`));
-    assert.equal(evaluate('window.topicsShown.rows.filter(row=>row.working).map(row=>row.id).join()'), work);
     evaluate("apply({...state,dialogs:[{id:'00000000-0000-4000-8000-000000000009',title:'Go?',method:'confirm'}]});renderDirty()");
     assert.equal(evaluate('workHost.hidden'), true, 'a waiting question hides the line');
     if (topic === A) {

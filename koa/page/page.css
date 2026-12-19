@@ -57,7 +57,7 @@ body:has(#topics[data-form=narrow]) .ko-topic-group>button:not(.ko-title-act){te
 .ko-thread-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ko-topic-group>.ko-inbox-chevron{display:none}
 body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-topic-group>.ko-inbox-chevron{display:block}
-body:has(#topics[data-form=narrow]) .ko-topic-stuck :is(.ko-thread-count,.ko-thread-time){display:none}
+body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-thread-count{display:none}
 .ko-inbox-marks{color:var(--secondary);font:var(--fs-small)/var(--lh-ui) var(--prose)}
 body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-topic-group>button:not(.ko-title-act){overflow:visible}
 body:has(#topics[data-form=narrow]) #inbox-title{position:relative;height:var(--h-title)}
@@ -73,10 +73,10 @@ body:has(#topics[data-form=narrow]) :is(.ko-topic-title-row:not(.ko-topic-stuck)
 #topics>.ko-popup{pointer-events:auto}
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
-#items{isolation:isolate;--thread-time:round(calc(var(--px) * 64),1px)}
+#items{isolation:isolate;--thread-time:round(calc(var(--px) * 98),1px)}
 #gauge{top:var(--ko-inset-top,0px);max-width:var(--h-title)}
 .ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg);gap:var(--s-4);align-items:baseline}
-.ko-topic-group>:is(.ko-thread-count,.ko-thread-time,.ko-inbox-marks){align-self:center}
+.ko-topic-group>:is(.ko-thread-count,.ko-inbox-marks){align-self:center}
 body:has(#topics[data-form=wide]){--edge-overhang:calc(var(--s-6) - var(--s-2))}
 body:has(#topics[data-form=wide]) #transcript:has(.ko-topic-stuck){overflow-x:visible}
 body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group)::after{
@@ -88,7 +88,6 @@ body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group)::
 .ko-topic-group{position:sticky;top:var(--ko-inset-top,0px);z-index:1;pointer-events:auto}
 #items>.ko-topic-stuck{z-index:1}
 .ko-thread-count{flex:none;font:600 var(--fs-small)/var(--lh-ui) var(--prose);color:var(--ko-topic-ink)}
-.ko-thread-time{margin-inline-start:auto;flex:none;width:var(--thread-time);text-align:end;white-space:nowrap;color:var(--faint-text);font:var(--fs-mini)/var(--lh-ui) var(--prose);font-variant-numeric:tabular-nums}
 #inbox-title{margin-inline:calc(var(--side) * -1)}
 #transcript > #dock{position:relative;margin-inline:calc(var(--side) * -1);margin-bottom:round(calc(var(--px) * 28),1px)}
 #transcript:has(> #dock) #gauge{padding-bottom:round(calc(var(--px) * 10),1px);margin-top:round(calc(var(--px) * 28),1px);margin-bottom:var(--s-3)}

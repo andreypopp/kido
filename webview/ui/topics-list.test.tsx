@@ -6,7 +6,7 @@ import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
 const now = new Date(2026, 11, 11, 15, 0);
-const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> = {}): Extract<TopicRow, { type: 'listed' }> => ({ type: 'listed', id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
+const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> = {}): Extract<TopicRow, { type: 'listed' }> => ({ type: 'listed', id, name: id, colour: 0, archived: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
 const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[], order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
@@ -21,7 +21,7 @@ test('dated groups hold their boundaries while a topic gains activity', () => {
   const markup = list(rows, 'all', 'wide', undefined, order);
   assert.match(markup, />Inbox<.*>today<.*>Yesterday<.*>archive all<.*>old<.*>09:05</);
   assert.equal((markup.match(/ko-topic-date/g) ?? []).length, 1);
-  assert.doesNotMatch(list([{ ...rows[1], working: true }, { ...rows[1], id: 'waiting', waiting: true }], 'all'), />archive all</);
+  assert.match(list([{ ...rows[1], waiting: true }], 'all'), />archive all</);
   order.hold(holder, true);
   const update = [{ ...rows[1], at: today.getTime() }, rows[0]];
   assert.match(list(update, 'all', 'wide', undefined, order), />today<.*>Yesterday<.*>old</);
@@ -103,7 +103,7 @@ test('a hold does not freeze exceptions that appear during it', () => {
 });
 
 test('Inbox has a neutral heading without an unread count', () => {
-  const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
+  const markup = allList([row('a', { unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
   const first = markup.slice(0, markup.indexOf('</div>') + 6);
   assert.match(first, /ko-topic-all ko-topic-current/);
   assert.match(first, /data-topic-colour="new"/);
@@ -129,10 +129,9 @@ test('all stays first while the supplied topic order is held', () => {
 });
 
 test('a topic has one mark, by rank, and its time by the day', () => {
-  const all = { working: true, waiting: true, queued: true, unread: 2 };
+  const all = { waiting: true, queued: true, unread: 2 };
   assert.deepEqual(topicMark(row('a', all), now), { type: 'waiting' });
-  assert.deepEqual(topicMark(row('a', { ...all, waiting: false }), now), { type: 'working' });
-  assert.deepEqual(topicMark(row('a', { queued: true, unread: 2 }), now), { type: 'queued' });
+  assert.deepEqual(topicMark(row('a', { ...all, waiting: false }), now), { type: 'queued' });
   assert.deepEqual(topicMark(row('a', { unread: 2 }), now), { type: 'unread', count: 2 });
   assert.deepEqual(topicMark(row('a'), now), { type: 'time', text: '09:05' });
   assert.deepEqual(topicMark(row('a', { at: new Date(2026, 11, 10, 23, 59).getTime() }), now), { type: 'time', text: '23:59' });
@@ -186,8 +185,12 @@ test('release takes the newest supplied activity order without changing the curr
   assert.match(markup, /ko-topic-current[^>]*id="[^"]*2"/);
 });
 
+test('a waiting topic has a widget archive action', () => {
+  assert.match(list([row('waiting', { waiting: true })], 'all'), /aria-label="Archive waiting"/);
+});
+
 test('the wide list marks the topic on the screen and gives each row its colour', () => {
-  const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5, working: true }), row('w', { waiting: true }), row('c', { archived: true })], 'a');
+  const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5 }), row('w', { waiting: true }), row('c', { archived: true })], 'a');
   assert.match(markup, /class="ko-row ko-topic ko-topic-current"[^>]*data-topic-colour="2"[^>]*aria-current="true"/);
   assert.match(markup, /class="ko-row ko-topic ko-topic-all"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
   assert.match(markup, /data-topic-colour="5"[^>]*>.*?New topic<\/span>/);
@@ -247,7 +250,7 @@ test('the narrow line names the topic and counts the other live ones', () => {
 test('the wide title has an Inbox link and keeps the topic name and colour', () => {
   const wide = renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { colour: 3 })} onInbox={() => {}} />);
   assert.match(wide, /data-topic-colour="3"/);
-  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox" title="Inbox".*‹.*<span class="ko-topics-line-name" title="a">a<\/span>/);
+  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox" title="Inbox".*ko-topic-chevron.*<span class="ko-topics-line-name" title="a">a<\/span>/);
   assert.match(renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
 });
 

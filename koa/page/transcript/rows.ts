@@ -22,7 +22,7 @@ export type Row =
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
   | { kind: 'bash'; key: RowKey; seq: number }
   | { kind: 'card'; key: RowKey; seq?: undefined; id: string }
-  | { kind: 'title'; key: RowKey; seq?: undefined; topic: TopicId; at?: number; unread: number }
+  | { kind: 'title'; key: RowKey; seq?: undefined; topic: TopicId; unread: number }
   | { kind: 'reply'; key: RowKey; seq?: undefined; topic: TopicId }
   | { kind: 'unread'; key: RowKey; seq: number }
   | { kind: 'ending'; key: RowKey; seq?: undefined }
@@ -43,7 +43,7 @@ export type View = {
   open: ReadonlySet<string>; work?: Work;
 };
 type Work = { topic?: TopicId; steps: readonly Source[] };
-export type InboxTopic = { id: TopicId; at?: number; unread: number };
+export type InboxTopic = { id: TopicId; unread: number };
 type Scope = { type: 'agent' } | { type: 'topic'; topic: TopicId }
   | { type: 'inbox'; topics: readonly InboxTopic[]; unread(item: WireItem): boolean; waiting: Set<string> };
 type LocalSend = { kind: 'local-user'; prompt: QueuedPrompt; at: number }
@@ -162,9 +162,7 @@ export function project(input: Projection): View {
       const topic = mark.id, thread = threads.get(topic);
       if (!thread) continue;
       const { user, last, unread, waiting } = thread, title = rows.length;
-      let at = mark.at;
-      for (const time of [user?.item.at, last?.item.at]) if (time !== undefined && (at === undefined || time > at)) at = time;
-      rows.push({ kind: 'title', key: 'title:' + topic, topic, at, unread: mark.unread });
+      rows.push({ kind: 'title', key: 'title:' + topic, topic, unread: mark.unread });
       const posts = unread.length ? unread : last && (!user || last.at > user.at) ? [last] : [];
       for (const { item } of [...posts, ...(user ? [user] : [])].sort((a, b) => a.at - b.at)) {
         const seq = item.seq, type = item.kind === 'user' ? 'user' : scope.unread(item) ? 'unread' : 'read';

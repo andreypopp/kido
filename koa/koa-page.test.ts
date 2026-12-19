@@ -283,7 +283,7 @@ test('Inbox projects one thread per live topic with only its latest user and unr
   const user = (seq: number, topic?: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 1, at: seq, final: true, text: 'message', images: [], attachments: [] });
   const reply = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, topic, revision: 1, at: seq, final: true, stop: 'stop', error: '', post: { call: 'p' + seq }, blocks: [{ type: 'text', text: 'post' }] });
   const rows = [user(0, B), user(1, A), user(2, D), reply(3, A), reply(4, B), reply(5, A), user(6, A), reply(7, A), user(8), reply(9, B)];
-  const view = agentView(rows, { scope: { type: 'inbox', topics: [{ id: B, unread: 0 }, { id: C, unread: 0 }, { id: A, at: 2, unread: 2 }],
+  const view = agentView(rows, { scope: { type: 'inbox', topics: [{ id: B, unread: 0 }, { id: C, unread: 0 }, { id: A, unread: 2 }],
     unread: item => item.seq === 5 || item.seq === 7, waiting: new Set() }, listed: new Set([A, B, C, D]), covered: 6, line: 5 });
   assert.deepEqual(view.rows.map(row => row.key), [
     'title:' + B, 'u0', 't9.0', 'reply:' + B,
@@ -291,8 +291,6 @@ test('Inbox projects one thread per live topic with only its latest user and unr
     'title:' + A, 't5.0', 'u6', 't7.0', 'reply:' + A,
   ]);
   assert.deepEqual([...view.items.keys()], [0, 9, 5, 6, 7]);
-  const title = view.rows.find(row => row.kind === 'title' && row.topic === A);
-  assert.equal(title?.kind === 'title' && title.at, 7, 'A stale activity mark cannot put the title before its messages');
   const read = agentView(rows.slice(0, 7), { scope: { type: 'inbox', topics: [A, B].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() },
     listed: new Set([A, B]) });
   assert.deepEqual(read.rows.map(row => row.key), [
@@ -458,7 +456,7 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   topics.state('one', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });
   const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
-  assert.equal(topicMark({ ...undated, type: 'listed', working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
+  assert.equal(topicMark({ ...undated, type: 'listed', waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
   assert.deepEqual(topics.inbox([undated, ...rows]), [undated.id, B, A]);
   topics.show({ type: 'topic', topic: A });
   topics.state('two', rows, []);

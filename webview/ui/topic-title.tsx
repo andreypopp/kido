@@ -7,7 +7,7 @@ type Title = { type: 'inbox'; agent: string; popup?: { expanded: boolean; open(o
   popup?: { marks: ReactNode; expanded?: boolean; open(opener: HTMLElement, word?: HTMLElement): void } };
 
 export function TopicTitle(props: Title): ReactNode {
-  const line = useRef<HTMLDivElement>(null), separator = useRef<HTMLSpanElement>(null);
+  const line = useRef<HTMLDivElement>(null);
   const minimum = useRef<HTMLSpanElement>(null), fullTopic = useRef<HTMLSpanElement>(null), minimumTopic = useRef<HTMLSpanElement>(null);
   const [agentText, setAgentText] = useState<string | null>();
   const [hideArchive, setHideArchive] = useState(false);
@@ -16,14 +16,14 @@ export function TopicTitle(props: Title): ReactNode {
   const shortAgent = letters.length > 4 ? letters.slice(0, 4).join('') + '…' : props.agent;
   const fullAgent = '@' + props.agent;
   useLayoutEffect(() => {
-    const row = line.current, slash = separator.current, min = minimum.current, full = fullTopic.current, topic = minimumTopic.current;
-    if (!row || !slash || !min || !full || !topic) return;
-    const marks = row.querySelector('.ko-topics-line-rest'), archive = row.querySelector('.ko-title-act'), chevron = row.querySelector('.ko-topic-chevron');
+    const row = line.current, min = minimum.current, full = fullTopic.current, topic = minimumTopic.current;
+    if (!row || !min || !full || !topic) return;
+    const marks = row.querySelector('.ko-topics-line-rest'), archive = row.querySelector('.ko-title-act'), chevron = row.querySelector('.ko-topics-line-open > .ko-topic-chevron');
     const size = (element: Element) => element.getBoundingClientRect().width;
     const fit = () => {
       const style = getComputedStyle(row);
       const tail = marks ? size(marks) + parseFloat(getComputedStyle(marks.parentElement ?? row).columnGap) : 0;
-      let available = size(row) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - tail - size(slash)
+      let available = size(row) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - tail - parseFloat(style.columnGap)
         - (chevron ? size(chevron) + parseFloat(getComputedStyle(chevron).marginInlineStart) : 0);
       const least = size(min), measure = row.ownerDocument.createElement('canvas').getContext('2d');
       const font = getComputedStyle(min);
@@ -47,7 +47,7 @@ export function TopicTitle(props: Title): ReactNode {
     };
     fit();
     const sizes = new ResizeObserver(fit);
-    for (const element of [row, slash, min, full, topic, marks, archive, chevron]) if (element) sizes.observe(element);
+    for (const element of [row, min, full, topic, marks, archive, chevron]) if (element) sizes.observe(element);
     return () => sizes.disconnect();
   }, [props.type, props.agent, name, props.type === 'topic' && props.popup?.marks]);
   const caption = <span className={props.type === 'inbox' ? 'ko-topics-line-name ko-header-agent' : 'ko-header-agent'} title={fullAgent}>
@@ -67,9 +67,8 @@ export function TopicTitle(props: Title): ReactNode {
     <a className="ko-topic-inbox" href={props.inboxHref ?? '?topic=all'} tabIndex={0} aria-label="Inbox" title="Inbox" onClick={event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault(); props.onInbox();
-    }}><span className="ko-topic-back" aria-hidden="true">‹</span>
+    }}><span className="ko-topic-back"><TopicChevron /></span>
       {caption}</a>
-    <span ref={separator} className="ko-topic-separator" aria-hidden="true">/</span>
     <span ref={minimum} className="ko-topic-title-probe" aria-hidden="true">@{shortAgent}</span>
     <span ref={fullTopic} className="ko-topic-title-probe" aria-hidden="true">{name}</span>
     <span ref={minimumTopic} className="ko-topic-title-probe ko-topic-title-min" aria-hidden="true" />

@@ -67,7 +67,7 @@ export type Host = {
   state(): State;
   editor(key: string | undefined): { text(): string; setText(text: string): void; focus(): void } | undefined;
   epoch(): string;
-  topicArchive(id: TopicId): { available: boolean; archived: boolean } | undefined;
+  topicArchive(id: TopicId): { archived: boolean } | undefined;
   archiveTopic(id: TopicId, archived: boolean, keyboard: boolean): void;
   topicName(id: TopicId): string;
   topicColour(id: TopicId | undefined): string;

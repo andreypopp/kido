@@ -181,8 +181,8 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement, colu
 export function timestamp(at: number, today = new Date(), kind: 'message' | 'session' | 'thread' = 'message') {
   const date = new Date(at);
   const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  if (kind === 'thread') return dateLabel(at, today) ?? time;
   if (date.toDateString() === today.toDateString()) return time;
+  if (kind === 'thread') return `${dateLabel(at, today)} ${time}`;
   return (date.getFullYear() === today.getFullYear() ? '' : date.getFullYear() + ' ') + date.toLocaleDateString('en-US', { month: 'short',
     day: 'numeric' }) + (kind === 'session' ? '' : ' ' + time);
 }

@@ -1219,7 +1219,7 @@ time's column as a whole, so the time never covers code. Find, copy,
 quoting and the streaming reveal exclude the time.
 
 Every date and time that koa shows, a message's time, a waiting
-row's word, a thread's time, the widget's times and date headers, the
+row's word, the widget's times and date headers, the
 session picker's dates and a job's start, is in the prose face with
 tabular digits, at its own size; durations stay as they are (user
 decision). Each one has the exact local date and time as its
@@ -2667,8 +2667,10 @@ than the limit it cuts at the limit. Every cut message has a "show
 more" control under its text, which opens it whole in place and
 reads nothing; a message that fits has none. A find match inside a
 cut opens it the same way. A time is a clock time for
-today and the widget's day label for an earlier day, in a fixed
-column on one line.
+today and the widget's day label and the clock time for an earlier
+day, such as "17 Dec 14:32" (user decision), in a fixed column on
+one line. A thread's title shows no time: its last message has one
+(user decision).
 
 The Inbox reads nothing: no scroll, focus, "show more" or find marks a
 post read (user decision). A click in a thread shows its topic,
@@ -2758,7 +2760,7 @@ transcript lets a row overflow sideways only while a title is stuck
 (a wide table scrolls inside the text width). In a narrow pane the
 stuck title is the head: it carries the toggle of the popup and the
 marks at the right, and a title that is not stuck shows its count
-and time instead; the agent's name heads the list above the first
+instead; the agent's name heads the list above the first
 title in the same way. A thread's title has no underline, in flow or
 stuck, and a click on it shows its topic, in both forms. The host's top inset is paper in every view:
 one fixed strip with the page fill, over the pane's whole width and
@@ -2774,31 +2776,48 @@ The Inbox's title is the agent's name after an "@": the session's
 name as the terminal title shows it, "koa" when it has none, and it
 follows a rename. The "@" is part of the name, in its colour and
 weight (user decision; designer's ruling). A topic's chat in the
-root view, wide or narrow, has the title `‹ @AGENT / TOPIC` (user
-decisions; the form is the designer's ruling). The agent's name stands on the text edge with the box that
+root view, wide or narrow, has the title `‹ @AGENT TOPIC` (user
+decisions; the form is the designer's ruling): a word gap and the
+colour part the two, with no separator. The agent's name stands on the text edge with the box that
 it has in the Inbox, so it does not move at a switch, and "‹" hangs
 in the inset left of it. "‹" and the name are one link, named
 "Inbox", which shows the Inbox through the same action as the
-widget's heading; the widget's heading stays "Inbox". The topic has
+widget's heading; the widget's heading stays "Inbox". A two-finger
+swipe right in a topic's chat is the same action (user decision,
+`koa/page/topic-swipe.ts`). WebKit gives a page no gesture phases,
+so one swipe is one burst of wheel events, which a 200 ms pause
+ends; the burst acts once, when its motion to the right passes
+80 px and is more than twice its vertical motion. A burst that
+starts vertical, in something that scrolls sideways, in the
+composer or a field, or with a modifier (Control is the pinch) does
+nothing, so does the rest of a burst that a view switch crosses,
+and the listener never takes the wheel, so scrolling is
+unchanged. Kido.app leaves WebKit's back gestures off, so nothing
+else reads the swipe. The Inbox and a child's view have no swipe. The topic has
 the room first: the agent's name shortens to "@", four characters and
-"…", then the name and "/" go when the topic would get less than
+"…", then the name goes when the topic would get less than
 6ch, and only then is the topic cut. The marks at the line's right
 keep their width. A chat with no title and a child's view have no
 link: a child's path row is its breadcrumb. In the narrow form the
 topic's name opens the topics popup, and a second click closes it: a
-faint "⌄" follows that name, as the app's session title has; it is
-part of the name's button and is never cut. In the narrow Inbox the
-popup has its own button, named "Topics", in the place of the "‹":
-the same glyph, "›" while the popup is closed and "⌄" while it is
-open, turned about its ink's centre; there the agent's name is plain
-text and a thread's name has no chevron (user decisions).
+faint chevron follows that name, 6 px after its box: the "‹" glyph
+turned down; it is part of the name's button and is never cut. In
+the narrow Inbox the popup has its own button, named "Topics", in
+the place of the "‹": the same glyph, "›" while the popup is closed
+and "⌄" while it is open, faint while closed and in the text's ink
+while open or under the pointer; there the agent's name is plain text and a thread's name has
+no chevron (user decisions). Every chevron of the header is the one
+"‹" glyph at the title's size, turned about its ink's centre, so a
+change of state does not move it, with that centre on the middle of
+the title's x-height; the left slot's forms share one centre, the
+one that "‹" has (design ruling).
 
 A topic's name in the transcript, its chat's title and a thread's
 title, has an "archive" or "restore" control after it, on the name's
 baseline, the widget's own control and action. Its place is reserved, so the name never
 moves; it shows while the pointer is over the title row or it has
 the focus, and always without hover. It is absent where the widget
-offers none (a working or waiting topic, a provisional one). An
+offers none (a provisional topic). An
 archived thread leaves the Inbox at once: the rows above it keep
 their place, and when its title was stuck the next title lands at
 the top; the room that this needs at the end goes only when its
@@ -2866,9 +2885,11 @@ queue that has the topic, and the unread count comes from the host's
 record ("Unread"). A topic works while the turn's open work is filed
 to it, its `!` command runs or one of its children works; it waits
 while a dialog of the agent is open on it or one of its children
-waits. Waiting outranks working, and the mark takes the time's slot.
-A topic that works or waits cannot be archived, by its own control
-or by "archive all".
+waits. A waiting topic's mark takes the time's slot; a working topic
+has no mark of its own and shows what an idle one shows, so the
+widget has no working dots (user decision). A topic that works or
+waits can be archived like any other, by its own control or by
+"archive all" (user decision).
 
 A topic's subagents and jobs stand under it in the widget; the
 designer's notes ("Subagents and jobs under their topic" in

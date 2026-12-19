@@ -138,8 +138,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await web.keyboard.press('ArrowDown');
           require((await marked())[0]?.startsWith('Topic c'), 'The mark is on the waiting topic');
           await web.keyboard.press('Delete');
-          equal((await events()).at(-1), 'show:d', 'A waiting topic is not archived by the key');
-          equal(await list.locator('.ko-topic', { hasText: 'Topic c' }).getByRole('button', { name: 'Archive Topic c', exact: true }).count(), 0, 'A waiting topic has no archive control');
+          equal((await events()).at(-1), 'archive:c:true', 'The key archives a waiting topic');
         } else if (scenario === 'topics-rename') {
           await list.focus();
           await web.keyboard.press('ArrowDown');

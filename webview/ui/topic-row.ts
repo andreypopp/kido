@@ -1,7 +1,7 @@
 type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicCurrent = string | { child: string; owner?: string };
-export type TopicRow = { type: 'provisional'; id: string } | { type: 'listed'; id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
+export type TopicRow = { type: 'provisional'; id: string } | { type: 'listed'; id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 const KID_LIMIT = 6;
 export function kidFold(kids: readonly TopicKid[]): number {
@@ -11,7 +11,7 @@ export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: n
   const live = kids.filter(kid => kid.status !== 'ended').map(kid => kid.status).sort((a, b) => urgency[a] - urgency[b]);
   return { dots: live.slice(0, KID_LIMIT), more: Math.max(0, live.length - KID_LIMIT) };
 }
-type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
+type TopicMark = { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayAndMonth = (date: Date) => date.getDate() + ' ' + months[date.getMonth()];
 const localDay = (at: number) => { const date = new Date(at); return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(); };
@@ -30,11 +30,10 @@ export function dateLabel(at: number | undefined, now: Date): string | undefined
   if (day === new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return 'Yesterday';
   return dayAndMonth(new Date(day));
 }
-export const canArchive = (row: TopicRow): row is Extract<TopicRow, { type: 'listed' }> => row.type === 'listed' && !row.working && !row.waiting;
+export const canArchive = (row: TopicRow): row is Extract<TopicRow, { type: 'listed' }> => row.type === 'listed';
 export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   if (row.type === 'provisional') return;
   if (row.waiting) return { type: 'waiting' };
-  if (row.working) return { type: 'working' };
   if (row.queued) return { type: 'queued' };
   if (row.unread > 0) return { type: 'unread', count: row.unread };
   if (row.at === undefined) return;

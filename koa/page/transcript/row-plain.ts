@@ -203,12 +203,12 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         return true;
       }
       case 'title': {
-        const name = ctx.host.topicName(row.topic), topic = row.topic, stamp = row.at === undefined ? undefined : timestamp(row.at, undefined, 'thread');
+        const name = ctx.host.topicName(row.topic), topic = row.topic;
         const archive = ctx.host.topicArchive(topic);
-        if (!fresh(topic, JSON.stringify([name, stamp, row.unread, archive]))) return false;
+        if (!fresh(topic, JSON.stringify([name, row.unread, archive]))) return false;
         const carrier = node('div', undefined, 'ko-topic-carrier'), title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
         const chevron = node('span', undefined, 'ko-inbox-chevron'), menu = node('button');
-        const icon = node('span', '⌄', 'ko-topic-chevron'), hang = node('span', undefined, 'ko-topic-back');
+        const icon = node('span', undefined, 'ko-topic-chevron'), hang = node('span', undefined, 'ko-topic-back');
         icon.setAttribute('aria-hidden', 'true'); hang.append(icon);
         menu.setAttribute('aria-label', 'Topics'); menu.setAttribute('aria-haspopup', 'dialog'); menu.setAttribute('aria-expanded', 'false'); menu.tabIndex = 0;
         menu.append(hang); chevron.append(menu);
@@ -221,11 +221,9 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
           const label = archive.archived ? 'Restore' : 'Archive';
           const action = node('button', label.toLowerCase(), 'ko-topic-act ko-title-act');
           action.type = 'button'; action.tabIndex = 0; action.setAttribute('aria-label', label + ' ' + name);
-          action.toggleAttribute('data-unavailable', !archive.available);
           action.onclick = event => { event.stopPropagation(); ctx.host.archiveTopic(topic, !archive.archived, event.detail === 0); };
           title.append(action);
         }
-        if (row.at !== undefined && stamp !== undefined) title.append(timeNode(row.at, stamp, 'ko-thread-time'));
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }
