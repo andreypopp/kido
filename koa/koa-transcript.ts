@@ -854,9 +854,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       for (const { topic, at } of storedPosts()) newest.set(topic, Math.max(at, newest.get(topic) ?? 0));
       return newest;
     },
-    hasUnread(target: TopicId, seen: number) {
-      for (const { item, topic, at } of storedPosts()) if (topic === target && at > seen && countedMessage(item)) return true;
-      return false;
+    firstUnreadAt(target: TopicId, seen: number): number | undefined {
+      let first: number | undefined;
+      for (const { item, topic, at } of storedPosts()) {
+        if (topic === target && at > seen && (first === undefined || at < first) && countedMessage(item)) first = at;
+      }
+      return first;
     },
     unreadTopics: () => unreadRecord?.topics ?? [],
     seenChanged() { unreadDirty = true; flush(); },

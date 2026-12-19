@@ -1561,8 +1561,14 @@ posts, so a client counts and lands also outside its window, and its
 size does not grow with the messages. A move keeps the post's time,
 so the target's time decides; a read post that moves into a topic
 with no unread post moves the target's time to its own, so it stays
-read. A merge gives the target the older of the two times (user
-decision). An old session starts read (user decision): the first
+read. A merge decides the target's time (user decision): when
+neither topic has an unread post, the later of the two times; when
+only the target has one, its own time; otherwise just before the
+source's first unread post, when that is older than the target's
+time. So every unread post stays unread, and a fully read merge
+stays read. A topic has one time, so when one of the topics has
+unread posts, a read post later than the resulting time becomes
+unread. An old session starts read (user decision): the first
 post that the host records in a session with no floor writes a floor
 at the newest time of the stored posts on every branch; with no
 floor, nothing is unread. A fork has the entries of its path. A read
@@ -2567,7 +2573,8 @@ The page's calls for a name, an archive, a merge and a message's
 move are `topicsName`, `topicsArchive`, `topicsMerge` and
 `topicsTurn` of `koa/koa-api.ts`; each appends one topic entry, and a
 merge or a move also appends read state where the change would
-otherwise make a read topic unread. A merged id
+otherwise make a read post unread or an unread post read ("The read
+state"). A merged id
 acts on its target, an unknown or dropped id is refused, and a
 request that changes nothing appends nothing. A topic can be archived
 while the session works.

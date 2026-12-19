@@ -71,32 +71,54 @@ test('root streams share read times across reports, restore and tree navigation'
   assert.deepEqual(topics(app), [{ topic: A, at: first.at, count: 1, first: third.seq }]);
 });
 
-test('reports clamp to posts, and moves and merges use the destination time', async t => {
-  const app = await realFixture(t, { replies: [...posted(A, 'one'), ...posted(A, 'two'), ...posted(B, 'three'), ...posted(B, 'four'), ...posted(C, 'five')] });
-  const first = await post(app, 'first'), second = await post(app, 'second');
-  assert.deepEqual(topics(app), [{ topic: A, at: 0, count: 2, first: first.seq }]);
-  assert.equal((await app.call('seen', report(A, first.at))).status, 200);
-  await app.until(ofType('unread', row => row.topics.some(topic => topic.first === second.seq)));
-  assert.deepEqual(topics(app), [{ topic: A, at: first.at, count: 1, first: second.seq }]);
-  const third = await post(app, 'third', B);
-  assert.equal((await app.call('seen', { topics: [...report(B, third.at + 100000).topics, ...report('dddddddd', third.at).topics] })).status, 200);
-  assert.deepEqual(seen(app).at(-1), { type: 'topics', times: [{ topic: B, at: third.at }] });
-  const fourth = await post(app, 'fourth', B);
-  assert.ok(topics(app).some(row => row.topic === B && row.first === fourth.seq && row.at === third.at));
-  const fifth = await post(app, 'fifth', C), read = app.count();
-  assert.equal((await app.call('seen', { topics: [...report(B, fourth.at).topics, ...report(C, fifth.at).topics] })).status, 200);
-  await app.until(ofType('unread', row => row.topics.every(topic => topic.topic === A)), read);
+test('reports clamp to posts, and chained merges lower the read time only for unread source posts', async t => {
+  const D = 'dddddddd';
+  const app = await realFixture(t, { replies: [...posted(A, 'read A'), ...posted(B, 'read B'), ...posted(C, 'read C'), ...posted(C, 'unread C'), ...posted(B, 'marker'), ...posted(B, 'unread B'), ...posted(D, 'read D')] });
+  const readA = await post(app, 'read A');
+  await post(app, 'read B', B);
+  const readC = await post(app, 'read C', C), unreadC = await post(app, 'unread C', C);
+  const marker = await post(app, 'marker', B);
+  const read = app.count();
+  assert.equal((await app.call('seen', { topics: [...report(A, readA.at).topics, ...report(C, readC.at).topics, ...report(B, marker.at + 100000).topics, ...report(D, marker.at).topics] })).status, 200);
+  assert.deepEqual((await app.until(unread, read)).topics, [{ topic: C, at: readC.at, count: 1, first: unreadC.seq }]);
+  assert.deepEqual(seen(app).at(-1), { type: 'topics', times: [{ topic: A, at: readA.at }, { topic: C, at: readC.at }, { topic: B, at: marker.at }] });
   const move = app.count();
-  assert.equal((await app.call('topicsTurn', { epoch: lastOf(app.records(), 'unread').epoch, seq: second.seq, topic: B })).status, 200);
-  assert.deepEqual((await app.until(unread, move)).topics, []);
-  const merge = app.count();
+  assert.equal((await app.call('topicsTurn', { epoch: lastOf(app.records(), 'unread').epoch, seq: marker.seq, topic: C })).status, 200);
+  const source = [{ topic: C, at: readC.at, count: 2, first: unreadC.seq }];
+  assert.deepEqual((await app.until(unread, move)).topics, source);
+  const unreadB = await post(app, 'unread B', B);
+  const merge = app.count(), count = seen(app).length;
   assert.equal((await app.call('topicsMerge', { from: A, into: B })).status, 200);
-  assert.deepEqual((await app.until(unread, merge)).topics, [{ topic: B, at: first.at, count: 3, first: second.seq }]);
-  assert.deepEqual(seen(app).at(-1), { type: 'topics', times: [{ topic: B, at: first.at }] });
-  const opposite = app.count(), count = seen(app).length;
-  assert.equal((await app.call('topicsMerge', { from: C, into: B })).status, 200);
-  assert.deepEqual((await app.until(unread, opposite)).topics, [{ topic: B, at: first.at, count: 4, first: second.seq }]);
+  await app.until(ofType('state'), merge);
+  assert.deepEqual(topics(app), [...source, { topic: B, at: marker.at, count: 1, first: unreadB.seq }]);
   assert.equal(seen(app).length, count);
+  const chain = app.count();
+  assert.equal((await app.call('topicsMerge', { from: C, into: A })).status, 200);
+  assert.deepEqual((await app.until(unread, chain)).topics, [{ topic: B, at: unreadC.at - 1, count: 3, first: unreadC.seq }]);
+  assert.deepEqual(seen(app).slice(count), [{ type: 'topics', times: [{ topic: B, at: unreadC.at - 1 }] }]);
+  const readD = await post(app, 'read D', D), readTarget = app.count();
+  assert.equal((await app.call('seen', report(D, readD.at))).status, 200);
+  assert.deepEqual((await app.until(unread, readTarget)).topics, [{ topic: B, at: unreadC.at - 1, count: 3, first: unreadC.seq }]);
+  const onward = app.count(), before = seen(app).length;
+  assert.equal((await app.call('topicsMerge', { from: B, into: D })).status, 200);
+  assert.deepEqual((await app.until(unread, onward)).topics, [{ topic: D, at: unreadC.at - 1, count: 4, first: unreadC.seq }]);
+  assert.deepEqual(seen(app).slice(before), [{ type: 'topics', times: [{ topic: D, at: unreadC.at - 1 }] }]);
+});
+
+test('merging fully read topics keeps the later read time', async t => {
+  const app = await realFixture(t, { replies: [...posted(A, 'older'), ...posted(B, 'target'), ...posted(C, 'newer')] });
+  const older = await post(app, 'older'), target = await post(app, 'target', B), newer = await post(app, 'newer', C);
+  const read = app.count();
+  assert.equal((await app.call('seen', { topics: [...report(A, older.at).topics, ...report(B, target.at).topics, ...report(C, newer.at).topics] })).status, 200);
+  assert.deepEqual((await app.until(unread, read)).topics, []);
+  const before = seen(app).length;
+  for (const from of [A, C]) {
+    const cursor = app.count();
+    assert.equal((await app.call('topicsMerge', { from, into: B })).status, 200);
+    await app.until(ofType('state'), cursor);
+    assert.deepEqual(topics(app), []);
+    assert.deepEqual(seen(app).slice(before), from === A ? [] : [{ type: 'topics', times: [{ topic: B, at: newer.at }] }]);
+  }
 });
 
 test('a read post stays read only when moved to a fully read topic', async t => {

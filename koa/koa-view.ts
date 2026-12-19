@@ -534,7 +534,14 @@ export function createView(options: ViewOptions) {
       if (from.id === into.id) return { type: 'refused', reason: 'same' };
       const sourceName = from.name ?? 'New topic', targetName = into.name ?? 'New topic';
       const fromAt = seenAt(seen, topics, from.id), intoAt = seenAt(seen, topics, into.id);
-      if (fromAt !== undefined && intoAt !== undefined && fromAt < intoAt) appendSeen({ type: 'topics', times: [{ topic: into.id, at: fromAt }] });
+      if (fromAt !== undefined && intoAt !== undefined) {
+        const first = feed.firstUnreadAt(from.id, fromAt);
+        if (first !== undefined) {
+          if (first - 1 < intoAt) appendSeen({ type: 'topics', times: [{ topic: into.id, at: first - 1 }] });
+        } else if (fromAt > intoAt && feed.firstUnreadAt(into.id, intoAt) === undefined) {
+          appendSeen({ type: 'topics', times: [{ topic: into.id, at: fromAt }] });
+        }
+      }
       editTopic({ topic: from.id, change: { type: 'merge', into: into.id } });
       feed.seenChanged();
       notice(into.id, targetName, `The user merged topic "${sourceName}" (${from.id}) into this topic; use this topic for it.`);
@@ -550,7 +557,7 @@ export function createView(options: ViewOptions) {
       if (source === row.id) return { type: 'unchanged' };
       if (message.type === 'post' && source) {
         const from = seenAt(seen, topics, source), into = seenAt(seen, topics, row.id);
-        if (from !== undefined && into !== undefined && message.at <= from && message.at > into && !feed.hasUnread(row.id, into)) {
+        if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) {
           appendSeen({ type: 'topics', times: [{ topic: row.id, at: message.at }] });
         }
       }
