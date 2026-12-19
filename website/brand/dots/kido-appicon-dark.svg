@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="12" result="b"/>
+      <feFlood flood-color="#000" flood-opacity=".3"/><feComposite in2="b" operator="in"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#000" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#171717"/>
+    <circle cx="322" cy="322" r="80" fill="#638CBD"/>
+    <circle cx="322" cy="512" r="80" fill="#987CB3"/>
+    <circle cx="322" cy="702" r="80" fill="#AD7397"/>
+    <circle cx="512" cy="512" r="80" fill="#B37752"/>
+    <circle cx="702" cy="322" r="80" fill="#4C9A9C"/>
+    <circle cx="702" cy="702" r="80" fill="#8F8F4C"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#C9C9C9" stroke-opacity=".14" stroke-width="3"/>
+</svg>
