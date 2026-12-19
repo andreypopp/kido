@@ -34,9 +34,12 @@ colours of its standard light and dark themes, its six topic colours,
 the system font, and no decoration. `src/styles/base.css` holds these
 as custom properties (`--bg`, `--fg`, `--t0` to `--t5`), and the
 landing page and the documentation share it. An element with
-`data-t="N"` takes topic colour N. The mark is six dots in the six
-topic colours that form a K, in `src/components/Header.astro`, the
-header of every page; the favicons in `public/` show the same mark.
+`data-t="N"` takes topic colour N. The mark is a floating pane over a
+tiled one, in two topic colours, and the float carries a K made of a
+cursor block and a prompt chevron. It is in
+`src/components/Header.astro`, the header of every page, with its
+colours as `--float` and `--back`; the favicons and the link preview
+in `public/` show the same mark.
 
 The landing page is one centred column: the statement, the install
 command and one screenshot, then one section for each part. Every
@@ -72,8 +75,9 @@ the `app` and `server` keys of `share/ko/config-schema.json`:
 each setting, with its full name, and `src/components/Settings.astro`
 shows them.
 
-`brand/dots/` holds the app icon with this mark, light and dark, in the
-macOS shape and full-bleed for iOS; Kido.app and the iOS app take it
-from there. The
+`brand/float/` holds the app icon with this mark, light and dark, in the
+macOS shape and full-bleed for iOS. `brand/dots/` holds the icon with
+the earlier mark, six dots, which Kido.app and the iOS app use until
+they take the new one. The
 recordings in `public/media/` and the `demo/` directory belong to the
 recording workstream; the page does not use them.
