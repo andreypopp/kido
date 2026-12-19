@@ -9,6 +9,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
     'focused-dark': 'dark', 'options-light': 'light', 'options-dark': 'dark', 'queued-light': 'light', 'queued-dark': 'dark', 'sticky-light': 'light',
     'sticky-dark': 'dark', 'narrow-reading-light': 'light', 'narrow-reading-dark': 'dark', 'narrow-light': 'light', 'narrow-dark': 'dark', 'popup-light': 'light', 'popup-dark': 'dark', 'empty-light': 'light',
     'empty-dark': 'dark', 'long-light': 'light', 'long-dark': 'dark', 'resize-light': 'light', 'resize-dark': 'dark', 'no-shift': 'geometry', alignment: 'geometry' } },
+  { name: 'InboxStuckNames', captures: { names: 'geometry' } },
   { name: 'InboxPreviewCuts', captures: { 'mixed-light': 'light', 'mixed-dark': 'dark', 'read-light': 'light', 'read-dark': 'dark',
     'user-light': 'light', 'user-dark': 'dark', 'code-light': 'light', 'code-dark': 'dark', 'exact-light': 'light', 'exact-dark': 'dark' } },
   { name: 'InboxBreadcrumb', captures: { 'wide-short-light': 'light', 'wide-short-dark': 'dark', 'wide-long-light': 'light', 'wide-long-dark': 'dark',

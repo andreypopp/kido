@@ -2670,8 +2670,11 @@ at its flow place, also while it leaves. The host's top inset is
 paper in every view: one fixed strip with the page fill, over the
 pane's whole width and under `#topics` and the popups, so no row
 shows above a head ("The top inset is paper" in the notes). In a
-narrow pane no title sticks: the pinned line shows "Inbox", or the
-name of the thread at the top, from the table in the same frame.
+narrow pane no title sticks: the pinned line names the last thread
+whose title has reached the line's bottom edge, from the table in the
+same frame, and keeps that name through the gap before the next
+title; it shows "Inbox" only above the first title (user decision:
+once a thread is named, the line never falls back to "Inbox").
 
 A topic's chat in the root view, wide or narrow, has an "Inbox" link
 before its title, `Inbox › TITLE` (user request; the form is the

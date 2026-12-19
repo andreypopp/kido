@@ -541,9 +541,18 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     phase(list, inInbox() ? undefined : env.state().turn?.since);
     const stored = placement.write ? write(scroller, placement.top, placement.max) : scroller.scrollTop;
     const flowTop = stored - origin, edge = flowTop + inset;
-    const thread = threadAt(view, rowAt(layout, edge));
-    const active = thread && edge + (wide ? 0 : title) < rowBottom(thread.reply) ? thread : undefined;
-    const stuck = wide && active && layout.tops[active.title] < edge ? view.rows[active.title].key : undefined;
+    const thread = wide ? threadAt(view, rowAt(layout, edge)) : undefined;
+    const stuck = thread && layout.tops[thread.title] < edge && edge < rowBottom(thread.reply) ? view.rows[thread.title].key : undefined;
+    let pinnedTopic: TopicId | undefined;
+    if (!wide && view.threads) {
+      const threads = view.threads, bottom = edge + title;
+      let low = 0, high = threads.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (layout.tops[threads[middle].title] <= bottom) low = middle + 1; else high = middle;
+      }
+      pinnedTopic = threads[low - 1]?.topic;
+    }
     for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') el.classList.toggle('ko-topic-stuck', row.key === stuck);
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
@@ -573,7 +582,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     element('transcript').style.visibility = placement.load !== undefined || !env.presentationReady() ? 'hidden' : '';
     if (placement.load !== undefined) env.history.anchor(placement.load, scroll.generation);
     else if (scroll.mode.kind !== 'landing' && env.presentationReady()) env.history.fill();
-    finishFrame(wide ? undefined : active?.topic);
+    finishFrame(pinnedTopic);
     if (start && destination !== undefined && sent && placement.load === undefined) {
       const row = mounted.get(view.rows[sent.at].key)?.view.el;
       const travel = start.type === 'row' && row ? start.top - firstTextBox(row.querySelector(':scope>.t') ?? row).top

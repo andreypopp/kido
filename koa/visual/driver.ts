@@ -178,7 +178,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide'].includes(context.fixture)) {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames'].includes(context.fixture)) {
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
@@ -206,6 +206,39 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide'].includes(context.fixture)) {
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
   await web.addStyleTag({ content: '.ko-topic-group::after,.ko-topics-line::after{transition:none!important}' });
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'InboxStuckNames') {
+    await web.setViewportSize({ width: 420, height: 360 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'&&document.querySelectorAll('#items [data-key^=title]').length>=2");
+    const { names, first, second, gap } = await web.evaluate(() => {
+      const line = document.querySelector('#topics>.ko-topics-line'), reply = document.querySelector('#items>[data-key^="reply:"]');
+      const [a, b] = document.querySelectorAll('#items>[data-key^="title:"]');
+      if (!line || !reply || !a || !b) throw Error('Missing Inbox scroll landmarks');
+      const edge = line.getBoundingClientRect().bottom;
+      return { names: [a, b].map(row => row.querySelector('.ko-topic-group>button')?.textContent ?? ''),
+        first: Math.ceil(a.getBoundingClientRect().top - edge), second: Math.ceil(b.getBoundingClientRect().top - edge),
+        gap: Math.floor(reply.getBoundingClientRect().bottom - edge) };
+    });
+    require(first > 0 && gap > first && second > gap && names.every(Boolean), 'The fixture has two named threads and a gap');
+    const before = first - 1, offsets = [0, before, first, ...Array.from({ length: second - gap + 3 }, (_, at) => gap - 1 + at), before, 0];
+    const seen: { top: number; title: string | null }[] = [];
+    for (const top of offsets) {
+      const sample = await web.locator('#scroll').evaluate(async (node, value) => {
+        node.scrollTop = value; node.dispatchEvent(new Event('scroll'));
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        return { top: node.scrollTop, title: document.querySelector('#topics>.ko-topics-line .ko-topics-line-name')?.textContent ?? null };
+      }, top);
+      near(sample.top, top, .5, 'The fixture reaches the requested offset');
+      seen.push(sample);
+    }
+    const wrong = seen.flatMap(({ top, title }) => {
+      const expected = top < first ? 'Inbox' : top < second ? names[0] : names[1];
+      return title === expected ? [] : [{ top, title, expected }];
+    });
+    context.log('Inbox title reaches the line: ' + JSON.stringify({ first, second, gap, seen }));
+    equal(wrong, [], 'Inbox names the last thread to reach the pinned line');
+    context.captured.add('names');
+    return;
+  }
   if (context.fixture === 'InboxSendSlide') {
     await context.until(web, "document.querySelectorAll('#items [data-key^=title]').length===4");
     const inbox = web.locator('#topics .ko-topic-all'), reply = web.locator('#items>[data-key="reply:bbbbbbbb"] .ko-reply');
