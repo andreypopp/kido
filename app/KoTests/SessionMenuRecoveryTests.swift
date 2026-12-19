@@ -53,6 +53,7 @@ import XCTest
         wait("second session") { connection.model?.layout.layout.openSessions.count == 2 }
         let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(owner.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("second window") { other.testBanner.isHidden }
+        wait("both layouts saved") { FileManager.default.fileExists(atPath: dir + "/sessions/session_2/layout.json") }
         let token = connection.generation
         var release: (() -> Void)?
         connection.testStopServer = { () async throws(Failure) in
@@ -78,9 +79,26 @@ import XCTest
         connection.testEndpoint = nil
         XCTAssertTrue(app.open(.local) === owner)
         wait("explicit reopen: connection up") { connection.canStop }
-        wait("explicit reopen: first window attached") { owner.testBanner.isHidden }
-        wait("explicit reopen: second window attached") { other.testBanner.isHidden }
-        XCTAssertTrue(connection.canStop && owner.testBanner.isHidden && other.testBanner.isHidden)
+        wait("explicit reopen: first window attached to session 1") {
+            owner.testBanner.isHidden && owner.testModel?.selection.session == SessionID(number: 1)
+        }
+        wait("explicit reopen: second window attached to session 2") {
+            other.testBanner.isHidden && other.testModel?.selection.session == SessionID(number: 2)
+        }
+
+        let reopened = try XCTUnwrap(owner.testClient)
+        _ = try reopened.edit(try reopened.model().newSession("fallback"))
+        wait("fallback layout saved") { FileManager.default.fileExists(atPath: dir + "/sessions/session_3/layout.json") }
+        connection.testStopServer = nil
+        var stopped = false
+        connection.stopServer { failure in XCTAssertNil(failure); stopped = true }
+        wait("server stopped") { stopped }
+        for id in 1...2 { try FileManager.default.removeItem(atPath: dir + "/sessions/session_\(id)/layout.json") }
+        for window in [owner, other] { window.testEditor { _ in throw CocoaError(.featureUnsupported) } }
+        XCTAssertTrue(app.open(.local) === owner)
+        wait("both windows select the saved fallback without editing the layout") {
+            [owner, other].allSatisfy { $0.alive && $0.testBanner.isHidden && $0.testModel?.selection.session == SessionID(number: 3) }
+        }
     }
 
     func testStopCompletionAfterCloseIsIgnored() throws {

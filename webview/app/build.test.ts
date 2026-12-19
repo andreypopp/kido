@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -40,7 +41,21 @@ export async function bytes(value: string | undefined, signal?: AbortSignal): Pr
 export async function dictionary(): Promise<Record<string, bigint>> { return { value: 1n }; }
 const wrong: string = 42;
 `);
-  await assert.rejects(cli(["check", page]), (error: unknown) => {
+  const platformPackage = `@typescript/typescript-${process.platform}-${process.arch}/package.json`;
+  const compiler = join(dirname(fileURLToPath(import.meta.resolve(platformPackage))), "lib/tsc");
+  const hook = join(dir, "compiler.mjs");
+  await mkdir(join(dir, "lib"));
+  await writeFile(join(dir, "lib/tsc"), `#!/bin/sh
+: > "$(dirname "$0")/ran"
+printf '%s\\n' 'context canceled' >&2
+exec '${compiler.replaceAll("'", "'\\''")}' "$@"
+`, { mode: 0o700 });
+  await writeFile(hook, `import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  return next(specifier === ${JSON.stringify(platformPackage)} ? new URL('./package.json', import.meta.url).href : specifier, context);
+} });
+`);
+  await assert.rejects(promisify(execFile)(process.execPath, ["--import", hook, join(root, "cli.ts"), "check", page], { cwd: root, timeout: 8000 }), (error: unknown) => {
     assert(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
     assert.deepEqual(error.stderr.trim().replace(/^koapp: /, "").split("\n").sort(), [
       "notes.ts(2): error: notes.created result.created: not JSON (an object with methods)",
@@ -53,6 +68,7 @@ const wrong: string = 42;
     ]);
     return true;
   });
+  assert.ok((await stat(join(dir, "lib/ran"))).isFile());
 });
 
 test("koapp installs one build and serves its document and RPCs", async t => {

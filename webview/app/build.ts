@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -10,13 +10,38 @@ import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 import { documentHash, inlineDocument } from "../document.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
-import { checkDir, type BuildFlags } from "./slot.ts";
+import { cacheDirectory, checkDir, type BuildFlags } from "./slot.ts";
 
 type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
 type ServerExport = { name: string; kind: Kind; values: number; line: number };
 type ServerModule = { id: string; path: string; exports: ServerExport[] };
 
 const types = fileURLToPath(new URL("./types.ts", import.meta.url));
+
+function openCompiler(API: typeof Sync.API, options: ConstructorParameters<typeof Sync.API>[0]) {
+  const platformPackage = import.meta.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`);
+  const binary = fileURLToPath(new URL("lib/tsc", platformPackage));
+  const cache = cacheDirectory();
+  mkdirSync(cache, { recursive: true });
+  const dir = mkdtempSync(join(cache, "tsc-"));
+  const launcher = join(dir, "tsc"), log = join(dir, "stderr");
+  const shell = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+  try {
+    // TypeScript 7.0.2 inherits stderr and can print "context canceled" when close destroys the API pipes.
+    writeFileSync(launcher, `#!/bin/sh\nexec ${shell(binary)} "$@" 2>${shell(log)}\n`, { mode: 0o700 });
+    const api = new API({ ...options, tsserverPath: launcher });
+    return {
+      api,
+      stderr() { return existsSync(log) ? readFileSync(log, "utf8").trim() : ""; },
+      close() {
+        try { api.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+      },
+    };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
 
 function kindOf(path: string, exported: Sync.Symbol, decl: Ast.FunctionDeclaration, checker: Sync.Checker, typescript: typeof Sync): Pick<ServerExport, "kind" | "values"> {
   const type = checker.getTypeOfSymbol(exported);
@@ -116,21 +141,31 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
       }
       const ast: typeof Ast = astApi ?? createRequire(tsconfig)("typescript/unstable/ast");
       if (build !== undefined) builder.initialOptions.define = { ...builder.initialOptions.define, __APP_BUILD__: JSON.stringify(build) };
+      let compiler: ReturnType<typeof openCompiler> | undefined;
       let api: Sync.API;
-      let snapshot: Sync.Snapshot;
+      let snapshot: Sync.Snapshot | undefined;
       const files = new Set<string>();
       const projects = new Set<Sync.Project>();
       builder.onStart(() => {
         importers.clear();
-        api = owner ?? new typescript.API({ cwd: root });
+        api = owner ?? (compiler = openCompiler(typescript.API, { cwd: root })).api;
         snapshot = api.updateSnapshot({ openProjects: [tsconfig], openFiles: [...files] });
       });
-      builder.onEnd(() => {
-        snapshot?.dispose();
-        if (!owner) api?.close();
+      builder.onEnd(({ errors }) => {
+        try {
+          const stderr = errors.length && compiler?.stderr();
+          snapshot?.dispose();
+          if (stderr) return { errors: [{ text: stderr }] };
+        } finally {
+          const owned = compiler;
+          compiler = undefined;
+          snapshot = undefined;
+          owned?.close();
+        }
       });
       builder.onLoad({ filter: /\.tsx?$/, namespace: "file" }, ({ path }) => {
         if (path.includes("/node_modules/")) return;
+        if (!snapshot) throw new Error("TypeScript project snapshot is unavailable");
         files.add(path);
         let project = snapshot.getProject(tsconfig);
         let file = project?.program.getSourceFile(path);
@@ -242,10 +277,11 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
   const output = o.runtime === "external" ? join(dir, "app") : dir;
   await mkdir(dir, { recursive: true });
   const tsconfig = join(dir, `graph-${randomUUID()}.json`);
-  const api = new typescript.API({ cwd: root, fs: tracked && { readFile(path) {
+  const compiler = openCompiler(typescript.API, { cwd: root, fs: tracked && { readFile(path) {
     if (path !== tsconfig && !/\.[cm]?[jt]sx?$/.test(path) && existsSync(path)) tracked.add(path);
     return undefined;
   } } });
+  const { api } = compiler;
   try {
     const config = appConfig(root, api, tracked);
     const { declarations, compilerOptions, extends: base } = config;
@@ -288,9 +324,12 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
       style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
       code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       serverMap: node.outputFiles.find(file => file.path.endsWith(".js.map"))!.text };
+  } catch (error) {
+    const stderr = compiler.stderr();
+    if (stderr) throw new Error(`${error}\n${stderr}`, { cause: error });
+    throw error;
   } finally {
-    api.close();
-    await rm(tsconfig, { force: true });
+    try { compiler.close(); } finally { await rm(tsconfig, { force: true }); }
   }
 }
 
@@ -360,13 +399,17 @@ exec node --enable-source-maps "\${0%/*}/../share/${name}/server.js" "$@"
 
 async function withProject<T>(root: string, config: string, use: (project: Sync.Project) => T): Promise<T> {
   const { API } = await import("typescript/unstable/sync");
-  const api = new API({ cwd: root });
+  const compiler = openCompiler(API, { cwd: root });
   try {
-    const snapshot = api.updateSnapshot({ openProjects: [config] });
+    const snapshot = compiler.api.updateSnapshot({ openProjects: [config] });
     const project = snapshot.getProject(config);
     if (!project) throw new Error(`TypeScript could not load ${config}`);
     return use(project);
-  } finally { api.close(); }
+  } catch (error) {
+    const stderr = compiler.stderr();
+    if (stderr) throw new Error(`${error}\n${stderr}`, { cause: error });
+    throw error;
+  } finally { compiler.close(); }
 }
 
 export async function checkApp(o: AppOptions, { modules, browserInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {

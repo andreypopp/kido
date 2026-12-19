@@ -129,12 +129,14 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const activeBuild = async () => {
+  const activeBuild = async (timeout = 2000) => {
     if (typeof program === 'string') return buildId();
-    const text = await (await fetch(base, { signal: AbortSignal.timeout(2000) })).text();
+    const text = await fetch(base, { signal: AbortSignal.timeout(timeout) }).then(response => response.text()).catch(cause => {
+      throw new Error(`koa fixture: could not read the page at ${base}\n${stderr()}`, { cause });
+    });
     return (await import('../webview/app/app-fixture.ts')).buildId(text);
   };
-  const response = await fetch(eventsUrl(base, null, null, await activeBuild()), { signal: controller.signal });
+  const response = await fetch(eventsUrl(base, null, null, await activeBuild(SERVE_TIMEOUT_MS)), { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
   const mintedTopic = randomUUID();

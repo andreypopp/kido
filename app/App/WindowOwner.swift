@@ -1649,8 +1649,8 @@ private class AlertEscape: NSView {
                 initialSelection = .restoring(target)
             }
             if ko.layout.layout.sessionEntry(target.session) == nil {
-                if let first = ko.layout.layout.openSessions.first {
-                    initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: first.id))
+                if let fallback = ko.layout.layout.openSessions.first?.id ?? ko.layout.layout.sessions.first?.id {
+                    initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: fallback))
                 } else { initialSelection = .automatic }
             } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
                 notice("The pane is no longer available", "This window shows the session.")

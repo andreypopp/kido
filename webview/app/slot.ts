@@ -40,9 +40,11 @@ export function buildFlags(o: BuildFlags) {
   return o.external.map(value => `--ko-external=${value}`);
 }
 
+export const cacheDirectory = () => resolve(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "koapp");
+
 export function slot(o: BuildFlags & { root: string; entry: string }) {
   const key = createHash("sha256").update(JSON.stringify([resolve(o.root, o.entry), buildFlags(o)])).digest("hex");
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "koapp", key);
+  return join(cacheDirectory(), key);
 }
 
 function decodeStamp(text: string): Stamp {
