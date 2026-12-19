@@ -7,7 +7,7 @@
       "name": "Artwork",
       "layers": [
         {
-          "name": "Dots",
+          "name": "Float",
           "image-name-specializations": [
             {
               "value": "Light.png"

@@ -76,8 +76,6 @@ each setting, with its full name, and `src/components/Settings.astro`
 shows them.
 
 `brand/float/` holds the app icon with this mark, light and dark, in the
-macOS shape and full-bleed for iOS. `brand/dots/` holds the icon with
-the earlier mark, six dots, which Kido.app and the iOS app use until
-they take the new one. The
-recordings in `public/media/` and the `demo/` directory belong to the
+macOS shape and full-bleed for iOS. The recordings in `public/media/`
+and the `demo/` directory belong to the
 recording workstream; the page does not use them.
