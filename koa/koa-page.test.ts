@@ -432,7 +432,7 @@ test('Inbox holds live topic order until the next visit', () => {
   const topics = createTopics({ changed() {} });
   const row = (id: TopicId, at: number, archived = false) => ({ id, at, archived, colour: 0 as const });
   assert.deepEqual(topics.inbox([row(A, 1), row(B, 2)]), [B, A]);
-  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2), row(C, 3)]), [C, B, A]);
+  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2), row(C, 3)]), [B, A, C]);
   assert.deepEqual(topics.inbox([row(A, 5), row(B, 6), row(C, 3, true)]), [B, A]);
   topics.leaveInbox();
   assert.deepEqual(topics.inbox([row(A, 5), row(B, 2)]), [A, B]);
@@ -446,7 +446,7 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   assert.deepEqual(topics.shown(), { type: 'all' });
   const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
   assert.equal(topicMark({ ...undated, type: 'listed', working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
-  assert.deepEqual(topics.ordered([undated, ...rows]).map(row => row.id), [B, A, undated.id]);
+  assert.deepEqual(topics.inbox([undated, ...rows]), [undated.id, B, A]);
   topics.show({ type: 'topic', topic: A });
   topics.state('two', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });

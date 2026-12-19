@@ -254,7 +254,13 @@ The layers for a topic rule:
   (the agent's name in the Inbox's title and `‹ @AGENT / TOPIC` in a
   topic's, wide and narrow, with its truncation) and
   `InboxScrollShadow` (the line and shadow of each head, at rest and
-  scrolled). The list's
+  scrolled) and `InboxStuckNames` (the narrow push, equal to the wide
+  one, and the gap) and `NarrowChatWidth` (the narrow chat's edges)
+  and `WideHeaderEdge` (the faded right end of a wide head) and
+  `TranscriptArchive` and `InboxArchive` (the archive control and an
+  archived thread's removal) and `TopicChevrons` (the popup's
+  chevron) and `KoaDateLabels` (dates in prose, their column and
+  baseline). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 

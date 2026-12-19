@@ -57,8 +57,8 @@ export class Context {
     mkdirSync(this.assets, { recursive: true });
     return this.assets;
   }
-  async start(browser: Browser, module: string, key: string, assets: string, viewport: { width: number; height: number }, scripts: string[]): Promise<Page> {
-    const context = await browser.newContext({ viewport, deviceScaleFactor: 2, timezoneId: "America/Los_Angeles", colorScheme: "light" });
+  async start(browser: Browser, module: string, key: string, assets: string, viewport: { width: number; height: number }, scripts: string[], hasTouch = false): Promise<Page> {
+    const context = await browser.newContext({ viewport, hasTouch, deviceScaleFactor: 2, timezoneId: "America/Los_Angeles", colorScheme: "light" });
     this.browserContext = context;
     const locale = "for(const method of ['toLocaleTimeString','toLocaleDateString']){const native=Date.prototype[method];Date.prototype[method]=function(locale,options){return native.call(this,locale,{...options,timeZone:'America/Los_Angeles'})}};Date.prototype.toDateString=function(){return this.toLocaleDateString('en-US')};";
     await context.addInitScript({ content: [locale, this.themeScript("light"), ...scripts].join(";\n") });

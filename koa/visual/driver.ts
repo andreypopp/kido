@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Browser, Page } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } from "./context.ts";
 import { js, ready, snapshot, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
@@ -27,7 +27,7 @@ function near(actual: number, expected: number, accuracy: number, message = ""):
 function requireLess(a: number, b: number, message = ""): void { require(a < b, message); }
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
-const topicPopupButton = '#topics > button.ko-topics-line,#topics > .ko-topics-line > .ko-topics-line-open';
+const topicPopupButton = '#topics > button.ko-topics-line,#inbox-title .ko-agent-title>.ko-topics-line-open,#topics .ko-topic-title-main > .ko-topics-line-open';
 const interceptTopicState = `const Source = EventSource;
   window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
 async function captureThemes(context: Context, name: string) {
@@ -178,12 +178,13 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow'].includes(context.fixture)) {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder'].includes(context.fixture)) {
+  const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
     window.Date = class extends NativeDate {
-      constructor(...args) { super(...(args.length ? args : [1700000012000])); }
-      static now() { return 1700000012000; }
+      constructor(...args) { super(...(args.length ? args : [${now}])); }
+      static now() { return ${now}; }
     };
     window.koaFocused = true;
     window.inboxRequests = [];
@@ -205,6 +206,339 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   ` + interceptTopicState;
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'InboxTopicOrder') {
+    await context.until(web, "document.querySelectorAll('#items .ko-topic-title-row').length>=3");
+    await web.mouse.move(400, 50);
+    const order = () => js<{ inbox: string[]; widget: string[] }>(web, `(()=>{
+      const topics = new Map(topicsState.topics.filter(row=>!row.archived).map(row=>[row.name,row.id]));
+      return { inbox:[...document.querySelectorAll('#items .ko-topic-title-row')].sort((a,b)=>parseFloat(a.style.top)-parseFloat(b.style.top)).map(row=>row.dataset.key.slice(6)),
+        widget:[...document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-all,.ko-topic-archived) .ko-topic-name')].map(row=>topics.get(row.textContent)) };
+    })()`);
+    const before = await order();
+    equal(before.inbox, before.widget, 'Both views start in the same live order');
+    const [first, second, third] = before.inbox;
+    const at = 1700000012000;
+    const events = [
+      { kind: 'assistant', seq: 90, at, topic: second, revision: 0, final: true, post: { call: 'order-post' }, stop: 'stop', error: '',
+        blocks: [{ type: 'text', text: 'New post' }] },
+      { kind: 'assistant', seq: 91, at: at + 100, topic: first, revision: 0, final: true, stop: 'toolUse', error: '',
+        blocks: [{ type: 'tool', id: 'order-work', name: 'read', args: { text: '{}' }, state: { type: 'not_run' } }] },
+      { kind: 'notice', seq: 92, at: at + 50, topic: third, revision: 0, final: true, text: 'A topic notice', level: 'info' },
+    ];
+    await push(`for(const item of ${JSON.stringify(events)})push({type:'item',item});
+      push({...topicsState,topics:topicsState.topics.map(row=>({...row,at:row.id==='${second}'?${at}:row.id==='${third}'?${at + 50}:row.at}))})`);
+    await context.until(web, `topicsState.topics.find(row=>row.id==='${third}').at===${at + 50}`);
+    await ready(web);
+    const held = await order();
+    equal(held.inbox, before.inbox, 'Inbox holds the live order during the visit');
+    equal(held.widget, held.inbox, 'The widget holds the same live order as Inbox');
+    await web.locator('#topics>.ko-topics .ko-topic:not(.ko-topic-all) .ko-topic-name').first().click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'");
+    await web.locator('#topics>.ko-topics .ko-topic-all').click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+    await ready(web);
+    const refreshed = await order();
+    equal(refreshed.inbox, refreshed.widget, 'Both refresh the same order on Inbox re-entry');
+    equal(refreshed.inbox.slice(0, 2), [third, second], 'The topic notice and post count as activity; the work step does not');
+    await push("push({...topicsState,topics:[...topicsState.topics,{id:'f0f0f0f0',name:'New undated topic',colour:0,archived:false}]})");
+    await context.until(web, "!!document.querySelector('#items>[data-key=\"title:f0f0f0f0\"]')");
+    const added = await order();
+    equal(added.inbox, added.widget, 'A newly listed topic enters the same held order');
+    context.captured.add('order');
+    return;
+  }
+  if (context.fixture === 'KoaDateLabels') {
+    await context.until(web, "!!document.querySelector('#items .message-time .ko-time')&&!!document.querySelector('#items .ko-thread-time')");
+    const check = async (label: string, text = label) => {
+      const shown = web.locator(text).first();
+      const font = await shown.evaluate(node => getComputedStyle(node).fontFamily);
+      const prose = await shown.evaluate(node => getComputedStyle(node).getPropertyValue('--prose').trim());
+      require(font.split(',')[0].replaceAll('"', '').trim() === prose.split(',')[0].replaceAll('"', '').trim(), label + ': date/time uses prose, not ' + font);
+      const exact = await web.locator(label).first().evaluate(node => {
+        if (!(node instanceof HTMLTimeElement) || !node.dateTime) return false;
+        return node.title === new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(new Date(node.dateTime));
+      });
+      require(exact, label + ': exact local tooltip and datetime');
+    };
+    await push(`push({...topicsState,topics:topicsState.topics.map((row,index)=>({...row,
+      ...(index<2&&{at:Date.now()-(index+1)*86400000}), ...(index===3&&{archived:true})}))})`);
+    await context.until(web, "[...document.querySelectorAll('#items .ko-thread-time')].some(node=>node.textContent==='Yesterday')");
+    await check('#items .message-time', '#items .message-time .ko-time');
+    await check('#items .ko-thread-time');
+    await check('#topics .ko-topic-mark time');
+    const group = web.locator('#topics .ko-topic-date time').first();
+    const exactDay = await group.evaluate(node => {
+      if (!(node instanceof HTMLTimeElement)) return false;
+      return node.title === new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date(node.dateTime + 'T12:00:00'));
+    });
+    require(exactDay, 'Date group uses its exact local day tooltip');
+    const column = await web.locator('#items>.row[data-preview] .message-time .ko-time').first().evaluate(node => {
+      const container = node.parentElement;
+      const canvas = document.createElement('canvas').getContext('2d');
+      if (!container || !canvas) throw Error('Missing time column');
+      const style = getComputedStyle(node);
+      canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return { width: container.getBoundingClientRect().width,
+        longest: Math.max(...['Yesterday', 'follow-up', '30 Sept'].map(label => canvas.measureText(label).width)) };
+    });
+    equal(column.width, 64, 'Time column keeps its width');
+    require(column.longest <= column.width, 'The widest time labels fit without wrapping');
+    const baseline = await web.evaluate(() => {
+      const rows = ['.user[data-preview]', '.assistant[data-preview]'];
+      return rows.map(selector => {
+        const row = document.querySelector(selector), time = row?.querySelector('.message-time .ko-time'), text = row?.querySelector('.t,.msg p');
+        if (!time || !text) throw Error('Missing baseline landmarks');
+        const y = (node: Element) => {
+          const pin = document.createElement('span'); pin.style.display = 'inline-block';
+          node.prepend(pin); const top = pin.getBoundingClientRect().top; pin.remove(); return top;
+        };
+        return y(time) - y(text);
+      });
+    });
+    baseline.forEach(delta => near(delta, 0, .5, 'Time aligns with the first text baseline'));
+    const inboxLines = await web.evaluate(() => {
+      const sample = () => [...document.querySelectorAll('#items>.row[data-preview] :is(.t,.msg p)')].map(node => {
+        const range = document.createRange(); range.selectNodeContents(node);
+        return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size;
+      });
+      const prose = sample(), legacy = document.createElement('style');
+      legacy.textContent = '#items .message-time>:is(.ko-time,.waiting-mode){font-family:var(--code)}';
+      document.head.append(legacy); const mono = sample(); legacy.remove();
+      return { prose, mono };
+    });
+    require(inboxLines.prose.length > 0, 'Inbox has text in the time-column fixture');
+    equal(inboxLines.prose, inboxLines.mono, 'Inbox text keeps its line counts when the time face changes');
+    await captureThemes(context, 'inbox');
+    await web.locator('#items .ko-topic-group>button:not(.ko-title-act)').first().click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+    await check('#items .message-time', '#items .message-time .ko-time');
+    const list = web.locator('#items .msg ul').first();
+    const markers = await list.locator('li').evaluateAll(rows => rows.map(row => {
+      const box = row.getBoundingClientRect();
+      return { x: box.left, y: box.top, width: innerWidth };
+    }));
+    require(markers.length > 1, 'The topic view contains a multi-item list');
+    await captureThemes(context, 'topic');
+    const image = decode(await web.screenshot());
+    for (const [at, marker] of markers.entries()) {
+      const scale = image.width / marker.width;
+      const atPixel = (x: number, y: number) => image.rgba[(Math.floor(y * scale) * image.width + Math.floor(x * scale)) * 4];
+      const paper = atPixel(marker.x - 18, marker.y + 8);
+      let paints = false;
+      for (let x = marker.x - 13; x < marker.x - 1; x++) for (let y = marker.y + 2; y < marker.y + 17; y++)
+        paints ||= Math.abs(atPixel(x, y) - paper) > 24;
+      require(paints, 'Topic list item ' + (at + 1) + ' paints its marker');
+    }
+    const oldYear = await web.locator('#items .user time.message-time').first().evaluate(node => {
+      const text = node.querySelector('.ko-time');
+      const canvas = document.createElement('canvas').getContext('2d');
+      if (!text || !canvas) throw Error('Missing older-year time landmarks');
+      const style = getComputedStyle(text), label = text.textContent ?? '';
+      const measure = (family: string) => {
+        canvas.font = `${style.fontWeight} ${style.fontSize} ${family}`;
+        return canvas.measureText(label).width;
+      };
+      return { label, width: node.getBoundingClientRect().width, prose: measure(style.fontFamily),
+        head: measure(style.getPropertyValue('--code')) };
+    });
+    require(/^\d{4} /.test(oldYear.label), 'The topic view fixture has an older-year date');
+    require(oldYear.prose <= oldYear.width + .5, 'The older-year label fits its topic float: ' + JSON.stringify(oldYear));
+    const sizes = await web.locator('#items>.row .message-time').evaluateAll(stamps => stamps.flatMap(stamp => {
+      const label = stamp.firstElementChild, canvas = document.createElement('canvas').getContext('2d');
+      if (!label || !canvas) return [];
+      const style = getComputedStyle(label);
+      canvas.font = `${style.fontSize} ${style.getPropertyValue('--code')}`;
+      const old = Math.max(canvas.measureText(label.textContent ?? '').width,
+        stamp.closest('.user') ? canvas.measureText('000000000').width : 0);
+      return [{ label: label.textContent, old, current: stamp.getBoundingClientRect().width }];
+    }));
+    for (const size of sizes) require(size.current <= size.old + .5, 'The topic float never takes more text width than HEAD: ' + JSON.stringify(size));
+    context.captured.add('dates');
+    return;
+  }
+  if (context.fixture === 'InboxArchive') {
+    await context.until(web, "document.querySelectorAll('#items .ko-topic-group .ko-title-act').length>=3");
+    const row = (topic: string) => web.locator('#items>.row[data-key="title:' + topic + '"]');
+    const control = (topic: string) => row(topic).locator('.ko-title-act');
+    const topicIds = await web.locator('#items .ko-topic-group').evaluateAll(groups => groups
+      .map(group => group.closest<HTMLElement>('[data-key]')?.dataset.key?.split(':')[1]).filter(Boolean));
+    const [first, second, third] = topicIds;
+    require(first && second && third, 'Archive needs three threads');
+    const liveBefore = await row(first).boundingBox(), before = await row(second).locator('.ko-topic-group>button:not(.ko-title-act)').boundingBox();
+    equal(await control(second).evaluate(node => getComputedStyle(node).opacity), '0');
+    await captureThemes(context, 'rest');
+    await row(second).locator('.ko-topic-group').hover();
+    equal(await control(second).evaluate(node => getComputedStyle(node).opacity), '1');
+    equal(await row(second).locator('.ko-topic-group>button:not(.ko-title-act)').boundingBox(), before, 'Hover keeps the name box');
+    await captureThemes(context, 'hover');
+    const archive = (topic: string) => push(`push({...topicsState,topics:topicsState.topics.map(row=>row.id===${JSON.stringify(topic)}?{...row,archived:true}:row)})`);
+    await control(second).focus();
+    await web.keyboard.press('Enter');
+    equal(await js(web, "inboxRequests.filter(([path])=>path==='/topics/archive').at(-1)?.[1].topic"), second);
+    await archive(second);
+    await row(second).waitFor({ state: 'detached' });
+    equal(await row(first).boundingBox(), liveBefore, 'Threads above the archived thread do not move');
+    equal(await control(third).evaluate(node => document.activeElement === node), true, 'Keyboard archive focuses the next control');
+    await web.setViewportSize({ width: 1080, height: 360 });
+    await web.locator('#scroll').evaluate((node, at) => { node.scrollTop = at; node.dispatchEvent(new Event('scroll')); },
+      requireValue(liveBefore).y + 60);
+    await context.until(web, `document.querySelector('[data-key="title:${first}"]')?.classList.contains('ko-topic-stuck')`);
+    await row(first).locator('.ko-topic-group').hover({ timeout: 5000 });
+    equal(await control(first).evaluate(node => getComputedStyle(node).opacity), '1', 'A stuck title reveals its archive control');
+    await captureThemes(context, 'stuck-hover');
+    await control(first).click();
+    await archive(first);
+    await row(first).waitFor({ state: 'detached' });
+    const ending = await web.locator('#scroll').evaluate(node => ({ top: node.scrollTop, max: node.scrollHeight - node.clientHeight }));
+    near(requireValue(await row(third).boundingBox()).y, 0, .5, 'The next thread lands at the wide view top: ' + JSON.stringify(ending));
+    const visible = () => web.locator('#items>.row').evaluateAll(rows => Object.fromEntries(rows.flatMap(row => {
+      const box = row.getBoundingClientRect(), key = row.getAttribute('data-key');
+      return key && box.bottom > 0 && box.top < innerHeight ? [[key, box.top]] : [];
+    })));
+    await web.mouse.move(400, 200);
+    for (const delta of [-12, 12, -50]) {
+      const before = await visible(), top = await web.locator('#scroll').evaluate(node => node.scrollTop);
+      await web.mouse.wheel(0, delta);
+      await context.until(web, `document.querySelector('#scroll').scrollTop!==${top}`);
+      await ready(web);
+      const after = await visible(), next = await web.locator('#scroll').evaluate(node => node.scrollTop);
+      near(next - top, delta, .5, 'One wheel step in the archive room moves by its delta');
+      for (const [key, y] of Object.entries(before)) if (after[key] !== undefined)
+        near(after[key] - y, -delta, .5, 'Each visible row follows the wheel step');
+    }
+    context.captured.add('archive');
+    return;
+  }
+  if (context.fixture === 'NarrowChatWidth') {
+    await context.until(web, "!!window.topicsState&&document.querySelector('#dock').dataset.selection==='all'");
+    const topic = 'aaaaaaaa', at = 1700000012000;
+    const items = [
+      { kind: 'user', seq: 0, at, topic, revision: 0, final: true, text: 'Show the command for checking the next release.', images: [], attachments: [] },
+      { kind: 'assistant', seq: 1, at: at + 1, topic, revision: 0, final: true, post: { call: 'check' }, stop: 'stop', error: '',
+        blocks: [{ type: 'text', text: 'Run this command before release.\n\n~~~sh\nmake check && make release-check\n~~~' }] },
+    ];
+    await push(`push({...topicsState,sessionId:'narrow-width',topics:[{id:'${topic}',name:'Release checks',at:${at},colour:1,archived:false}],turn:undefined});
+      push({type:'reset',epoch:'narrow-width',items:${JSON.stringify(items)},more:false})`);
+    const size = async (width: number) => {
+      await web.setViewportSize({ width, height: 800 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`);
+      await ready(web);
+    };
+    const box = () => web.evaluate(() => {
+      const row = document.querySelector('#items .user'), text = row?.querySelector('.t'), time = row?.querySelector('.message-time');
+      const composer = document.querySelector('#dock .ko-band'), clip = document.querySelector('#transcript'), line = document.querySelector('#topics>.ko-topics-line,#inbox-title:not([hidden]) .ko-agent-title');
+      if (!row || !text || !time || !composer || !clip || !line) throw Error('Missing narrow width landmarks');
+      const band = row.getBoundingClientRect(), input = composer.getBoundingClientRect(), pinned = line.getBoundingClientRect();
+      const threadTime = document.querySelector('#items .ko-thread-time')?.getBoundingClientRect().right;
+      return { pane: innerWidth, column: clip.getBoundingClientRect().width, text: text.getBoundingClientRect().left,
+        time: innerWidth - time.getBoundingClientRect().right, threadTime, bands: [band, input, pinned].map(r => [r.left, r.right]) };
+    });
+    const check = async (where: string) => {
+      const b = await box();
+      if (where.startsWith('Inbox')) equal(b.threadTime, b.pane - b.time, 'The thread time ends at the message time edge');
+      equal({ column: b.column, bands: b.bands, text: b.text, time: b.time },
+        { column: b.pane, bands: [[0, b.pane], [0, b.pane], [0, b.pane]], text: 20, time: 20 }, where + ': surfaces fill the narrow pane with 20px text insets');
+    };
+    const select = async (name: string) => {
+      await web.locator(topicPopupButton).click(); await web.locator('#topics .ko-popup .ko-topic-name').filter({ hasText: new RegExp('^' + name + '$') }).click();
+      await context.until(web, `document.querySelector('#dock').dataset.selection==='${name === 'Inbox' ? 'all' : 'topic'}'&&!document.querySelector('#presentation')`);
+    };
+    await size(800);
+    await context.until(web, "!!document.querySelector('#items .user .message-time')&&!!document.querySelector('#items .assistant pre')");
+    await check('Inbox at 800');
+    await select('Release checks'); await check('Topic at 800'); await select('Inbox');
+    for (const width of [700, 400]) {
+      await size(width);
+      await check('Inbox at ' + width); await captureThemes(context, 'inbox-' + width);
+      await select('Release checks'); await check('Topic at ' + width); await captureThemes(context, 'topic-' + width);
+      await select('Inbox');
+    }
+    await select('Release checks');
+    await size(959); const narrow = await box();
+    await size(960); const wide = await box();
+    require(Math.abs(narrow.text - wide.text) <= 4, 'The text edge moves no more than the difference of the side tokens');
+    context.captured.add('width');
+    return;
+  }
+  if (context.fixture === 'WideHeaderEdge') {
+    const scroll = (top: number) => web.locator('#scroll').evaluate((node, at) => { node.scrollTop = at; node.dispatchEvent(new Event('scroll')); }, top);
+    const check = async (selector: string) => {
+      await context.until(web, `[...document.querySelectorAll(${JSON.stringify(selector)})].some(row=>getComputedStyle(row,'::after').opacity==='1')`);
+      const box = await web.locator(selector).first().evaluate(row => {
+        const widget = document.querySelector('#topics>.ko-topics'), column = document.querySelector('#transcript');
+        if (!widget || !column) throw Error('Missing wide layout landmarks');
+        const edge = getComputedStyle(row, '::after');
+        return { overhang: -parseFloat(edge.right), fill: row.getBoundingClientRect().right,
+          column: column.getBoundingClientRect().right, widget: widget.getBoundingClientRect().left,
+          bottom: row.getBoundingClientRect().bottom, viewport: innerWidth, pointer: edge.pointerEvents, mask: edge.maskImage };
+      });
+      near(box.overhang, box.widget - box.column - 4, .5, 'The overhang is the widget gap minus 4px');
+      near(box.fill, box.column, .5, 'The opaque fill stops at the column');
+      require(box.widget - (box.fill + box.overhang) >= 3.5, 'The fade leaves 4px clear before the original widget box');
+      equal(box.pointer, 'none'); require(box.mask.startsWith('linear-gradient('), 'The right edge fades with a mask');
+      const image = decode(await web.screenshot()), scale = image.width / box.viewport;
+      const pixel = (x: number, y: number) => image.rgba[(Math.floor(y * scale) * image.width + Math.floor(x * scale)) * 4];
+      const contrast = (dx: number) => Math.abs(pixel(box.column + dx, box.bottom - .5) - pixel(box.column + dx, box.bottom - 3));
+      require(contrast(2) > contrast(9) && contrast(9) > 0, 'Painted rule fades beyond the column without clipping');
+    };
+    for (const width of [960, 1080]) {
+      await web.setViewportSize({ width, height: 360 });
+      await context.until(web, "document.querySelector('#topics').dataset.form==='wide'&&document.querySelectorAll('#items [data-key^=title]').length>=2");
+      await scroll(180);
+      await check('#items>.ko-topic-stuck .ko-topic-group');
+      if (width === 960) await captureThemes(context, 'stuck');
+      await web.locator('#topics .ko-topic-name').filter({ hasText: /^Release 0\.32$/ }).click();
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+      await scroll(90);
+      await check('#topics>.ko-topic-title');
+      if (width === 960) await captureThemes(context, 'topic');
+      await web.locator('#topics .ko-topic-all').click();
+    }
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+    const topic = 'aaaaaaaa', long = 'Long_unbroken_word'.repeat(38), at = 1700000012000;
+    await web.route('**/images/**', route => route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="160"><rect width="100%" height="100%" fill="red"/></svg>' }));
+    const overflow = [
+      { kind: 'user', seq: 0, at, topic, revision: 0, final: true, text: 'https://example.test/' + long, attachments: [],
+        images: [{ id: '0.0', width: 1500, height: 160, revision: 0, bytes: 100, mimeType: 'image/svg+xml' }] },
+      { kind: 'assistant', seq: 1, at: at + 1, topic, revision: 0, final: true, post: { call: 'overflow' }, stop: 'stop', error: '',
+        blocks: [{ type: 'text', text: '~~~sh\n' + long + '\n~~~\n\n| Heading | Wide column |\n| --- | --- |\n| Example | ' + long + ' |' }] },
+    ];
+    await push(`push({...topicsState,turn:undefined,topics:topicsState.topics.filter(row=>row.id==='${topic}')});push({type:'reset',epoch:'edge-overflow',items:${JSON.stringify(overflow)},more:false})`);
+    await context.until(web, "!!document.querySelector('#items pre')&&!!document.querySelector('#items table')&&[...document.querySelectorAll('#items img')].some(image=>image.complete&&image.naturalWidth===1500)");
+    const more = web.locator('#items .ko-inbox-more');
+    for (let count = await more.count(); count > 0; count--) await more.first().click();
+    await js(web, "document.querySelector('#topics>.ko-topics').style.visibility='hidden'");
+    await scroll(0);
+    await scroll(requireValue(await web.locator('#items>.ko-topic-title-row').boundingBox()).y + 10);
+    await context.until(web, "document.querySelector('#items .ko-topic-stuck')!==null");
+    const spill = async () => {
+      await ready(web);
+      const area = await web.evaluate(() => {
+        const transcript = document.querySelector('#transcript'), sticky = document.querySelector('#items>.ko-topic-stuck .ko-topic-group');
+        if (!transcript) throw Error('Missing transcript');
+        return { width: innerWidth, height: innerHeight, column: transcript.getBoundingClientRect().right,
+          edge: sticky?.getBoundingClientRect().bottom ?? -100 };
+      });
+      const image = decode(await web.screenshot()), scale = image.width / area.width;
+      const offset = (x: number, y: number) => (y * image.width + x) * 4;
+      const sample = offset(Math.floor((area.width - 35) * scale), Math.floor(35 * scale));
+      for (let y = Math.floor(3 * scale); y < (area.height - 4) * scale; y++) {
+        if (y >= (area.edge - 1) * scale && y < (area.edge + 16) * scale) continue;
+        for (let x = Math.ceil(area.column * scale); x < (area.width - 45) * scale; x++) {
+          const pixel = offset(x, y);
+          if (!image.rgba.subarray(pixel, pixel + 3).equals(image.rgba.subarray(sample, sample + 3))) {
+            const hit = await web.evaluate(({ x, y }) => document.elementsFromPoint(x, y).map(el => [el.tagName, el.id, el.className]), { x: x / scale, y: y / scale });
+            throw Error('Transcript spill at ' + x / scale + ',' + y / scale + ': ' + JSON.stringify({ hit, rgb: [...image.rgba.subarray(pixel, pixel + 3)], paper: [...image.rgba.subarray(sample, sample + 3)], area }));
+          }
+        }
+      }
+    };
+    await spill();
+    await scroll(330); await spill();
+    context.captured.add('edge');
+    return;
+  }
   if (context.fixture === 'InboxScrollShadow') {
     const line = '#topics>.ko-topics-line', thread = '#items .ko-topic-group', stuck = '#items>.ko-topic-stuck .ko-topic-group';
     const scroll = (top: number) => web.locator('#scroll').evaluate((node, value) => {
@@ -213,16 +547,16 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     const edge = async (selector: string, shown: boolean, name: string) => {
       const shownOpacity = shown ? '1' : '0';
       await context.until(web, `[...document.querySelectorAll(${JSON.stringify(selector)})].length>0&&[...document.querySelectorAll(${JSON.stringify(selector)})]
-        .every(row=>['::before','::after'].every(part=>getComputedStyle(row,part).opacity==='${shownOpacity}'))`);
+        .every(row=>getComputedStyle(row,'::after').opacity==='${shownOpacity}')`);
       for (const theme of ['light', 'dark'] as const) {
         await context.setTheme(theme);
         const box = await web.locator(selector).first().evaluate(row => {
-          const shadow = getComputedStyle(row, '::before'), rule = getComputedStyle(row, '::after');
-          return { height: shadow.height, top: shadow.top, rowHeight: row.getBoundingClientRect().height, rule: rule.height,
-            pointer: shadow.pointerEvents, strength: getComputedStyle(row).getPropertyValue('--edge-strength').trim(), fill: shadow.backgroundImage };
+          const edge = getComputedStyle(row, '::after');
+          return { height: edge.height, top: edge.top, rowHeight: row.getBoundingClientRect().height,
+            pointer: edge.pointerEvents, strength: getComputedStyle(row).getPropertyValue('--edge-strength').trim(), fill: edge.backgroundImage };
         });
-        equal([box.height, box.rule, box.pointer], ['16px', '1px', 'none'], name + ': shadow and rule geometry');
-        require(box.top === '100%' || Math.abs(parseFloat(box.top) - box.rowHeight) <= .5, name + ': shadow is below the surface');
+        equal([box.height, box.pointer], ['17px', 'none'], name + ': combined line and shadow geometry');
+        near(parseFloat(box.top), box.rowHeight - 1, .5, name + ': the combined edge begins at the last pixel of the fill');
         equal(box.strength, theme === 'dark' ? '4' : '1', name + ': uses the theme alpha');
         require(box.fill.startsWith('linear-gradient('), name + ': uses the fixed gradient');
         const bar = await web.locator(selector).first().evaluate(row => [row, ...row.querySelectorAll('.ko-topics-line-name')].some(node => {
@@ -241,7 +575,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     await scroll(180);
     await edge(stuck, true, 'thread-stuck');
     equal(await web.locator('#items>.row:not(.ko-topic-stuck) .ko-topic-group').evaluateAll(rows =>
-      rows.every(row => getComputedStyle(row, '::before').opacity === '0' && getComputedStyle(row, '::after').opacity === '0')), true,
+      rows.every(row => getComputedStyle(row, '::after').opacity === '0')), true,
     'An in-flow Inbox title does not paint a shadow or line');
 
     await web.locator('#topics .ko-topic-name').filter({ hasText: /^Release 0\.32$/ }).click();
@@ -252,56 +586,111 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     await web.locator('#topics .ko-topic-all').click();
     await web.setViewportSize({ width: 420, height: 360 });
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&document.querySelector('#topics').dataset.form==='narrow'");
-    await scroll(0); await edge(line, false, 'pinned-rest');
-    await scroll(180); await edge(line, true, 'pinned-scrolled');
-    const shadowedBand = await web.locator(line).evaluate(row => {
-      const y = row.getBoundingClientRect().bottom + 2;
-      const band = document.elementFromPoint(1, y)?.closest('.ko-band-bar-accent');
-      return band?.closest('#items') !== null && !!band && getComputedStyle(band, '::before').content !== 'none';
-    });
-    equal(shadowedBand, true, 'The coloured bar below the pinned line belongs to a message under the shadow');
+    await scroll(0); await edge('#inbox-title .ko-agent-title', false, 'pinned-rest');
+    await scroll(180); await edge(stuck, true, 'pinned-scrolled');
+    equal(await web.locator(stuck).locator('.ko-inbox-marks').count(), 1, 'The narrow stuck title carries its right marks');
     context.captured.add('geometry');
     return;
   }
   if (context.fixture === 'InboxStuckNames') {
-    await web.setViewportSize({ width: 420, height: 360 });
-    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'&&document.querySelectorAll('#items [data-key^=title]').length>=2");
-    const { names, first, second, gap } = await web.evaluate(() => {
-      const line = document.querySelector('#topics>.ko-topics-line'), reply = document.querySelector('#items>[data-key^="reply:"]');
-      const [a, b] = document.querySelectorAll('#items>[data-key^="title:"]');
-      if (!line || !reply || !a || !b) throw Error('Missing Inbox scroll landmarks');
-      const edge = line.getBoundingClientRect().bottom;
-      return { names: [a, b].map(row => row.querySelector('.ko-topic-group>button')?.textContent ?? ''),
-        first: Math.ceil(a.getBoundingClientRect().top - edge), second: Math.ceil(b.getBoundingClientRect().top - edge),
-        gap: Math.floor(reply.getBoundingClientRect().bottom - edge) };
+    const sticky = '#items .ko-topic-group', agent = '#inbox-title .ko-agent-title', marks = '.ko-inbox-marks';
+    const scroll = (top: number) => web.locator('#scroll').evaluate(async (node, value) => {
+      node.scrollTop = value; node.dispatchEvent(new Event('scroll'));
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }, top);
+    const marksBox = () => web.locator(marks).boundingBox();
+    const lineAcross = async (selector: string) => {
+      await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(selector)}),'::after').opacity==='1'`);
+      const header = requireValue(await web.locator(selector).boundingBox()), actual = decode(await web.screenshot());
+      const scale = actual.width / header.width, y = Math.floor((header.y + header.height - .5) * scale);
+      const row = actual.rgba.subarray(y * actual.width * 4, (y + 1) * actual.width * 4);
+      const paper = actual.rgba[(y - Math.ceil(3 * scale)) * actual.width * 4];
+      require(Math.abs(row[0] - paper) > 3, 'The line is visible');
+      for (let x = 4; x < row.length; x += 4) near(row[x], row[0], 2, 'The header line reaches the right pane edge without a notch');
+      const mark = requireValue(await marksBox());
+      require(mark.y + mark.height < header.y + header.height - 1, 'The line stays below the marks');
+    };
+    const box = (selector: string) => web.locator(selector).evaluate(node => {
+      const row = node.getBoundingClientRect(), end = node.parentElement?.getBoundingClientRect().bottom;
+      if (end === undefined) throw Error('Missing sticky carrier');
+      const name = node.querySelector('.ko-thread-name,.ko-header-agent');
+      if (!name) throw Error('Missing sticky name');
+      const range = document.createRange(); range.selectNodeContents(name);
+      const ink = range.getBoundingClientRect(), shadow = getComputedStyle(node, '::after');
+      return { top: row.top, end, height: row.height, ink: { left: ink.left, right: ink.right, top: ink.top, bottom: ink.bottom },
+        shadow: shadow.opacity, chevron: node.querySelector('.ko-topic-chevron')?.checkVisibility() ?? false,
+        count: node.querySelector('.ko-thread-count')?.checkVisibility() ?? false };
     });
-    require(first > 0 && gap > first && second > gap && names.every(Boolean), 'The fixture has two named threads and a gap');
-    const before = first - 1, offsets = [0, before, first, ...Array.from({ length: second - gap + 3 }, (_, at) => gap - 1 + at), before, 0];
-    const seen: { top: number; title: string | null }[] = [];
-    for (const top of offsets) {
-      const sample = await web.locator('#scroll').evaluate(async (node, value) => {
-        node.scrollTop = value; node.dispatchEvent(new Event('scroll'));
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-        return { top: node.scrollTop, title: document.querySelector('#topics>.ko-topics-line .ko-topics-line-name')?.textContent ?? null };
-      }, top);
-      near(sample.top, top, .5, 'The fixture reaches the requested offset');
-      seen.push(sample);
+    await context.until(web, "document.querySelectorAll('#items .ko-topic-group').length>=2");
+    const target = await web.locator(sticky).evaluateAll(groups => groups.slice(0, 2).map(group => group.closest('.row')?.getAttribute('data-key')));
+    const first = `#items>[data-key="${target[0]}"] .ko-topic-group`, second = `#items>[data-key="${target[1]}"] .ko-topic-group`;
+    const steps = [2, 10, 20, 30, 38, 30, 20, 10, 2], curves: number[][] = [];
+    for (const width of [1080, 420]) {
+      await web.setViewportSize({ width, height: 360 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${width === 420 ? 'narrow' : 'wide'}'`);
+      await scroll(0);
+      const start = await box(first), fixed = width === 420 ? requireValue(await marksBox()) : undefined;
+      const curve: number[] = [];
+      for (const [at, overlap] of steps.entries()) {
+        const top = Math.round(start.end - start.height + overlap);
+        await scroll(top);
+        const title = await box(first);
+        near(title.top, title.end - title.height, .5, 'The carrier pushes the entire title at its end');
+        curve.push(title.top + top - start.end + start.height);
+        if (fixed) {
+          require(title.ink.right <= fixed.x, 'The moving title is clear of the fixed marks');
+          const moving = requireValue(await marksBox());
+          near(moving.x, fixed.x, .5, 'The marks keep their right alignment');
+          near(moving.y - fixed.y, title.top, .5, 'The marks travel with their header');
+          require(title.chevron && !title.count, 'An outgoing title keeps its chevron and no count');
+          if (at === 2) { await lineAcross(first); await captureThemes(context, 'thread-half'); }
+        }
+      }
+      curves.push(curve);
     }
-    const sessionName = await js<string>(web, '"@" + (topicsState.name || "koa")');
-    const wrong = seen.flatMap(({ top, title }) => {
-      const expected = top < first ? sessionName : top < second ? names[0] : names[1];
-      return title === expected ? [] : [{ top, title, expected }];
-    });
-    context.log('Inbox title reaches the line: ' + JSON.stringify({ first, second, gap, seen }));
-    equal(wrong, [], 'Inbox names the last thread to reach the pinned line');
+    curves[0].forEach((value, at) => near(value, curves[1][at], .5, 'Narrow and wide have the same carrier curve'));
+
+    await scroll(0);
+    const above = await box(agent), fixed = requireValue(await marksBox());
+    require(above.chevron && above.ink.right <= fixed.x, 'The agent has a chevron and clears the marks');
+    await scroll(Math.round(above.end - above.height / 2));
+    const pushingAgent = await box(agent);
+    near(pushingAgent.top, pushingAgent.end - pushingAgent.height, .5, 'The agent carrier pushes off at the end of the composer');
+    await context.until(web, "getComputedStyle(document.querySelector('#inbox-title .ko-agent-title'),'::after').opacity==='1'");
+    await captureThemes(context, 'agent-half');
+
+    await scroll(0);
+    const previous = await box(first), next = await box(second);
+    await scroll(Math.ceil(previous.end + 1));
+    equal(await web.locator('#items>.ko-topic-stuck').count(), 0, 'No sticky surface in the gap');
+    const offscreen = requireValue(await marksBox());
+    require(offscreen.y + offscreen.height <= 0, 'No marks paint in the gap');
+    require((await box(first)).end <= 0, 'The previous title and fill have left');
+    await context.until(web, `getComputedStyle(document.querySelector(${JSON.stringify(second)}),'::after').opacity==='0'`);
+    await captureThemes(context, 'gap');
+    const before = Math.round(next.top - 10), landed = Math.ceil(next.top);
+    for (const [at, top] of [before, landed, before, landed].entries()) {
+      await scroll(top);
+      const title = await box(second);
+      equal(title.chevron, top === landed, 'The chevron appears only in the landing frame');
+      near(title.top, top === landed ? 0 : next.top - top, .5, 'The next title stays in flow until it sticks');
+      require(title.ink.top > 0 && title.ink.right <= fixed.x, 'The whole next name clears the pane top and marks');
+      if (top === landed) equal(await marksBox(), fixed, 'The landed marks have the same box as the agent header marks');
+      if (at === 0) await captureThemes(context, 'next');
+      if (at === 1) { await lineAcross(second); await captureThemes(context, 'landed'); }
+    }
     context.captured.add('names');
     return;
   }
   if (context.fixture === 'InboxSendSlide') {
     await context.until(web, "document.querySelectorAll('#items [data-key^=title]').length===4");
     const inbox = web.locator('#topics .ko-topic-all'), reply = web.locator('#items>[data-key="reply:bbbbbbbb"] .ko-reply');
-    for (const kind of ['reply', 'top', 'reduce'] as const) {
+    for (const kind of ['reply', 'top', 'reduce', 'narrow'] as const) {
       const reduce = kind === 'reduce', topComposer = kind === 'top', text = 'Inbox slide: ' + kind;
+      if (kind === 'narrow') {
+        await web.setViewportSize({ width: 800, height: 850 });
+        await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+      }
       await web.emulateMedia({ reducedMotion: reduce ? 'reduce' : 'no-preference' });
       await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
       if (!topComposer) await reply.click({ timeout: 5000 });
@@ -322,6 +711,8 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
             inboxSlide.frames.push({y,transform,travelling:animations.length===1,duration:animations[0]?.effect.getTiming().duration,
               other:rows.filter(node=>node!==row).map(node=>[node.dataset.key,node.getBoundingClientRect().top,getComputedStyle(node).transform]),
               dock:document.querySelector('#dock').getBoundingClientRect().top,empty:!draft.textContent,
+              clipped:getComputedStyle(document.querySelector('#transcript')).overflowX==='clip',
+              spill:row?.getBoundingClientRect().right-document.querySelector('#transcript').getBoundingClientRect().right,
               focused:!!document.activeElement?.closest('#prompt'),reply:!!list.querySelector('.ko-reply')});
             if(row&&!animations.length){inboxSlide.done=true;return}
           }
@@ -331,7 +722,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       })()`);
       await editor.press('Enter');
       await context.until(web, 'window.inboxSlide.done');
-      type Frame = { y: number; transform: string; travelling: boolean; duration?: number; other: unknown[]; dock: number; empty: boolean; focused: boolean; reply: boolean };
+      type Frame = { y: number; transform: string; travelling: boolean; duration?: number; other: unknown[]; dock: number; empty: boolean; clipped: boolean; spill: number; focused: boolean; reply: boolean };
       const { start, frames } = await js<{ start: number; frames: Frame[] }>(web, 'window.inboxSlide');
       const first = requireValue(frames[0]), last = requireValue(frames.at(-1)), distance = start - last.y;
       const wrong = frames.find(frame => !Number.isFinite(frame.y) || !frame.empty || !frame.focused || frame.reply);
@@ -339,6 +730,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       for (const frame of frames) {
         equal(frame.other, last.other, kind + ': other rows stand at the landing');
         equal(frame.dock, last.dock, kind + ': the dock stands at the landing');
+        require(frame.clipped && frame.spill <= .5, kind + ': the sliding row stays clipped to the chat column');
       }
       equal(first.travelling, !reduce, kind + ': only full motion starts travel');
       equal(last.transform, 'none', kind + ': the last frame is at the normal landing');
@@ -350,7 +742,22 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
         near(requireValue(first.duration), Math.min(360, 180 + 180 * Math.abs(distance) / viewport), 1, kind + ': duration scales with travel');
       }
       context.log('Inbox send slide ' + kind + ': ' + JSON.stringify({ start, first: first.y, last: last.y, frames: frames.length }));
-      await inbox.click({ timeout: 5000 });
+      if (kind !== 'narrow') await inbox.click({ timeout: 5000 });
+      else {
+        const scroller = web.locator('#scroll');
+        const top = () => scroller.evaluate(node => node.scrollTop);
+        const sent = web.locator('#items>.user').filter({ hasText: text });
+        require((await web.locator('#room').boundingBox())?.height ?? 0, 'The send fixture has scroll room');
+        await web.mouse.move(400, 200);
+        for (const delta of [-12, 12]) {
+          const before = await top(), y = requireValue(await sent.boundingBox()).y;
+          await web.mouse.wheel(0, delta);
+          await context.until(web, `document.querySelector('#scroll').scrollTop!==${before}`);
+          await ready(web);
+          near(await top() - before, delta, .5, 'The first wheel step also preserves send room');
+          near(requireValue(await sent.boundingBox()).y - y, -delta, .5, 'The sent row moves by the wheel delta');
+        }
+      }
     }
     context.captured.add('motion');
     return;
@@ -546,12 +953,12 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
 
   await web.setViewportSize({ width: 420, height: 640 });
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");
-  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='@'+(topicsState.name||'koa')");
+  await context.until(web, "document.querySelector('#inbox-title .ko-header-agent')?.textContent==='@'+(topicsState.name||'koa')");
   await capture('narrow');
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
-  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Release 0.32'");
+  await context.until(web, "document.querySelector('#items .ko-topic-stuck .ko-thread-name')?.textContent==='Release 0.32'");
   await capture('narrow-reading');
-  await web.locator(topicPopupButton).click();
+  await web.locator('#items>.ko-topic-stuck .ko-topic-group>button[aria-haspopup]').click();
   const date = web.locator('#topics .ko-popup .ko-topic-date').first();
   await date.hover();
   await capture('popup');
@@ -566,7 +973,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   await context.until(web, "document.querySelector('#scroll').scrollHeight>4000");
   require(await js(web, "document.querySelectorAll('#items>[data-key^=title]').length<50"), 'Inbox mounts a window of the thread list');
   await capture('long');
-  await js(web, "(window.koaFocused=true,window.dispatchEvent(new Event('focus')),document.querySelector('#scroll').scrollTop=0)");
+  await js(web, "(window.koaFocused=true,window.dispatchEvent(new Event('focus')),document.querySelector('#scroll').scrollTop=1200)");
   await web.locator(firstExtra + ' .ko-reply').click({ timeout: 5000 });
   const field = web.locator(firstExtra + ' .cm-content');
   await field.fill('Account for the new flag');
@@ -831,12 +1238,136 @@ if (context.fixture === 'ProvisionalTopic') {
   context.captured.add('geometry');
   return;
 }
-if (context.fixture === 'InboxBreadcrumb') {
+if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChevrons'].includes(context.fixture)) {
   const initial = topicClock + interceptTopicState +
-    "history.replaceState({scroll:{positions:[]},topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');";
-  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
+    "history.replaceState({scroll:{positions:[]},topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');" +
+    (context.fixture === 'TranscriptArchive' ? `window.archiveRequests=[]; const originalFetch=window.fetch;
+      window.fetch=(url,options)=>new URL(url,location.href).pathname==='/topics/archive'
+        ? (archiveRequests.push(JSON.parse(options.body)),Promise.resolve(Response.json({}))) : originalFetch(url,options);` : '');
+  const web = await context.start(browser, 'topics-widget', 'drag', context.replayRoot(), { width: 1080, height: 800 }, [initial], context.fixture === 'TranscriptArchiveTouch');
   const link = web.getByRole('link', { name: 'Inbox', exact: true }), arrow = link.locator('.ko-topic-back');
   const topic = web.locator('#topics>.ko-topic-title .ko-topics-line-name'), agent = link.locator('.ko-header-agent');
+  if (context.fixture === 'TopicChevrons') {
+    const header = web.locator('#topics>.ko-topics-line');
+    await header.waitFor();
+    equal(await header.locator('.ko-topic-chevron').count(), 0, 'Wide title has no popup chevron');
+    await web.setViewportSize({ width: 520, height: 800 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+    const popup = header.locator('button.ko-topics-line-open').first(), agentPopup = web.locator('#inbox-title .ko-agent-title button');
+    const check = async (popup: Locator) => {
+      const chevron = popup.locator('.ko-topic-chevron');
+      equal(await chevron.count(), 1, 'A narrow popup name is followed by one down chevron');
+      equal(await chevron.textContent(), '⌄');
+      equal(await chevron.getAttribute('aria-hidden'), 'true');
+      equal(await popup.getAttribute('aria-haspopup'), 'dialog');
+      equal(await popup.getAttribute('aria-expanded'), 'false');
+      equal(await link.locator('.ko-topic-chevron').count(), 0);
+    };
+    await check(popup);
+    await captureThemes(context, 'topic');
+    await popup.hover();
+    await captureThemes(context, 'hover');
+    await popup.click();
+    await context.until(web, "!!document.querySelector('#topics .ko-popup')");
+    equal(await popup.getAttribute('aria-expanded'), 'true');
+    await web.keyboard.press('Escape');
+    await link.click();
+    await agentPopup.waitFor();
+    await check(agentPopup);
+    await captureThemes(context, 'agent');
+    const before = requireValue(await agentPopup.locator('.ko-header-agent').boundingBox());
+    near(before.x, 20, .5, 'The agent name keeps its text edge');
+    await web.setViewportSize({ width: 520, height: 360 });
+    await web.locator('#scroll').evaluate(node => {
+      const title = document.querySelector('#items .ko-topic-title-row');
+      if (!title) throw Error('Missing first thread title');
+      node.scrollTop += title.getBoundingClientRect().top + 10; node.dispatchEvent(new Event('scroll'));
+    });
+    const stuck = web.locator('#items>.ko-topic-stuck .ko-topic-group>button[aria-haspopup]');
+    await stuck.waitFor();
+    await check(stuck);
+    await captureThemes(context, 'thread');
+    await web.setViewportSize({ width: 450, height: 800 });
+    await web.locator('#scroll').evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+    const longTitle = 'Stop the server on exit after the final connected client has left';
+    await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
+      topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(longTitle)}}:row)})}))`);
+    await context.until(web, `document.querySelector('#items .ko-topic-group button')?.textContent===${JSON.stringify(longTitle)}`);
+    await ready(web);
+    await check(agentPopup);
+    const titleLanes = await web.locator('#items .ko-topic-group:has(.ko-title-act):has(.ko-thread-time)').evaluateAll(rows => rows.map(row => {
+      const name = row.querySelector('button:not(.ko-title-act)'), count = row.querySelector('.ko-thread-count');
+      const time = row.querySelector('.ko-thread-time'), archive = row.querySelector('.ko-title-act');
+      if (!name || !time || !archive) throw Error('Missing thread title lane');
+      const gap = parseFloat(getComputedStyle(row).columnGap);
+      const range = document.createRange(); range.selectNodeContents(name);
+      return { title: name.textContent, textWidth: range.getBoundingClientRect().width, boxWidth: name.getBoundingClientRect().width,
+        end: name.getBoundingClientRect().right, available: time.getBoundingClientRect().left - archive.getBoundingClientRect().width
+        - (count ? count.getBoundingClientRect().width + gap : 0) - 2 * gap };
+    }));
+    require(titleLanes.length > 1, 'The fixture has short and long thread titles');
+    for (const lane of titleLanes) if (lane.textWidth > lane.boxWidth + .5)
+      near(lane.end, lane.available, .5, 'The truncated title uses all space before its archive action and time');
+    require(titleLanes.some(lane => lane.title === longTitle && lane.textWidth > lane.boxWidth), 'The long title needs an ellipsis');
+    require(titleLanes.some(lane => lane.title !== longTitle && lane.textWidth <= lane.boxWidth + .5),
+      'A title that fits is not truncated: ' + JSON.stringify(titleLanes));
+    await captureThemes(context, 'truncated');
+    context.captured.add('geometry');
+    return;
+  }
+  if (context.fixture === 'TranscriptArchiveTouch') {
+    const action = web.locator('#topics>.ko-topic-title .ko-title-act');
+    await action.waitFor();
+    equal(await js(web, "matchMedia('(hover: none)').matches"), true, 'Touch has no hover');
+    equal(await action.evaluate(node => getComputedStyle(node).opacity), '1', 'Touch shows the archive action without hover');
+    context.captured.add('control');
+    return;
+  }
+  if (context.fixture === 'TranscriptArchive') {
+    const header = web.locator('#topics>.ko-topic-title');
+    await header.waitFor();
+    const action = header.locator('button.ko-topic-act');
+    equal(await action.count(), 1, 'The topic title reserves one archive action');
+    const before = await topic.boundingBox(), height = (await header.boundingBox())?.height;
+    equal(await action.evaluate(node => getComputedStyle(node).opacity), '0', 'Archive is hidden at rest');
+    await captureThemes(context, 'wide-rest');
+    await topic.hover();
+    equal(await action.evaluate(node => getComputedStyle(node).opacity), '1', 'Hovering the title reveals Archive');
+    equal(await topic.boundingBox(), before, 'Hover does not change the name box');
+    equal((await header.boundingBox())?.height, height, 'Hover does not change the title height');
+    await captureThemes(context, 'wide-hover');
+    await web.mouse.move(2, 200);
+    const slot = requireValue(await action.boundingBox());
+    await web.mouse.click(slot.x + slot.width / 2, slot.y + slot.height / 2);
+    equal(await js(web, "archiveRequests.map(({archived})=>archived)"), [true], 'A direct pointer move activates the revealed action');
+    const archive = (value: boolean) => js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
+      topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,archived:${value}}:row)})}))`);
+    await archive(true);
+    await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act')?.textContent==='restore'");
+    await topic.hover();
+    await captureThemes(context, 'wide-restore');
+    await action.click();
+    equal(await js(web, "archiveRequests.map(({archived})=>archived)"), [true, false], 'Restore uses the same action');
+    await archive(false);
+    await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act')?.textContent==='archive'");
+    const available = await action.boundingBox(), titleBox = await topic.boundingBox();
+    for (const status of ['working', 'blocked']) {
+      await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,children:[{
+        id:'busy-child',view:'00000000-0000-7000-8000-000000000022',kind:'agent',name:'Busy',topic:'aaaaaaaa',state:'${status}'}]})}))`);
+      await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act')?.hasAttribute('data-unavailable')");
+      equal(await action.evaluate(node => getComputedStyle(node).visibility), 'hidden', status + ' hides the archive action');
+      equal(await action.boundingBox(), available, status + ' keeps the archive slot');
+      equal(await topic.boundingBox(), titleBox, status + ' keeps the name box');
+      await js(web, "topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,children:[]})}))");
+      await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act:not([data-unavailable])')!==null");
+    }
+    await web.setViewportSize({ width: 520, height: 800 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+    await topic.hover();
+    await captureThemes(context, 'narrow-hover');
+    context.captured.add('control');
+    return;
+  }
   const back = web.locator('#topics .ko-topic[data-topic-colour="0"]:not(.ko-topic-all)').first();
   const update = (name: string, title: string) => js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
     name:${JSON.stringify(name)},topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(title)}}:row)})}))`);
@@ -930,7 +1461,7 @@ if (context.fixture === 'InboxBreadcrumb') {
     await arrow.click();
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
     equal(await link.count(), 0, 'Inbox does not link to itself');
-    const inboxName = form === 'wide' ? '#inbox-title .ko-header-agent' : '#topics>.ko-topics-line .ko-header-agent';
+    const inboxName = '#inbox-title .ko-header-agent';
     equal(await web.locator(inboxName).textContent(), '@Build review');
     const inboxBox = await word(inboxName);
     for (const key of ['x', 'y', 'width', 'height'] as const) near(inboxBox[key], topicBox[key], .5, form + ': the agent box stays in place');
@@ -1029,7 +1560,7 @@ if (context.fixture === 'TopicsWidget') {
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),row=document.querySelector('#topics>.ko-topics .ko-topic').getBoundingClientRect();return Math.abs(title.top+title.height/2-row.top-row.height/2)<=1})()"),true,'The title and first widget row share a centre line');
   for (const width of [800, 1080]) {
     await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`); await ready(web);
-    equal(await js(web,"(()=>{const title=document.querySelector('#topics>.ko-topics-line').getBoundingClientRect(),user=document.querySelector('#items .user').getBoundingClientRect(),measure=parseFloat(getComputedStyle(document.querySelector('#transcript')).maxWidth);return title.width<=measure+.5&&Math.abs(title.width-user.width)<.5})()"),true,'The title is capped at the measure and matches the user band');
+    equal(await js(web,"(()=>{const title=document.querySelector('#topics>.ko-topics-line').getBoundingClientRect(),user=document.querySelector('#items .user').getBoundingClientRect(),column=document.querySelector('#transcript').getBoundingClientRect();return Math.abs(title.width-column.width)<.5&&Math.abs(title.width-user.width)<.5})()"),true,'The title and user band span the column in either form');
   }
   await js(web,"document.querySelector('#scroll').scrollTop=0"); await ready(web);
   await context.until(web,"document.querySelector('#topics').dataset.form==='wide'&&!!document.querySelector('#topics>.ko-topics .ko-topic')");await capture('main');
@@ -1407,7 +1938,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
                 const hidden = await webviewJS(web, "document.querySelector('#path').hidden")
                 equal(hidden, true)
             } else {
-                const bar = await webviewJS(web, "(()=>{const row=document.querySelector('#path > .ko-path-row'),box=row.getBoundingClientRect();return Math.abs(box.left)<.5&&Math.abs(box.top)<.5&&Math.abs(box.height-26)<.5&&Math.abs(box.right+document.querySelector('#path-topics').getBoundingClientRect().width-Math.min(innerWidth,parseFloat(getComputedStyle(document.querySelector('#transcript')).maxWidth)))<.5})()")
+                const bar = await webviewJS(web, "(()=>{const row=document.querySelector('#path > .ko-path-row'),box=row.getBoundingClientRect();return Math.abs(box.left)<.5&&Math.abs(box.top)<.5&&Math.abs(box.height-26)<.5&&Math.abs(box.right+document.querySelector('#path-topics').getBoundingClientRect().width-document.querySelector('#transcript').getBoundingClientRect().width)<.5})()")
                 equal(bar, true, "The current width keeps the bar bounds and elision priority")
                 if (key == "viewbar-overflow") {
                     const elision = await webviewJS(web, "document.querySelector('#path > .ko-path-row > .ko-path-more > button')!==null")
@@ -1579,7 +2110,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         const prefix = (narrow ? "narrow-" : "") + (bar ? "viewbar-" : "subagent-")
         type Shape = { hidden: boolean; more: boolean; clipped: boolean; inset: boolean; fits: boolean; cur: number; anc: number[] };
         async function shape(): Promise<Shape> {
-            const json = await webviewJS<Shape>(web, "(()=>{const host=document.querySelector('#path'),bar=host.querySelector(':scope > .ko-path-row'),box=bar.getBoundingClientRect();return {hidden:host.hidden,more:!!bar.querySelector(':scope > .ko-path-more'),cur:bar.querySelector(':scope > .ko-path-crumb > [aria-current=page]')?.getBoundingClientRect().width??0,clipped:bar.scrollWidth>bar.clientWidth+1.5,inset:Math.abs(box.left)<.5&&Math.abs(box.top)<.5&&Math.abs(box.height-26)<.5,fits:Math.abs(box.right-Math.min(innerWidth,parseFloat(getComputedStyle(document.querySelector('#transcript')).maxWidth))+document.querySelector('#path-topics').getBoundingClientRect().width)<.5}})()")
+            const json = await webviewJS<Shape>(web, "(()=>{const host=document.querySelector('#path'),bar=host.querySelector(':scope > .ko-path-row'),box=bar.getBoundingClientRect();return {hidden:host.hidden,more:!!bar.querySelector(':scope > .ko-path-more'),cur:bar.querySelector(':scope > .ko-path-crumb > [aria-current=page]')?.getBoundingClientRect().width??0,clipped:bar.scrollWidth>bar.clientWidth+1.5,inset:Math.abs(box.left)<.5&&Math.abs(box.top)<.5&&Math.abs(box.height-26)<.5,fits:Math.abs(box.right-document.querySelector('#transcript').getBoundingClientRect().width+document.querySelector('#path-topics').getBoundingClientRect().width)<.5}})()")
             return json;
         }
         async function text(script: string): Promise<string> { return webviewJS<string>(web, script); }
@@ -2253,6 +2784,7 @@ async function testKoaWebviewWorkLine() {
     const list = rect('.koa-work-steps'), latest = rect('#latest');
     return {
       left: cells[0].left, draft: rect('#prompt .cm-line').left,
+      textEdge: parseFloat(getComputedStyle(document.querySelector('#transcript') ?? document.documentElement).paddingLeft), column: rect('#transcript').right,
       right: rect('.koa-dock .ko-foot-cell:last-child').right, mark: mark.getBoundingClientRect().left,
       markFont: getComputedStyle(mark).fontSize, markFamily: getComputedStyle(mark).fontFamily,
       markWidth: mark.getBoundingClientRect().width,
@@ -2267,10 +2799,10 @@ async function testKoaWebviewWorkLine() {
     };
   });
   const assertHeadline = (m: Awaited<ReturnType<typeof measures>>) => {
-    near(m.left, 24, .5, 'Headline dots start at the text edge');
+    near(m.left, m.textEdge, .5, 'Headline dots start at the text edge');
     near(m.draft, m.left, .5, 'Draft and headline dots align');
-    near(m.right, 656, .5, 'The foot ends at the right text edge');
-    near(m.mark, 9, .5, 'Fold mark starts at the gutter edge');
+    near(m.right, m.column - m.textEdge, .5, 'The foot ends at the right text edge');
+    near(m.mark, m.textEdge - 15, .5, 'Fold mark starts at the gutter edge');
     near(m.markWidth, 9, .5, 'The fold mark box is 9 px wide');
     for (const gap of m.gaps) near(gap, 8, .5, 'Headline gap is 8 px');
   };
@@ -3186,7 +3718,7 @@ echo release
             await webviewJS(web, '(()=>{' + followHelpers + `push(${JSON.stringify({type:'reset',epoch:'block-time',more:false,items:[...users,assistant]})});return true})()`);
             await webviewUntil(web, "document.querySelectorAll('.user').length===3&&document.querySelectorAll('.assistant table').length===2");
             await assertMessageTime(web);
-            equal(await webviewJS(web, "getComputedStyle(document.querySelectorAll('.assistant table')[1]).display"), 'table', 'A later assistant table keeps its normal layout');
+            equal(await webviewJS(web, "getComputedStyle(document.querySelectorAll('.assistant table')[1]).overflowX"), 'auto', 'A later assistant table scrolls within the text measure');
             return
         }
         if (scenario == "latest") {
@@ -3309,6 +3841,7 @@ echo release
                 await web.setViewportSize({width, height})
                 async function columnsAlign() {
                     equal(await webviewJS(web, "(()=>{const range=document.createRange(),right=node=>{range.selectNodeContents(node);return range.getBoundingClientRect().right},counts=[...document.querySelectorAll('#sessions .koa-session-count')].filter(node=>getComputedStyle(node).display!=='none').map(right);return counts.every(value=>Math.abs(value-counts[0])<.5)})()"), true, 'Count text ends at the same x across rows')
+                    equal(await webviewJS(web, "(()=>{const labels=[...document.querySelectorAll('#sessions time.ko-time')];return labels.length>0&&labels.every(label=>label.title===new Intl.DateTimeFormat(undefined,{dateStyle:'full',timeStyle:'short'}).format(new Date(label.dateTime))&&!getComputedStyle(label).fontFamily.toLowerCase().includes('monospace'))})()"), true, 'Session times use prose and carry exact local tooltips')
                     equal(await webviewJS(web, "(()=>{const range=document.createRange(),right=node=>{range.selectNodeContents(node);return range.getBoundingClientRect().right},edge=right(document.querySelector('.koa-session-controls .ko-toggle-word:last-child'));return [...document.querySelectorAll('#sessions .ko-time')].every(node=>Math.abs(right(node)-edge)<.5)})()"), true, 'Time text ends at the band scope text edge')
                     equal(await webviewJS(web, "(()=>{const rows=[...document.querySelectorAll('#sessions .ko-columns')],cells=['.koa-session-name','.koa-session-first','.koa-session-directory','.koa-session-count','.ko-time'];return cells.every(selector=>{const lefts=rows.map(row=>row.querySelector(selector)).filter(cell=>getComputedStyle(cell).display!=='none').map(cell=>cell.getBoundingClientRect().left);return lefts.every(left=>Math.abs(left-lefts[0])<.5)})})()"), true, 'Every session column starts at one x across all rows')
                     equal(await webviewJS(web, "(()=>{const cell=[...document.querySelectorAll('#sessions .koa-session-directory')].find(cell=>cell.textContent.includes('a-very-long-directory')),style=getComputedStyle(cell);return cell.scrollWidth>cell.clientWidth&&style.direction==='rtl'&&style.textOverflow==='ellipsis'&&getComputedStyle(cell.querySelector('bdi')).direction==='ltr'&&style.fontFamily===getComputedStyle(document.querySelector('#cwd')).fontFamily})()"), true, 'A long path uses the code font and start ellipsis around isolated text')

@@ -1,5 +1,5 @@
-import { newestActivityFirst, type Topic, type TopicChild } from '../koa-records.ts';
-import type { TopicKid } from '../../webview/ui/topic-row.ts';
+import type { Topic, TopicChild } from '../koa-records.ts';
+import { topicActivityOrder, type TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 const all: RootSelection = { type: 'all' };
@@ -19,7 +19,6 @@ export function createTopics(deps: { changed(): void }) {
   const shownIn = (id: string | undefined) => rootSelection(sessions.get(id)?.shown ?? all);
   const shown = () => shownIn(session);
   let inboxOrder: TopicId[] = [];
-  const ordered = (rows: readonly Topic[]) => [...rows].sort((a, b) => newestActivityFirst(a.at, b.at));
   return {
     shown, shownIn,
     state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): Change {
@@ -34,12 +33,11 @@ export function createTopics(deps: { changed(): void }) {
       if (changed) deps.changed();
       return { ...(sameSession && changed ? { selection: { from, to } } : {}), moves };
     },
-    ordered,
     inbox(rows: readonly Topic[]): TopicId[] {
       const live = new Set(rows.filter(row => !row.archived).map(row => row.id));
       const previous = new Set(inboxOrder);
       const added = rows.filter(row => live.has(row.id) && !previous.has(row.id));
-      inboxOrder = [...ordered(added).map(row => row.id), ...inboxOrder.filter(id => live.has(id))];
+      inboxOrder = [...inboxOrder.filter(id => live.has(id)), ...topicActivityOrder(added, row => row.at).map(row => row.id)];
       return inboxOrder;
     },
     leaveInbox() { inboxOrder = []; },

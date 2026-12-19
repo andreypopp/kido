@@ -6,6 +6,8 @@ type JobView = Extract<View, { type: 'job' }>;
 type Reset = Extract<PageRecord, { type: 'job-reset' }>;
 type Append = Extract<PageRecord, { type: 'job-append' }>;
 
+import { dateAttributes } from '../../webview/ui/date-label.ts';
+
 export type JobFoot = { time: string; count: string };
 
 type JobEnv = {
@@ -69,7 +71,9 @@ export function createJobPage(env: JobEnv) {
     if (job.service) name.append(env.node('span', 'service', 'svc'));
     const command = env.node('div', job.command, 'cmd'), facts = env.node('div', undefined, 'ko-facts');
     const by = env.node('a', owner ? '@' + owner.name : '', 'who'); if (owner) by.dataset.view = owner.id;
-    const started = env.node('span'); started.append(env.node('span', 'started ', 'ko-fact-key'), at(job.startedAt));
+    const started = env.node('span'), stamp = document.createElement('time');
+    Object.assign(stamp, dateAttributes(job.startedAt)); stamp.textContent = at(job.startedAt);
+    started.append(env.node('span', 'started ', 'ko-fact-key'), stamp);
     if (owner) started.append(env.node('span', ' by ', 'ko-fact-key'), by);
     const where = env.node('span'); where.append(env.node('span', 'on ', 'ko-fact-key'), place(job.place));
     const path = env.node('a', job.log, 'ko-path-open'); path.href = '/job/log'; path.target = '_blank'; path.rel = 'noopener';

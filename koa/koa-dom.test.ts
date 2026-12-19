@@ -25,14 +25,15 @@ import { displayPath, pathToken } from './path-token.ts';
 import { keys, setKey } from './seq-index.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
-import { ATTACHMENT_LIMITS, pathArg, newestTopic, through } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, pathArg, newestActivityFirst, newestTopic, through } from "./koa-records.ts";
 import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
 import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, resolveSelection, topicKids } from './page/topics.ts';
-import { dateLabel } from '../webview/ui/topic-row.ts';
+import { canArchive, dateLabel, topicActivityOrder } from '../webview/ui/topic-row.ts';
+import { dateAttributes } from '../webview/ui/date-label.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { trailingRows, trailingDemo } from './testdata/trailing.ts';
 
@@ -939,8 +940,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
-  const mountTopics = (_host: unknown) => ({ reading() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, dateLabel, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
+  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   Object.assign(context.window.ko, { initialRecord });
   const eventSources: { url: string; closed: boolean; onmessage?: (event: { data: string }) => void; onerror?: () => void }[] = [];
   Object.assign(context, { eventSources, EventSource: class { closed = false; url: string; constructor(url: string) { this.url = url; eventSources.push(this); } close() { this.closed = true; } } });
@@ -1355,7 +1356,7 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
   const compiled = await build({
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
-      const host={},inbox={},topics=mountTopics(host,{},inbox),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
+      const host={ownerDocument:{createElement:()=>({})}},inbox={},topics=mountTopics(host,{},inbox),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
       const all='all',model={rows:[row],current:row.id,inboxHref:'?topic=all',agent:'Build review',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
       topics.render({...model,rows:[{type:'provisional',id:row.id}]});const provisional=host.html;
@@ -1370,6 +1371,10 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
       builder.onLoad({ filter: /react-dom\/client\.js$/ }, () => ({
         contents: "import {renderToStaticMarkup} from 'react-dom/server';export const createRoot=host=>({render:tree=>{host.html=renderToStaticMarkup(tree)}})", resolveDir: root,
       }));
+      builder.onResolve({ filter: /^(?:.*\/)?react-dom$/ },  args => args.importer.endsWith('/page/topics.tsx') ? { path: args.path, namespace: 'static-portals' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'static-portals' }, () => ({
+        contents: "import {renderToStaticMarkup} from 'react-dom/server';export const flushSync=work=>work();export const createPortal=(tree,host)=>{host.html=renderToStaticMarkup(tree);return null}", resolveDir: root,
+      }));
     } }],
   });
   const markup = runInNewContext(compiled.outputFiles[0].text + ';markup', { require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
@@ -1379,7 +1384,7 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
   assert.match(markup.provisional, /aria-label="Inbox".*<span class="ko-topics-line-name" title="New topic">New topic<\/span>/);
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
   assert.match(markup.agent, /class="ko-topics-line ko-agent-title".*title="@Build review">@Build review/);
-  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*title="@Build review">@Build review/);
+  assert.equal(markup.narrow, '');
   assert.doesNotMatch(markup.narrow, /<a /);
   assert.equal(markup.absent, '');
 });
@@ -2202,6 +2207,8 @@ test('an open picker is anchored to its word after the dock resizes', async () =
   await evaluate("picker('thinking')");
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 20, top: 300, bottom: 318 }));
   evaluate("element('thinking').getBoundingClientRect=()=>({left:30,top:400,bottom:418});resized([{target:element('dock'),borderBoxSize:[{blockSize:160}]}])");
+  assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 20, top: 300, bottom: 318 }));
+  evaluate("transcript.frame()");
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 30, top: 400, bottom: 418 }));
 });
 

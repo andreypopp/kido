@@ -14,9 +14,9 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
     await ready(web);
     const geometry = await js<{ left: number; width: number; edge: number; opacity: string; bar: boolean; inert: boolean; status: boolean }>(web, "(()=>{const band=document.querySelector('.koa-dock .ko-band'),draft=document.querySelector('#field'),box=band.getBoundingClientRect();return {left:box.left,width:box.width,edge:draft.getBoundingClientRect().left,opacity:getComputedStyle(band.firstElementChild).opacity,bar:band.classList.contains('ko-band-bar-accent'),inert:draft.inert,status:!!document.querySelector('#status')}})()");
     equal(geometry.left, 0, 'The band starts at the pane edge');
-    equal(geometry.width, Math.min(720, width), 'The band uses the measure or the pane');
-    equal(geometry.edge, width < 560 ? 20 : 24, 'The draft shares the text edge');
-    equal(await js(web, "parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingLeft)"), geometry.edge, 'The transcript shares the draft edge above and below 560');
+    equal(geometry.width, width, 'The narrow band fills the pane');
+    equal(geometry.edge, 20, 'The draft shares the narrow text edge');
+    equal(await js(web, "parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingLeft)"), geometry.edge, 'The transcript shares the draft edge');
     equal(geometry.bar, !editing, 'The editor state has no bar');
     equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band'),'::before').width"), '2px', 'The bar is two CSS pixels');
     equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band')).borderLeftWidth"), '0px', 'No border adds to the bar');

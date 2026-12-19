@@ -113,15 +113,9 @@ test('Inbox has a neutral heading without an unread count', () => {
   assert.doesNotMatch(allList([]), /ko-count/);
 });
 
-test('narrow all names and counts live topics, and hides an empty session', () => {
-  const markup = allList([row('a', { waiting: true, unread: 2 }), row('b'), row('old', { archived: true, unread: 20 })], 'narrow');
-  assert.match(markup, /title="@koa">@koa</);
-  assert.match(markup, /ko-dot-waiting/);
-  assert.doesNotMatch(markup, /ko-count/);
-  assert.match(markup, />2 topics</);
-  assert.match(allList([row('a')], 'narrow'), />1 topic</);
+test('narrow Inbox leaves header controls to the transcript', () => {
+  assert.equal(allList([row('a', { waiting: true }), row('old', { archived: true })], 'narrow'), '');
   assert.equal(allList([], 'narrow'), '');
-  assert.doesNotMatch(allList([row('old', { archived: true })], 'narrow'), /ko-topics-line-rest/);
 });
 
 test('all stays first while the supplied topic order is held', () => {

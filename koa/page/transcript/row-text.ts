@@ -6,6 +6,7 @@ import { disclosure, inboxRow, node, setText, type Ctx, type RowView } from './d
 import { indexedProse, type Row } from './rows.ts';
 import type { WireItem } from '../../koa-records.ts';
 import { dateLabel } from '../../../webview/ui/topic-row.ts';
+import { dateAttributes } from '../../../webview/ui/date-label.ts';
 
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
@@ -129,19 +130,25 @@ function revealTail(memo: TextMemo) {
   tail.view.classList.toggle('dormant', shown === 0);
 }
 
+export function timeNode(at: number, text: string, className = 'ko-time'): HTMLTimeElement {
+  return Object.assign(node('time', text, className), dateAttributes(at));
+}
+
 export function messageTime(message: HTMLElement, at: number | HTMLElement, column = false) {
   let time = message.querySelector<HTMLElement>(column ? ':scope>.message-time' : '.message-time');
   if (!time) {
     if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
     else {
-      const stamp = node('time', undefined, 'message-time');
+      const stamp = timeNode(at, '', 'message-time');
       stamp.append(node('span', timestamp(at, undefined, column ? 'thread' : 'message'), 'ko-time'));
-      stamp.dateTime = new Date(at).toISOString();
       time = stamp;
     }
   }
   if (column) {
-    if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) setText(time.firstElementChild, timestamp(at, undefined, 'thread'));
+    if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) {
+      setText(time.firstElementChild, timestamp(at, undefined, 'thread'));
+      if (time.tagName === 'TIME' && Date.parse(time.getAttribute('datetime') ?? '') !== at) Object.assign(time, dateAttributes(at));
+    }
     if (time.parentElement !== message) message.append(time);
     return;
   }

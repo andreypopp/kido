@@ -49,7 +49,13 @@
 .ko-topic-mark .ko-count { font-weight: 600; }
 .ko-topic-mark .ko-count, .ko-topics-line .ko-count { color: var(--ko-topic-ink); }
 .ko-topic-all .ko-count, .ko-topics-line-all .ko-count { color: var(--accent); }
-.ko-topics-line-all:not(.ko-topics-line-reading) > .ko-topics-line-name { color: var(--ko-fg); }
+.ko-topics-line-open:has(>.ko-topic-chevron) { gap: 0; cursor: pointer; }
+.ko-topic-chevron {
+  flex: none; margin-inline-start: round(calc(var(--px) * 6), 1px);
+  translate: 0 round(calc(var(--px) * -3), 1px);
+  color: var(--faint-text); font: 400 round(calc(var(--fs-title) * 13 / 14), 1px)/1 var(--code);
+}
+.ko-topics-line-open:is(:hover,:focus-visible,[aria-expanded=true])>.ko-topic-chevron { color: var(--ko-fg); }
 .ko-dot-waiting { background: var(--warning); }
 .ko-topic-act {
   display: none;
@@ -58,9 +64,20 @@
   border: 0;
   background: transparent;
   color: var(--secondary);
-  font: inherit;
+  font: var(--fs-mini)/var(--lh-ui) var(--prose);
+  cursor: pointer;
 }
 .ko-topic-act:hover { color: var(--ko-fg); }
+.ko-topic-act.ko-title-act { display: inline-block; flex: none; opacity: 0; pointer-events: none; }
+.ko-topic-title>.ko-title-act { margin-inline-start: var(--s-4); }
+.ko-topic-title-main { display: flex; flex: 1; align-items: center; min-width: 0; height: 100%; gap: var(--s-4); }
+.ko-topic-title-main>.ko-topics-line-open { flex: 0 1 auto; }
+:is(.ko-topic-title,.ko-topic-group,.ko-topics-line-all):hover .ko-title-act:not([data-unavailable]),
+.ko-title-act:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .ko-title-act:not([data-unavailable]) { opacity: 1; pointer-events: auto; } }
+.ko-title-act[data-unavailable] { visibility: hidden; }
+.ko-topic-title[data-archive-hidden] .ko-title-act { position: absolute; visibility: hidden; }
+.ko-topic-title[data-archive-hidden]>.ko-title-act { position: absolute; visibility: hidden; }
 .ko-topic:is(:hover, .ko-topic-marked) .ko-topic-act { display: inline; }
 .ko-topic:is(:hover, .ko-topic-marked) .ko-topic-mark-rest:has(+ .ko-topic-act) { display: none; }
 .ko-topic-archive-control {
@@ -119,36 +136,28 @@
 @container style(--ko-appearance: dark) {
   :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group) { --edge-ink: var(--ko-shadow-ink); --edge-strength: 4; }
 }
-:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::before,
 :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::after {
+  --edge-depth: round(calc(var(--px) * 16), 1px);
   content: ""; position: absolute; pointer-events: none; opacity: 0; transition: opacity 120ms ease-out;
-}
-:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::after {
-  inset: auto 0 0; height: 1px; background: var(--line-color);
-}
-:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::before {
-  inset: 100% 0 auto;
-  height: round(calc(var(--px) * 16), 1px);
+  inset: calc(100% - 1px) 0 auto; height: calc(1px + var(--edge-depth));
   background: linear-gradient(to bottom,
-    color-mix(in srgb, var(--edge-ink) calc(9% * var(--edge-strength)), transparent),
-    color-mix(in srgb, var(--edge-ink) calc(4.5% * var(--edge-strength)), transparent) 25%,
-    color-mix(in srgb, var(--edge-ink) calc(1.8% * var(--edge-strength)), transparent) 55%,
+    var(--line-color) 1px,
+    color-mix(in srgb, var(--edge-ink) calc(9% * var(--edge-strength)), transparent) 1px,
+    color-mix(in srgb, var(--edge-ink) calc(4.5% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) / 4),
+    color-mix(in srgb, var(--edge-ink) calc(1.8% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) * .55),
     transparent);
 }
-:is(.ko-topics-scrolled .ko-topics-line:not(.ko-topics-line-child),.ko-topic-stuck .ko-topic-group)::before,
 :is(.ko-topics-scrolled .ko-topics-line:not(.ko-topics-line-child),.ko-topic-stuck .ko-topic-group)::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::before,
   :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::after { transition: none; }
 }
-.ko-topics-line:focus-visible, .ko-topics-line-open:focus-visible { outline: 0; }
 :is(.ko-topics-line,.ko-topics-line-open):focus-visible > .ko-topics-line-name { text-decoration: underline 2px var(--accent); text-underline-offset: round(calc(var(--px) * 3), 1px); }
-.ko-topics-line-name, .ko-topic-group > button, .ko-topic-inbox, .ko-topic-separator, .ko-topic-title-probe {
+.ko-topics-line-name, .ko-topic-group > button:not(.ko-title-act), .ko-topic-inbox, .ko-topic-separator, .ko-topic-title-probe {
   font: 600 round(calc(var(--px) * 15), 1px)/round(calc(var(--px) * 22), 1px) var(--prose);
 }
-.ko-topics-line-name, .ko-topic-group > button { min-width: 0; overflow: hidden; color: var(--ko-topic-ink); text-overflow: ellipsis; }
+.ko-topics-line-name, .ko-topic-group > button:not(.ko-title-act) { min-width: 0; overflow: hidden; color: var(--ko-topic-ink); text-overflow: ellipsis; }
 .ko-topic-title { gap: 0; }
-.ko-topic-title .ko-topics-line-name { flex: 1; }
+.ko-topic-title .ko-topics-line-name { flex: 0 1 auto; }
 .ko-topics-line-open {
   flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: var(--s-4);
   padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: start; white-space: inherit;
@@ -161,7 +170,6 @@
 .ko-topic-inbox:is(:hover,:focus-visible) { color: var(--ko-fg); }
 .ko-header-agent { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ko-agent-title .ko-header-agent { color: var(--ko-fg); }
-.ko-topics-line-all > .ko-header-agent { cursor: default; }
 .ko-topic-back {
   position: absolute; inset-inline-start: var(--s-3);
   width: calc(var(--side) - 2 * var(--s-3)); min-width: max-content;
@@ -221,7 +229,7 @@
   max-width: var(--measure);
   padding: 0 var(--side);
 }
-.ko-topic-group > button {
+.ko-topic-group > button:not(.ko-title-act) {
   height: 100%;
   max-width: 100%;
   padding: 0;
@@ -231,4 +239,4 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.ko-topic-group > button:hover { text-decoration: underline 1px; text-underline-offset: round(calc(var(--px) * 3), 1px); }
+.ko-topic-group > button:not(.ko-title-act):hover { text-decoration: underline 1px; text-underline-offset: round(calc(var(--px) * 3), 1px); }

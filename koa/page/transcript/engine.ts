@@ -34,7 +34,8 @@ type Env = Host & {
   unread(): void;
   prepare(): void;
   presentationReady(): boolean;
-  rendered(reading?: TopicId): void;
+  applyDockResize(): void;
+  rendered(): void;
   wideTopics(): boolean;
 };
 type Mounted = { row: Row; view: RowView };
@@ -197,8 +198,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const row = view.rows[at], top = element('scroll').scrollTop, origin = originOf();
       const moved = line.isConnected ? line.getBoundingClientRect().top - before : 0;
       inputs.push({ type: 'toggle', anchor: { key: row.key, seq: row.seq, offset: origin + layout.tops[at] - (top + moved) } });
-      frame();
-      if (scroll.mode.kind === 'reader' && last && last.max - last.top <= 2) { inputs.push({ type: 'latest' }); frame(); }
+      render();
+      if (scroll.mode.kind === 'reader' && last && last.max - last.top <= 2) { inputs.push({ type: 'latest' }); render(); }
     },
     trailing(post, open) {
       const source: Source = { kind: 'item', seq: post };
@@ -214,7 +215,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     for (const { target } of entries) if (target instanceof HTMLElement) marked.add(target);
     if (!marked.size || !fontsReady) return;
     resizing = true;
-    try { frame(); } finally { resizing = false; }
+    try { render(); } finally { resizing = false; }
     if (observeNext.size && observeFrame === undefined) observeFrame = requestAnimationFrame(() => {
       observeFrame = undefined;
       for (const row of observeNext) resizes?.observe(row);
@@ -416,13 +417,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
   }
 
-  function finishFrame(reading?: TopicId) {
+  function finishFrame() {
     env.moved();
-    env.rendered(reading);
+    env.rendered();
     for (const resolve of waiters.splice(0)) resolve();
   }
   function frame() {
-    cancel();
+    env.applyDockResize();
+    render();
+  }
+  function render() {
+    if (!resizing) cancel();
     if (env.state().view.type === 'job') { jobFrame(); finishFrame(); return; }
     if (!fontsReady || element('items').hidden) { for (const resolve of waiters.splice(0)) resolve(); return; }
     env.prepare();
@@ -515,7 +520,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     let placement = position(), complete = true;
     for (let pass = 0; pass < 3; pass++) {
       const glide = start?.type === 'tail' ? Math.min(viewport, Math.max(0, placement.top - top)) : slide?.type === 'tail' ? slide.glide : 0;
-      complete = mountWindow(placement.top, viewport, origin, wide ? inset : undefined, glide, clears) && complete;
+      complete = mountWindow(placement.top, viewport, origin, view.threads ? inset : undefined, glide, clears) && complete;
       const dock = env.dock();
       if (dock !== docked) { docked = dock; allowance = { base: docked, held: docked }; }
       const changed = measure();
@@ -531,7 +536,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (at === undefined) continue;
       el.style.top = layout.tops[at] + 'px';
       if (sent && (start?.type === 'tail' || slide?.type === 'tail')) el.classList.toggle('send-tail', at >= sent.at);
-      if (row.kind === 'title' && wide) {
+      if (row.kind === 'title') {
         const range = threadAt(view, at);
         if (range) el.style.setProperty('--thread-extent', rowBottom(range.reply) - layout.tops[at] + 'px');
       }
@@ -541,19 +546,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     phase(list, inInbox() ? undefined : env.state().turn?.since);
     const stored = placement.write ? write(scroller, placement.top, placement.max) : scroller.scrollTop;
     const flowTop = stored - origin, edge = flowTop + inset;
-    const thread = wide ? threadAt(view, rowAt(layout, edge)) : undefined;
-    const stuck = thread && layout.tops[thread.title] < edge && edge < rowBottom(thread.reply) ? view.rows[thread.title].key : undefined;
-    let pinnedTopic: TopicId | undefined;
-    if (!wide && view.threads) {
-      const threads = view.threads, bottom = edge + title;
-      let low = 0, high = threads.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (layout.tops[threads[middle].title] <= bottom) low = middle + 1; else high = middle;
-      }
-      pinnedTopic = threads[low - 1]?.topic;
+    const thread = threadAt(view, rowAt(layout, edge));
+    const stuck = thread && layout.tops[thread.title] <= edge && edge < rowBottom(thread.reply) ? view.rows[thread.title].key : undefined;
+    for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') {
+      const shown = row.key === stuck;
+      el.classList.toggle('ko-topic-stuck', shown);
+      const name = el.querySelector('.ko-topic-group>button:not(.ko-title-act)');
+      const popup = !wide && shown, chevron = name?.querySelector('.ko-topic-chevron');
+      if (popup) name?.setAttribute('aria-haspopup', 'dialog'); else name?.removeAttribute('aria-haspopup');
+      const glyph = popup ? '⌄' : '';
+      if (chevron && chevron.textContent !== glyph) chevron.textContent = glyph;
     }
-    for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') el.classList.toggle('ko-topic-stuck', row.key === stuck);
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
     const g = geometry(stored, viewport, origin, placement.max), focus = env.focused(), dock = viewport - env.dock();
@@ -582,7 +585,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     element('transcript').style.visibility = placement.load !== undefined || !env.presentationReady() ? 'hidden' : '';
     if (placement.load !== undefined) env.history.anchor(placement.load, scroll.generation);
     else if (scroll.mode.kind !== 'landing' && env.presentationReady()) env.history.fill();
-    finishFrame(pinnedTopic);
+    finishFrame();
     if (start && destination !== undefined && sent && placement.load === undefined) {
       const row = mounted.get(view.rows[sent.at].key)?.view.el;
       const travel = start.type === 'row' && row ? start.top - firstTextBox(row.querySelector(':scope>.t') ?? row).top
@@ -755,7 +758,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const first = !fontsReady;
       fontsReady = true; metrics = { width: -1, lh: -1, title: -1, ending: -1, inset: -1 };
       if (root?.presentation) root.presentation.metrics = metrics;
-      if (first) schedule(); else frame();
+      if (first) schedule(); else render();
     },
     reset(epoch: string, rows: readonly WireItem[]) {
       const sameEpoch = store.epoch === epoch;
@@ -911,6 +914,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const pending = reduce(scroll, inputs.filter(input => input.type === 'scope' || input.type === 'restore'), seen).scroll;
       const measured = pending.mode.kind === 'reader' && last ? anchorAt(view, layout, last.top - last.origin) : undefined;
       return { positions: remember(measured ? { ...pending, mode: { kind: 'reader', anchor: measured } } : pending) };
+    },
+    archiveLanding(topic: TopicId) {
+      const threads = view.threads, at = threads?.findIndex(row => row.topic === topic) ?? -1;
+      if (!threads || at < 0 || !last) return;
+      const thread = threads[at], next = threads.at(at + 1), previous = at > 0 ? threads.at(at - 1) : undefined;
+      const edge = last.top - last.origin + metrics.inset;
+      const covered = layout.tops[thread.title] < edge && edge < layout.tops[thread.reply] + layout.heights[thread.reply];
+      const row = next ?? previous;
+      return { key: row && view.rows[row.title].key, landing: covered && next ? {
+        key: view.rows[next.title].key, offset: metrics.inset, holdEnd: true as const,
+      } : undefined };
     },
     anchor(): Anchor | undefined {
       const mode = scroll.mode;

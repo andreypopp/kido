@@ -1,10 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { listKey } from './list-key.ts';
 import { TopicTitle } from './topic-title.tsx';
+import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
 const archiveControl = Symbol();
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; reading?: string; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -32,7 +33,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     return () => clearTimeout(timer);
   }, [now]);
   const { shown: entries, hidden, groups, archive: label, dateNow } = order.rows(props.rows, expanded,
-    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, now);
+    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, now, props.liveOrder);
   const rows = entries.map(entry => entry.row), ids = rows.map(row => row.id);
   const canReveal = props.form === 'wide' && hidden.length > 0 && !open;
   const cancelReveal = () => { clearTimeout(heldReveal.current); heldReveal.current = undefined; };
@@ -55,8 +56,6 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     if (!child && isAll && props.rows.length === 0) return null;
     const current = rows.find(row => row.id === props.current);
     if (!isAll && !current) return null;
-    const reading = props.current === props.all ? rows.find(row => row.id === props.reading) : undefined;
-    const topic = reading ?? current, shown = topic?.type === 'listed' ? topic : undefined;
     const others = live.filter(row => isAll || row.id !== props.current), listed = others.filter(row => row.type === 'listed');
     const unread = isAll && !child ? 0 : listed.reduce((sum, row) => sum + row.unread, 0);
     const marks = (child || others.length > 0) && <span className="ko-topics-line-rest">
@@ -64,12 +63,11 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       {unread > 0 && <span className="ko-count" aria-label={isAll ? `${unread} new` : undefined}>{unread}</span>}
       <span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span>
     </span>;
-    if (!isAll && current) return <TopicTitle type="topic" agent={props.agent ?? 'koa'} row={current} inboxHref={props.inboxHref} onInbox={() => props.onShow(props.all)}
-      popup={{ marks, open: word => props.onOpen?.(word) }} />;
-    return <button key={typeof props.current === 'string' ? props.current : undefined} type="button" tabIndex={-1} className={`ko-topics-line ko-topics-line-all${child ? ' ko-topics-line-child' : ''}${reading ? ' ko-topics-line-reading' : ''}`} data-topic-colour={shown?.colour ?? 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
-      {!child && (reading ? <span className="ko-topics-line-name">{shown?.name ?? 'New topic'}</span>
-        : <span className="ko-topics-line-name ko-header-agent" title={'@' + (props.agent ?? 'koa')}>{'@' + (props.agent ?? 'koa')}</span>)}{marks}
-    </button>;
+    if (!isAll && current) return <TopicTitle type="topic" agent={props.agent ?? 'koa'} row={current} inboxHref={props.inboxHref} onInbox={() => props.onShow(props.all)} onArchive={props.onTitleArchive ?? props.onArchive}
+      popup={{ marks, expanded: props.popupOpen, open: word => props.onOpen?.(word) }} />;
+    if (child) return <button type="button" tabIndex={-1} className="ko-topics-line ko-topics-line-all ko-topics-line-child"
+      aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>{marks}</button>;
+    return null;
   }
   const all: (string | typeof archiveControl)[] = [props.all, ...ids];
   if (hidden.length) all.push(archiveControl);
@@ -94,7 +92,8 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const unfiled = !!props.unfiled?.length && <><div className="ko-topic-date" role="presentation">No topic</div><div className="ko-topic-kids ko-topic-unfiled" data-topic-colour="new" role="presentation">{props.unfiled.map(kidRow)}</div></>;
   const rendered = rows.map((row, index) => {
     const listed = row.type === 'listed' ? row : undefined;
-    const sign = topicMark(listed && !listed.archived ? { ...listed, at: entries[index].at } : row, dateNow);
+    const stamp = listed?.archived ? listed.at : entries[index].at;
+    const sign = topicMark(listed ? { ...listed, at: stamp } : row, dateNow);
     const kids = listed?.kids ?? [];
     const folded = row.id === expanded ? kidFold(kids) : 0;
     const unfolded = more === row.id || row.id === child?.owner && kids.findIndex(kid => kid.id === child.child) >= folded;
@@ -120,7 +119,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
           : <span className="ko-topic-name" onDoubleClick={listed && (() => { keyed.current = false; setEdit({ id: row.id, name: listed.name ?? '' }); })}>{listed?.name ?? 'New topic'}</span>}
         {listed && row.id !== expanded && (() => { const { dots, more: rest } = kidDots(listed.kids); return dots.length > 0 && <span className="ko-topic-dots">{dots.map((status, at) => <span key={at} className={`ko-dot ko-kid-${status}`} />)}{rest > 0 && <span className="ko-topic-dots-more">+{rest}</span>}</span>; })()}
         <span className="ko-topic-mark">
-          <span className="ko-topic-mark-rest">{sign?.type === 'working' ? <span className="ko-dots" role="img" aria-label="working"><span /><span /><span /></span> : sign?.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign?.type === 'queued' ? 'queued' : sign?.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign?.text}</span>
+          <span className="ko-topic-mark-rest">{sign?.type === 'working' ? <span className="ko-dots" role="img" aria-label="working"><span /><span /><span /></span> : sign?.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign?.type === 'queued' ? 'queued' : sign?.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign?.type === 'time' && stamp !== undefined ? <time className="ko-time" {...dateAttributes(stamp)}>{sign.text}</time> : null}</span>
           {canArchive(row) && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={`${row.archived ? 'Restore' : 'Archive'} ${row.name ?? 'New topic'}`} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? 'restore' : 'archive'}</button>}
         </span>
       </div>
@@ -144,11 +143,11 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     setMarked(all[next]);
   }}>
     <div className={`ko-row ko-topic ko-topic-all${props.current === props.all ? ' ko-topic-current' : ''}`} id={`${id}-0`} role="option" data-topic-colour="new" aria-selected={mark === props.all} aria-current={child ? undefined : props.current === props.all} onClick={() => props.onShow(props.all)}><span className="ko-topic-name">Inbox</span></div>
-    <div role="presentation">{groups.flatMap(({ title, members }) => {
+    <div role="presentation">{groups.flatMap(({ day, title, members }) => {
       const views = members.map(({ row }) => displayed.get(row.id));
       if (!title) return views;
       const eligible = members.map(entry => entry.row).filter(row => canArchive(row) && !row.archived);
-      return [<div key={'date:' + members[0].row.id} className="ko-topic-date" role="presentation">{title}{eligible.length > 0 && <button type="button" className="ko-topic-act" tabIndex={-1} onClick={() => { for (const row of eligible) props.onArchive(row.id, true); }}>archive all</button>}</div>, ...views];
+      return [<div key={'date:' + members[0].row.id} className="ko-topic-date" role="presentation">{day === undefined ? title : <time className="ko-topic-day" {...dateAttributes(day, 'day')}>{title}</time>}{eligible.length > 0 && <button type="button" className="ko-topic-act" tabIndex={-1} onClick={() => { for (const row of eligible) props.onArchive(row.id, true); }}>archive all</button>}</div>, ...views];
     })}</div>
     {unfiled}
     {(label >= 0 || hidden.length > 0) && <>

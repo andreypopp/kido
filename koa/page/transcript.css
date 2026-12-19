@@ -8,7 +8,6 @@
 #items .ko-unread{position:absolute;left:0;right:0;top:0;transform:translateY(-50%);margin:0;padding-inline:0}
 .ko-prose{position:relative}
 .user.ko-band{margin-inline:calc(var(--side) * -1);color:var(--ko-fg);display:flow-root}
-.user .message-time>:is(.ko-time,.waiting-mode){min-width:9ch;text-align:right}
 .user.waiting{background:color-mix(in srgb,var(--ko-fg) 5%,transparent);color:var(--secondary)}
 .user.waiting::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--faint-text)}
 .waiting .thumbs,.waiting .paths code{opacity:.5}
@@ -66,14 +65,19 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 .ko-prose>:first-child,.ko-prose>:first-child>:first-child{margin-top:0}
 .ko-prose>:last-child :last-child{margin-bottom:0}
 #items>.assistant>.msg :is(pre,table){overflow-wrap:normal}
+#items .ko-prose table{display:block;width:max-content;max-width:100%;overflow:auto}
 .ko-run.ko-run-open>.ko-run-steps>.step:last-child>.ko-run-body,.ko-run.ko-run-open>.ko-run-steps>.step:last-child>.ko-run-body>:last-child,.cmdrun .ft{margin-bottom:0}
 .notice-plain{white-space:pre-wrap}
-.message-time{float:right;margin-inline-start:round(calc(var(--px) * 14),1px);white-space:nowrap;user-select:none}
-.message-time>:is(.ko-time,.waiting-mode){display:inline-block;font:var(--fs-mini)/0 var(--code)}
+.message-time{float:right;margin-inline-start:round(calc(var(--px) * 14),1px);text-align:end;white-space:nowrap;user-select:none}
+.message-time>:is(.ko-time,.waiting-mode){display:inline-block;font:var(--fs-mini)/0 var(--prose);font-variant-numeric:tabular-nums}
+.user:not([data-preview]) .message-time>:is(.ko-time,.waiting-mode){min-width:min(9ch,5.4em)}
 .message-time:has(+pre.message-box){font:var(--fs-small)/var(--lh-code) var(--code)}
 .message-time:has(+table.message-box){padding-top:var(--s-1)}
 .ko-prose :is(p,h1,h2,h3,h4,h5,h6):has(>.message-time),.ko-prose:has(>.message-time){display:flow-root}
-.ko-prose li:has(>.message-time){display:flow-root list-item}
+.ko-prose li:has(>.message-time){position:relative;list-style-type:none}
+.ko-prose li:has(>.message-time)::before{position:absolute;inset-inline-end:100%;margin-inline-end:var(--s-4);color:var(--secondary)}
+.ko-prose ul>li:has(>.message-time)::before{content:'';top:calc(.5lh - var(--s-2) / 2);width:var(--s-2);aspect-ratio:1;border-radius:50%;margin-inline-end:calc(var(--s-4) + round(calc(var(--px) * 3),1px));background:currentColor}
+.ko-prose ol>li:has(>.message-time)::before{content:counter(list-item) '.'}
 .message-time+.message-box{margin-top:0}
 .message-box+*{clear:right}
 table.message-box{display:block;overflow:auto;overflow-wrap:normal}

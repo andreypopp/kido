@@ -1,8 +1,9 @@
+import { dateAttributes } from '../../../webview/ui/date-label.ts';
 import { noticeOf, noticeText, sessionFields, type NoticeData } from '../steps.ts';
 import { dots } from '../working.ts';
 import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
-import { prose, messageTime, decoratePaths, timestamp } from './row-text.ts';
+import { prose, messageTime, decoratePaths, timeNode, timestamp } from './row-text.ts';
 import { fold, bareRun, thumbnails } from './row-run.ts';
 import type { Done, Row } from './rows.ts';
 
@@ -12,7 +13,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
   if (result?.type === 'compaction' && result.state.type === 'running') {
     const { row: run, line, sum } = bareRun(); run.classList.remove('transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
-    line.append(node('time', timestamp(at), 'ko-time')); return bodyOnly ? sum : run;
+    line.append(timeNode(at, timestamp(at))); return bodyOnly ? sum : run;
   }
   const row = node('div', undefined, 'nrow');
   if (content.type === 'summary' || content.type === 'digest') {
@@ -21,7 +22,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?
     const lead = content.type === 'summary' ? lf < 0 ? content.text : content.text.slice(0, lf) : content.lead;
     const line = node('div', undefined, 'ko-run-line'), summary = node('span', undefined, 'ko-run-summary'), mark = node('span', '›', 'ko-run-mark');
     const first = node('span', lead);
-    summary.append(data.name + ' · ', first); line.append(mark, summary, node('time', timestamp(at), 'ko-time'));
+    summary.append(data.name + ' · ', first); line.append(mark, summary, timeNode(at, timestamp(at)));
     const body = node('div', undefined, 'ko-run-steps');
     const show = () => {
       if (body.firstChild) return;
@@ -53,7 +54,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?
       mono ? 'ko-path' : '')); details.append(pair); }
   } else { shown.textContent = text; shown.classList.add('notice-plain'); }
   if (bodyOnly) { if (level === 'error') shown.classList.add('ko-run-error'); if (details) shown.append(details); return shown; }
-  line.append(shown, node('time', timestamp(at), 'ko-time')); row.append(line);
+  line.append(shown, timeNode(at, timestamp(at))); row.append(line);
   if (details) row.append(details);
   else if (!result || result.type === 'compaction') {
     const lines = text.split(/\r\n?|\n/).length;
@@ -71,7 +72,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false, mounted?
 export function commandRun(ctx: Ctx, value: BashValue, key: string) {
   const view = node('div', undefined, 'ko-run cmdrun'), line = node('div', undefined, 'ko-run-line');
   const bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
-  const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('span');
+  const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('time');
   meta.append(outcome, time); line.append(bang, command, count, meta);
   const output = node('div', undefined, 'ko-run-steps'), pre = node('pre', undefined, 'ko-run-output'), footer = node('div', undefined, 'ft');
   output.append(pre, footer);
@@ -88,7 +89,8 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
     setText(outcome, result.cancelled ? 'cancelled' : failed ? 'exit ' + result.exit : '');
     outcome.className = 'ex' + (failed && !result.cancelled ? ' ko-run-error' : '');
     outcome.hidden = !outcome.textContent;
-    setText(time, timestamp('phase' in value ? value.ended : value.at));
+    const at = 'phase' in value ? value.ended : value.at;
+    setText(time, timestamp(at)); Object.assign(time, dateAttributes(at));
     if (text !== previous) {
       setText(pre, text);
       if (previous === undefined) { ctx.tails.add(pre); ctx.schedule(); }
@@ -198,11 +200,26 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       }
       case 'title': {
         const name = ctx.host.topicName(row.topic), topic = row.topic, stamp = row.at === undefined ? undefined : timestamp(row.at, undefined, 'thread');
-        if (!fresh(topic, JSON.stringify([name, stamp, row.unread]))) return false;
+        const archive = ctx.host.topicArchive(topic);
+        if (!fresh(topic, JSON.stringify([name, stamp, row.unread, archive]))) return false;
         const carrier = node('div', undefined, 'ko-topic-carrier'), title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
-        button.onclick = () => ctx.host.showTopic(topic); title.append(button);
+        const label = node('span', name, 'ko-thread-name'), chevron = node('span', '', 'ko-topic-chevron');
+        chevron.setAttribute('aria-hidden', 'true');
+        button.replaceChildren(label, chevron);
+        button.onclick = () => {
+          if (button.hasAttribute('aria-haspopup')) ctx.host.openInboxTopics(button); else ctx.host.showTopic(topic);
+        };
+        title.append(button);
         if (row.unread) title.append(node('span', String(row.unread), 'ko-thread-count'));
-        if (stamp !== undefined) title.append(node('time', stamp, 'ko-thread-time'));
+        if (archive) {
+          const label = archive.archived ? 'Restore' : 'Archive';
+          const action = node('button', label.toLowerCase(), 'ko-topic-act ko-title-act');
+          action.type = 'button'; action.tabIndex = 0; action.setAttribute('aria-label', label + ' ' + name);
+          action.toggleAttribute('data-unavailable', !archive.available);
+          action.onclick = event => { event.stopPropagation(); ctx.host.archiveTopic(topic, !archive.archived, event.detail === 0); };
+          title.append(action);
+        }
+        if (row.at !== undefined && stamp !== undefined) title.append(timeNode(row.at, stamp, 'ko-thread-time'));
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }

@@ -1168,6 +1168,16 @@ shorter; a first code fence, table or thumbnail row ends before the
 time's column as a whole, so the time never covers code. Find, copy,
 quoting and the streaming reveal exclude the time.
 
+Every date and time that koa shows, a message's time, a waiting
+row's word, a thread's time, the widget's times and date headers, the
+session picker's dates and a job's start, is in the prose face with
+tabular digits, at its own size; durations stay as they are (user
+decision). Each one has the exact local date and time as its
+`title`, from `Intl.DateTimeFormat` in the user's locale (a date
+header: the date alone). In a topic's chat the time sizes to its
+text, so no row has less room than before; the Inbox has a fixed
+column for its short labels (design rulings).
+
 The page makes one id for each send (a UUID, as a messenger's client
 id), also for an idle prompt, a `!` command and a built-in command
 that writes a row, so a waiting row shows before any answer and the
@@ -2589,7 +2599,8 @@ than the limit it cuts at the limit. Every cut message has a "show
 more" control under its text, which opens it whole in place and
 reads nothing; a message that fits has none. A find match inside a
 cut opens it the same way. A time is a clock time for
-today and the widget's day label for an earlier day.
+today and the widget's day label for an earlier day, in a fixed
+column on one line.
 
 The Inbox reads nothing: no scroll, focus, "show more" or find marks a
 post read (user decision). A click in a thread shows its topic,
@@ -2602,12 +2613,16 @@ option in a shown post writes the quote and the answer to that
 thread's draft and focuses its field; it does not send and does not
 switch.
 
-The order of the threads is the newest activity first, taken when
-the Inbox is shown, and it holds until the Inbox is shown again, so
-a thread does not move when it gets a reply (design ruling).
-`koa/page/topics.ts` keeps it (`inbox`, `leaveInbox`): a topic that
-comes during the visit goes to the top, and a topic that leaves the
-live list goes from it. A selection switch, a session switch and a
+The threads stand in the widget's order of the live topics, one
+order for both (user rule): the topic's time from the state, newest
+first, with the widget's day groups. It is taken when the Inbox is
+shown and holds until the Inbox is shown again or left, so a thread
+does not move when it gets a reply (design ruling); while the Inbox
+is shown the widget's live order holds with it, and both change
+together. `koa/page/topics.ts` keeps the visit (`inbox`,
+`leaveInbox`): a topic that comes during the visit joins as it joins
+the widget's held list, and a topic that leaves the live list goes
+from it. A selection switch, a session switch and a
 child view end the visit. The Inbox opens at its top as a reader;
 it does not follow its end and keeps no saved position.
 
@@ -2654,25 +2669,37 @@ switch (user report). In the wide form the Inbox has a title line in
 flow at its top, as a topic's chat has, and the composer follows it.
 
 The name of the thread at the top stays in sight while the user
-scrolls (design ruling). In a wide pane the title is `position:
-sticky` at the pane's inset top. The rows are absolute and windowed,
-so no element holds a whole thread: the title's row keeps its
-measured height, and a carrier in it reaches from the title to the
-bottom of the thread's reply field, from the table; the title sticks
-inside the carrier. So the browser, not a script, moves the title: a
+scrolls, in the wide and the narrow form alike (design ruling; user
+rule for narrow: a name never crosses the head, it pushes the one
+before it up and becomes the head). The title is `position: sticky`
+at the pane's inset top. The rows are absolute and windowed, so no
+element holds a whole thread: the title's row keeps its measured
+height, and a carrier in it reaches from the title to the bottom of
+the thread's reply field, from the table; the title sticks inside
+the carrier. So the browser, not a script, moves the title: a
 position that the page writes in its frame follows an asynchronous
 scroll late, and the title would jitter. The browser also pushes the
-title off when the thread ends. The stuck title changes no layout;
-it has the opaque page fill, and its 1 px line and a shadow under it
-show while it is not at its flow place, also while it leaves. The host's top inset is
-paper in every view: one fixed strip with the page fill, over the
-pane's whole width and under `#topics` and the popups, so no row
-shows above a head ("The top inset is paper" in the notes). In a
-narrow pane no title sticks: the pinned line names the last thread
-whose title has reached the line's bottom edge, from the table in the
-same frame, and keeps that name through the gap before the next
-title; it shows the agent's name only above the first title (user
-decision: once a thread is named, the line never falls back).
+title off when the thread ends, with its line and shadow; in the gap
+before the next title nothing stands at the top. The stuck title
+changes no layout; it has the opaque page fill, and its 1 px line
+and a shadow under it show while it is not at its flow place, also
+while it leaves. In a wide pane the line and the shadow run on past
+the column's right edge into the gap before the widget, less 4 px,
+and fade out there; the fill stays the column's width, and the
+transcript lets a row overflow sideways only while a title is stuck
+(a wide table scrolls inside the text width). In a narrow pane the
+stuck title is the head: it carries the chevron of the popup and the
+marks at the right, and a title that is not stuck shows its count
+and time instead; the agent's name heads the list above the first
+title in the same way. The host's top inset is paper in every view:
+one fixed strip with the page fill, over the pane's whole width and
+under `#topics` and the popups, so no row shows above a head ("The
+top inset is paper" in the notes).
+
+In a narrow pane the chat has the pane's whole width: no measure cap
+and no reserved gutter. Every band, field and head runs from edge to
+edge, and the text, the times and the marks keep the side inset from
+both edges (user decision; design ruling).
 
 The Inbox's title is the agent's name after an "@": the session's
 name as the terminal title shows it, "koa" when it has none, and it
@@ -2688,10 +2715,25 @@ the room first: the agent's name shortens to "@", four characters and
 "…", then the name and "/" go when the topic would get less than
 6ch, and only then is the topic cut. The marks at the line's right
 keep their width. A chat with no title and a child's view have no
-link: a child's path row is its breadcrumb.
+link: a child's path row is its breadcrumb. Where a click on the name
+opens the topics popup (the narrow form), a faint "⌄" follows that
+name, as the app's session title has; it is part of the name's
+button, is never cut, and a thread's title in flow has none.
 
-No head shows the band's bar: a topic's title line, a stuck thread
-title and the narrow pinned line, in every view and state (user
+A topic's name in the transcript, its chat's title and a thread's
+title, has an "archive" or "restore" control after it, the widget's
+own control and action. Its place is reserved, so the name never
+moves; it shows while the pointer is over the title row or it has
+the focus, and always without hover. It is absent where the widget
+offers none (a working or waiting topic, a provisional one). An
+archived thread leaves the Inbox at once: the rows above it keep
+their place, and when its title was stuck the next title lands at
+the top; the room that this needs at the end goes only when its
+removal moves no row in view. A chat that archives its own topic
+stays and offers "restore".
+
+No head shows the band's bar: a topic's title line and a stuck thread
+title, in every view and state (user
 decision); the bars stay on the messages and the reply fields. While
 content is behind a head, its 1 px line shows with a shadow under
 it, a fixed gradient of the designer's whose opacity follows the
@@ -2807,7 +2849,8 @@ decision).
 
 The order holds, so that a row never moves under the user: while the
 pointer is over the list, during a drag, a rename and while the list
-has the keyboard's mark, while the narrow form's popup is open, and
+has the keyboard's mark, while the narrow form's popup is open, while
+the Inbox is shown (its live order, with the Inbox's), and
 during a Control-Tab walk until Control goes up. The list
 (`webview/ui/topics-list.tsx`) owns that hold. A new row that comes
 during a hold joins the end of its group, except for a provisional

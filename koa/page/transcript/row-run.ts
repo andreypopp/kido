@@ -1,3 +1,4 @@
+import { dateAttributes } from '../../../webview/ui/date-label.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, type StepInput } from '../steps.ts';
 import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../records.ts';
 import { pathArg, type Attachment, type Ref, type WireItem } from '../../koa-records.ts';
@@ -212,6 +213,7 @@ function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo
   const error = stepFailed(step) || info.failed, result = info.aborted ? 'aborted' : '';
   setText(marks.result, result); marks.result.className = error ? 'ko-run-error' : '';
   setText(marks.time, step.kind !== 'block' ? timestamp(step.item.at) : (result ? ' ' : '') + duration(stepDuration(step, !!info.aborted)));
+  marks.time.title = step.kind === 'block' ? '' : dateAttributes(step.item.at).title ?? '';
   marks.time.className = 'ko-time' + (step.kind === 'block' && !info.card && error ? ' ko-run-error' : '');
 }
 
