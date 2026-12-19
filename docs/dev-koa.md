@@ -260,7 +260,10 @@ The layers for a topic rule:
   `TranscriptArchive` and `InboxArchive` (the archive control and an
   archived thread's removal) and `TopicChevrons` (the popup's
   chevron) and `KoaDateLabels` (dates in prose, their column and
-  baseline). The list's
+  baseline) and `InboxPopupToggle` and `InboxTopicPopupToggle` (the
+  popup's toggles and their glyph's ink) and `ArchiveTitleBaselines`
+  (the archive label on the name's baseline) and `InboxTopicOrder`
+  (the Inbox in the widget's order). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 

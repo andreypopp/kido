@@ -3,8 +3,8 @@ import type { TopicRow } from './topic-row.ts';
 import { TopicArchive } from './topic-archive.tsx';
 import { TopicChevron } from './topic-chevron.tsx';
 
-type Title = { type: 'inbox'; agent: string; popup?: { expanded: boolean; open(word: HTMLElement): void } } | { type: 'topic'; agent: string; row: TopicRow; onInbox(): void; onArchive?(id: string, archived: boolean, keyboard: boolean): void; inboxHref?: string;
-  popup?: { marks: ReactNode; expanded?: boolean; open(word: HTMLElement): void } };
+type Title = { type: 'inbox'; agent: string; popup?: { expanded: boolean; open(opener: HTMLElement, word?: HTMLElement): void } } | { type: 'topic'; agent: string; row: TopicRow; onInbox(): void; onArchive?(id: string, archived: boolean, keyboard: boolean): void; inboxHref?: string;
+  popup?: { marks: ReactNode; expanded?: boolean; open(opener: HTMLElement, word?: HTMLElement): void } };
 
 export function TopicTitle(props: Title): ReactNode {
   const line = useRef<HTMLDivElement>(null), separator = useRef<HTMLSpanElement>(null);
@@ -55,8 +55,9 @@ export function TopicTitle(props: Title): ReactNode {
   if (props.type === 'inbox') {
     const popup = props.popup;
     return popup ? <div className="ko-topic-carrier"><div className="ko-topics-line ko-agent-title">
-      <button type="button" className="ko-topics-line-open" aria-haspopup="dialog" aria-expanded={popup.expanded}
-        onClick={event => popup.open(event.currentTarget)}>{caption}<TopicChevron /></button>
+      <span className="ko-inbox-chevron"><button type="button" aria-label="Topics" aria-haspopup="dialog" aria-expanded={popup.expanded}
+        onClick={event => popup.open(event.currentTarget, event.currentTarget.closest<HTMLElement>('.ko-agent-title') ?? event.currentTarget)}>
+        <span className="ko-topic-back"><TopicChevron /></span></button></span>{caption}
     </div></div> : <div className="ko-topics-line ko-agent-title">{caption}</div>;
   }
   const { row, popup } = props;
@@ -72,9 +73,10 @@ export function TopicTitle(props: Title): ReactNode {
     <span ref={minimum} className="ko-topic-title-probe" aria-hidden="true">@{shortAgent}</span>
     <span ref={fullTopic} className="ko-topic-title-probe" aria-hidden="true">{name}</span>
     <span ref={minimumTopic} className="ko-topic-title-probe ko-topic-title-min" aria-hidden="true" />
-    {popup ? <div className="ko-topic-title-main">
-      <button type="button" className="ko-topics-line-open" tabIndex={0} aria-haspopup="dialog" aria-expanded={popup.expanded ?? false} onClick={event => popup.open(line.current ?? event.currentTarget)}>{topic}<TopicChevron /></button>
-      {archive}{popup.marks}
-    </div> : <>{topic}{archive}</>}
+    <div className="ko-topic-title-main">
+      {popup ? <button type="button" className="ko-topics-line-open" tabIndex={0} aria-haspopup="dialog" aria-expanded={popup.expanded ?? false}
+        onClick={event => popup.open(event.currentTarget, line.current ?? event.currentTarget)}>{topic}<TopicChevron /></button> : topic}
+      {archive}{popup?.marks}
+    </div>
   </div>;
 }

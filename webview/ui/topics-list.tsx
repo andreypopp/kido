@@ -5,7 +5,7 @@ import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
 const archiveControl = Symbol();
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(word: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -64,9 +64,9 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       <span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span>
     </span>;
     if (!isAll && current) return <TopicTitle type="topic" agent={props.agent ?? 'koa'} row={current} inboxHref={props.inboxHref} onInbox={() => props.onShow(props.all)} onArchive={props.onTitleArchive ?? props.onArchive}
-      popup={{ marks, expanded: props.popupOpen, open: word => props.onOpen?.(word) }} />;
+      popup={{ marks, expanded: props.popupOpen, open: (opener, word) => props.onOpen?.(opener, word) }} />;
     if (child) return <button type="button" tabIndex={-1} className="ko-topics-line ko-topics-line-all ko-topics-line-child"
-      aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>{marks}</button>;
+      aria-haspopup="dialog" aria-expanded={props.popupOpen ?? false} onClick={event => props.onOpen?.(event.currentTarget)}>{marks}</button>;
     return null;
   }
   const all: (string | typeof archiveControl)[] = [props.all, ...ids];

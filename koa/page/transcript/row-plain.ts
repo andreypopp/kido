@@ -203,13 +203,15 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         const archive = ctx.host.topicArchive(topic);
         if (!fresh(topic, JSON.stringify([name, stamp, row.unread, archive]))) return false;
         const carrier = node('div', undefined, 'ko-topic-carrier'), title = node('div', undefined, 'ko-topic-group'), button = node('button', name);
-        const label = node('span', name, 'ko-thread-name'), chevron = node('span', '', 'ko-topic-chevron');
-        chevron.setAttribute('aria-hidden', 'true');
-        button.replaceChildren(label, chevron);
-        button.onclick = () => {
-          if (button.hasAttribute('aria-haspopup')) ctx.host.openInboxTopics(button); else ctx.host.showTopic(topic);
-        };
-        title.append(button);
+        const chevron = node('span', undefined, 'ko-inbox-chevron'), menu = node('button');
+        const icon = node('span', '⌄', 'ko-topic-chevron'), hang = node('span', undefined, 'ko-topic-back');
+        icon.setAttribute('aria-hidden', 'true'); hang.append(icon);
+        menu.setAttribute('aria-label', 'Topics'); menu.setAttribute('aria-haspopup', 'dialog'); menu.setAttribute('aria-expanded', 'false'); menu.tabIndex = 0;
+        menu.append(hang); chevron.append(menu);
+        menu.onclick = () => ctx.host.openInboxTopics(menu);
+        button.replaceChildren(node('span', name, 'ko-thread-name'));
+        button.onclick = () => ctx.host.showTopic(topic);
+        title.append(chevron, button);
         if (row.unread) title.append(node('span', String(row.unread), 'ko-thread-count'));
         if (archive) {
           const label = archive.archived ? 'Restore' : 'Archive';

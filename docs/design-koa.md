@@ -2688,10 +2688,11 @@ the column's right edge into the gap before the widget, less 4 px,
 and fade out there; the fill stays the column's width, and the
 transcript lets a row overflow sideways only while a title is stuck
 (a wide table scrolls inside the text width). In a narrow pane the
-stuck title is the head: it carries the chevron of the popup and the
+stuck title is the head: it carries the toggle of the popup and the
 marks at the right, and a title that is not stuck shows its count
 and time instead; the agent's name heads the list above the first
-title in the same way. The host's top inset is paper in every view:
+title in the same way. A thread's title has no underline, in flow or
+stuck, and a click on it shows its topic, in both forms. The host's top inset is paper in every view:
 one fixed strip with the page fill, over the pane's whole width and
 under `#topics` and the popups, so no row shows above a head ("The
 top inset is paper" in the notes).
@@ -2715,14 +2716,18 @@ the room first: the agent's name shortens to "@", four characters and
 "…", then the name and "/" go when the topic would get less than
 6ch, and only then is the topic cut. The marks at the line's right
 keep their width. A chat with no title and a child's view have no
-link: a child's path row is its breadcrumb. Where a click on the name
-opens the topics popup (the narrow form), a faint "⌄" follows that
-name, as the app's session title has; it is part of the name's
-button, is never cut, and a thread's title in flow has none.
+link: a child's path row is its breadcrumb. In the narrow form the
+topic's name opens the topics popup, and a second click closes it: a
+faint "⌄" follows that name, as the app's session title has; it is
+part of the name's button and is never cut. In the narrow Inbox the
+popup has its own button, named "Topics", in the place of the "‹":
+the same glyph, "›" while the popup is closed and "⌄" while it is
+open, turned about its ink's centre; there the agent's name is plain
+text and a thread's name has no chevron (user decisions).
 
 A topic's name in the transcript, its chat's title and a thread's
-title, has an "archive" or "restore" control after it, the widget's
-own control and action. Its place is reserved, so the name never
+title, has an "archive" or "restore" control after it, on the name's
+baseline, the widget's own control and action. Its place is reserved, so the name never
 moves; it shows while the pointer is over the title row or it has
 the focus, and always without hover. It is absent where the widget
 offers none (a working or waiting topic, a provisional one). An

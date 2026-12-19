@@ -36,7 +36,6 @@ type Env = Host & {
   presentationReady(): boolean;
   applyDockResize(): void;
   rendered(): void;
-  wideTopics(): boolean;
 };
 type Mounted = { row: Row; view: RowView };
 type Send = { clear?: () => void; placed?: SendPlacement & { phase: 'pending' | 'reported' | 'delivered' } };
@@ -212,8 +211,16 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const observeNext = new Set<HTMLElement>();
   let resizing = false, observeFrame: number | undefined;
   const resizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
-    for (const { target } of entries) if (target instanceof HTMLElement) marked.add(target);
-    if (!marked.size || !fontsReady) return;
+    let changed = false;
+    for (const { target } of entries) if (target instanceof HTMLElement) {
+      const known = target.dataset.key && heights.get(target.dataset.key);
+      if (known && known.exact && target.getBoundingClientRect().height === known.px) continue;
+      marked.add(target);
+      changed ||= !!(known && known.exact) || bound.type === 'view';
+    }
+    const ending = scroll.mode.kind === 'landing' && scroll.mode.target.at === 'end';
+    if ((!marked.size && !ending) || !fontsReady) return;
+    if ((!changed && !ending) || scopeKey(scroll.scope) !== scopeKey(bound)) { schedule(); return; }
     resizing = true;
     try { render(); } finally { resizing = false; }
     if (observeNext.size && observeFrame === undefined) observeFrame = requestAnimationFrame(() => {
@@ -452,7 +459,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     allowance = !allowance || acted || reduced.moved ? { base: docked, held: docked } : { base: allowance.base, held: Math.max(allowance.held, docked) };
     const width = element('items').clientWidth, lh = parseFloat(getComputedStyle(element('items')).lineHeight);
     const gauge = getComputedStyle(element('gauge')), inset = parseFloat(gauge.top) || 0, title = parseFloat(gauge.maxWidth) || 0;
-    const ending = parseFloat(gauge.height) || 0, wide = env.wideTopics();
+    const ending = parseFloat(gauge.height) || 0;
     if (inset !== metrics.inset) endSlide();
     if (width !== metrics.width || lh !== metrics.lh || title !== metrics.title || ending !== metrics.ending) {
       endSlide();
@@ -548,15 +555,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const flowTop = stored - origin, edge = flowTop + inset;
     const thread = threadAt(view, rowAt(layout, edge));
     const stuck = thread && layout.tops[thread.title] <= edge && edge < rowBottom(thread.reply) ? view.rows[thread.title].key : undefined;
-    for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') {
-      const shown = row.key === stuck;
-      el.classList.toggle('ko-topic-stuck', shown);
-      const name = el.querySelector('.ko-topic-group>button:not(.ko-title-act)');
-      const popup = !wide && shown, chevron = name?.querySelector('.ko-topic-chevron');
-      if (popup) name?.setAttribute('aria-haspopup', 'dialog'); else name?.removeAttribute('aria-haspopup');
-      const glyph = popup ? '⌄' : '';
-      if (chevron && chevron.textContent !== glyph) chevron.textContent = glyph;
-    }
+    for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') el.classList.toggle('ko-topic-stuck', row.key === stuck);
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
     const g = geometry(stored, viewport, origin, placement.max), focus = env.focused(), dock = viewport - env.dock();

@@ -130,7 +130,7 @@ test('review C3 selection actions retain destination composer focus', async () =
   const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);renderDirty();focusReply(A)');
   const tab=()=>app.listeners.get('keydown')?.({key:'Tab',ctrlKey:true,target:app.context.document.activeElement,preventDefault(){}});
   tab();assert.equal(evaluate('bottomEditor.hasFocus()'),true);const first=evaluate('activeTopic()');tab();assert.notEqual(evaluate('activeTopic()'),first);
-  evaluate("showTopic('all');renderDirty();element('messages').focus();transcript.rowEl('title:aaaaaaaa').querySelector('.ko-topic-group').children[0].onclick()");assert.equal(evaluate('bottomEditor.hasFocus()'),true);
+  evaluate("showTopic('all');renderDirty();element('messages').focus();transcript.rowEl('title:aaaaaaaa').querySelector('.ko-thread-name').parentElement.onclick()");assert.equal(evaluate('bottomEditor.hasFocus()'),true);
   evaluate("showTopic('all');renderDirty();focusReply(A);window.topicsShown.onShow('bbbbbbbb')");assert.equal(evaluate('bottomEditor.hasFocus()'),true);
 });
 test('review C4 assistant visibility excludes the reply decoration', async () => {
@@ -392,9 +392,9 @@ test('Inbox renders one stable thread per live topic and opens a thread on click
   assert.equal(evaluate("element('dock').parentElement === element('transcript')"), true);
   evaluate("window.order=transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key).join();apply({...state,topics:state.topics.map(topic=>topic.id==='aaaaaaaa'?{...topic,name:'Renamed Alpha',colour:2,at:1e6}:topic)});renderDirty()");
   assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key).join()===window.order"), true);
-  assert.equal(evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-topic-group').firstElementChild.textContent"), 'Renamed Alpha');
+  assert.equal(evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-thread-name').textContent"), 'Renamed Alpha');
   assert.equal(evaluate("replyEl('aaaaaaaa').parentElement.dataset.topicColour"), '2');
-  evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-topic-group').firstElementChild.onclick();renderDirty()");
+  evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-thread-name').parentElement.onclick();renderDirty()");
   assert.equal(evaluate('activeTopic()'), A);
 });
 

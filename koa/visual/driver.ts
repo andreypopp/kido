@@ -27,7 +27,7 @@ function near(actual: number, expected: number, accuracy: number, message = ""):
 function requireLess(a: number, b: number, message = ""): void { require(a < b, message); }
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
-const topicPopupButton = '#topics > button.ko-topics-line,#inbox-title .ko-agent-title>.ko-topics-line-open,#topics .ko-topic-title-main > .ko-topics-line-open';
+const topicPopupButton = '#topics > button.ko-topics-line,#inbox-title .ko-inbox-chevron button,#topics .ko-topic-title-main > .ko-topics-line-open';
 const interceptTopicState = `const Source = EventSource;
   window.EventSource = class extends Source { constructor(...args) { super(...args); window.topicsSource = this; this.addEventListener('message', event => { const record = JSON.parse(event.data); if (record.type === 'state') window.topicsState = record; }); } };`;
 async function captureThemes(context: Context, name: string) {
@@ -178,7 +178,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder'].includes(context.fixture)) {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
@@ -206,6 +206,195 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   ` + interceptTopicState;
   const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 850 }, [initial]);
   const push = (body: string) => js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${body};return true})()`);
+  if (context.fixture === 'ArchiveTitleBaselines') {
+    const sample = async (label: string, row: Locator) => {
+      const geometry = await row.evaluate(node => {
+        const name = node.querySelector('.ko-thread-name,.ko-topics-line-name'), action = node.querySelector('.ko-title-act');
+        if (!name || !action) throw Error('Missing title and action');
+        const baseline = (el: Element) => {
+          const pin = document.createElement('span'); pin.style.display = 'inline-block';
+          el.prepend(pin); const y = pin.getBoundingClientRect().top; pin.remove(); return y;
+        };
+        return { delta: baseline(action) - baseline(name), title: name.getBoundingClientRect().top - node.getBoundingClientRect().top,
+          row: node.getBoundingClientRect().height };
+      });
+      return { label, ...geometry };
+    };
+    const noUnderline = async (row: Locator) => {
+      const name = row.locator(':scope>button:not(.ko-title-act)'), decoration = () => name.evaluate(node => getComputedStyle(node).textDecorationLine);
+      equal(await decoration(), 'none', 'Inbox titles are not underlined at rest');
+      await name.hover();
+      equal(await decoration(), 'none', 'Inbox titles are not underlined on hover');
+    };
+    const probes = [];
+    for (const width of [1080, 420]) {
+      await web.setViewportSize({ width, height: 360 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${width === 420 ? 'narrow' : 'wide'}'`);
+      const first = web.locator('#items>.ko-topic-title-row .ko-topic-group').first();
+      await first.waitFor();
+      probes.push(await sample(width + ': in flow', first));
+      await noUnderline(first);
+      if (width === 1080) await captureThemes(context, 'flow');
+      await web.locator('#scroll').evaluate(node => {
+        const row = node.querySelector('#items>.ko-topic-title-row');
+        if (!row) throw Error('Missing first thread');
+        node.scrollTop = row.getBoundingClientRect().top + node.scrollTop + 1; node.dispatchEvent(new Event('scroll'));
+      });
+      const stuck = web.locator('#items>.ko-topic-stuck .ko-topic-group');
+      await stuck.waitFor({ timeout: 5000 });
+      probes.push(await sample(width + ': stuck', stuck));
+      await noUnderline(stuck);
+      if (width === 1080) await captureThemes(context, 'stuck');
+      await web.locator('#scroll').evaluate(node => {
+        const carrier = node.querySelector('#items>.ko-topic-stuck .ko-topic-carrier');
+        if (!carrier) throw Error('Missing sticky carrier');
+        node.scrollTop += carrier.getBoundingClientRect().bottom - 26;
+        node.dispatchEvent(new Event('scroll'));
+      });
+      await ready(web);
+      probes.push(await sample(width + ': pushed', stuck));
+      await web.locator('#scroll').evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+      await first.locator('.ko-thread-name').click();
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+      const title = web.locator('#topics>.ko-topic-title');
+      probes.push(await sample(width + ': topic', title));
+      if (width === 1080) { await title.locator('.ko-topics-line-name').hover(); await captureThemes(context, 'wide-topic'); }
+      const archive = (archived: boolean) => push(`const topic=new URLSearchParams(location.search).get('topic');
+        push({...topicsState,topics:topicsState.topics.map(row=>row.id===topic?{...row,archived:${archived}}:row)})`);
+      await archive(true);
+      await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act')?.textContent==='restore'");
+      probes.push(await sample(width + ': restore', title));
+      await archive(false);
+      await context.until(web, "document.querySelector('#topics>.ko-topic-title .ko-title-act')?.textContent==='archive'");
+      await web.getByRole('link', { name: 'Inbox', exact: true }).click();
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+    }
+    const off = probes.filter(row => Math.abs(row.delta) >= .5);
+    equal(off, [], 'Every title action aligns with the name baseline');
+    for (const probe of probes) equal([probe.title, probe.row], [9, 40], probe.label + ': the name and row stay in place');
+    context.captured.add('geometry');
+    return;
+  }
+  if (['InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle'].includes(context.fixture)) {
+    const narrow = context.fixture !== 'InboxHeaderUnderline', chevron = '#inbox-title .ko-inbox-chevron button';
+    await web.setViewportSize({ width: narrow ? 420 : 1080, height: 360 });
+    await context.until(web, `document.querySelector('#topics').dataset.form==='${narrow ? 'narrow' : 'wide'}'&&!!document.querySelector('#items .ko-topic-title-row')`);
+    const popup = web.locator('#topics>.ko-popup');
+    const glyphInk = async (glyph: string, label: string) => {
+      const target = web.locator(glyph), text = requireValue(await web.locator(label).boundingBox());
+      const image = decode(await web.screenshot());
+      const hidden = await web.addStyleTag({ content: glyph + '{visibility:hidden!important}' });
+      const paper = decode(await web.screenshot());
+      await hidden.evaluate(node => node.parentNode?.removeChild(node));
+      const scale = image.width / await js<number>(web, 'innerWidth'), box = requireValue(await target.boundingBox());
+      let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+      for (let y = Math.max(0, Math.floor((box.y - 4) * scale)); y < Math.ceil((box.y + box.height + 4) * scale); y++) {
+        for (let x = 0; x < Math.ceil(text.x * scale); x++) {
+          const i = (y * image.width + x) * 4;
+          if (Math.max(...[0, 1, 2].map(channel => Math.abs(image.rgba[i + channel] - paper.rgba[i + channel]))) > 8) {
+            left = Math.min(left, x); right = Math.max(right, x + 1);
+            top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+          }
+        }
+      }
+      const lowercase = await web.locator(label).evaluate(node => {
+        const canvas = document.createElement('canvas').getContext('2d');
+        if (!canvas) throw Error('Cannot measure x-height');
+        const style = getComputedStyle(node);
+        canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const metrics = canvas.measureText('x'), pin = document.createElement('span');
+        pin.style.display = 'inline-block'; node.prepend(pin);
+        const baseline = pin.getBoundingClientRect().top; pin.remove();
+        return baseline - (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+      });
+      return { left: left / scale, right: right / scale, text: text.x,
+        centreX: (left + right) / (2 * scale), centreY: (top + bottom) / (2 * scale), lowercase };
+    };
+    const hangingInk = async (glyph: string, name: string, where: string) => {
+      const ink = await glyphInk(glyph, name);
+      near(ink.text - ink.right, 6, .5, where + ': ink ends 6px before the text; ' + JSON.stringify(ink));
+      require(ink.left >= 5.5 && Number.isFinite(ink.left), where + ': ink begins at least 6px from the pane edge');
+      near(ink.centreY, ink.lowercase, 1, where + ': ink aligns with lowercase letters');
+      return ink;
+    };
+    const toggle = async (opener: Locator) => {
+      const inInbox = context.fixture !== 'InboxTopicPopupToggle', icon = opener.locator('.ko-topic-chevron');
+      const rotation = () => icon.evaluate(node => getComputedStyle(node).rotate);
+      equal(await opener.count(), 1, 'The header has one popup button');
+      equal(await opener.getAttribute('aria-expanded'), 'false');
+      if (inInbox) {
+        equal(await icon.textContent(), '⌄');
+        equal(await rotation(), '-90deg', 'The closed chevron points right');
+      }
+      const closed = context.fixture === 'InboxPopupToggle'
+        ? await hangingInk(chevron + ' .ko-topic-chevron', '#inbox-title .ko-header-agent', 'Closed Inbox chevron') : undefined;
+      if (closed) await captureThemes(context, 'closed');
+      await opener.click();
+      await popup.waitFor({ timeout: 5000 });
+      equal(await opener.getAttribute('aria-expanded'), 'true');
+      if (inInbox) equal(await rotation(), 'none', 'The open chevron points down');
+      if (closed) {
+        const open = await hangingInk(chevron + ' .ko-topic-chevron', '#inbox-title .ko-header-agent', 'Open Inbox chevron');
+        near(open.centreX, closed.centreX, .5, 'The toggle keeps the same horizontal ink centre');
+        near(open.centreY, closed.centreY, .5, 'The toggle keeps the same vertical ink centre');
+      }
+      if (context.fixture === 'InboxPopupToggle' || context.fixture === 'InboxTopicPopupToggle') await captureThemes(context, 'open');
+      await opener.click();
+      await ready(web);
+      equal(await popup.count(), 0, 'A second click on the same header closes its popup');
+      equal(await opener.getAttribute('aria-expanded'), 'false');
+      if (inInbox) equal(await rotation(), '-90deg', 'Closing restores the right chevron');
+    };
+    if (context.fixture === 'InboxPopupToggle') await toggle(web.locator(chevron));
+    else if (['InboxHeaderGlyphs', 'InboxTopicPopupToggle'].includes(context.fixture)) {
+      const glyphs = context.fixture === 'InboxHeaderGlyphs';
+      if (glyphs) {
+        equal(await web.locator(chevron).count(), 1, 'The narrow Inbox has a chevron');
+        equal(await web.locator('#inbox-title .ko-header-agent .ko-topic-chevron').count(), 0, 'The Inbox agent name has no trailing chevron');
+        equal(await web.locator('#inbox-title .ko-header-agent').evaluate(node => node.closest('button') !== null), false, 'The agent name is plain text');
+      }
+      if (glyphs) await hangingInk(chevron + ' .ko-topic-chevron', '#inbox-title .ko-header-agent', 'Closed Inbox chevron');
+      await web.locator('#items .ko-topic-title-row .ko-topic-group>button:not(.ko-title-act)').first().click();
+      await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+      equal(await web.locator('.ko-inbox-chevron button:visible').count(), 0, 'Topic chat has no chevron');
+      if (glyphs) {
+        await hangingInk('#topics .ko-topic-back', '#topics .ko-header-agent', 'Narrow topic back chevron');
+        await web.setViewportSize({ width: 1080, height: 360 });
+        await context.until(web, "document.querySelector('#topics').dataset.form==='wide'");
+        await hangingInk('#topics .ko-topic-back', '#topics .ko-header-agent', 'Wide topic back chevron');
+      }
+      else await toggle(web.locator('#topics .ko-topics-line-open'));
+    } else {
+      await web.locator('#scroll').evaluate(node => {
+        const first = document.querySelector('#items .ko-topic-title-row');
+        if (!first) throw Error('Missing first thread title');
+        node.scrollTop += first.getBoundingClientRect().top + 35; node.dispatchEvent(new Event('scroll'));
+      });
+      const name = web.locator('#items>.ko-topic-stuck .ko-topic-group>button:not(.ko-title-act)');
+      await name.waitFor({ timeout: 5000 });
+      if (context.fixture === 'InboxHeaderUnderline') {
+        const decoration = () => name.evaluate(node => getComputedStyle(node).textDecorationLine);
+        equal(await decoration(), 'none');
+        await name.hover();
+        equal(await decoration(), 'none', 'A stuck Inbox name is not underlined on hover');
+        equal(await web.locator('.ko-inbox-chevron button:visible').count(), 0, 'Wide Inbox has no chevron');
+      } else {
+        const topic = await name.evaluate(node => node.closest('.row')?.getAttribute('data-key')?.slice(6));
+        const scroll = () => web.locator('#scroll').evaluate(node => node.scrollTop);
+        const before = await scroll();
+        equal(await name.locator('.ko-topic-chevron').count(), 0, 'The stuck Inbox name has no chevron');
+        await toggle(web.locator('#items>.ko-topic-stuck .ko-inbox-chevron button'));
+        equal(await scroll(), before, 'The chevron does not move the Inbox');
+        await name.click();
+        await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
+        equal(await js(web, "document.querySelector('#dock').dataset.selection"), 'topic', 'The stuck thread name opens its topic instead of Topics');
+        equal(await popup.count(), 0);
+        equal(await js(web, "new URLSearchParams(location.search).get('topic')"), topic);
+      }
+    }
+    context.captured.add('geometry');
+    return;
+  }
   if (context.fixture === 'InboxTopicOrder') {
     await context.until(web, "document.querySelectorAll('#items .ko-topic-title-row').length>=3");
     await web.mouse.move(400, 50);
@@ -244,6 +433,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     await context.until(web, "!!document.querySelector('#items>[data-key=\"title:f0f0f0f0\"]')");
     const added = await order();
     equal(added.inbox, added.widget, 'A newly listed topic enters the same held order');
+    await captureThemes(context, 'held');
     context.captured.add('order');
     return;
   }
@@ -618,7 +808,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       const range = document.createRange(); range.selectNodeContents(name);
       const ink = range.getBoundingClientRect(), shadow = getComputedStyle(node, '::after');
       return { top: row.top, end, height: row.height, ink: { left: ink.left, right: ink.right, top: ink.top, bottom: ink.bottom },
-        shadow: shadow.opacity, chevron: node.querySelector('.ko-topic-chevron')?.checkVisibility() ?? false,
+        shadow: shadow.opacity, chevron: node.querySelector('.ko-inbox-chevron button')?.checkVisibility() ?? false,
         count: node.querySelector('.ko-thread-count')?.checkVisibility() ?? false };
     });
     await context.until(web, "document.querySelectorAll('#items .ko-topic-group').length>=2");
@@ -865,7 +1055,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     const olderClock = document.createRange();
     olderClock.selectNodeContents(get(`${row('u0')} > .message-time .ko-time`));
     return {
-      left: [box(`${release} button`).left, box(`${user} .t`).left, firstLine.left, box(`${list} .ko-inbox-more`).left,
+      left: [box(`${release} .ko-thread-name`).left, box(`${user} .t`).left, firstLine.left, box(`${list} .ko-inbox-more`).left,
         box(`${reply} .ko-reply-rest`).left].map(x => x - field.left),
       bands: [box('#dock').left, box(release).left - parseFloat(getComputedStyle(get('#transcript')).paddingLeft), box(user).left, box(`${reply} .ko-reply`).left],
       timeEdges: [box(`${release} .ko-thread-time`).right, box(`${user} > .message-time`).right, stamp.right,
@@ -948,17 +1138,19 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   await web.setViewportSize({ width: 1080, height: 620 });
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=180;s.dispatchEvent(new Event('scroll'));return true})()");
   await context.until(web, `(()=>{const title=document.querySelector('#items .ko-topic-stuck .ko-topic-group');
-    return title?.textContent.startsWith('Release 0.32')&&getComputedStyle(title,'::after').opacity==='1'})()`);
+    return title?.querySelector('.ko-thread-name')?.textContent==='Release 0.32'&&getComputedStyle(title,'::after').opacity==='1'})()`);
   await capture('sticky');
 
   await web.setViewportSize({ width: 420, height: 640 });
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");
-  await context.until(web, "document.querySelector('#inbox-title .ko-header-agent')?.textContent==='@'+(topicsState.name||'koa')");
+  await context.until(web, `document.querySelector('#scroll').scrollTop===0
+    &&!document.querySelector('#items>.ko-topic-stuck')&&!!document.querySelector('#inbox-title .ko-inbox-marks')
+    &&document.querySelector('#inbox-title .ko-header-agent')?.textContent==='@'+(topicsState.name||'koa')`);
   await capture('narrow');
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
   await context.until(web, "document.querySelector('#items .ko-topic-stuck .ko-thread-name')?.textContent==='Release 0.32'");
   await capture('narrow-reading');
-  await web.locator('#items>.ko-topic-stuck .ko-topic-group>button[aria-haspopup]').click();
+  await web.locator('#items>.ko-topic-stuck .ko-inbox-chevron button').click();
   const date = web.locator('#topics .ko-popup .ko-topic-date').first();
   await date.hover();
   await capture('popup');
@@ -1253,7 +1445,7 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     equal(await header.locator('.ko-topic-chevron').count(), 0, 'Wide title has no popup chevron');
     await web.setViewportSize({ width: 520, height: 800 });
     await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
-    const popup = header.locator('button.ko-topics-line-open').first(), agentPopup = web.locator('#inbox-title .ko-agent-title button');
+    const popup = header.locator('button.ko-topics-line-open').first(), agentPopup = web.locator('#inbox-title .ko-inbox-chevron button');
     const check = async (popup: Locator) => {
       const chevron = popup.locator('.ko-topic-chevron');
       equal(await chevron.count(), 1, 'A narrow popup name is followed by one down chevron');
@@ -1273,9 +1465,10 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     await web.keyboard.press('Escape');
     await link.click();
     await agentPopup.waitFor();
-    await check(agentPopup);
+    equal(await agentPopup.getAttribute('aria-label'), 'Topics');
+    equal(await web.locator('#inbox-title .ko-header-agent .ko-topic-chevron').count(), 0);
     await captureThemes(context, 'agent');
-    const before = requireValue(await agentPopup.locator('.ko-header-agent').boundingBox());
+    const before = requireValue(await web.locator('#inbox-title .ko-header-agent').boundingBox());
     near(before.x, 20, .5, 'The agent name keeps its text edge');
     await web.setViewportSize({ width: 520, height: 360 });
     await web.locator('#scroll').evaluate(node => {
@@ -1283,24 +1476,25 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
       if (!title) throw Error('Missing first thread title');
       node.scrollTop += title.getBoundingClientRect().top + 10; node.dispatchEvent(new Event('scroll'));
     });
-    const stuck = web.locator('#items>.ko-topic-stuck .ko-topic-group>button[aria-haspopup]');
+    const stuck = web.locator('#items>.ko-topic-stuck .ko-inbox-chevron button');
     await stuck.waitFor();
-    await check(stuck);
+    equal(await stuck.getAttribute('aria-label'), 'Topics');
+    equal(await web.locator('#items>.ko-topic-stuck .ko-thread-name .ko-topic-chevron').count(), 0);
     await captureThemes(context, 'thread');
     await web.setViewportSize({ width: 450, height: 800 });
     await web.locator('#scroll').evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
     const longTitle = 'Stop the server on exit after the final connected client has left';
     await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,
       topics:topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,name:${JSON.stringify(longTitle)}}:row)})}))`);
-    await context.until(web, `document.querySelector('#items .ko-topic-group button')?.textContent===${JSON.stringify(longTitle)}`);
+    await context.until(web, `document.querySelector('#items .ko-thread-name')?.textContent===${JSON.stringify(longTitle)}`);
     await ready(web);
-    await check(agentPopup);
+    equal(await agentPopup.getAttribute('aria-label'), 'Topics');
     const titleLanes = await web.locator('#items .ko-topic-group:has(.ko-title-act):has(.ko-thread-time)').evaluateAll(rows => rows.map(row => {
-      const name = row.querySelector('button:not(.ko-title-act)'), count = row.querySelector('.ko-thread-count');
+      const name = row.querySelector(':scope>button:not(.ko-title-act)'), count = row.querySelector('.ko-thread-count');
       const time = row.querySelector('.ko-thread-time'), archive = row.querySelector('.ko-title-act');
       if (!name || !time || !archive) throw Error('Missing thread title lane');
       const gap = parseFloat(getComputedStyle(row).columnGap);
-      const range = document.createRange(); range.selectNodeContents(name);
+      const range = document.createRange(); range.selectNodeContents(name.querySelector('.ko-thread-name') ?? name);
       return { title: name.textContent, textWidth: range.getBoundingClientRect().width, boxWidth: name.getBoundingClientRect().width,
         end: name.getBoundingClientRect().right, available: time.getBoundingClientRect().left - archive.getBoundingClientRect().width
         - (count ? count.getBoundingClientRect().width + gap : 0) - 2 * gap };
@@ -1414,8 +1608,6 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     const topicBox = await word('#topics>.ko-topic-title .ko-header-agent'), arrowBox = await arrowInk();
     const hit = requireValue(await link.boundingBox());
     equal([hit.x, hit.y, hit.height], [0, 0, 40], form + ': the hit area starts at the pane edge and fills the unchanged title height');
-    near(topicBox.x - arrowBox.right, 6, .5, form + ': the arrow hangs 6px left of the text edge');
-    require(arrowBox.x >= 6, form + ': the arrow clears the pane edge by at least 6px');
     equal(await link.getAttribute('title'), 'Inbox');
     equal(await link.getAttribute('tabindex'), '0');
     await capture(form + '-short');

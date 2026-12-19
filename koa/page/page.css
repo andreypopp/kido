@@ -55,10 +55,10 @@ body:has(#topics[data-form=narrow]) #items :is(.ko-band-width-measure,.ko-topic-
 body:has(#topics[data-form=narrow]) .ko-topic-group>button:not(.ko-title-act){text-align:start}
 .ko-topic-group>button:not(.ko-title-act){display:flex;align-items:center}
 .ko-thread-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.ko-topic-group .ko-topic-chevron{display:none}
+.ko-topic-group>.ko-inbox-chevron{display:none}
+body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-topic-group>.ko-inbox-chevron{display:block}
 body:has(#topics[data-form=narrow]) .ko-topic-stuck :is(.ko-thread-count,.ko-thread-time){display:none}
 .ko-inbox-marks{color:var(--secondary);font:var(--fs-small)/var(--lh-ui) var(--prose)}
-body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-topic-chevron{display:inline}
 body:has(#topics[data-form=narrow]) .ko-topic-stuck .ko-topic-group>button:not(.ko-title-act){overflow:visible}
 body:has(#topics[data-form=narrow]) #inbox-title{position:relative;height:var(--h-title)}
 body:has(#topics[data-form=narrow]) #inbox-title .ko-topic-carrier{height:calc(var(--h-title) + var(--inbox-composer-height,0px))}
@@ -75,7 +75,8 @@ body:has(#topics[data-form=narrow]) :is(.ko-topic-title-row:not(.ko-topic-stuck)
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
 #items{isolation:isolate;--thread-time:round(calc(var(--px) * 64),1px)}
 #gauge{top:var(--ko-inset-top,0px);max-width:var(--h-title)}
-.ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg);gap:var(--s-4)}
+.ko-topic-group{margin-inline:calc(var(--side) * -1);background:var(--ko-bg);gap:var(--s-4);align-items:baseline}
+.ko-topic-group>:is(.ko-thread-count,.ko-thread-time,.ko-inbox-marks){align-self:center}
 body:has(#topics[data-form=wide]){--edge-overhang:calc(var(--s-6) - var(--s-2))}
 body:has(#topics[data-form=wide]) #transcript:has(.ko-topic-stuck){overflow-x:visible}
 body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group)::after{

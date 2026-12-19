@@ -279,7 +279,6 @@ const transcript = createTranscript({
     element('older').hidden = !transcriptHistory.more; renderTopics();
   },
   presentationReady: () => !restoringChild,
-  wideTopics: () => topicsForm === 'wide',
   applyDockResize,
   rendered: afterFrame,
 }, memory?.scroll);
