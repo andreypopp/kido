@@ -171,7 +171,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await field.count(), 0, 'A topic that comes back has no old edit');
           await list.focus();
           await web.keyboard.press('Home');
-          equal((await marked())[0], 'All topics', 'The keys work after the edited topic went away');
+          equal((await marked())[0], 'Inbox', 'The keys work after the edited topic went away');
           equal(await events(), ['name:b:Renamed'], 'No name for a topic that went away');
           await list.getByText('Topic a').dblclick();
           await field.fill('Kept');
@@ -197,13 +197,13 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Restore Topic b', exact: true }).waitFor({ state: 'attached' });
           await web.locator('.ko-fixture-before').hover();
           await web.waitForFunction(() => [...document.querySelectorAll('.ko-topic-name')].at(-1)?.textContent === 'Topic d');
-          equal(await order(), ['All topics', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');
+          equal(await order(), ['Inbox', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');
         } else if (scenario === 'topics-hold') {
           const before = await order();
           await press('Hold order'); await press('Reverse');
           equal(await order(), before, 'An external Control-Tab or popup hold keeps the shown order');
           await press('Release order');
-          equal(await order(), ['All topics', 'Topic c', 'Topic b', 'Topic a', 'Topic d'], 'Releasing the hold takes the latest order');
+          equal(await order(), ['Inbox', 'Topic c', 'Topic b', 'Topic a', 'Topic d'], 'Releasing the hold takes the latest order');
         } else {
           const fire = (text: string, type: string) => list.locator('.ko-topic', { hasText: text }).evaluate((node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })), type);
           const payload = await list.locator('.ko-topic', { hasText: 'Topic b' }).evaluate(node => {

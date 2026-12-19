@@ -345,6 +345,12 @@ What the setup does, and why:
   the tests start `/usr/bin/python3` with an environment without
   `DEVELOPER_DIR`. `/usr/local/bin/node` links to Homebrew's `node`,
   because koa needs `node` on the default `PATH`.
+- The guest must accept the shared Xcode's license itself. After an
+  Xcode update on the host, `/usr/bin/python3` in the guest waits on
+  `xcodebuild -license check`, and every run ends at the watchdog
+  before XCTest prints anything; `kido-vm down` and `up` do not
+  change it. Run `sudo xcodebuild -license accept` in the guest with
+  the shared Xcode's `DEVELOPER_DIR`.
 - The display is 3840x2400 at 144 ppi.
 - `exec` mounts the share again before each run. Without this, the
   guest keeps a stale view of a directory that the host deleted and

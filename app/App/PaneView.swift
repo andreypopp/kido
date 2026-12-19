@@ -93,6 +93,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var onURL: (String) -> Void = { _ in }
     var recordReported: (ShownRecord?) -> Void = { _ in }
     var wantedRecord: () -> ShownRecord? = { nil }
+    var recordPick: () -> WebviewPaneView.RecordPick? = { nil }
     var onSelect: () -> Void = {}
     var onCellChange: () -> Void = {}
     var onFontChange: (Float) -> Void = { _ in }

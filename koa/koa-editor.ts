@@ -105,8 +105,8 @@ const clean = (text: string) => text.replace(/^\uFEFF/, "").replace(/\n$/, "");
 
 export function koaEditor(options: { agentDir: string; cwd: () => string; session: () => string | undefined; name: () => string; replace(text: string): void; notify(text: string, level: NotifyLevel): void; changed(): void }) {
   let current: Open | undefined;
-  let opening: Promise<unknown> = Promise.resolve();
-  let preparing: { cancelled: boolean } | undefined;
+  let opening: Promise<{ pane: string } | { error: string }> | undefined;
+  let preparing: { cancelled: boolean; session: string | undefined; editor: string } | undefined;
   const float = createFloat({ label: "Editor", notify: options.notify, changed: options.changed });
   const outcome = async (open: Open, end: FloatEnd): Promise<{ notice?: Notice; text?: string }> => {
     switch (end.type) {
@@ -134,8 +134,7 @@ export function koaEditor(options: { agentDir: string; cwd: () => string; sessio
     try { await rm(open.dir, { recursive: true, force: true }); } catch (error) { options.notify(`Editor cleanup failed: ${errorText(error)}`, "warning"); }
   };
   const start = async (text: string, self: string, ko: string, argv: string[]): Promise<{ pane: string } | { error: string }> => {
-    const session = options.session();
-    const prep = { cancelled: false };
+    const prep = { cancelled: false, session: options.session(), editor: basename(argv[0] ?? "nano") };
     preparing = prep;
     let dir: string | undefined;
     try {
@@ -143,7 +142,7 @@ export function koaEditor(options: { agentDir: string; cwd: () => string; sessio
       const file = join(dir, `koa-draft-${self}.md`);
       await writeFile(file, text, { mode: 0o600, flag: "wx" });
       if (prep.cancelled) throw new Error("The editor was cancelled");
-      const open: Open = { dir, file, text, session, editor: basename(argv[0] ?? "nano") };
+      const open: Open = { dir, file, text, session: prep.session, editor: prep.editor };
       current = open;
       const placed = await float.open(self, { command: { type: "argv", argv: [ko, "shell", "--", ...argv, file] }, cwd: options.cwd(), parent: self, close: "on_exit", fixed_title: `Draft for @${options.name()}`, close_confirm: "never" }, ended(open));
       if ("error" in placed) throw new Error(placed.error);
@@ -155,19 +154,23 @@ export function koaEditor(options: { agentDir: string; cwd: () => string; sessio
     } finally { preparing = undefined; }
   };
   return {
-    view: (): { pane: string; editor: string } | undefined => { const pane = float.view(); return pane && current ? { pane, editor: current.editor } : undefined; },
+    view: (): { editor: string; pane?: string } | undefined => {
+      const draft = current ?? preparing;
+      if (draft && draft.session === options.session()) return { editor: draft.editor, pane: float.view()?.pane };
+    },
     open(text: string): Promise<{ pane: string } | { error: string }> {
-      const pane = float.view();
-      if (pane) return Promise.resolve({ pane });
-      if (float.busy() || current || preparing) return Promise.resolve({ error: "The editor is busy" });
+      const view = float.view();
+      if (view?.type === 'open') return Promise.resolve({ pane: view.pane });
+      if (preparing && opening) return opening;
+      if (float.busy() || current) return Promise.resolve({ error: "The editor is busy" });
       const self = process.env.KO_PANE;
       if (!self) return Promise.resolve({ error: "C-g needs a ko pane" });
       if (process.env.KO_RUNTIME) return Promise.resolve({ error: "C-g cannot open an editor from inside a runtime" });
       const ko = findOnPath("ko");
       if (!ko) return Promise.resolve({ error: "ko is not on PATH" });
-      const work = start(text, self, ko, editorCommand(options.agentDir, options.cwd(), process.env));
-      opening = work;
-      return work;
+      opening = start(text, self, ko, editorCommand(options.agentDir, options.cwd(), process.env));
+      options.changed();
+      return opening;
     },
     busy: () => float.busy() || current !== undefined || preparing !== undefined,
     async cancel(): Promise<void> { if (preparing) preparing.cancelled = true; await float.cancel(); await opening; },

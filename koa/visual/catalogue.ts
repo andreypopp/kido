@@ -59,6 +59,21 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Dark');
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
+  const counts = await page.evaluate(() => {
+    const sample = () => [...document.querySelectorAll('.ko-catalogue-message .ko-prose p,.ko-notice-text,.ko-catalogue-columns > span:not(.ko-time)')].map(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size;
+    });
+    const prose = sample(), legacy = document.createElement('style');
+    legacy.textContent = '.ko-time:not(.ko-run .ko-time){font-family:var(--code)}';
+    document.head.append(legacy);
+    const mono = sample();
+    legacy.remove();
+    return { prose, mono };
+  });
+  require(counts.prose.length > 0, 'Catalogue contains text next to dates');
+  equal(counts.prose, counts.mono, 'Changing the date face preserves the catalogue text line counts');
   if (context.selection?.has('field-metrics') || context.selection?.has('field-layout') || context.selection?.has('fields')) {
     await fields(context, page);
     context.captured.add(context.selection.has('fields') ? 'fields' : context.selection.has('field-layout') ? 'field-layout' : 'field-metrics');

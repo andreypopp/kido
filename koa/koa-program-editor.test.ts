@@ -1,7 +1,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { openPathEditor } from './koa-editor.ts';
-import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFileSync } from 'node:child_process';
+import { constants } from 'node:fs';
+import { appendFile, mkdtemp, open, readFile, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { selfPane, pollUntil, ofType, withEnv } from "./koa-agent-fixture.ts";
@@ -119,10 +121,26 @@ test("an edit with exit 0 replaces the draft, does not send it and leaves nothin
   assert.equal((await stat(file)).mode & 0o777, 0o600);
   assert.equal((await stat(dirname(file))).mode & 0o777, 0o700);
   assert.equal(await readFile(file, "utf8"), "draft text");
-  const editingState = await f.app.until(ofType("state", record => record.edit));
+  const editingState = await f.app.until(ofType("state", record => record.edit?.pane === pane.id));
   assert.deepEqual(editingState.edit, { pane: pane.id, editor: "myeditor" });
-  await writeFile(file, "edited text\n");
+  await rm(file);
+  execFileSync('mkfifo', ['-m', '600', file], { timeout: 5000 });
   await f.dead(pane.id, { type: "exited", code: 0 });
+  let writer: FileHandle | undefined;
+  await pollUntil(async () => {
+    try { writer = await open(file, constants.O_WRONLY | constants.O_NONBLOCK); return true; }
+    catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENXIO')) throw error; return false; }
+  }, 5000, 'koa opens the draft for reading');
+  assert.ok(writer);
+  try {
+    const reopened = await f.app.subscribe(editingState.view.id);
+    await reopened.until(ofType('state'));
+    assert.equal((await reopened.call('prompt', { text: '/name while-closing', mode: 'prompt', attachments: [] })).status, 200);
+    const closing = await reopened.until(ofType('state', record => record.name === 'while-closing'));
+    assert.equal(closing.editor, undefined);
+    assert.deepEqual(closing.edit, editingState.edit);
+    await writer.writeFile('edited text\n');
+  } finally { await writer.close(); }
   const replaced = await f.app.until(ofType("state", record => record.editor?.text === "edited text"));
   assert.equal(replaced.edit, undefined);
   assert.equal(replaced.editor?.opener, 'test-opener');
@@ -264,20 +282,29 @@ test("a session change while the float is being placed cancels the edit", async 
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing");
   await f.layout();
+  const original = await f.app.until(ofType('state', record => record.life.type === 'ready'));
   assert.equal((await f.app.call("sessionsNew")).status, 200);
   await writeFile(f.gate, "");
   assert.equal((await opening).status, 500);
   await f.closed("pane_10");
-  assert.equal(f.app.records().some(record => record.type === "state" && record.edit), false);
+  const ready = await f.app.until(ofType('state', record => record.life.type === 'ready' && record.sessionId !== original.sessionId));
+  assert.equal(f.app.records().some(record => record.type === 'state' && record.sessionId === ready.sessionId && record.edit), false);
 });
 
 test("an observer lost while the float is being placed deletes the float", async t => {
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing");
   await f.layout();
-  await writeFile(join(f.dir, "client-drop"), "");
-  await pollUntil(async () => !(await stat(join(f.dir, "client-drop")).then(() => true, () => false)), 5000, "the observer ends");
-  await writeFile(f.gate, "");
+  const ready = await f.app.until(ofType('state', record => record.life.type === 'ready'));
+  const reopened = await f.app.subscribe(ready.view.id);
+  let cursor: number;
+  try {
+    assert.deepEqual((await reopened.until(ofType('state'))).edit, { editor: 'myeditor' });
+    cursor = reopened.records().length;
+    await writeFile(join(f.dir, "client-drop"), "");
+    await pollUntil(async () => !(await stat(join(f.dir, "client-drop")).then(() => true, () => false)), 5000, "the observer ends");
+  } finally { await writeFile(f.gate, ""); }
   assert.deepEqual(await opening, { status: 500, body: { message: "Editor link lost" } });
+  await reopened.until(ofType('state', record => !record.edit), cursor);
   await f.closed("pane_10");
 });

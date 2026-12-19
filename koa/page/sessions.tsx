@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { PathRow } from '../../webview/ui/path-row.tsx';
 import { List } from '../../webview/ui/list.tsx';
+import { dateAttributes } from '../../webview/ui/date-label.ts';
 import { TextButton } from '../../webview/ui/text-button.tsx';
 import type { SessionScope } from '../koa-records.ts';
 import type { Marked } from './session-match.ts';
 
-export type Sessions = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'list'; rows: readonly { path: string; name: Marked; first: Marked; directory: Marked; count: number; time: string; current: boolean }[]; marked: number; query: string; scope: SessionScope };
+export type Sessions = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'list'; rows: readonly { path: string; name: Marked; first: Marked; directory: Marked; count: number; time: string; modified: number; current: boolean }[]; marked: number; query: string; scope: SessionScope };
 type Actions = { open(index: number): void; mark(index: number): void; retry(): void; close(): void };
 
 function SessionPage({ model, root, actions }: { model: Sessions; root: string | undefined; actions: Actions }) {
@@ -33,7 +34,7 @@ function SessionPage({ model, root, actions }: { model: Sessions; root: string |
           <span className="koa-session-first">{match(row.first)}</span>
           <span className="koa-session-directory"><bdi>{match(row.directory)}</bdi></span>
           <span className="koa-session-count">{row.count}</span>
-          <span className="ko-time">{row.time}</span>
+          <time className="ko-time" {...dateAttributes(row.modified)}>{row.time}</time>
         </span>} /> : <div className="ko-empty">{model.query ? 'No sessions match' : 'no sessions in this folder'}</div>}
       </div>
     </div>

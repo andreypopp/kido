@@ -16,14 +16,16 @@ import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
 import { createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
-const day = new Date().setHours(14, 1, 0, 0);
+import { dateAttributes } from './date-label.ts';
+
+const day = new Date().setHours(14, 1, 0, 0), yesterday = new Date(day); yesterday.setDate(yesterday.getDate() - 1);
 type ListedTopic = Extract<TopicRow, { type: 'listed' }>;
 const topicRows: ListedTopic[] = [
   { type: 'listed', id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
   { type: 'listed', id: 'docs', name: 'Protocol docs, section 4', colour: 1, archived: false, working: false, waiting: true, queued: false, unread: 0, at: day, kids: [] },
   { type: 'listed', id: 'release', name: 'Release 0.32', colour: 2, archived: false, working: false, waiting: false, queued: false, unread: 3, at: day, kids: [] },
   { type: 'listed', id: 'queue', name: undefined, colour: 3, archived: false, working: false, waiting: false, queued: true, unread: 0, at: day, kids: [] },
-  { type: 'listed', id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [] },
+  { type: 'listed', id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: yesterday.getTime(), kids: [] },
   { type: 'listed', id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000, kids: [] },
 ];
 const archiveRows: ListedTopic[] = ['Socket cleanup', 'Menu layout', 'Shell status', 'Window titles', 'Build notes', 'Test plan'].map((name, index) => ({
@@ -70,27 +72,10 @@ function Topics(): ReactNode {
     <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><Band tint="neutral" bar="accent" width="measure">The composer in that topic.</Band></div>
   </section>;
 }
-function AllTopics(): ReactNode {
+function InboxWidget(): ReactNode {
   const [current, setCurrent] = useState('all');
   const rows = topicRows.map(row => ({ ...row, unread: row.id === 'stop' ? 2 : row.archived ? 9 : row.unread }));
   return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} all="all" form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
-}
-function TopicGroups(): ReactNode {
-  const reply = useRef<HTMLDivElement>(null);
-  return <section className="ko-catalogue-turn" data-component="topic-groups">
-    <div className="ko-unread">new messages</div>
-    <div data-topic-colour="2">
-      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Release 0.32">Release 0.32</button></div>
-      <Band tint="accent" bar="accent" width="measure">Prepare the release notes for 0.32.</Band>
-      <div className="ko-reply"><div className="ko-draft"><span className="ko-catalogue-faint">Reply</span></div></div>
-    </div>
-    <div data-topic-colour="1">
-      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Protocol docs, section 4">Protocol docs, section 4</button></div>
-      <Band tint="accent" bar="accent" width="measure">Update section 4 for the refusal.</Band>
-      <div className="ko-reply"><div ref={reply} className="ko-draft ko-catalogue-reply" tabIndex={-1}>Yes, show the count in the example</div></div>
-    </div>
-    <div className="ko-catalogue-controls"><button type="button" onClick={() => reply.current?.focus({ preventScroll: true })}>Focus reply</button></div>
-  </section>;
 }
 function Theme(): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
@@ -132,7 +117,7 @@ function Parts(): ReactNode {
     return () => { view.cancelAnimationFrame(frame); if (more.word.isConnected) more.word.focus({ preventScroll: true }); };
   }, [more]);
   const ancestors = ['@kido-main', '@release-manager', '@reviewer-of-the-stop-path', 'e2e'].map(label => ({ label, onClick: () => setChosenAncestor(label) }));
-  const sessions = [{ name: ' the server only without clients', first: 'Make ko kill-server refuse while clients are attached.', time: '14:01' }, { name: ' Server in the palette', first: 'Design Cmd-P session switching.', time: 'Dec 7' }, { name: ' the review', first: 'Send closes the floating tree.', time: 'Dec 6' }];
+  const sessions = [{ name: ' the server only without clients', first: 'Make ko kill-server refuse while clients are attached.', time: '14:01', at: day }, { name: ' Server in the palette', first: 'Design Cmd-P session switching.', time: 'Dec 7', at: +new Date(2026, 11, 7) }, { name: ' the review', first: 'Send closes the floating tree.', time: 'Dec 6', at: +new Date(2026, 11, 6) }];
   const [answer, setAnswer] = useState('--force');
   const [bar, setBar] = useState<'accent' | 'warning' | 'error' | 'none'>('accent');
   const foot = [
@@ -156,12 +141,12 @@ function Parts(): ReactNode {
     </section>
     <h2>A turn</h2>
     <section className="ko-catalogue-turn" data-component="turn">
-      <Band tint="accent" bar="accent" width="measure"><div className="ko-catalogue-message"><div className="ko-prose"><p>Make <code>ko kill-server</code> refuse while clients are attached.</p></div><span className="ko-time">14:01</span></div></Band>
+      <Band tint="accent" bar="accent" width="measure"><div className="ko-catalogue-message"><div className="ko-prose"><p>Make <code>ko kill-server</code> refuse while clients are attached.</p></div><time className="ko-time" {...dateAttributes(day)}>14:01</time></div></Band>
       <div className="ko-catalogue-text">
-        <div className="ko-notice ko-notice-warning"><span className="ko-notice-text">The context is at 84%.</span><span className="ko-time">13:59</span></div>
-        <div className="ko-notice ko-notice-error"><span className="ko-notice-text">The provider answered 529 (overloaded).</span><span className="ko-time">13:59</span></div>
+        <div className="ko-notice ko-notice-warning"><span className="ko-notice-text">The context is at 84%.</span><time className="ko-time" {...dateAttributes(day - 120000)}>13:59</time></div>
+        <div className="ko-notice ko-notice-error"><span className="ko-notice-text">The provider answered 529 (overloaded).</span><time className="ko-time" {...dateAttributes(day - 120000)}>13:59</time></div>
         <div className="ko-run ko-run-open">
-          <div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary">Worked for 58s</span><span className="ko-time">14:01</span></div>
+          <div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary">Worked for 58s</span><time className="ko-time" {...dateAttributes(day)}>14:01</time></div>
           <div className="ko-run-steps">
             <div className="ko-run"><div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary"><span className="ko-run-name">read</span> <span className="ko-run-path">ko_server/src/router.rs</span></span><span className="ko-time">0.1s</span></div></div>
             <div className="ko-run ko-run-open"><div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary"><span className="ko-run-name">edit</span> <span className="ko-run-path">ko_server/src/router.rs</span></span><span className="ko-time">0.2s</span></div>
@@ -179,15 +164,13 @@ function Parts(): ReactNode {
           <p>Which name for the flag: <button type="button" className="ko-option" aria-pressed="true">--force</button>, <button type="button" className="ko-option">--now</button>? <span className="ko-option-set"><button type="button" className="ko-option">Other</button></span></p>
         </div>
         <div className="ko-prose ko-prose-quiet"><p>The router should not hold the stop logic. One function in <code>stop.rs</code> decides; see <a href="#turn">the plan</a> and <code className="ko-path ko-path-open">ko_server/src/stop.rs</code>.</p><ul><li>the count comes from the state;</li><li>the flag comes from the request.</li></ul></div>
-        <div className="ko-facts"><span><span className="ko-fact-key">from</span>@kido-main</span><span><span className="ko-fact-key">started</span>14:03</span><span><span className="ko-fact-key">log</span><a className="ko-path" href="#turn">/tmp/koa-jobs/e2e.log</a></span></div>
+        <div className="ko-facts"><span><span className="ko-fact-key">from</span>@kido-main</span><span><span className="ko-fact-key">started</span><time {...dateAttributes(day + 120000)}>14:03</time></span><span><span className="ko-fact-key">log</span><a className="ko-path" href="#turn">/tmp/koa-jobs/e2e.log</a></span></div>
       </div>
     </section>
     <h2>Topics</h2>
     <Topics />
-    <h2>All topics</h2>
-    <AllTopics />
-    <h2>Topic groups</h2>
-    <TopicGroups />
+    <h2>Inbox</h2>
+    <InboxWidget />
     <h2>Topics with subagents and jobs</h2>
     <TopicChildren />
     <h2>PathRow</h2>
@@ -217,7 +200,7 @@ function Parts(): ReactNode {
     </section>
     <h2>List, from the bottom</h2>
     <section className="ko-catalogue-list" data-component="list">
-      <List rows={sessions} marked={marked} from="bottom" label="Sessions" onMark={setMarked} onChoose={setMarked} row={row => <span className="ko-columns ko-catalogue-columns"><span><span className="ko-match">Stop</span>{row.name}</span><span className="ko-catalogue-queued">{row.first}</span><span className="ko-time">{row.time}</span></span>} />
+      <List rows={sessions} marked={marked} from="bottom" label="Sessions" onMark={setMarked} onChoose={setMarked} row={row => <span className="ko-columns ko-catalogue-columns"><span><span className="ko-match">Stop</span>{row.name}</span><span className="ko-catalogue-queued">{row.first}</span><time className="ko-time" {...dateAttributes(row.at)}>{row.time}</time></span>} />
       <div className="ko-empty">No sessions match</div>
       <button type="button" className="ko-text-button ko-load-row">Load earlier messages</button>
     </section>

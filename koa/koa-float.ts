@@ -8,7 +8,7 @@ import { later } from "./koa-timer.ts";
 type Api = components["schemas"];
 type Run = { cancelled: boolean; lost: boolean };
 type Ended = (end: FloatEnd) => Promise<void>;
-type Stage = { type: "idle" } | { type: "opening"; run: Run; done: Promise<{ pane: string } | { error: string }> } | { type: "open"; pane: string; observer: ChildProcess; ended: Ended } | { type: "closing"; done: Promise<void> };
+type Stage = { type: "idle" } | { type: "opening"; run: Run; done: Promise<{ pane: string } | { error: string }> } | { type: "open"; pane: string; observer: ChildProcess; ended: Ended } | { type: "closing"; pane?: string; done: Promise<void> };
 export type FloatEnd = { type: "dead"; cause: Api["Cause"] } | { type: "removed" } | { type: "lost" } | { type: "cancelled" };
 
 const STALE_RETRIES = 3;
@@ -152,7 +152,7 @@ export function createFloat(options: { label: string; changed(): void; notify(te
       try { await release(open); } catch (error) { options.notify(`${options.label} cleanup failed: ${errorText(error)}`, "warning"); }
       stage = { type: "idle" }; options.changed();
     })();
-    stage = { type: "closing", done };
+    stage = { type: "closing", pane: open.pane, done };
     return done;
   };
   const start = async (run: Run, self: string, create: Api["CreatePane"], ended: Ended): Promise<{ pane: string } | { error: string }> => {
@@ -182,7 +182,7 @@ export function createFloat(options: { label: string; changed(): void; notify(te
     }
   };
   return {
-    view: (): string | undefined => stage.type === "open" ? stage.pane : undefined,
+    view: () => (stage.type === "open" || stage.type === "closing") && stage.pane ? { type: stage.type, pane: stage.pane } : undefined,
     busy: (): boolean => stage.type !== "idle",
     open(self: string, create: Api["CreatePane"], ended: Ended): Promise<{ pane: string } | { error: string }> {
       if (stage.type === "open") return Promise.resolve({ pane: stage.pane });

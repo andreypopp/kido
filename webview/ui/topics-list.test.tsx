@@ -10,16 +10,46 @@ const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> 
 const noop = () => {};
 const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[], order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
-const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide', reading?: string) => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} reading={reading} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 const archive = Array.from({ length: 10 }, (_, index) => row(`a${index + 1}`, { archived: true }));
 const names = (markup: string) => [...markup.matchAll(/class="ko-topic-name">([^<]*)</g)].map(match => match[1]);
 
+test('dated groups hold their boundaries while a topic gains activity', () => {
+  const today = new Date(), yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 9, 5);
+  const order = createTopicOrder(), holder = {}, rows = [row('today', { at: today.getTime() }), row('old', { at: yesterday.getTime() })];
+  const markup = list(rows, 'all', 'wide', undefined, order);
+  assert.match(markup, />Inbox<.*>today<.*>Yesterday<.*>archive all<.*>old<.*>09:05</);
+  assert.equal((markup.match(/ko-topic-date/g) ?? []).length, 1);
+  assert.doesNotMatch(list([{ ...rows[1], working: true }, { ...rows[1], id: 'waiting', waiting: true }], 'all'), />archive all</);
+  order.hold(holder, true);
+  const update = [{ ...rows[1], at: today.getTime() }, rows[0]];
+  assert.match(list(update, 'all', 'wide', undefined, order), />today<.*>Yesterday<.*>old</);
+  order.hold(holder, false);
+  assert.doesNotMatch(list(update, 'all', 'wide', undefined, order), /Yesterday/);
+});
+
+test('day boundaries roll at local midnight after the widget hold releases', () => {
+  const before = new Date(2026, 11, 12, 23, 59), after = new Date(2026, 11, 13, 0, 1);
+  const rows = [row('dated', { at: before.getTime() }), row('undated', { at: undefined })];
+  const order = createTopicOrder(), holder = {};
+  order.rows(rows, undefined, undefined, undefined, before);
+  order.hold(holder, true);
+  const held = order.rows(rows, undefined, undefined, undefined, after);
+  assert.deepEqual(held.shown.map(entry => entry.row.id), ['dated', 'undated']);
+  assert.equal(held.dateNow, before);
+  assert.deepEqual(held.groups.map(group => group.members.length), [2]);
+  order.hold(holder, false);
+  const released = order.rows(rows, undefined, undefined, undefined, after);
+  assert.deepEqual(released.shown.map(entry => entry.row.id), ['undated', 'dated']);
+  assert.deepEqual(released.groups.map(group => group.title), [undefined, 'Yesterday']);
+});
+
 test('archived topics fold only when at least two rows would be hidden', () => {
   const six = list(archive.slice(0, 6), 'all'), seven = list(archive.slice(0, 7), 'all');
-  assert.deepEqual(names(six), ['All topics', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
+  assert.deepEqual(names(six), ['Inbox', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
   assert.doesNotMatch(six, /ko-topic-archive-control/);
-  assert.deepEqual(names(seven), ['All topics', 'a1', 'a2', 'a3', 'a4', 'a5']);
+  assert.deepEqual(names(seven), ['Inbox', 'a1', 'a2', 'a3', 'a4', 'a5']);
   assert.match(seven, />show 2 more<\/button><\/div><\/div>$/);
 });
 
@@ -27,7 +57,7 @@ test('archived exceptions stay in order without raising the cap', () => {
   const rows = archive.map(row => row.id === 'a7' ? { ...row, unread: 2 } : row);
   for (const current of ['a9', { child: 'kid', owner: 'a9' }]) {
     const markup = list(rows, current);
-    assert.deepEqual(names(markup), ['All topics', 'a1', 'a2', 'a3', 'a4', 'a5', 'a7', 'a9']);
+    assert.deepEqual(names(markup), ['Inbox', 'a1', 'a2', 'a3', 'a4', 'a5', 'a7', 'a9']);
     assert.match(markup, />show 3 more<\/button>/);
   }
 });
@@ -72,34 +102,20 @@ test('a hold does not freeze exceptions that appear during it', () => {
   assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
 });
 
-test('all aggregates live unread even while working, with a neutral selection', () => {
+test('Inbox has a neutral heading without an unread count', () => {
   const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
   const first = markup.slice(0, markup.indexOf('</div>') + 6);
   assert.match(first, /ko-topic-all ko-topic-current/);
   assert.match(first, /data-topic-colour="new"/);
-  assert.match(first, /class="ko-count" aria-label="5 new">5</);
+  assert.doesNotMatch(first, /ko-count/);
+  assert.match(markup, /aria-label="3 new">3</);
   assert.doesNotMatch(first, /Archive|ko-dot|queued|draggable/);
   assert.doesNotMatch(allList([]), /ko-count/);
 });
 
-test('narrow all names and counts live topics, and hides an empty session', () => {
-  const markup = allList([row('a', { waiting: true, unread: 2 }), row('b'), row('old', { archived: true, unread: 20 })], 'narrow');
-  assert.match(markup, />All topics</);
-  assert.match(markup, /ko-dot-waiting/);
-  assert.match(markup, /aria-label="2 new">2</);
-  assert.match(markup, />2 topics</);
-  assert.match(allList([row('a')], 'narrow'), />1 topic</);
+test('narrow Inbox leaves header controls to the transcript', () => {
+  assert.equal(allList([row('a', { waiting: true }), row('old', { archived: true })], 'narrow'), '');
   assert.equal(allList([], 'narrow'), '');
-  assert.doesNotMatch(allList([row('old', { archived: true })], 'narrow'), /ko-topics-line-rest/);
-});
-
-test('the narrow reading topic changes the name and bar, not the aggregate', () => {
-  const rows = [row('a', { name: 'Reading', colour: 3 }), row('b', { name: 'All topics', colour: 2, waiting: true, unread: 2 })];
-  const reading = allList(rows, 'narrow', 'a'), plain = allList(rows, 'narrow');
-  assert.match(reading, /ko-topics-line-reading" data-topic-colour="3" aria-haspopup="dialog".*>Reading<\/span>/);
-  const tail = 'class="ko-topics-line-rest"';
-  assert.equal(reading.split(tail)[1], plain.split(tail)[1]);
-  assert.match(reading, /ko-dot-waiting.*aria-label="2 new">2<.*>2 topics</);
 });
 
 test('all stays first while the supplied topic order is held', () => {
@@ -107,7 +123,7 @@ test('all stays first while the supplied topic order is held', () => {
   order.rows([row('a'), row('b')]);
   order.hold(holder, true);
   const markup = renderToStaticMarkup(<TopicsList rows={[row('b'), row('a')]} current="a" all="all" form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
-  assert.ok(markup.indexOf('>All topics<') < markup.indexOf('>a<'));
+  assert.ok(markup.indexOf('>Inbox<') < markup.indexOf('>a<'));
   assert.ok(markup.indexOf('>a<') < markup.indexOf('>b<'));
   assert.deepEqual(order.ids(), ['a', 'b']);
 });
@@ -119,8 +135,8 @@ test('a topic has one mark, by rank, and its time by the day', () => {
   assert.deepEqual(topicMark(row('a', { queued: true, unread: 2 }), now), { type: 'queued' });
   assert.deepEqual(topicMark(row('a', { unread: 2 }), now), { type: 'unread', count: 2 });
   assert.deepEqual(topicMark(row('a'), now), { type: 'time', text: '09:05' });
-  assert.deepEqual(topicMark(row('a', { at: new Date(2026, 11, 10, 23, 59).getTime() }), now), { type: 'time', text: 'Dec 10' });
-  assert.deepEqual(topicMark(row('a', { at: new Date(2025, 11, 11, 9, 5).getTime() }), now), { type: 'time', text: 'Dec 11' });
+  assert.deepEqual(topicMark(row('a', { at: new Date(2026, 11, 10, 23, 59).getTime() }), now), { type: 'time', text: '23:59' });
+  assert.deepEqual(topicMark(row('a', { archived: true, at: new Date(2025, 11, 11, 9, 5).getTime() }), now), { type: 'time', text: '11 Dec' });
 });
 
 test('archived rows go last unless a hold keeps them in place', () => {
@@ -186,8 +202,15 @@ test('the wide list marks the topic on the screen and gives each row its colour'
 });
 
 test('a child marks its own row and opens its owner past the fold', () => {
-  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: 'works', time: '' }));
+  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: index === 6 ? 'works' : 'ended', time: '' }));
   const rows = [row('a', { colour: 2, kids }), row('b', { unread: 2, waiting: true })];
+  const folded = list(rows, { child: 'kid6', owner: 'a' });
+  assert.match(folded, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid6</);
+  assert.match(folded, /class="ko-topic-kid-more">\+ 1 more</);
+  assert.doesNotMatch(folded, />@kid7</);
+  const ended = list([row('a', { kids: kids.map(kid => ({ ...kid, status: 'ended' })) })], 'a');
+  assert.equal((ended.match(/class="ko-topic-kid /g) ?? []).length, 6);
+  assert.match(ended, /class="ko-topic-kid-more">\+ 2 more</);
   const markup = list(rows, { child: 'kid7', owner: 'a' });
   assert.doesNotMatch(markup, /ko-topic-current|ko-topic-kid-more/);
   assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
@@ -206,30 +229,35 @@ test('the no-topic group stands between live and archived topics', () => {
   const unfiled: TopicKid[] = [0, 1].map(depth => ({ id: `agent${depth}`, name: `@agent${depth}`, status: 'works', time: '', depth }));
   const html = list(rows, { child: 'agent0' }, 'wide', unfiled);
   assert.deepEqual([...html.matchAll(/>(live|No topic|@agent0|@agent1|Archived|old)</g)].map(match => match[1]), ['live', 'No topic', '@agent0', '@agent1', 'Archived', 'old']);
-  assert.match(html, /ko-topic-label" role="presentation">No topic/);
+  assert.match(html, /ko-topic-date" role="presentation">No topic/);
   assert.doesNotMatch(list(rows, 'all'), />No topic</);
 });
 
 test('the narrow line names the topic and counts the other live ones', () => {
   const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
-  assert.match(markup, /^<button type="button" tabindex="-1" class="ko-topics-line" data-topic-colour="1"/);
-  assert.match(markup, /ko-topics-line-name">a</);
+  assert.match(markup, /^<div class="ko-topics-line ko-topic-title" data-topic-colour="1"/);
+  assert.match(markup, /aria-label="Inbox".*<button type="button" class="ko-topics-line-open" tabindex="0"/);
+  assert.match(markup, /ko-topics-line-name" title="a">a</);
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);
   assert.match(markup, /<span>2 more<\/span>/);
   assert.equal(list([], 'missing', 'narrow'), '');
 });
 
-test('the title of the wide form is the topic\'s name in its colour, with no control', () => {
-  assert.equal(renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} />), '<div class="ko-topics-line" data-topic-colour="3"><span class="ko-topics-line-name">a</span></div>');
-  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} />), />New topic</);
+test('the wide title has an Inbox link and keeps the topic name and colour', () => {
+  const wide = renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { colour: 3 })} onInbox={() => {}} />);
+  assert.match(wide, /data-topic-colour="3"/);
+  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox" title="Inbox".*‹.*<span class="ko-topics-line-name" title="a">a<\/span>/);
+  assert.match(renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
 });
 
 test('the selected topic lists its children as rows and the others show dots', () => {
   const kid = (id: string, status: TopicKid['status'], depth = 0, time = '1m05s'): TopicKid => ({ id, name: '@' + id, depth, status, time });
-  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
+  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works'), kid('h', 'ended'), kid('i', 'ended')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
   const markup = list(rows, 'a');
-  assert.equal((markup.match(/class="ko-topic-kid /g) ?? []).length, 6, 'six rows, then the rest line');
+  assert.equal((markup.match(/class="ko-topic-kid /g) ?? []).length, 8, 'all rows through the last live child');
+  assert.match(markup, />@g</);
+  assert.doesNotMatch(markup, />@[hi]</);
   assert.match(markup, /class="ko-topic-kid-more">\+ 2 more</);
   assert.match(markup, /<span class="ko-topic-kid-name">@rg<\/span><span class="ko-dot ko-kid-waits"/, 'a waiting child has no time');
   assert.match(markup, /ko-topic-kid ko-topic-kid-ended"[^>]*><span class="ko-topic-kid-name">@tests<\/span><span class="ko-topic-kid-time">1m05s<\/span><span class="ko-kid-check"/);

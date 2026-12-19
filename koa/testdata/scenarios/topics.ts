@@ -10,53 +10,42 @@ export const session = 'topics-session';
 const since = 1700000010000;
 export const now = since + 2000;
 export const scenarios: Scenarios = {
-  replyDuringRun: dir => {
-    const epoch = 'reply-during-run';
-    const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
-      { id: A, name: 'Check the transcript', colour: 0 as const, archived: false, at: since },
-    ] };
-    const base = { revision: 1, at: since, final: true as const };
-    const prompt: WireItem = { ...base, seq: 20, kind: 'user', topic: A, text: 'Check only the last change.', images: [], attachments: [] };
-    const earlier: WireItem[] = Array.from({ length: prompt.seq }, (_, seq) => ({ ...prompt, seq, text: 'Earlier message ' + seq }));
-    const item = (item: WireItem): PageRecord => ({ type: 'item', item });
-    const run = (seq: number) => {
-      const active = { ...state, turn: { since, from: seq } };
-      const work = (elapsed: number): WireItem => ({ ...base, seq, kind: 'assistant', revision: elapsed,
-        final: false, stop: 'pending', error: '', blocks: [{ type: 'thinking', text: 'Check the change.', started: since, ended: since + elapsed }] });
-      const post: WireItem = { ...base, seq: seq + 1, at: since + 16000, kind: 'assistant', topic: A, post: { call: 'check' },
-        blocks: [{ type: 'text', text: 'The checks passed.' }], stop: 'stop', error: '' };
-      return [next([active]), next([item(work(2000))]), next([item(work(16000))]), next([item(post)]),
-        next([item({ ...base, seq, revision: 16001, kind: 'work', role: 'terminal', id: 1, through: seq,
-          summary: { span: { start: since, end: since + 16000 }, failed: false, aborted: false } }), state])];
-    };
-    const reset: PageRecord = { type: 'reset', epoch, more: false, items: [...earlier, prompt] };
-    const notice: WireItem = { ...base, seq: prompt.seq + 1, kind: 'notify', level: 'info', text: { text: 'reloaded', cut: 0 } };
-    return { open: [state, { ...reset, items: [...reset.items, notice] }],
-      steps: [...run(notice.seq + 1), next([{ ...reset, epoch: epoch + '-blurred' }]), ...run(notice.seq)], files: {} };
-  },
-  allTopics: dir => {
+  inbox: dir => {
+    const D = id('dddddddd'), E = id('eeeeeeee');
     const base = { revision: 1, at: since, final: true };
     const topics = [
-      { id: A, name: 'Stop the server only without clients', colour: 0 as const, archived: false, at: since },
-      { id: B, name: 'Protocol docs, section 4', colour: 1 as const, archived: false, at: since - 1 },
-      { id: C, name: 'Release 0.32', colour: 2 as const, archived: false, at: since - 2 },
+      { id: A, name: 'Sidebar drag targets', colour: 0 as const, archived: false, at: since - 120000 },
+      { id: B, name: 'Release 0.32', colour: 1 as const, archived: false, at: since },
+      { id: C, name: 'Flaky e2e client_resume', colour: 2 as const, archived: false, at: since - 240000 },
+      { id: D, name: 'Docs for page panes', colour: 3 as const, archived: false, at: since - 86400000 },
+      { id: E, name: 'Release 0.31', colour: 1 as const, archived: true, at: since - 864000000 },
     ];
+    const activity = new Map(topics.map(topic => [topic.id, topic.at]));
+    const at = (topic: typeof A) => activity.get(topic) ?? since;
+    const user = (seq: number, topic: typeof A, text: string): WireItem => ({ ...base, seq, kind: 'user', at: at(topic) - 300000, topic, text, images: [], attachments: [] });
+    const post = (seq: number, topic: typeof A, text: string): WireItem => ({ ...base, seq, kind: 'assistant', at: at(topic), topic, post: { call: 'post' + seq },
+      blocks: [{ type: 'text', text }], stop: 'stop', error: '' });
+    const question = 'Should I also change client_attach?', releaseQuestion = 'Include the checks in the notes?';
+    const checklist = Array.from({ length: 10 }, (_, at) => '- Release check ' + (at + 1) + ': checked against the installed package.').join('\n');
     const items: WireItem[] = [
-      { ...base, seq: 0, kind: 'user', topic: C, text: 'Prepare the release notes for 0.32.', images: [], attachments: [] },
-      { ...base, seq: 1, kind: 'assistant', topic: C, post: { call: 'release' }, blocks: [{ type: 'text', text: 'The notes cover the command changes and the new refusal.' }], stop: 'stop', error: '' },
-      { ...base, seq: 2, kind: 'user', topic: B, text: 'Update docs/protocol.md, section 4, for the refusal.', images: [], attachments: [] },
-      { ...base, seq: 3, kind: 'assistant', topic: B, post: { call: 'docs' }, blocks: [{ type: 'text', text: 'Section 4 now describes the refusal and the --force flag.' }], stop: 'stop', error: '' },
-      { ...base, seq: 4, kind: 'user', topic: A, text: 'Make ko kill-server refuse while clients are attached, with a --force flag.', images: [], attachments: [] },
-      { ...base, seq: 5, kind: 'assistant', topic: A, post: { call: 'server' }, blocks: [{ type: 'text', text: 'The server refuses the stop while clients are attached.' }], stop: 'stop', error: '' },
-      { ...base, seq: 6, at: since + 1, kind: 'assistant', topic: C, post: { call: 'release-next' }, blocks: [{ type: 'text', text: 'The release notes are ready. Should the example show the attached-client count?' }], stop: 'stop', error: '' },
-      { ...base, seq: 7, at: since + 1, kind: 'assistant', topic: B, post: { call: 'docs-next' }, blocks: [{ type: 'text', text: 'The protocol example uses the same refusal as the command line.' }], stop: 'stop', error: '' },
-      { ...base, seq: 8, kind: 'notify', level: 'info', text: { text: 'reloaded', cut: 0 } },
-      { ...base, seq: 9, kind: 'user', topic: A, text: 'Show me that failure.', images: [], attachments: [] },
-      { ...base, seq: 10, kind: 'assistant', final: false, blocks: [{ type: 'output', text: 'Check the attached clients before the stop.' }], stop: 'pending', error: '' },
+      user(0, D, 'Update the page-pane description.'), post(1, D, 'The docs now describe the page lifecycle and event flow.'),
+      user(2, C, 'Find the cause from the log, do not loop it.'),
+      post(3, C, 'The fix is ready. ' + question),
+      { ...base, seq: 4, kind: 'annotations', reply: { seq: 3, block: 0 }, annotations: [
+        { type: 'question', range: [18, 18 + question.length], kind: 'yes_no' },
+      ] },
+      user(5, B, 'Cut 0.32 from main once CI is green. Check that the schemas did not change since 0.31.'),
+      post(6, B, 'CI is green. The schemas changed, so Kido.app must go first.'),
+      post(7, B, checklist + '\n\n' + releaseQuestion),
+      user(8, A, 'Make it wait the full 600 ms on one row.'),
+      { ...base, seq: 9, kind: 'assistant', final: false, blocks: [{ type: 'thinking', text: 'Check the drag target.', started: since }], stop: 'pending', error: '' },
+      { ...base, seq: 10, kind: 'annotations', reply: { seq: 7, block: 0 }, annotations: [
+        { type: 'question', range: [checklist.length + 2, checklist.length + 2 + releaseQuestion.length], kind: 'yes_no' },
+      ] },
     ];
-    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, turn: { since, from: 9 } },
-      { type: 'unread', epoch: 'all-topics', topics: [{ topic: C, at: since, count: 1, first: 6 }, { topic: B, at: since, count: 1, first: 7 }] },
-      { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
+    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/inbox.jsonl', first: A, topics, turn: { since, from: 8 } },
+      { type: 'unread', epoch: 'inbox', topics: [{ topic: B, at: at(B) - 1, count: 2, first: 6 }, { topic: C, at: at(C) - 1, count: 1, first: 3 }] },
+      { type: 'reset', epoch: 'inbox', items, more: false }], steps: [], files: {} };
   },
   ChildWidget: dir => {
     const base = stateIdle(dir), path = [{ id: base.view.id, name: 'kido-main', type: 'agent' as const }];

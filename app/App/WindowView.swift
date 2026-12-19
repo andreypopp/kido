@@ -641,6 +641,7 @@ final class WindowView: NSView {
         view.onURL = { [weak self] in self?.session?.onURL($0) }
         view.recordReported = { [weak self] record in self?.session?.recordReported(id, record) }
         view.wantedRecord = { [weak self] in self?.session?.wantedRecord(id) }
+        view.recordPick = { [weak self] in self?.session?.recordPick(id) }
         view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
         view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
         view.onSelect = { [weak self] in

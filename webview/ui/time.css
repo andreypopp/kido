@@ -1,8 +1,7 @@
 .ko-time {
   flex: none;
   color: var(--faint-text);
-  font: var(--fs-mini)/var(--lh-ui) var(--code);
+  font: var(--fs-mini)/var(--lh-ui) var(--prose);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.ko-run .ko-time { font-family: var(--prose); }

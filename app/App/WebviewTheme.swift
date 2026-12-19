@@ -25,14 +25,14 @@ import AppKit
                           "--ko-font-family": "\"\(family)\", monospace",
                           "--ko-font-size": "\(CGFloat(pane.font) * scale)px", "--ko-cell-width": "\(cell.width)px", "--ko-cell-height": "\(cell.height)px",
                           "--ko-appearance": runtime.background.isDark ? "dark" : "light",
-                          "--ko-inset-top": "0px"]
+                          "--ko-inset-top": "0px", "--ko-header-height": "\(Chrome.paneHeaderHeight)px"]
         for (index, color) in colors.palette.enumerated() { properties["--ko-color-\(index)"] = rgb(color) }
         return Payload(pane: pane.pane.description, theme: properties, cell: cell)
     }
 
     static func script(_ pane: PaneView) -> String {
         let json = String(data: try! JSONEncoder().encode(data(pane)), encoding: .utf8)!
-        return "(()=>{const ko=\(json);ko.preview=(url,rect)=>window.__koPreview(new URL(url,location.href).href,rect);ko.focus=(pane)=>window.__koFocus(pane);window.ko=ko;const apply=()=>{for(const [k,v] of Object.entries(ko.theme))document.documentElement.style.setProperty(k,v)};if(document.documentElement)apply();else {const observer=new MutationObserver(()=>{if(document.documentElement){apply();observer.disconnect()}});observer.observe(document,{childList:true,subtree:true})}})()"
+        return "(()=>{const ko=Object.assign(window.ko??={},\(json));ko.preview=(url,rect)=>window.__koPreview(new URL(url,location.href).href,rect);ko.focus=(pane)=>window.__koFocus(pane);ko.reportRecord=()=>window.__koReportRecord();window.ko=ko;const apply=()=>{for(const [k,v] of Object.entries(ko.theme))document.documentElement.style.setProperty(k,v)};if(document.documentElement)apply();else {const observer=new MutationObserver(()=>{if(document.documentElement){apply();observer.disconnect()}});observer.observe(document,{childList:true,subtree:true})}})()"
     }
 
 }

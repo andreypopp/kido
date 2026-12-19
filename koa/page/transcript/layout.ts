@@ -14,10 +14,15 @@ export function gap(view: View, at: number, spacing: Spacing, open: (row: Row) =
   let up = at - 1;
   while (flat(rows[up])) up--;
   const above = rows[up], below = rows[at];
+  if (view.threads) {
+    if (!above || !below) return 0;
+    if (below.kind === 'title') return spacing.title;
+    return above.kind === 'title' && below.kind === 'user' ? spacing.reply : spacing.block;
+  }
   if (below?.kind === 'ending' || above?.kind === 'ending') return 0;
   const top = (index: number) => {
     const row = rows[index];
-    if (row.kind === 'title') return up < 0 || row.seq !== undefined && rows[0].seq === row.seq ? 0 : spacing.title;
+    if (row.kind === 'title') return up < 0 ? 0 : spacing.title;
     return row.kind === 'reply' ? spacing.reply : 0;
   };
   const bottom = (index: number) => {
@@ -33,7 +38,7 @@ export function gap(view: View, at: number, spacing: Spacing, open: (row: Row) =
   if (after === undefined) return before ?? 0;
   if (before === undefined || !below) return after;
   if (below.kind === 'reply' || above.seq !== undefined && above.seq === below.seq) return Math.max(after, before);
-  return after + (above.kind === 'reply' && below.seq !== undefined && view.shared.has(below.seq) ? spacing.title : 0) + before;
+  return after + before;
 }
 
 export function arrange(view: View, heights: ReadonlyMap<RowKey, Height>, estimate: (row: Row) => number, spacing: Spacing, open: (row: Row) =>

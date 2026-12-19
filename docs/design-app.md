@@ -3053,21 +3053,56 @@ termination of the web content process clear the report; the
 termination also loads the page again. A retained hidden webview
 keeps its report, because its page stays live.
 
-An activation is a command, not a mark: it calls the page's hook
-`window.__koSelect` in the webview of the window that presents the
-pane after the activation's routing (in All Sessions, the window that
-already shows the session, not the window that was clicked), and the
-mark moves only when the page reports the switch. The hook returns
-nothing. The place also remembers the last view that was picked or
-reported for each server instance and pane (`Connection.wanted`); an
-entry of a gone pane goes at the next directory model. A document
-that finishes loading (a place switch, a released hidden page, koa's
-`/restart` or `/reload`, a reconnect, the Reload menu) gets that
-view through the hook, because the URL at the load is not always the
-view that the page restores. The app reads the remembered view before
-the document's first report, which replaces it, then reports the URL
-and sends the view that it read. A page that
-cannot apply it keeps its own view, and the mark shows that view.
+An activation is a command to the page, and the clicked record is the
+only selection from the click on (user decision): the window marks it
+while it holds the pick, and the page starts in it without a restore
+(design-koa.md, "Kido.app and browser embedding"). The record travels with the selection
+(`WindowOwner.InitialTarget`) to the window that presents the pane
+after the activation's routing (in All Sessions, the window that
+already shows the session, not the window that was clicked). That
+window keeps it as its one pending pick when the pane is selected,
+apart from the reports of pages, so a report of another page or
+another window cannot replace it. The pick goes to the pane's page
+by the state of its document: a document that starts to load gets it
+at document start (`window.ko.initialRecord`, which koa applies as
+its first held selection), a document that is already loading gets
+it through the hook `window.__koSelect` when it finishes, and a
+finished document gets the hook at once. The pick stays across a
+release of the webview and a reconnect to the same server instance,
+because a cold page can go before it applies it. The page's report
+of that record, a newer selection by the user, another place or
+server instance and the removal of the pane end it. The hook returns
+nothing; the app logs each delivery and a hook call that finds no
+hook.
+
+While the window holds the pick, its sidebar marks the picked record
+for the pane (`WindowOwner.shownRecords`), also while the webview is
+released, a new document commits or another window's page reports.
+Until the pick is sent, a report that is not the pick neither marks
+nor is remembered: the URL that a document has when it finishes is
+the load's, not a view the page chose. After the pick is sent (the
+hook call, or the end of the load that carried
+`window.ko.initialRecord`), the page's next report takes the mark: the
+pick ends if the report names it, and otherwise the page has refused
+or given up the pick and the mark shows its report, while the pick
+stays for a later document. A hook call that finds no hook gives the
+mark to the page's report at once. A page that ends a held pick
+without a switch to another view calls `window.ko.reportRecord()`, which posts the document's generation to
+the script message handler `koRecord`, which drops a message of
+another frame or document;
+the app then reads the URL as at a URL change, so the URL stays the
+one source of the report.
+
+The place also remembers the last view that each page reported, for
+each server instance and pane (`Connection.wanted`); an entry of a
+gone pane goes at the next directory model. A document without a
+pick that finishes loading (a place switch, a released hidden page,
+koa's `/restart` or `/reload`, a reconnect, the Reload menu) gets
+that view through the hook, because the URL at the load is not
+always the view that the page restores. The app reads the remembered
+view before the document's first report, which replaces it, then
+reports the URL and sends the view that it read. A page that cannot
+apply it keeps its own view, and the mark shows that view.
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the

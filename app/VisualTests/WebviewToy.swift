@@ -247,6 +247,8 @@ final class WebviewToy: @unchecked Sendable {
     if(location.pathname==='/held' && new URLSearchParams(location.search).has('record')){
       window.selectCalls=[];
       window.reportSelection=id=>{history.replaceState(null,'','?record='+encodeURIComponent(id));};
+      window.initialRecord=window.ko?.initialRecord ?? new URLSearchParams(location.search).get('record');
+      if(window.ko?.initialRecord!==undefined) reportSelection(window.initialRecord);
       window.__koSelect=id=>{
         if(!['','x','y'].includes(id))return;
         selectCalls.push(id);

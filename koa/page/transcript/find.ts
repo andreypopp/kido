@@ -3,7 +3,7 @@ import { runParts, sourceKey, type Source } from '../../runs.ts';
 import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD, markdownPlain } from '../markdown.ts';
-import { decoration, refKey, runKey, sourceRef, type Row } from './rows.ts';
+import { decoration, refKey, runKey, sourceRef, textKey, type Row } from './rows.ts';
 import type { Transcript } from './engine.ts';
 
 type Match = { segment: number; start: number };
@@ -76,7 +76,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     const view = transcript.view, owner = segment?.step ? view.owners.get(segment.step) : undefined;
     if (owner) return runKey(owner);
     if (segment?.notice && view.index.has('n' + seq)) return 'n' + seq;
-    if (segment?.block !== undefined && view.index.has('t' + seq + '.' + segment.block)) return 't' + seq + '.' + segment.block;
+    if (segment?.block !== undefined && view.index.has(textKey(seq, segment.block))) return textKey(seq, segment.block);
     let keys = rowKeys.get(view);
     if (!keys) {
       keys = new Map();
@@ -114,9 +114,10 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     }
     for (const fold of segment.folds) transcript.ctx.folds.set(fold, true);
     for (const fence of segment.fences) transcript.ctx.fences.add(fence);
+    if (row && 'preview' in row && row.preview) transcript.expandPreview(key);
     transcript.refresh();
-    const seq = location.type === 'row' ? location.row.seq ?? transcript.store.after : location.seq;
-    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'find');
+    const seq = location.type === 'row' ? location.row.seq : location.seq;
+    transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 }, 'anchor');
     for (let turn = 0; turn < 8; turn++) { await transcript.rendered(); if (!alive()) return false; if (transcript.rowEl(key)
       && transcript.scroll.mode.kind !== 'landing') break; }
     for (const fold of segment.folds) transcript.ctx.openers.get(fold)?.open();
@@ -181,7 +182,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     if ((deps.history.more || deps.history.stopped) && !deps.history.pending && mine.started && mine.loadedFrom === deps.history.covered) {
       search = undefined; throw Error('Could not load earlier messages');
     }
-    if (deps.history.more) {
+    if (deps.history.pending || deps.history.more) {
       if (!deps.history.pending) {
         mine.started = true; mine.loadedFrom = deps.history.covered;
         void deps.history.earlier();

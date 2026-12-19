@@ -1,47 +1,57 @@
-import { projectRows, fileSegments, listedPlace, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage, isInput, runParts, summarize,
+import { selectTopicRows, fileSegments, filingRole, listedPlace, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
+  isInput, runParts, summarize,
   type Source } from '../../runs.ts';
 import { noticeOf } from '../steps.ts';
 import { through, type Bash, type Ref, type State, type Summary, type QueuedPrompt, type WireItem } from '../../koa-records.ts';
-import type { RootSelection, TopicId } from '../../records.ts';
+import type { TopicId } from '../../records.ts';
+import { postTopic } from './unread.ts';
 
 export type RowKey = string;
 export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
   { span?: Summary['span']; elapsed?: never } | { span?: never; elapsed: number });
 const keyForSend = (id: string) => 's' + id;
+export const userKey = (seq: number, sendId?: string) => sendId ? keyForSend(sendId) : 'u' + seq;
+export const textKey = (seq: number, block: number) => 't' + seq + '.' + block;
+export const replyKey = (topic: TopicId) => 'reply:' + topic;
+type Preview = { topic: TopicId; type: 'user' | 'read' | 'unread' };
 export type Row =
-  | { kind: 'user'; key: RowKey; seq: number }
-  | (LocalSend & { key: RowKey; seq?: undefined })
-  | { kind: 'text'; key: RowKey; seq: number; index: number; trail?: { open: boolean; kept?: true; refs: readonly Ref[] } }
+  | { kind: 'user'; key: RowKey; seq: number; preview?: Preview }
+  | (LocalSend & { key: RowKey; seq?: undefined; preview?: Preview })
+  | { kind: 'text'; key: RowKey; seq: number; index: number; preview?: Preview; trail?: { open: boolean; kept?: true; refs: readonly Ref[] } }
   | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[]; trailing: boolean }
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
   | { kind: 'bash'; key: RowKey; seq: number }
   | { kind: 'card'; key: RowKey; seq?: undefined; id: string }
-  | { kind: 'title'; key: RowKey; seq?: number; topic: TopicId }
-  | { kind: 'reply'; key: RowKey; seq?: number; topic: TopicId; newest: boolean }
+  | { kind: 'title'; key: RowKey; seq?: undefined; topic: TopicId; at?: number; unread: number }
+  | { kind: 'reply'; key: RowKey; seq?: undefined; topic: TopicId }
   | { kind: 'unread'; key: RowKey; seq: number }
   | { kind: 'ending'; key: RowKey; seq?: undefined }
   | { kind: 'log'; key: RowKey; seq: number };
-type Group = { title: number; reply: number; topic: TopicId };
+type ThreadRange = { title: number; reply: number; topic: TopicId };
+export function threadAt(view: View, index: number): ThreadRange | undefined {
+  const ranges = view.threads;
+  if (!ranges) return;
+  let low = 0, high = ranges.length;
+  while (low < high) { const mid = (low + high) >> 1; if (ranges[mid].reply < index) low = mid + 1; else high = mid; }
+  const range = ranges[low];
+  if (range && range.title <= index) return range;
+}
 export type View = {
-  groups: readonly Group[];
+  threads?: readonly ThreadRange[];
   rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
-  messages: ReadonlyMap<number, readonly RowKey[]>; shared: ReadonlySet<number>; live: number; owners: ReadonlyMap<string, Source>;
+  messages: ReadonlyMap<number, readonly RowKey[]>; live: number; owners: ReadonlyMap<string, Source>;
   open: ReadonlySet<string>; work?: Work;
 };
-export function groupAt(view: View, at: number): Group | undefined {
-  let low = 0, high = view.groups.length;
-  while (low < high) { const mid = (low + high) >> 1; if (view.groups[mid].reply < at) low = mid + 1; else high = mid; }
-  const group = view.groups[low];
-  if (group && group.title <= at) return group;
-}
-export type Work = { topic?: TopicId; steps: readonly Source[] };
-export type Scope = { type: 'agent' } | { type: 'root'; selection: RootSelection };
+type Work = { topic?: TopicId; steps: readonly Source[] };
+export type InboxTopic = { id: TopicId; at?: number; unread: number };
+type Scope = { type: 'agent' } | { type: 'topic'; topic: TopicId }
+  | { type: 'inbox'; topics: readonly InboxTopic[]; unread(item: WireItem): boolean; waiting: Set<string> };
 type LocalSend = { kind: 'local-user'; prompt: QueuedPrompt; at: number }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
 export type SendPlacement = { after: number; work: readonly Source[]; local?: LocalSend };
 export type Projection = {
   items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
-  live: ReadonlySet<TopicId>; first: boolean; covered: number;
+  first: boolean; covered: number;
   cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
   open(key: RowKey, refs?: readonly Ref[]): boolean; turn: number | undefined; job: boolean;
 };
@@ -64,6 +74,12 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
 }
 export const decoration = (row: Row) => row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
+export function lastWorkTopic(items: readonly WireItem[], listed: ReadonlySet<TopicId>) {
+  const latest = items.findLast(item => { const role = filingRole(listedPlace(item, listed)); return role.type === 'input' || role.type === 'post'; });
+  const place = latest && listedPlace(latest, listed);
+  return place && 'topic' in place ? place.topic : undefined;
+}
+
 export function project(input: Projection): View {
   type Input = WireItem | { kind: 'user'; seq: number; topic?: TopicId; local: LocalSend };
   const placed = new Map<number, Input[]>();
@@ -71,7 +87,7 @@ export function project(input: Projection): View {
   const delivered = new Set<string>();
   const cardsHere = input.heldSend === undefined ? input.cards : input.cards.filter(card => card.sendId !== input.heldSend);
   const ended = cardsHere.length ? Math.max(...cardsHere.map(card => card.ended)) : undefined;
-  const opened = input.turn === undefined || input.job ? undefined : openWork(input.items, input.turn, ended);
+  const opened = input.turn === undefined || input.job || input.scope.type === 'inbox' ? undefined : openWork(input.items, input.turn, ended);
   const open = opened?.open ?? new Set<string>(), closed = new Map<number, string>(), bySeq = new Map(input.items.map(item => [item.seq, item]));
   for (const [id, placement] of input.placements ?? []) if (id !== input.heldSend) for (const source of placement.work) {
     const item = bySeq.get(source.seq);
@@ -118,20 +134,78 @@ export function project(input: Projection): View {
     if (!closed.has(item.seq) && (item.kind !== 'user' || !item.sendId || !moved.has(item.sendId))) display.push(item);
   }
   while (slot < slots.length) display.push(...slots[slot++][1]);
+  const scope = input.scope;
+  if (scope.type === 'inbox') {
+    for (const id of queue.keys()) scope.waiting.add(id);
+    type User = Extract<WireItem, { kind: 'user' }>;
+    type Post = Extract<WireItem, { kind: 'assistant' }>;
+    type PostAt = { item: Post; at: number };
+    type Thread = { user?: { item: User; at: number }; last?: PostAt; unread: PostAt[]; waiting: LocalSend[] };
+    const threads = new Map<TopicId, Thread>(scope.topics.map(topic => [topic.id, { unread: [], waiting: [] }]));
+    for (const [at, item] of display.entries()) {
+      if (item.kind === 'user') {
+        const thread = item.topic && threads.get(item.topic);
+        if (thread) {
+          if ('local' in item) { if (item.local.kind === 'waiting' && queue.has(item.local.prompt.id)) thread.waiting.push(item.local); }
+          else if (!item.sendId || !scope.waiting.has(item.sendId)) thread.user = { item, at };
+        }
+      } else if (item.kind === 'assistant') {
+        const topic = postTopic(item), thread = topic && threads.get(topic);
+        if (!thread) continue;
+        thread.last = { item, at };
+        if (scope.unread(item)) thread.unread.push({ item, at });
+      }
+    }
+    const rows: Row[] = [], items = new Map<number, WireItem>(), messages = new Map<number, RowKey[]>(), sends = new Map<string, RowKey>();
+    const ranges: ThreadRange[] = [];
+    for (const mark of scope.topics) {
+      const topic = mark.id, thread = threads.get(topic);
+      if (!thread) continue;
+      const { user, last, unread, waiting } = thread, title = rows.length;
+      let at = mark.at;
+      for (const time of [user?.item.at, last?.item.at]) if (time !== undefined && (at === undefined || time > at)) at = time;
+      rows.push({ kind: 'title', key: 'title:' + topic, topic, at, unread: mark.unread });
+      const posts = unread.length ? unread : last && (!user || last.at > user.at) ? [last] : [];
+      for (const { item } of [...posts, ...(user ? [user] : [])].sort((a, b) => a.at - b.at)) {
+        const seq = item.seq, type = item.kind === 'user' ? 'user' : scope.unread(item) ? 'unread' : 'read';
+        const preview: Preview = { topic, type };
+        items.set(seq, item);
+        if (item.kind === 'user') {
+          const key = userKey(seq, item.sendId);
+          rows.push({ kind: 'user', key, seq, preview }); messages.set(seq, [key]);
+          if (item.sendId) sends.set(item.sendId, key);
+        } else {
+          const keys: RowKey[] = [];
+          for (const [index, block] of item.blocks.entries()) if (visibleText(block)) {
+            const key = textKey(seq, index);
+            rows.push({ kind: 'text', key, seq, index, preview }); keys.push(key);
+          }
+          messages.set(seq, keys);
+        }
+      }
+      for (const local of waiting) {
+        const id = local.prompt.id, key = keyForSend(id);
+        rows.push({ ...local, key, preview: { topic, type: 'user' } }); sends.set(id, key);
+      }
+      ranges.push({ title, reply: rows.length, topic });
+      rows.push({ kind: 'reply', key: replyKey(topic), topic });
+    }
+    return { rows, threads: ranges, items, messages, sends, index: new Map(rows.map((row, at) => [row.key, at])),
+      live: rows.length, owners: new Map(), open,
+      work: input.turn === undefined ? undefined : { topic: lastWorkTopic(input.items, input.listed), steps: [] } };
+  }
   const filing = fileSegments(input.items, item => listedPlace(item, input.listed));
-  let list: readonly Input[] = display, groups: { topic: TopicId; first: number; last: number }[] = [], breaks: ReadonlySet<number> = new Set<number>();
-  if (input.scope.type === 'root') {
-    const selection = input.scope.selection;
-    const result = projectRows(display.filter(item => 'local' in item || through(item) >= input.covered), item => listedPlace(item, input.listed), item =>
-      item.kind === 'annotations' ? item.reply.seq : undefined, selection, input.live, input.first ? 0 : undefined, filing);
-    list = result.rows.map(item => 'local' in item ? item : shownInTopic(item, selection.type === 'topic' ? selection.topic : input.live));
-    groups = result.groups; breaks = result.breaks;
+  const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
+  let list: readonly Input[] = display;
+  if (scope.type === 'topic') {
+    list = selectTopicRows(display.filter(item => 'local' in item || through(item) >= input.covered), item => listedPlace(item, input.listed), item =>
+      item.kind === 'annotations' ? item.reply.seq : undefined, scope.topic, input.first ? 0 : undefined, filing)
+      .map(item => 'local' in item ? item : shownInTopic(item, scope.topic));
   }
   const wire = list.filter((item): item is WireItem => !('local' in item));
   const items = new Map(wire.map(item => [item.seq, item]));
   const bashSends = new Set(list.flatMap(item => item.kind === 'bash' && item.sendId ? [item.sendId] : []));
   const cards = cardsHere.filter(card => !card.sendId || !bashSends.has(card.sendId)).sort((a, b) => a.ended - b.ended);
-  const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
   type Section = { island: number; hiddenInput: number | undefined };
   const sections = new Map<number, Section>();
   let island = 0, loaded = -1, hiddenInput: number | undefined;
@@ -140,7 +214,7 @@ export function project(input: Projection): View {
     if (!items.has(item.seq) && isInput(item)) hiddenInput = item.seq;
     sections.set(item.seq, { island, hiddenInput }); loaded = through(item);
   }
-  const gaps = new Set<number>(), runBreaks = new Set(breaks);
+  const gaps = new Set<number>(), runBreaks = new Set<number>();
   let previous: Section | undefined, afterLocal = false;
   for (const item of list) {
     if ('local' in item) { afterLocal = true; continue; }
@@ -167,16 +241,7 @@ export function project(input: Projection): View {
   const owners = new Map([...filedOwners].map(([key, source]) => [key, normalize(source)]));
   const shownNotice = (item: WireItem) => !!noticeOf(item) && !owners.has(sourceKey({ kind: 'item', seq: item.seq })) && !open.has(sourceKey({ kind: 'item',
     seq: item.seq }));
-  const newest = new Map<TopicId, number>();
-  for (const group of groups) newest.set(group.topic, group.first);
-  const firsts = new Map(groups.map(group => [group.first, group])), lasts = new Map(groups.map(group => [group.last, group]));
-  const groupKey = (seq: number) => {
-    const item = list[positions.get(seq) ?? -1];
-    return item && ('local' in item ? item.local.prompt.id : item.kind === 'user' ? item.sendId : undefined);
-  };
-  const shared = new Set([...breaks].filter(seq => items.has(seq) && !firsts.has(seq)));
-  const rows: Row[] = [], ranges: Group[] = [], messages = new Map<number, RowKey[]>();
-  let title = 0;
+  const rows: Row[] = [], messages = new Map<number, RowKey[]>();
   const positions = new Map(list.map((item, index) => [item.seq, index]));
   const refsOf = (sources: readonly Source[]) => [...new Map(sources.flatMap(source => {
     const ref = sourceRef(items.get(source.seq), source); return ref ? [[refKey(ref), ref] as const] : [];
@@ -239,19 +304,14 @@ export function project(input: Projection): View {
     }
     if (gaps.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
-    const seq = item.seq, local = 'local' in item, owning = firsts.get(seq), closing = lasts.get(seq);
-    if (input.scope.type === 'root' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
-    if (owning) {
-      flushRuns(); title = rows.length;
-      const id = groupKey(seq);
-      push({ kind: 'title', key: id ? 'pending:' + keyForSend(id) : 'g' + seq, seq: local ? undefined : seq, topic: owning.topic });
-    }
+    const seq = item.seq, local = 'local' in item;
+    if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     const trail = trailing.get(seq), alone = trail?.owner.kind === 'item' && trail.owner.seq === seq ? trail : undefined;
     const refs = alone ? refsOf(steps.get(sourceKey(alone.owner)) ?? []) : [];
     const open = alone && input.open(runFold(alone.owner), refs), kept = alone && !open && input.open(runFold(alone.owner));
     if (alone && (alone.failed || open)) runRow(alone.owner, seq, true);
     const text = (index: number) => {
-      const key = 't' + seq + '.' + index;
+      const key = textKey(seq, index);
       push({ kind: 'text', key, seq, index, ...(alone && !alone.failed && !keys.length
         ? { trail: { open: !!open, refs, ...(kept && { kept: true as const }) } } : {}) });
       keys.push(key);
@@ -262,7 +322,7 @@ export function project(input: Projection): View {
     };
     const counted = !local && countedMessage(item), keys: RowKey[] = [];
     if (local) push({ ...item.local, key: keyForSend(item.local.prompt.id) });
-    else if (item.kind === 'user') { const key = item.sendId ? keyForSend(item.sendId) : 'u' + seq; push({ kind: 'user', key, seq }); keys.push(key); }
+    else if (item.kind === 'user') { const key = userKey(seq, item.sendId); push({ kind: 'user', key, seq }); keys.push(key); }
     else if (item.kind === 'assistant') {
       item.blocks.forEach((block, index) => {
         const source: Source = { kind: 'block', seq, index };
@@ -281,12 +341,6 @@ export function project(input: Projection): View {
     else if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
     if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
-    if (closing) {
-      flushRuns(); ranges.push({ title, reply: rows.length, topic: closing.topic });
-      const id = groupKey(closing.first);
-      push({ kind: 'reply', key: id ? 'pending:f' + id : 'f' + closing.first, seq: local ? undefined : seq, topic: closing.topic,
-        newest: newest.get(closing.topic) === closing.first });
-    }
   }
   for (const card of cards) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
   if (!input.job) push({ kind: 'ending', key: 'end' });
@@ -315,6 +369,6 @@ export function project(input: Projection): View {
       if (id) sends.set(id, row.key);
     }
   }
-  return { rows, groups: ranges, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages, shared,
+  return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages,
     live: liveFrom, owners, open, ...(work ? { work } : {}) };
 }

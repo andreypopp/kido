@@ -1,5 +1,5 @@
 import type { Block, FullItem, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
-import type { RootSelection, TopicId } from './records.ts';
+import type { TopicId } from './records.ts';
 
 export type Placed = { topic?: TopicId; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
   & ({ kind: 'work'; role: Work['role'] } | { kind: Exclude<WireItem['kind'], 'work'> });
@@ -9,7 +9,6 @@ export const terminalStop = (stop: string | undefined) => !!stop && stop !== 'to
 export const isInput = (place: Placed) => place.kind === 'user' || !place.topic && (place.kind === 'work' ? place.role === 'input'
   : place.kind === 'agent' && isInputForm(place.inbound?.form));
 export const isFilingMessage = (role: Role) => role.type === 'input' || role.type === 'post';
-export const isMessage = (place: Placed) => isFilingMessage(filingRole(place));
 export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || (place.kind === 'agent' || place.kind === 'work') && !isInput(place));
 type Edge = { seq: number; topic?: TopicId };
 export type Segment = { start?: Edge; span?: { first: Edge; last: Edge }; tailFrom?: number; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
@@ -113,41 +112,6 @@ export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, g
     const place = placeInTopic(placed(item), topic);
     return place === 'own' || place === 'wide' && (first >= 0 && at >= first || since !== undefined && item.seq >= since);
   });
-}
-export function projectRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, selection: RootSelection, live: ReadonlySet<TopicId>, since?: number, filing?: Filing): { rows: T[]; groups: { topic: TopicId; first: number; last: number }[]; breaks: Set<number> } {
-  const source = [...items], filed = filing ?? fileSegments(source, given), segments = filed.segments;
-  if (selection.type === 'topic') return { rows: selectTopicRows(source, given, reply, selection.topic, since, filed), groups: [], breaks: new Set() };
-  const rows: T[] = [], groups: { topic: TopicId; first: number; last: number }[] = [], selected = new Set<number>(), breaks = new Set<number>();
-  let group: (typeof groups)[number] | undefined;
-  let stretch: { topic: TopicId; seqs: number[]; message: boolean } | undefined;
-  const flush = () => {
-    if (!stretch) return;
-    if (stretch.message) {
-      group = { topic: stretch.topic, first: stretch.seqs[0], last: stretch.seqs[stretch.seqs.length - 1] };
-      groups.push(group); breaks.add(group.first);
-    } else if (group) group.last = stretch.seqs[stretch.seqs.length - 1];
-    else for (const seq of stretch.seqs) breaks.add(seq);
-    stretch = undefined;
-  };
-  for (const item of source) {
-    const place = given(item);
-    if (place.kind === 'retopic') continue;
-    if (place.kind === 'annotations') { const target = reply(item); if (target !== undefined && selected.has(target)) rows.push(item); continue; }
-    const segment = segments.get(item.seq);
-    const topic = allOwner(place.topic, segment);
-    if (topic && !live.has(topic)) continue;
-    rows.push(item); selected.add(item.seq);
-    if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
-    if (!topic && (place.kind === 'notify' || place.kind === 'notice' || place.kind === 'summary' || place.kind === 'digest' || place.kind === 'command') && (group || stretch)) continue;
-    if (stretch && stretch.topic !== topic) flush();
-    if (!topic) { group = undefined; breaks.add(item.seq); }
-    else {
-      stretch ??= { topic, seqs: [], message: false };
-      stretch.seqs.push(item.seq); stretch.message ||= isMessage(place);
-    }
-  }
-  flush();
-  return { rows, groups, breaks };
 }
 const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'digest' || item.kind === 'command';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };

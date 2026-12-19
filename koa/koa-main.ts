@@ -620,7 +620,7 @@ onInit({ options: {
         return snapshotFile(await openFile(target.job.mode.log), basename(target.job.mode.log));
       },
       async history({ agent }) { return agent.view.feed.historyEntries(); },
-      async items({ agent }, { before, topic }) { return agent.view.feed.page(before, topic); },
+      async items({ agent }, { before, topic, inbox }) { return agent.view.feed.page(before, topic, inbox); },
       async runs({ agent, valid }, value, signal) {
         const bad = () => { throw new Error('Invalid run address'); };
         const stale = () => { throw refuse('The transcript changed', { kind: 'stale' }); };
@@ -861,7 +861,7 @@ onInit({ options: {
           edit = { agent, opener, editor };
         }
         const { editor } = edit, result = await editor.open(text);
-        if (edit?.editor === editor && !editor.busy()) edit = undefined;
+        if (edit?.editor === editor && !editor.busy()) { edit = undefined; agent.view.publish(); }
         if ("error" in result) throw new Error(result.error);
         return result;
       },

@@ -229,7 +229,7 @@ requests that a scenario expects. It leaves a record that states a
 topic or more than one topic exactly as it is, and it does
 not touch a subagent's or a job's records. Replay applies it to
 every scenario but `topics`; the visual driver applies it where it
-pushes records. A test of the session-wide rules, of all topics
+pushes records. A test of the session-wide rules, of the Inbox
 or of several topics uses raw records, so the adapter cannot hide a
 fault there.
 
@@ -260,7 +260,7 @@ The layers for a topic rule:
   the file.
 - The projection, the selection and the drafts: `koa/koa-page.test.ts`
   and `koa/koa-scroll.test.ts`; the page in the DOM:
-  `koa/koa-dom.test.ts`. A page starts on all topics; it starts on a
+  `koa/koa-dom.test.ts`. A page starts on the Inbox; it starts on a
   topic through its saved selection in `history.state`.
 - The look: the visual fixtures `Topics` (one topic's chat, a moved
   message, a merge) and `TopicsWidget` (the ten states of the mockup,
@@ -269,11 +269,30 @@ The layers for a topic rule:
   `TopicMessages` (an open output step, a post in its own chat and as
   a step in another, a failed post, a turn with no post) and
   `TopicOrder` (a geometry check with no capture: the popup's order
-  holds through a Control-Tab walk) and `AllTopics` (the five states
-  of the all-topics mockup, the reply field at rest and focused, the
-  "new messages" line inside a group, a long windowed history and a
-  resize with a focused field). The list's hold is checked by
-  the catalogue's `topics` events.
+  holds through a Control-Tab walk) and `Inbox` (the states of the
+  Inbox mockup in the wide and the narrow form, "show more", a filled
+  reply field, a waiting prompt, a stuck title, the popup, a long
+  windowed list, a resize with a focused field and an empty Inbox,
+  with a geometry check of the mockup's edges and gaps, and of a
+  widget that does not move at a view switch) and `InboxPreviewCuts`
+  (the whole-line cut of a message in each block kind) and
+  `InboxSendSlide` (painted frames of a send from a reply field, from
+  the Inbox's composer and with Reduce Motion) and `InboxBreadcrumb`
+  (the agent's name in the Inbox's title and `‹ @AGENT / TOPIC` in a
+  topic's, wide and narrow, with its truncation) and
+  `InboxScrollShadow` (the line and shadow of each head, at rest and
+  scrolled) and `InboxStuckNames` (the narrow push, equal to the wide
+  one, and the gap) and `NarrowChatWidth` (the narrow chat's edges)
+  and `WideHeaderEdge` (the faded right end of a wide head) and
+  `TranscriptArchive` and `InboxArchive` (the archive control and an
+  archived thread's removal) and `TopicChevrons` (the popup's
+  chevron) and `KoaDateLabels` (dates in prose, their column and
+  baseline) and `InboxPopupToggle` and `InboxTopicPopupToggle` (the
+  popup's toggles and their glyph's ink) and `ArchiveTitleBaselines`
+  (the archive label on the name's baseline) and `InboxTopicOrder`
+  (the Inbox in the widget's order). The list's
+  hold and its date groups are checked by the catalogue's `topics`
+  events and `webview/ui/topics-list.test.tsx`.
 
 ## Measurement
 

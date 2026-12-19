@@ -348,7 +348,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!countedMessage(item)) continue;
       const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
       if (seen === undefined || at <= seen) continue;
-      if (row) row.count++;
+      if (row) { row.count++; row.first = Math.min(row.first, item.seq); }
       else topics.set(topic, { topic, at: seen, count: 1, first: item.seq });
     }
     const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
@@ -784,10 +784,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     return { entries };
   };
-  const page = (before: number, selection?: string) => {
+  const page = (before: number, selection?: string, inbox?: true) => {
     flush();
     const topic = parseRootSelection(selection);
-    if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)) throw new Error('The history scope is invalid');
+    if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)
+      || inbox !== undefined && (inbox !== true || !history || topic?.type !== 'all')) throw new Error('The history scope is invalid');
+    if (inbox && history) return { epoch, items: published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))), from: before, more: false };
     return { epoch, ...window(before, topic) };
   };
   const imageFile = (id: string, key: { epoch: string; revision: number }): Promise<File> => {
