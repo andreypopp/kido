@@ -2674,16 +2674,17 @@ same frame, and keeps that name through the gap before the next
 title; it shows the agent's name only above the first title (user
 decision: once a thread is named, the line never falls back).
 
-The Inbox's title is the agent's name: the session's name as the
-terminal title shows it, "koa" when it has none, and it follows a
-rename. A topic's chat in the root view, wide or narrow, has the
-title `‹ AGENT / TOPIC` (user decisions; the form is the designer's
-ruling). The agent's name stands on the text edge with the box that
+The Inbox's title is the agent's name after an "@": the session's
+name as the terminal title shows it, "koa" when it has none, and it
+follows a rename. The "@" is part of the name, in its colour and
+weight (user decision; designer's ruling). A topic's chat in the
+root view, wide or narrow, has the title `‹ @AGENT / TOPIC` (user
+decisions; the form is the designer's ruling). The agent's name stands on the text edge with the box that
 it has in the Inbox, so it does not move at a switch, and "‹" hangs
 in the inset left of it. "‹" and the name are one link, named
 "Inbox", which shows the Inbox through the same action as the
 widget's heading; the widget's heading stays "Inbox". The topic has
-the room first: the agent's name shortens to four characters and
+the room first: the agent's name shortens to "@", four characters and
 "…", then the name and "/" go when the topic would get less than
 6ch, and only then is the topic cut. The marks at the line's right
 keep their width. A chat with no title and a child's view have no

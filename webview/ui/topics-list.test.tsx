@@ -115,7 +115,7 @@ test('Inbox has a neutral heading without an unread count', () => {
 
 test('narrow all names and counts live topics, and hides an empty session', () => {
   const markup = allList([row('a', { waiting: true, unread: 2 }), row('b'), row('old', { archived: true, unread: 20 })], 'narrow');
-  assert.match(markup, /title="koa">koa</);
+  assert.match(markup, /title="@koa">@koa</);
   assert.match(markup, /ko-dot-waiting/);
   assert.doesNotMatch(markup, /ko-count/);
   assert.match(markup, />2 topics</);

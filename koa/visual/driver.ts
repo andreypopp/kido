@@ -287,7 +287,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       near(sample.top, top, .5, 'The fixture reaches the requested offset');
       seen.push(sample);
     }
-    const sessionName = await js<string>(web, 'topicsState.name || "koa"');
+    const sessionName = await js<string>(web, '"@" + (topicsState.name || "koa")');
     const wrong = seen.flatMap(({ top, title }) => {
       const expected = top < first ? sessionName : top < second ? names[0] : names[1];
       return title === expected ? [] : [{ top, title, expected }];
@@ -546,7 +546,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
 
   await web.setViewportSize({ width: 420, height: 640 });
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");
-  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent===(topicsState.name||'koa')");
+  await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='@'+(topicsState.name||'koa')");
   await capture('narrow');
   await js(web, "(()=>{const s=document.querySelector('#scroll');s.scrollTop=200;s.dispatchEvent(new Event('scroll'));return true})()");
   await context.until(web, "document.querySelector('#topics .ko-topics-line-name')?.textContent==='Release 0.32'");
@@ -878,7 +878,8 @@ if (context.fixture === 'InboxBreadcrumb') {
     await web.setViewportSize({ width, height: 800 });
     await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
     await update('Build review', 'Protocol');
-    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='Build review'");
+    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent.endsWith('Build review')");
+    equal(await agent.textContent(), '@Build review', form + ': the agent header starts with @ inside the link');
     const topicBox = await word('#topics>.ko-topic-title .ko-header-agent'), arrowBox = await arrowInk();
     const hit = requireValue(await link.boundingBox());
     equal([hit.x, hit.y, hit.height], [0, 0, 40], form + ': the hit area starts at the pane edge and fills the unchanged title height');
@@ -901,7 +902,7 @@ if (context.fixture === 'InboxBreadcrumb') {
     const fullAgent = 'Build review and release verification '.repeat(5).trim();
     await update(fullAgent, 'Protocol notes for release and verification');
     await context.until(web, `(()=>{const name=document.querySelector('#topics .ko-header-agent');
-      return name?.title===${JSON.stringify(fullAgent)}&&name.textContent.endsWith('…')})()`);
+      return name?.title===${JSON.stringify('@' + fullAgent)}&&name.textContent.startsWith('@')&&name.textContent.endsWith('…')})()`);
     require((await agent.textContent())?.endsWith('…'), form + ': shorten the agent at its end first');
     require(await topic.evaluate(node => node.scrollWidth <= node.clientWidth), form + ': the topic still fits when the agent shortens');
     const space = await gaps();
@@ -912,6 +913,9 @@ if (context.fixture === 'InboxBreadcrumb') {
       await link.focus(); await web.keyboard.press('Tab');
       equal(await js(web, "document.activeElement?.classList.contains('ko-topics-line-open')"), true, 'Tab goes from the Inbox link to the title control');
       await web.locator('#prompt .cm-content').focus();
+      await web.setViewportSize({ width: 275, height: 800 });
+      await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='@Buil…'");
+      equal(await agent.textContent(), '@Buil…', 'At minimum width, @ is followed by four name characters');
       await web.setViewportSize({ width: 165, height: 800 });
       await context.until(web, "!!document.querySelector('.ko-topic-title[data-agent-hidden=true]')");
       equal(await agent.isVisible(), false, 'The agent and separator drop before the topic truncates');
@@ -922,23 +926,24 @@ if (context.fixture === 'InboxBreadcrumb') {
       await web.setViewportSize({ width: 520, height: 800 });
     }
     await update('Build review', 'Protocol');
-    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='Build review'");
+    await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='@Build review'");
     await arrow.click();
     await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
     equal(await link.count(), 0, 'Inbox does not link to itself');
     const inboxName = form === 'wide' ? '#inbox-title .ko-header-agent' : '#topics>.ko-topics-line .ko-header-agent';
+    equal(await web.locator(inboxName).textContent(), '@Build review');
     const inboxBox = await word(inboxName);
     for (const key of ['x', 'y', 'width', 'height'] as const) near(inboxBox[key], topicBox[key], .5, form + ': the agent box stays in place');
     equal([inboxBox.size, inboxBox.weight], [topicBox.size, '600']);
     await capture(form + '-inbox');
     await update('Renamed agent', 'Protocol');
-    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='Renamed agent'`);
+    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='@Renamed agent'`);
     await update('', 'Protocol');
-    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='koa'`);
+    await context.until(web, `document.querySelector(${JSON.stringify(inboxName)})?.textContent==='@koa'`);
     if (form === 'wide') equal(await widget(), widgetBefore, 'The topic widget stays stationary when following the Inbox link');
     else await web.locator(topicPopupButton).click();
     await back.click(); await link.waitFor({ timeout: 5000 });
-    equal(await agent.textContent(), 'koa', 'The topic header uses the same unnamed fallback');
+    equal(await agent.textContent(), '@koa', 'The topic header uses the same unnamed fallback');
   }
   context.captured.add('geometry');
   return;

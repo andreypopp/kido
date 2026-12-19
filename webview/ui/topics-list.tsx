@@ -68,7 +68,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       popup={{ marks, open: word => props.onOpen?.(word) }} />;
     return <button key={typeof props.current === 'string' ? props.current : undefined} type="button" tabIndex={-1} className={`ko-topics-line ko-topics-line-all${child ? ' ko-topics-line-child' : ''}${reading ? ' ko-topics-line-reading' : ''}`} data-topic-colour={shown?.colour ?? 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
       {!child && (reading ? <span className="ko-topics-line-name">{shown?.name ?? 'New topic'}</span>
-        : <span className="ko-topics-line-name ko-header-agent" title={props.agent ?? 'koa'}>{props.agent ?? 'koa'}</span>)}{marks}
+        : <span className="ko-topics-line-name ko-header-agent" title={'@' + (props.agent ?? 'koa')}>{'@' + (props.agent ?? 'koa')}</span>)}{marks}
     </button>;
   }
   const all: (string | typeof archiveControl)[] = [props.all, ...ids];

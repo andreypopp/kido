@@ -1378,8 +1378,8 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
   assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line/);
   assert.match(markup.provisional, /aria-label="Inbox".*<span class="ko-topics-line-name" title="New topic">New topic<\/span>/);
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
-  assert.match(markup.agent, /class="ko-topics-line ko-agent-title".*title="Build review">Build review/);
-  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*title="Build review">Build review/);
+  assert.match(markup.agent, /class="ko-topics-line ko-agent-title".*title="@Build review">@Build review/);
+  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*title="@Build review">@Build review/);
   assert.doesNotMatch(markup.narrow, /<a /);
   assert.equal(markup.absent, '');
 });

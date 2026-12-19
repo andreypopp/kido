@@ -251,7 +251,7 @@ The layers for a topic rule:
   (the whole-line cut of a message in each block kind) and
   `InboxSendSlide` (painted frames of a send from a reply field, from
   the Inbox's composer and with Reduce Motion) and `InboxBreadcrumb`
-  (the agent's name in the Inbox's title and `‹ AGENT / TOPIC` in a
+  (the agent's name in the Inbox's title and `‹ @AGENT / TOPIC` in a
   topic's, wide and narrow, with its truncation) and
   `InboxScrollShadow` (the line and shadow of each head, at rest and
   scrolled). The list's
