@@ -1,0 +1,15 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { github } from '../../lib/site';
+import { compiledContent, getHeadings } from '../../../../webview/app/README.md';
+export const frontmatter = { title: 'Webview apps', group: 'Kido.app', order: 2 } as const;
+const source = `${github}/blob/main/webview/app`;
+const html = (await compiledContent())
+  .replace(/<h1[^>]*>.*?<\/h1>/s, '')
+  .replace(/<ul>(\s*<li><a href="#[^"]*">[^<]*<\/a><\/li>)+\s*<\/ul>/, '')
+  .replace(/href="((?:\.\.\/)*)([^"#:]+\.md)"/g, (_, up, path) => `href="${new URL(up + path, `${source}/`)}"`);
+---
+<Docs frontmatter={frontmatter} headings={getHeadings()}>
+  <Fragment set:html={html} />
+  <p>This page is <a href={`${source}/README.md`}><code>webview/app/README.md</code></a> of the repository. The file names in it are in that directory.</p>
+</Docs>

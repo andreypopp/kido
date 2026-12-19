@@ -8,6 +8,7 @@ on:
       - '.github/workflows/website.yml'
       - 'share/ko/openapi.json'
       - 'share/ko/config-schema.json'
+      - 'webview/app/README.md'
   workflow_dispatch:
 
 permissions:

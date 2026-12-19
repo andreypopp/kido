@@ -75,6 +75,11 @@ the `app` and `server` keys of `share/ko/config-schema.json`:
 each setting, with its full name, and `src/components/Settings.astro`
 shows them.
 
+`src/pages/docs/apps.astro` is the guide to `ko:app` and `koapp`. The
+build takes it from `webview/app/README.md` of this checkout, without
+that file's title and its list of sections, and points its links to
+other files of the repository at GitHub.
+
 `brand/float/` holds the app icon with this mark, light and dark, in the
 macOS shape and full-bleed for iOS. The recordings in `public/media/`
 and the `demo/` directory belong to the
