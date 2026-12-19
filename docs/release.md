@@ -3,8 +3,8 @@
 This file describes the mechanics of a release. AGENTS.md,
 "Releasing", holds the rules; `.pi/prompts/release.md` (`/release`)
 is the whole sequence for an agent: Kido.app first when the schemas
-or the Ghostty pin changed, then ko, and koa and kodiff on their own
-cadences.
+or the Ghostty pin changed, then ko, koa and kodiff when they
+changed, and kow last.
 
 ## ko
 

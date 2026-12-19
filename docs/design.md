@@ -75,7 +75,8 @@ ko ships a Neovim plugin in `share/ko/nvim/site`
 `ko prompt`. `:KSend` sends at once; `:KAdd` collects prompts in a
 scratch buffer, which Enter or `:KSubmit` sends whole and then
 deletes. A range adds its whole lines as a fenced block after its
-`path:start-end` location, with the path relative to the git root.
+`path:start-end` location (`path:N` for one line), with the path
+relative to the git root.
 
 **Agent choice.** A Neovim that has an associated agent pane sends
 with `--target`. When ko answers that the pane is no live agent, the
@@ -295,7 +296,8 @@ The terminal client draws the list as session headers and pane rows
 in that order. Kido.app shows one session at a time, the session of
 its shown window, as window blocks of pane rows with indented, folded
 record rows, and picks the session from its title bar (design-app.md,
-"Sidebar").
+"Sidebar"); its all-sessions mode lists every session (design-app.md,
+"All sessions").
 
 Below the tree, pinned to the bottom of the sidebar, both clients
 list the runtimes of the configuration and of the current session

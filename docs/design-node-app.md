@@ -30,8 +30,9 @@ This file is for a developer of the runtime. The guide for a person
 who writes an app is
 [webview/app/README.md](../webview/app/README.md).
 
-koa uses the runtime for its feed stream ("koa's measured slice");
-the port of the rest of koa and of kodiff is plans/node-app.md.
+koa runs on the runtime (docs/design-koa.md); "koa's measured
+slice" holds the measurement of its feed. kodiff does not use the
+runtime; its port is plans/node-app.md.
 
 ## The pieces
 
@@ -53,10 +54,13 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
   has no imports.
 - `build.ts`: the esbuild plugin, the two bundles, the document, the
   build identity, the install and the type check.
-- `dev.ts` and `watch.ts`: the watch mode of `koapp run`.
+- `dev.ts` and `watch.ts`: the watch mode of `koapp run`;
+  `dev-page.ts` and `dev-diagnostics.ts`: its overlay in the page
+  and the diagnostics that it shows.
 - `cli.ts` and `bin/koapp`: the tool, with `build`, `check` and
   `run`.
 - `run.ts` and `slot.ts`: `koapp run` and its cache slot.
+- `path.ts`: the lookup of a command on `PATH`.
 - `json.d.ts`: the types of the signature check.
 - `examples/shelf/`: an example app that uses every form of the API.
 - `webview/document.ts`: the inline document and its hash.
@@ -574,8 +578,7 @@ is 409 with `reload`, bad arguments are 400 and a target over the
 limit is 414. An `<img>` of a page from an older build stays broken
 until the page reloads. Its response has the
 blob's type and size, `Accept-Ranges`, `nosniff`, the sandbox CSP and
-`no-store`, and for a `File` its name as `Content-Disposition`, as
-koa's file routes do (`fileHeaders` in `koa/koa-http.ts`), because
+`no-store`, and for a `File` its name as `Content-Disposition`, because
 the bytes can be a document that the user did not write. A single
 `Range` gets 206 from `blob.slice`, which costs nothing for a file
 blob; an unsatisfiable one is 416. The server reads the first chunk
@@ -638,36 +641,23 @@ page swap loses the uploads in flight.
 koa is an app of the runtime: `koa/koa-api.ts` imports
 `koa/koa-main.ts`, which registers koa's `onInit`, and the feed stream `events` of
 `koa/koa-events.ts` drains the subscriber's queue of the feed
-(`koa/koa-feed.ts`) with its cap. `events` requires the dispatcher's signal in
-its last parameter and refuses a call without it, so a wrong number
-of arguments cannot leave a subscriber behind.
+(`koa/koa-feed.ts`) with its cap. The last parameter of `events` is
+the signal, and it is required: the dispatcher puts its own signal
+at that index, whatever the page passed ("The static checks"), so
+the subscriber's queue always closes with the request.
 
-The transport was measured against koa's earlier `/events` stream
-before it replaced it. `make -C koa measure`
-(`koa/scripts/measure-feed.ts`) runs the measure in headless WebKit
-with `--metrics`: a streamed answer, a cold open of a long session, a
-resume with a cursor, a switch to a subagent's view and back, and a
-burst of patches through the real broadcast path
-(`KOA_MEASURE_CASE=E`). The pass rule of the slice was the median
-and the 95th percentile of received, applied and frame within 5% or
-1 ms of the present transport. The result on a loaded host:
-
-- The four latency cases gave no result, and no failure: no metric
-  differed by more than its own run-to-run noise, the medians were
-  equal or 1 ms apart, and the 1 ms rule is the resolution of the
-  stamps. So the rule is not shown as passed.
-- The burst: the page applied a record in 2.33 µs with the present
-  transport and 3.13 µs with the RPC (medians), a difference inside
-  the RPC's own run-to-run noise of 1.4 µs; the server's write was
-  equal. The bytes were equal and no subscriber was capped. A later
-  quieter run gave 2.13 µs against 2.35 µs (run-to-run noise
-  0.05 µs), a real difference; with the collected writes above the
-  RPC applies a record in 2.25 µs. The rest is the server's step for
-  each value of the generator.
-- Kido.app, local and through `bench/rtt_proxy.py`, was not
-  measured; the user's look at a Kido.app run is part of the closing
-  demo of the feature.
-
+`make -C koa measure` (`koa/scripts/measure-feed.ts`) measures the
+feed in headless WebKit with `--metrics`: a streamed answer, a cold
+open of a long session, a resume with a cursor, a switch to a
+subagent's view and back, and a burst of patches through the real
+broadcast path (`KOA_MEASURE_CASE=E`). The result that guides the
+design is the burst's: with one write for each value, the server's
+delivery was the limit, and the page applied a record more slowly
+than on a plain event stream. With the collected writes ("The
+wire") the page applies a record in 2.25 µs (median, on a loaded
+host); the rest is the server's step for each value of the
+generator. Kido.app, local and through `bench/rtt_proxy.py`, was
+not measured.
 
 ## Not built
 

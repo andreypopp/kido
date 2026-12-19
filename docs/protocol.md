@@ -1338,7 +1338,7 @@ record in published order, titled with the record's title, else its id.
 
 `ko prompt` sends its own pane as `from` and an id that it mints,
 once. With `--target PANE[/RECORD]`, it sends that target; without
-that option, the server selects the agent of the caller's window. It exits with 0 sent (acked, delivered or queued), 1
+that option, the server picks the one agent shown with the caller, as above. It exits with 0 sent (acked, delivered or queued), 1
 empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
 
 ## 12. Flow of an app window

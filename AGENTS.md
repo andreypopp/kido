@@ -33,6 +33,12 @@ repeat them.
 - [docs/verification.md](docs/verification.md): `make verify`, the
   e2e harness, loom, Verus, fuzzing, Miri, CI and ci-like.
 - [docs/release.md](docs/release.md): the release mechanics.
+- [docs/reply-annotations.md](docs/reply-annotations.md): the
+  contract between a pi extension that annotates a reply and koa.
+- [docs/known-issues-app.md](docs/known-issues-app.md): Kido.app's
+  known issues.
+- [docs/accepting-contributions-workflow.md](docs/accepting-contributions-workflow.md):
+  the steps for a contributor's PR.
 
 Work in progress has a plan in `plans/`, one markdown file per plan.
 When the work is complete, its agreed design moves into `docs/` and
@@ -148,9 +154,8 @@ platforms and the installed layout. These requirements are fixed:
 
 - **Layout.** One cargo workspace at the root. A package has the name
   of its directory, with the underscore. `ko/src/main.rs` holds the
-  command table and the small command bodies. `fuzz/`, `ko_e2e/`,
-  `fake_ko` and `ko_bench/` are workspace members outside
-  `default-members`. ko has no C of its own, only the measurement
+  command table and the small command bodies. `fuzz/`, `ko_e2e/`
+  and `fake_ko` are workspace members outside `default-members`. ko has no C of its own, only the measurement
   helpers of `bench/`. Do not add new C.
 - **Toolchain.** `rust-toolchain.toml` pins the toolchain of the
   pinned Verus release; they move together. Every cargo command runs
@@ -178,7 +183,7 @@ platforms and the installed layout. These requirements are fixed:
 - **Formatting and lints.** `cargo fmt` with `rustfmt.toml`. `cargo
   clippy --all-targets -- -D warnings` is clean. `[workspace.lints]`
   in `Cargo.toml` holds the denied lints; `clippy.toml` permits
-  `unwrap`, `expect`, `panic!` and indexing in tests. A reader of
+  `unwrap`, `expect`, `panic!`, indexing and the print macros in tests. A reader of
   untrusted bytes (the frame, ring, webview and OSC 7577
   parsers of `ko_pane_wire`, the HTTP, WebSocket, binary message and exec readers of `ko_wire`,
   `ko_server`'s `pane_proc.rs` and `ws.rs`, `ko_pane`'s `io.rs`) also
@@ -258,7 +263,7 @@ Conventions:
   every field has a meaningful default, and `Hash` only for a map key.
 - **Unsafe.** `unsafe` is permitted in `ko_sys`, `ko_vt_sys`, `ko_vt`,
   `ko_pane_wire::ring::mapping` and `ring::model`, `ko_client::ffi`
-  with `ffi::engine`, `ffi::view` and `ffi::identity`, and
+  with its submodules except `ffi::engine`, which denies it, and
   `ko_bench/src/alloc.rs`.
   Every other crate and module denies it. Each block has a
   `// SAFETY:` line that names the invariant. A safe wrapper takes
@@ -504,8 +509,9 @@ docs/verification.md describes every check. The targets agents run:
     make ci-like ARGS=...  a CPU/memory-capped Linux container
 
 `make verify STAGES=e2e` selects stages, and `E2E=client_` limits the
-e2e stage to a cargo test filter. The stages `lint-sh`, `app`,
-`ko-test`, `visual` and `koa-visual` are not in the default list; `scripts/checks.sh`
+e2e stage to a cargo test filter. The stages `lint-rs`, `lint-sh`, `app`,
+`ko-test`, `visual`, `koa-visual`, `kodiff-visual` and `kodiff-page`
+are not in the default list; `scripts/checks.sh`
 selects them. `scripts/verify.sh` scrubs `KO_STATE_DIR`, `KO_PANE`,
 `KO_SOCKET`, `KO_PANE_TOKEN`, every `KO_AGENT_*` and the installed
 `share/ko/bin` on PATH, so the developer's own pane does not enter

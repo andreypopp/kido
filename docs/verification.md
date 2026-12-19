@@ -307,8 +307,8 @@ test that fails at 64: that test has a race or does too much work.
 
 `ko_e2e`'s `hostile.rs` is the only hostile-input check outside
 cargo-fuzz: hostile input against a real `ko server`, with other
-clients unaffected. Its `defaults_and_pane_environment` runs `ko
-version` with fuzz variables set to junk.
+clients unaffected. `config.rs`'s `defaults_and_pane_environment`
+runs `ko version` with fuzz variables set to junk.
 
 ## loom
 
@@ -671,6 +671,10 @@ under test.
 - `webview`: the OSC 7502 parser over the bytes; a path that it
   accepts keeps the path rules and parses again to itself
   (`ko_pane_wire::fuzz`).
+- `resume`: the OSC 7577 parser over the bytes, and over a report
+  that the target signs with them, whose accepted value must encode
+  and decode as a frame to itself (`ko_pane_wire::fuzz`). It has no
+  corpus; its stable test replays fixed cases.
 - `ring`: an operation list on the real ring writer and reader,
   compared after every operation with a pure model of the ring and of
   `ko-pane`'s room rule (`ko_pane_wire::fuzz`).

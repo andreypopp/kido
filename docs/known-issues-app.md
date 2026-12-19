@@ -140,11 +140,14 @@ to pane backings (small). Status: accepted coverage limitation.
 
 ## Visual references depend on the machine
 
-Snapshot rasterization depends on macOS and backing scale, so another setup
-can report false failures. See [Testing](design-app.md#testing).
-This affects developers, not shipped pane content; re-recording and reviewing
-references repairs the mismatch. Re-record after OS/scale changes (small), or
-pin the runner environment (medium). Status: accepted coverage limitation.
+Snapshot rasterization depends on macOS and backing scale, so the
+references are recorded and checked only in the visual-test VM, on one
+pinned macOS build ([The visual-test VM](build.md#the-visual-test-vm)).
+A run on the host or on a CI runner (`GUEST=0`) can report false
+failures. See [Testing](design-app.md#testing).
+This affects developers, not shipped pane content. A move of the guest
+to a new macOS build records every snapshot again. Status: accepted
+coverage limitation.
 
 ## The display-link test needs an active display
 

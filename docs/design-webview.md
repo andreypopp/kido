@@ -237,6 +237,7 @@ and must not be treated as a native sandbox test.
 ## Verification
 
 The e2e suite checks the real webview bridge. Kido.app's
-`WebviewPaneTests` checks the sandbox and WebKit constraints. See
-[dev-koa.md](dev-koa.md) for SDK and page tests,
-including the open-ended fetch-body constraint and replay fixtures.
+`WebviewPaneTests` checks the sandbox and WebKit constraints,
+including the open-ended fetch-body constraint (design-koa.md,
+"Requests and delivery"). See [dev-koa.md](dev-koa.md) for the SDK
+and page tests and the replay fixtures.

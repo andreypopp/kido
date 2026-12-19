@@ -58,14 +58,13 @@ layout, the cwd mapping and a pane's host-side argv), `command.rs`
 and podman kinds: one stage machine, its argvs and its cleanup, with
 a table of facts for each engine), `ssh.rs` (the ssh
 kind: its start stages, its argvs, the remote quoting and the
-classification of ssh's exits), `exec.rs` (the helper process
-and the session's stages), `exec/admission.rs` (the session
+classification of ssh's exits), `exec.rs` (the helper, its spawn
+and the session's types), `exec/admission.rs` (the session
 limiter, verified with Verus) and `leaving.rs` (the
 children that the server ended, until they are reaped).
 `state/runtime_ops.rs` holds the routes, the identity gate and the
 idle rule, `state/exec_ops.rs` drives the exec sessions through
-their stages, and `state/visit_ops.rs` drives the visits ("A visit"); `exec.rs` holds the helper's types and its spawn, and
-no session logic. A new kind adds one arm
+their stages, and `state/visit_ops.rs` drives the visits ("A visit"). A new kind adds one arm
 to each method of the dispatch in `mod.rs` and its bodies in a module
 of its own.
 
@@ -446,9 +445,9 @@ stop and the messages (protocol.md, section 7; `ko_server/src/authority.rs`):
   a delivery to an inbox admits a sender outside the scope, as
   protocol.md, section 7 gives (a prompt's sender without a relation).
 
-A hidden pane is `refused`, not `missing`, because the document
+A hidden pane is `refused`, not `not_found`, because the document
 already names its id. A route that names a pane that does not exist
-is `missing` before the route is checked, also when the list refuses
+is `not_found` before the route is checked, also when the list refuses
 the route. The parent edge is the one thing that crosses
 a runtime boundary: a host agent and its child in a runtime see each
 other's rows.
@@ -610,7 +609,7 @@ A runtime that is `Down` or `Failed` starts as for a first pane, and
 the session waits for `Up` as a waiter of the loop.
 
 **The helper.** The kind turns the request into a helper process
-(`Runtime::exec_launch` in `ko_server/src/runtime/mod.rs`), which the server runs as its child with
+(`exec_launch` in `ko_server/src/runtime/mod.rs`), which the server runs as its child with
 three non-blocking pipes on the loop and reaps on `SIGCHLD`. On every
 kind the helper's transport runs `ko enter --exec` of the ko inside
 the runtime, which runs the command: for `command`, the `prefix`,
@@ -650,7 +649,7 @@ group (`setsid`, `setpgid`) escapes the cancel.
 
 An exit frame is the command's end, whatever the helper's own status.
 A helper that ends without one is classified by the kind
-(`Runtime::ending`: the helper's exit, a refused channel, or the
+(`ending` in `runtime/mod.rs`: the helper's exit, a refused channel, or the
 transport's own error); a missing program or cwd is the inside ko's
 exit 127 or 1 with its message on stderr. A frame that does not parse
 ends the session at once with `error`; output that a remote login
@@ -775,8 +774,7 @@ there, also the entries that are new. An
 entry that a parallel writer renames or removes during the sweep is
 not an error. Writers that
 run in parallel do not see each other's unwritten bytes, so they can
-together exceed the limit by what they still have to write, as the
-disk check of the earlier upload script could. These limits are
+together exceed the limit by what they still have to write. These limits are
 constants. Inside a runtime they hold less: nothing sweeps while no
 upload runs; a writer that a `SIGKILL` or a lost host ended leaves
 its partial until a later upload; removing a container that ko made
@@ -879,7 +877,7 @@ mounts another layout there, and `"path"` uses the image's `ko`. The
 layout is always aarch64, because the VM's kernel is arm64 whatever
 the image; ko has no measurement of an amd64 image under Rosetta.
 
-**The start stages**, each a helper child (`Plan::next` in
+**The start stages**, each a helper child (`next` in
 `container.rs`, a pure function of the stage and its outcome):
 
 1. `container system status`. A failure is `container system is not
@@ -1183,7 +1181,8 @@ See [design-koa.md](design-koa.md#host-and-runtime-execution) for routed tools, 
 
 **A koa command in a runtime.** `POST /panes` with a `koa` command
 (protocol.md, section 7) and a `runtime` places the pane by the
-runtime's `koa` (`Destination` in `ko_server/src/state/runtime_ops.rs`);
+runtime's `koa` (`Destination` in `ko_server/src/pane.rs`, chosen by
+`choose_runtimes` in `ko_server/src/state/runtime_ops.rs`);
 every other command is inside:
 
 - `koa: host`: routed. The pane is a host page pane (no row
@@ -1215,7 +1214,7 @@ left the group survives.
   Firecracker is later ("Not built"). The podman-machine transport of
   macOS is out of scope.
 - A pane in a runtime gets a `KO_SOCKET` that belongs to that runtime
-  only, and every pane, run and agent that a runtime pane creates is
+  only, and every pane and agent that a runtime pane creates is
   in the same runtime.
 - No stdio fallback for attaching clients, and no views and no
   `/client` on a runtime socket.
@@ -1300,7 +1299,7 @@ left the group survives.
 - The option classifier lives in `ko_config::ssh_args`, because the
   configuration validates `ssh_args` and `ko_server`, `ko_shell` and
   `ko_client` depend on `ko_config`. The ssh facts that the remote
-  attach shares stay in `ko_server::ssh`.
+  attach shares stay in `ko_wire::ssh`.
 - Down does not clean the remote files: the next `--prepare` does,
   and a dead pane's token buys nothing.
 
@@ -1337,7 +1336,7 @@ For harness execution decisions, see
 **Jobs in a runtime.**
 
 - A routed pi's `async_bash` and moved `bash` call are exec sessions,
-  not runs: a job has no pane and no screen, and the exec session is
+  not panes: a job has no pane and no screen, and the exec session is
   the one path that the routed tools already take.
 
 **Exec cancel.**

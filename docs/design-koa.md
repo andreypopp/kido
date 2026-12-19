@@ -201,7 +201,8 @@ still does the page step below: a page load is safe at any time.
 The rule that pairs the page with the program is: one install is one
 build, and koa serves a page only beside the program that it was
 built with. The page bundle compiles the shared modules into itself,
-and `koa/Makefile` copies the same sources as the program, so equal
+and one `koapp build` of `koa/Makefile` makes the page and the
+program from the same sources, so equal
 program files mean a page of the running program. There is no page
 protocol version and no hash of the wire types: those find a changed
 type, not a changed meaning, and would permit a new page beside an
@@ -578,8 +579,8 @@ the root. `Tree.resolveView` in `koa/koa-agents.ts` resolves a view
 id or a live status record id; a topic's record is not a view. The
 host has no route that changes a view. The page switches by opening
 streams (below); sidebar record actions (through Kido.app's hook),
-page links and the view bar use that switch. The root's topic (all
-topics or one topic) is client state too: the root state names none.
+page links and the view bar use that switch. The root's topic (the
+Inbox or one topic) is client state too: the root state names none.
 In the page, `koa/page/topics.ts` owns it, and a topic switch is one
 frame with no request. The page maps a topic's record to its topic
 through the `record` of its topic rows. An archived topic is
@@ -862,7 +863,7 @@ A `digest` replaces a completed compaction or branch summary: its
 first line (`lead`) without the body. A digest is a notice, not an
 opener, and an embedded summary comes with the run that holds it.
 
-While a turn runs, the feed sends its open work full, as before: the
+While a turn runs, the feed sends its open work full: the
 work line and `openWork` read the full sources. A stretch seals
 when its close is definitive and every member is final; a late
 result of a parallel call joins its old owner. The seal is one
@@ -1679,7 +1680,7 @@ mounts the match and places the selection for WebKit to highlight it.
 `koa/page/find.ts` uses displayed plain text, including folded details,
 not raw Markdown syntax. A changed query, view or item cancels stale
 work before it moves the selection. The host runs the same pure
-module (the build bundles it into the installed `page/find.ts`) to
+module (`koa/koa-main.ts` imports it) to
 count the matches of each compact ref through `runs`, in batches of
 bounded size and in projection order, with the page's displayed cwd,
 topic labels and fence cutoff. The page sums the counts and loads
@@ -2050,9 +2051,10 @@ Each file read is a byte call of `koa/koa-files.ts` (an
 attachment, an image, a step's file, a path preview, a job's log),
 which the page links with `url()`, so an `<img>` or a tab loads it;
 it takes no signal and has no deadline, as a page's image load has
-none. `koa/koa-http.ts` gives only checked regular files within
+none. `koa/koa-file.ts` gives only checked regular files within
 its size bound, as a `File` that the runtime serves with nosniff, a
-restrictive file CSP and a disposition name with `filename*`, which
+restrictive file CSP and a disposition name with `filename*`
+(design-node-app.md, "The wire"), which
 Kido.app's preview reads. A file that changes after its check fails
 when it is read; it is not served from the checked state. A job's
 log is the exception, because a running job appends to it: its read
@@ -2145,8 +2147,8 @@ mounts; its look is the designer's.
 A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. `koa/records.ts` defines the
 short random ids that koa mints for new topics. A saved UUID stays
-valid and continues to identify the same topic. The composer of all
-topics mints one id for each prompt or `!` command that it submits. A built-in or registered extension
+valid and continues to identify the same topic. The Inbox's
+composer mints one id for each prompt or `!` command that it submits. A built-in or registered extension
 slash command does not need a topic. Any other slash input is a
 prompt, including one that expands a prompt template or skill.
 The composer sends slash input without an id first. If the server
@@ -2732,8 +2734,8 @@ at the top of the live list. When the state lists the topic, the row
 gets its colour and actions without moving. If the state first names
 it as a merge alias, the selection and draft follow the alias. A refused send stays in the minted topic's view
 with the text in its composer; when the user leaves it unlisted, the
-minted id goes and the draft goes to the new-topic draft of all
-topics. A `!` command still switches after its answer, the
+minted id goes and the draft goes to the new-topic draft of the
+Inbox. A `!` command still switches after its answer, the
 topic in the state and its card (`commandTopicSend` in
 `koa/page/page.ts`): its card is held out of the Inbox until then,
 and a take-back, a failure or the user's own selection switch drops
@@ -2920,6 +2922,11 @@ record. A subagent whose turn settled stays, with the state `done`.
 The page maps the state to a mark only for the look. The selected
 topic lists its children as rows that open their views; another
 topic shows one mark for each child that works, waits or failed.
+Among those rows a child that is live, or has a live descendant,
+stands before one whose subtree has only ended members, at every
+level and in a stable order (`koa/page/topics.ts`), and "+ N more"
+folds only the rows after the sixth and after the last live one
+(`kidFold` in `webview/ui/topic-row.ts`).
 
 The order is the newest activity first, and it follows every
 activity. A topic's activity is the time of its newest message, which
@@ -3343,7 +3350,7 @@ the `topic` and `z` subtrees.
 The sidebar uses the widget's topic list and gives each non-archived
 entry one idle record with its name (or "New topic") and colour. The
 pane's own row is the Inbox (`app/design/sidebar/topic-rows.html`,
-form 1). `topicAddress` in `koa/koa-status.ts` defines its address,
+form 1). `addressOf` in `koa/koa-status.ts` defines its address,
 from the topic's place in the order of creation and a key of the
 topic's id. The place never changes on an archive, a restore or a new
 activity, so a selection, a close or a prompt that names a record
@@ -3620,11 +3627,10 @@ Kido.app and koa release together when that boundary changes, and
 users upgrade both before New Agent.
 
 New panes resolve koa from the login PATH. Existing panes can reload
-extensions and the page in place and replace their process when the
-installed koa program changed, subject to the reload rules above. An explicit restart
-also reloads the installed pi SDK. A pi-only upgrade does not change
-koa's content hash and therefore does not itself trigger automatic
-process replacement on reload.
+extensions and the page in place with `/reload`; a changed koa
+program needs `/restart` ("Reload, restart and failure"). A restart
+also loads the installed pi SDK. A pi-only upgrade changes no file
+of koa's build, so `/reload` does not report it.
 
 Undone work is tracked in `plans/koa.md`. It is not a description of
 current behavior.

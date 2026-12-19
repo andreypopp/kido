@@ -118,7 +118,7 @@ route set.
   stays in bytewise id order. The server does not sort: the program
   owns the order of its rows, such as koa's topics in their activity
   order. A working record
-  with progress 0 and no app, title, message, colour or label and not selectable is dropped
+  with progress 0 and no other field set (`Set::published`) is dropped
   from the published set, not from the stored one.
 
 The records supply:
@@ -145,6 +145,10 @@ The records supply:
   `colour`: a label-only record is published, and a change of it alone
   is a change of the record. The reduction and the outcomes do not
   read it.
+- `closeable`: only from the route. The program acts on a `close`
+  message that names the record (protocol.md, sections 6 and 7). A
+  record that is only closeable is published. The reduction and the
+  outcomes do not read it.
 - `promptable`: only from the route, and only on a non-root record.
   The program delivers a prompt for the record to the agent that the
   record stands for, so `POST /prompt` accepts the record as a target
@@ -265,7 +269,7 @@ an owned root with `app=koa` ("The record set"). ko stores nothing for a koa ses
 ### The ssh mark
 
 ko's `ssh` shim runs `ko ssh` (`ko_shell/src/ssh.rs`). Inside a pane
-(`KO_PANE` and `KO_SOCKET` set), before it replaces itself with ssh, it
+(`KO_PANE`, `KO_PANE_TOKEN` and `KO_SOCKET` set), before it replaces itself with ssh, it
 writes two pane variables through the API, with a 2 s deadline, and a
 failed or refused write never stops ssh:
 
@@ -373,8 +377,9 @@ no runtime name: the row's `runtime` is the one source of it.
   (`pi`), or a koa root without `koa.session` (`koa`).
 - Row title: the pane title, or the app name when that is empty.
 - Status: the records' reduction.
-- Supports: `ko prompt`, by paste, when it is the only agent of the
-  caller's window; a page pane takes a prompt only as a message.
+- Supports: `ko prompt`, by paste, when it is the one other agent
+  shown with the caller (protocol.md, section 11); a page pane takes
+  a prompt only as a message.
 
 ### `KoaAgent`
 

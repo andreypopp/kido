@@ -20,7 +20,7 @@ and ran nothing.
 2. **Disconnect reasons to the program.** pencere tells the program
    why its view closed (spec §10.5). ko already tells a program that
    the user asked to close it: the `close` message, which the SDK
-   gives as its `close` event (docs/protocol.md, section 12;
+   gives as its `close` event (docs/protocol.md, section 7, "Messages";
    `webview/index.ts`). Open: whether the serve stream tells the
    program that a client detached or lost its link, as distinct from
    a page that loads again.

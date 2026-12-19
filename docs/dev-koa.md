@@ -1,6 +1,6 @@
 # koa: development
 
-This doc describes workflow developing code inside `koa/`. The design of koa
+This file describes the workflow for code in `koa/`. The design of koa
 is in [design-koa.md](design-koa.md).
 
 ## Source layout and types
@@ -83,9 +83,8 @@ bundle is unminified for WebKit inspection and is not committed.
 
 `koa/koa` is the checkout's launcher, a shell script: it brings the
 three `node_modules` directories up to date through make, then runs
-`koapp run page/page.ts` with koa's flags (design-node-app.md, "Run
-and the cache"). The flags are in two places, `koa/Makefile` for
-the build and the check, and `koa/koa`. koa's tests and scripts run
+`koapp run page/page.ts` with the arguments of its call
+(design-node-app.md, "Run and the cache"). koa's tests and scripts run
 the sources outside the build, so they pass
 `--experimental-import-text` and need Node 24.19 or 26.5 or newer;
 an installed koa needs only Node 24. A warm start reuses the
@@ -146,8 +145,9 @@ Under `KO_TS_TEST_REQUIRED=1`, which CI sets, a missing Node is a
 failure. Fixture children get private home and agent directories. A
 gate waits for a test action, not elapsed time.
 
-The typecheck is `tsc --build` of both projects, with its incremental
-state in `build/koa-typecheck/`. The test run keeps Node's compile
+The typecheck is the typecheck of `webview/app/`, `koapp check` of
+the page and `tsc --build` of `koa/tsconfig.json`, with its
+incremental state in `build/koa-typecheck/`. The test run keeps Node's compile
 cache in `build/koa-test-cache/`. The full suite runs up to 12 files
 at once, never more than the CPUs; `KOA_TEST_CONCURRENCY` sets another
 number. `koa/scripts/test.sh` starts the slow program files first, so
@@ -278,7 +278,7 @@ The layers for a topic rule:
   (the whole-line cut of a message in each block kind) and
   `InboxSendSlide` (painted frames of a send from a reply field, from
   the Inbox's composer and with Reduce Motion) and `InboxBreadcrumb`
-  (the agent's name in the Inbox's title and `‹ @AGENT / TOPIC` in a
+  (the agent's name in the Inbox's title and `‹ @AGENT TOPIC` in a
   topic's, wide and narrow, with its truncation) and
   `InboxScrollShadow` (the line and shadow of each head, at rest and
   scrolled) and `InboxStuckNames` (the narrow push, equal to the wide

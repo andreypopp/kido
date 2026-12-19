@@ -453,8 +453,8 @@ window, New Local Window, Connect to Local Host, Connect to Remote Host,
 a recent host's row (`AppDelegate.open` starts the connection before it
 brings an existing window forward). Then every window of the place
 attaches again, and the fresh welcome selects the session that the
-window showed, as any fresh welcome does. A server that another client stops or that dies is an outage of
-the old kind, with the automatic start.
+window showed, as any fresh welcome does. A server that another client stops or that dies is an ordinary
+outage, with the automatic start.
 
 ### The log
 
@@ -948,7 +948,7 @@ paths, quoted, so Ghostty's own theme search never runs and
 `~/.config/ghostty/themes` is never read. A bundled name wins over a user
 file of the same name. A user theme keeps Ghostty's theme syntax, so a
 Ghostty export from iTerm2-Color-Schemes drops in unchanged.
-`ThemeFile.check` (`app/App/ThemeFile.swift`) checks each file with
+`ThemeFile` (`app/App/ThemeFile.swift`) checks each file with
 Ghostty's own parser before its path goes into the string: it loads the
 file into a private config and compares its serialized lines with those
 of a fresh config. Neither is finalized, because Ghostty's finalize
@@ -1128,7 +1128,7 @@ main screen's; the session reads it again before each read of the
 metric and on a backing or window change. Ghostty calls back with nil
 userdata for this surface, so the runtime's callbacks refuse a surface
 action or a clipboard request with no pane. If the surface cannot be
-made, the session has no cell and lays out nothing, as before.
+made, the session has no cell and lays out nothing.
 
 ### Content
 
@@ -1427,7 +1427,7 @@ paper, as the sidebar is ([Sidebar](#sidebar)). Its own key, `window.unfocused_s
 3% default. A reload that changes only this key repaints the
 panes. No pane draws a focus stroke, whether tiled or floating, in a
 window or in full screen.
-A single-pane window draws no shift and no edge on its pane while
+A single-pane window draws no shift on its pane while
 its window is key, also under sidebar focus. Floating panes keep a 45%
 theme-background overlay when they are not active.
 
@@ -1481,7 +1481,7 @@ change only after it installs the new app config, so a clone never keeps
 the old theme's foreground.
 
 When the sidebar list is first responder, no pane looks focused: every
-tiled pane takes the shift, no pane has the edge, and Ghostty draws the
+tiled pane takes the shift, and Ghostty draws the
 active pane's cursor hollow because its surface is unfocused. Each
 focus-treatment update, and each move of a pane view between windows, sets
 every surface's Ghostty focus from the window's actual first responder, so
@@ -1489,7 +1489,7 @@ a reparented view does not keep a stale solid cursor. The sidebar has
 no focus edge, docked or floating: the keyboard selection's outline on
 its row is the one sign that the list has the keyboard. The active pane
 stays remembered, and focus that returns to the terminal (a click, Escape)
-restores its edge. Only one surface has the edge at a time. A mouse
+restores its focused look. A mouse
 action in the sidebar never makes a sidebar view first responder
 ([Sidebar focus](#sidebar-focus)), and a pane toolbar button does not
 either. The pane grip is the
@@ -1516,11 +1516,11 @@ looks focused. This occurs when another app is frontmost, another Kido
 window is key, or a panel or sheet over the window is key, such as the
 [command palette](#command-palette). Every tiled pane then takes the
 shift, also in a single-pane window, the active floating pane takes the
-inactive float overlay, no edge shows on a pane, and
+inactive float overlay, and
 the active pane's cursor is hollow. A change of key window
 runs the same focus-treatment update as a change of first responder, so
 when the window becomes key again, the previous look returns at once: the
-pane edge, or no pane edge if the sidebar list is still first
+focused pane's pure paper, or no focused pane if the sidebar list is still first
 responder. A window that has never been key counts as key, so off-screen
 test windows keep the focused look.
 
@@ -1550,9 +1550,13 @@ left-mouse-down monitor on each pane makes the pane first responder and
 selects it on the server. The pane does not accept first mouse, so the click
 itself reaches no program: no mouse report, no selection. A window with a
 sheet or an open command palette does not take this focus. A click on a
-pane in a key window goes to the terminal as before. The pane hover
-toolbar's buttons do not accept first mouse either, so a first click on
-the grip, zoom, split or close button only activates the window.
+pane in a key window goes to the terminal. The pane hover
+toolbar's zoom, split, float and close buttons do not accept first mouse
+either, so a first click on one only activates the window. The grip
+accepts it, and the toolbar is not part of the title bar's window-drag
+region (`mouseDownCanMoveWindow`): in the title bar band AppKit takes a
+refused mouse-down as a window drag, which would move the window from
+the top pane's grip.
 
 ### Runtime marks
 
@@ -1571,8 +1575,7 @@ state or colour only redraws its chrome and pill. A pane whose runtime is not in
 name and the hashed colour and shows no state.
 
 - **The stripe.** `PaneChrome` draws a 3pt band in the runtime's
-  colour across the top of the chrome, over the top side of the focus
-  edge. It is at 55% in an unfocused pane, dashed (8pt on, 6pt at 35%
+  colour across the top of the chrome. It is at 55% in an unfocused pane, dashed (8pt on, 6pt at 35%
   of it, still) while the runtime starts, and at full colour when it
   failed: the pane's screen shows the message. A float's band is the
   bottom of its top padding (`PaneLayout.floatTop`, 22pt), directly above
@@ -1851,6 +1854,9 @@ tiled pane when its session has no other window. Zoom has one predicate,
 `effectiveZoom`: more than one tiled pane and a stored zoom. A single pane's
 stored zoom, which ko_tui or `ko layout edit` can leave, counts as no zoom
 in each test (the grip, Float Pane, Dock Pane, and a destination of a float).
+Zoom Pane (the toolbar's button, the menu item and the palette entry) is
+disabled for a window's only tiled pane, from one check
+(`canZoom` in `App/Ko/LayoutEditor.swift`).
 From its 4pt start the drag holds the closed hand, also over the source,
 whose release puts the pane back; "not allowed" shows only over the chrome
 where a release cancels. Window edges preview the resulting half-window;
@@ -1967,7 +1973,7 @@ chip is the dragged pane.
 `sidebar-drop.html`). A tiled grip drag reaches another ko window of
 its session by the sidebar. `Sidebar.paneDrop(at:source:)` names the
 place under the pointer as a `PaneDropPlace`: the pane area or
-outside the window (as before), the rows of a window that can take
+outside the window (the plain drag), the rows of a window that can take
 the pane, or a place that refuses (the shown window's rows, the heads,
 the rows of another session, host or stopped session, "+ new
 session", empty space, the tabs band). From the first frame over the
@@ -1994,8 +2000,8 @@ because the swapped pane would go to a window that is no longer
 shown. The pointer can go back to the rows of another window. While
 the destination is shown, the client's selection stays in the
 source window, so `SessionView.springLoading` (derived from the
-views' drags) keeps `WindowOwner.refresh` from showing the selected
-window again. The source WindowView owns the drag and its claim;
+views' drags) keeps the owner's model update (`WindowOwner.receive`)
+from showing the selected window again. The source WindowView owns the drag and its claim;
 its grip is hidden with its window, so from the sidebar on, the drag
 takes its events through a local event monitor of the source view,
 which consumes them, so no pane or row gets a click or a key during
@@ -2212,7 +2218,9 @@ A relaunch starts without it.
 Dock menu, Mission Control, ⌘\`); nothing is drawn over its content for
 it, and a page's `--ko-inset-top` is 0 in a float. A float has no
 sidebar row ([Sidebar rows of floats](#sidebar-rows-of-floats)). The
-palette, ⌘\`, the Dock menu and Back/Forward are the ways to reach it.
+palette, ⌘\`, the Dock menu and Back/Forward are the ways to reach it;
+Back and Forward act from the main window only ("Commands while a float
+is key").
 
 **One drag engine.** The gesture state stays in WindowView. A float
 window's content forwards its press, drag and resize edges to it, and
@@ -2309,17 +2317,17 @@ scheme handler delivers with a `Content-Encoding`, so the core refuses
 a response whose encoding is not `identity`: through `ko webview
 serve` the page gets `502`, and from a program that speaks the serve
 stream itself the page's fetch fails. A row with
-`serving: false` shows "The program is not serving" in place of the
-page; the row is the one source of that state, so a fetch's status
+`serving: false` shows the pane's paper, then a spinner, in place of the
+page ("Page panes" below, "Not serving"); the row is the one source of that state, so a fetch's status
 does not change it. A change of the path or of `serving` loads the page again.
 The document's state is one value (`Document` in
 `WebviewPaneView.swift`). A main-frame load that fails, or whose response is not `2xx`,
-shows a readable error with Retry in place of the page, never the
-response body. WebKit gives the navigation response of a custom scheme
+shows "The page did not load." with the reason and Reload in place of
+the page (`app/App/PagePlaceholder.swift`), never the response body. WebKit gives the navigation response of a custom scheme
 as a plain `URLResponse` without the status, so the scheme handler
 fails the task of the loading URL when its status is not `2xx`. A
 fetch of the old page for the same URL during that load is also
-refused; that window is accepted. Retry, a script's reload and a
+refused; that window is accepted. Reload, a script's reload and a
 change of `serving` load again.
 
 WebKit gives a scheme handler a request body only as `httpBody`, never
@@ -2813,9 +2821,9 @@ with the `⌄` after the ellipsis. The toolbar's sizes are fixed: they do
 not follow the sidebar's text sizes, and the title's colours follow the
 terminal's theme in every sidebar state. The title, the New Window + and the sidebar toggle are one
 toolbar item (`ToolbarSectionHost`) that lays out its views by hand:
-the controls (the +, 6pt, the toggle, and the toggle's old 7pt trailing
-inset) at its trailing edge, and the title at its natural width, as
-before, until the drawn `⌄` would come nearer than its gap to the
+the controls (the +, 6pt, the toggle, and the toggle's 7pt trailing
+inset) at its trailing edge, and the title at its natural width,
+until the drawn `⌄` would come nearer than its gap to the
 controls; only then the title truncates. Auto Layout compression
 priorities gave other widths after a toggle, so they set no width
 inside it. Each request for the item gets its own host, title and
@@ -2829,8 +2837,8 @@ the sidebar open (docked or floating) the item is flexible, so NSToolbar
 gives it the room up to the tracking separator, and the title takes
 what the controls leave. With the sidebar closed the item is as wide as
 the title, at most 200pt with the `⌄`, plus the toggle. A remote session's
-title is one line: the name, then the host's resolved `user@host` (the
-alias until it resolves) at the sidebar's detail size + 1 in the
+title is one line: the name, then the host's label (`Host.label`) in
+the system font at the sidebar's detail size + 1 in the
 secondary colour, on the name's baseline; the host is cut first, at its
 end. The item and its controls are 28pt high, centred in the strip, for
 a local and a remote title alike. The tooltip has the full name. A secondary click or a
@@ -2846,7 +2854,7 @@ with their directory models, the window's place and session, and the
 sessions that other windows show (by connection, server instance and
 session). They are a group for each connected place, Local first, then
 the remote hosts in the order they connected: a header (Local, or the
-`cloud` symbol and `user@host`) with a + (New Session in that place,
+`cloud` symbol and the host's label) with a + (New Session in that place,
 the menu's only New Session control; a spinner instead while the place
 has no model yet), the place's sessions in the server's order; after a
 separator, a row for each recent host that is not connected
@@ -3256,9 +3264,15 @@ indicator stay in the one trailing column. Nesting alone shows the
 hierarchy: there are no tree guides and no brackets.
 
 The rows of one window touch; consecutive windows are 6pt apart, with
-no divider. In the current-session mode the list starts 8pt under the
-title bar; in the all-sessions mode at 0, because the first
-session header has its own gap above it. The gap belongs to the
+no divider. With the sidebar floating, the list of the current-session
+mode starts 8pt under the title bar, and the list of the all-sessions
+mode at 0, because the first session header has its own gap above it.
+With the docked sidebar open, the list of both modes starts one pane
+header (`Chrome.paneHeaderHeight`) below the top of the pane area, and
+its first row has no gap above it: the first row starts where the
+header of a page beside it ends. A page gets the same height as
+`--ko-header-height`, so koa's title line and the list have one
+source. The gap belongs to the
 first row of the next window, which draws its content below it, so
 drawing, hit rects and drag midpoints share one content rect. A row
 spans the whole width of the list; nothing is rounded or inset. The
@@ -3308,7 +3322,8 @@ cause, so a finished child that ko is about to close reads as gone, not as
 a fresh result; accessibility names the cause (`SidebarFeed/Rows.swift`).
 The lingering statuses never reach a window tab. The indicator sits in the
 trailing column at every depth.
-Every pane and record row has a mark: quiet is a 6pt faint dot; running
+Every pane and record row has a slot for its mark: a quiet row draws
+none and keeps the slot ([Folded children](#folded-children)); running
 (a job or a shell command) a 6pt dot in the running colour; waiting
 rows of any kind and failures a dot in the waiting and error colours.
 Done/completed is a plain checkmark in the running colour, about 6×4pt
@@ -3777,8 +3792,8 @@ the last pane that it showed there (`WindowOwner.History`), with the
 same instance rule: the app records the pane of every model that it
 applies, and a switch to a session (session menu, palette, sidebar,
 the restore after a place switch or a reconnect) selects that pane
-when it still lives in that session, else it selects the session as
-before. The window and the session derive from the pane. The server's
+when it still lives in that session, else it selects the session.
+The window and the session derive from the pane. The server's
 own memory of a client's last window in a session
 (docs/protocol.md, section 3) is not sufficient: it ends with the
 client, so a place switch or a reconnect loses it, and its pane is the
@@ -3903,7 +3918,7 @@ name, each with the id space that it was recorded under. Its first
 hello names that session with its id space (`ko_hello`), so after a
 restart the server opens it before the welcome, and a server of
 another id space ignores it; a
-reconnect names the model's selection as before. A window that has
+reconnect names the model's selection. A window that has
 no such session, or whose session is gone, takes the first open
 session, else `EnsureSession` names the first closed one.
 
@@ -3920,7 +3935,9 @@ the first responder of its key window, the main window or a float window).
 The dismissal makes that window key again when the responder is still
 shown. `WindowOwner` has no palette state. The palette
 acts on windows only through the owner's own methods (`perform`,
-`confirmClose`, `renameSession`, `newSession`, `reveal`). The anchor is the
+`confirmClose`, `createSession`, `newSession`, `reveal`) and, for a
+session that the anchor does not show, through the session's connection.
+The anchor is the
 key Kido window's owner when the palette opens.
 
 The card is always 600pt wide. Over a window, it is centred horizontally on
@@ -4126,7 +4143,8 @@ the field and the list; an edit clears it.
   the field, selected. Return commits through `SessionName`: an empty or unchanged name closes the palette with
   no change; a name with `:` or `.` or a duplicate name shows the rule's message
   and selects the text again; a refused edit shows the core's message. It
-  calls `WindowOwner.renameSession`, which sends a `rename_session` edit.
+  sends a `rename_session` edit through the session's connection
+  (`Connection.editSession`).
 - **New session** (`plus`, "Session name", foot "↩ create"). The anchored root
   row "New Session…" enters it. With no anchor, the row is "New Session" and
   runs the menu action. When the anchor has no snapshot yet, the row is "New
@@ -4295,9 +4313,9 @@ reads "Source pane closed; agents resolved earlier stay available."; the other
 states keep their own status. The candidates stay, and the palette does not resolve again. A
 send to a target that is gone fails as `invalid`.
 
-**Drafts.** `AppDelegate.promptDrafts` holds one draft per target agent, in
-memory only. The key is the host, the server instance and the target, pane
-and record, so a subagent's draft is apart from its pane's.
+**Drafts.** Each `Connection` holds one draft per target agent
+(`promptDrafts`), in memory only. The key is the server instance and the
+target, pane and record, so a subagent's draft is apart from its pane's.
 The value is the text. Thus, ⌘O from a pane, ⌘O in the agent's
 own pane and root ⌘O on its row open the same draft. When the target becomes
 known, from the resolve reply or a picker change, the field shows that
@@ -4306,9 +4324,10 @@ After the resolve reply only, this open's selection is appended to that text. Ev
 the field under the current target if its trimmed text is not empty, else
 removes the key. A delivery removes it. A picker change from A to B stores the
 field under A. If B has a draft, the field shows it. Else the field keeps its
-text, A's key is removed, and the content belongs to B. Each owner
-snapshot drops the drafts of that host whose instance differs or whose pane is
-not in the snapshot, and an owner close drops its host's drafts. A draft whose
+text, A's key is removed, and the content belongs to B. Each model of
+the connection's directory client drops the drafts whose instance differs
+or whose pane is not in the model, and the connection's end drops its
+drafts. A draft whose
 record is gone stays until its pane goes: a subagent's record can clear and
 return across a `/reload`. A pane
 that stops being an agent for a while keeps its draft: pi clears its root
@@ -4371,7 +4390,7 @@ opens:
   that is not a `ThemeName` of `ko_config` and the names of bundled
   themes are not listed; a symlink to a regular file is.
 
-Every row is written by its name. Each row runs `ThemeFile.check` on its
+Every row is written by its name. Each row runs the `ThemeFile` check on its
 file (Panes), which also gives the swatch: the background with "Aa" in
 the foreground, and palette colours 4, 2, 1 and 3. The "light" or "dark"
 tag is the background's luminance. The row shows the file name. "✓ Light"
@@ -4703,34 +4722,26 @@ the test names explicitly; each transition keeps its actions and assertions.
 
 `PaletteTests` records one image of the palette's content view for each
 state of the approved mockup, `app/design/palette/` (`mockup.html` with its
-`NOTES.md`), in light and dark: `palette.<theme>-<state>.png` for root,
-filtered, match-run, filtered2, nomatch, connect, connect-typing,
-connect-invalid, connect-none, new-session, new-session-error, rename,
-rename-error, rename-error2, root-agent and nowindow; the prompt states
-(prompt, prompt-typing, prompt-quote, prompt-markdown, prompt-twoquotes,
-prompt-picker, prompt-draft, prompt-sending, prompt-refused,
-prompt-unknown, prompt-invalid and prompt-paneclosed); and the theme states
-(theme, theme-filtered, theme-preview, theme-save, theme-save-session,
-theme-err-write and theme-err-file). The theme images are recorded last in the same test. Their
+`NOTES.md`), in light and dark, as `palette.<theme>-<state>.png`;
+`app/VisualTests/PaletteTests.swift` names the states. The theme images are recorded last in the same test. Their
 config lives in the visual scheme's private `HOME` (`XDG_CONFIG_HOME` is
 `$HOME/.config`), so the paths read `~/.config/ko`; the test checks that
 `HOME` is that private directory before it writes. theme-err-file removes the
 built app's bundled theme file and restores its bytes in a `defer`.
 `KoTests/GhosttyConfTests` checks the exact Ghostty string of every key,
 that Ghostty reports no diagnostic on it, the theme resolution and
-`ThemeFile.check` (the six bundled files pass, another key and a
+the `ThemeFile` check (the six bundled files pass, another key and a
 diagnostic fail), and that `ko_config_load` refuses every key equivalent
 of the app's menus, the window menu's Command-1 to Command-9 included,
 as a key binding. The writer's cases are Rust tests of
 `ko_config/src/theme.rs`.
 
-`RuntimeTests.swift` records one image for each decided state of the
-runtime mockup, `app/design/runtime/`, in light and dark:
-`runtime.<theme>-<state>.png` for window, window-hover, zoomed,
-label-find, starting, failed, float, colour-hash and colour-config
-(the terminal area, against a private server), and rows, routed,
-palette-root, palette-step, palette-step-failed, palette-step-host and
-palette-step-nofocus (a model fixture). The mockup's alternatives
+`RuntimeWindowTests.swift` and `RuntimeTests.swift` record one image
+for each decided state of the runtime mockup, `app/design/runtime/`, in light and dark:
+`runtime.<theme>-<state>.png`. The two files name the states:
+`RuntimeWindowTests.swift` has those of the terminal area, against a
+private server, and `RuntimeTests.swift` those of the sidebar rows and
+the palette, from a model fixture. The mockup's alternatives
 (stripe-2pt, label-left, label-tag, tui-stripe) are not the design and
 have no image. The server's runtimes are `command` runtimes: the
 Visual scheme sets `KO_RUNTIME_COMMAND_KIND=1`, and a test writes
@@ -4741,7 +4752,7 @@ test never sets or unsets its own environment: `setenv` in the test
 process races Ghostty's threads, which read `environ`, and crashed
 the host in `ghostty_config_finalize`.
 
-`RuntimeActionTests` in the same file runs the runtime step's rows,
+`RuntimeActionTests` in `RuntimeTests.swift` runs the runtime step's rows,
 the menu's splits and New Window against a private server and checks
 each new pane's runtime and cwd. `KoTests/RuntimeTintTests` checks the
 hash's hues against the mockup's and the hex parse.
@@ -4814,7 +4825,7 @@ classifiers through the ABI.
 
 `make rtt RTT_ARGS=...` builds the app with `KIDO_VISUAL` into
 `derived-rtt` and runs `app/scripts/rtt.py`, the app's row of ko's RTT
-table (kido-app-notes/k7-rtt-plan.md). With `KIDO_APP_TIMING=1`, which every
+table. With `KIDO_APP_TIMING=1`, which every
 build honours, the app writes one JSON line to stderr for each attach step
 from the start of the connect to the first layout, each view restore (bytes, first read, total) and each key
 echo (from `ko_view_input` to the next bytes of that view). In VISUAL and
@@ -4904,11 +4915,10 @@ window that is the check. A `fix` test is known debt: a test change can make it
 fast. A name whose class or test does not exist in `app/VisualTests/*.swift`
 stops the target before `xcodebuild` runs.
 
-An implementer runs `make test` and `make visual-fast` while it works. Before
-the manager reports, the manager runs `scripts/checks.sh`, which runs
-`make visual` with `ONLY=` for the suites that the unit touched, or in full
-when the paths do not map to suites (AGENTS.md, "Which verification"). An
-implementer works on a slow test only when the manager reports that it fails.
+AGENTS.md ("Verify what you touched; CI runs the whole" and "Which
+verification") gives which tests an implementer and a manager run, and
+when. An implementer works on a slow test only when the manager reports
+that it fails.
 
 A new test is fast by default: it is not in `slow.txt`. Write it to take less
 than 0.5 s. It goes into `slow.txt` only as an `inherent` entry, when it is an
@@ -4921,11 +4931,10 @@ result bundle:
       app/build/xcode.noindex/derived-visual/Logs/Test/Test-Visual-<timestamp>.xcresult
 
 - A product deadline is not waited out. Under `KIDO_VISUAL`,
-  `PaneView.pasteEventTimeout` (30 s), `PaneView.clipboardTimeout` (8 s),
-  `PaneView.copyEntryTimeout` (2 s), `PaneScroller.fadeDelay` (1 s),
-  `WindowOwner.welcomeTimeout` (20 s), `PalettePrompt.resolveTimeout` (5 s),
-  `Upload.promiseTimeout` (30 s) and `WindowView.toolbarFadeDuration` (0.15 s)
-  are settable. Production builds keep them constant.
+  the product's timeouts are settable (each is a `static var` under
+  `#if KIDO_VISUAL` in its own file, such as
+  `PaneView.copyEntryTimeout` in `app/App/PaneView.swift`).
+  Production builds keep them constant.
   A test sets a short value only around the step that tests expiry, and waits
   for the expiry event.
 - `wait` polls its predicate every 2 ms. Where the product can signal the
@@ -4968,7 +4977,7 @@ queue, also seeded: wheel, scroller drags, scroll requests, find and next,
 window resize bursts, pane grip drags (some deleted mid-drag), edge
 resizes, layout edits through the `LayoutEditor`, appearance, tabs,
 sidebar jumps and a new window whose pane enters webview mode with no serve
-stream (`webview`), so its page shows "The program is not serving". After a sidebar jump it waits up to 5 s until the model
+stream (`webview`), so its page shows the not-serving placeholder. After a sidebar jump it waits up to 5 s until the model
 selects the row's pane (`jump-selects`). It writes one JSON line per action
 to stderr (`build/bundle/stress/<target>-<seed>/stderr.log`; `actions.jsonl`
 is the server side; `summary.json` the counts). `FIND=0` swaps the find actions

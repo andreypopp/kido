@@ -19,7 +19,8 @@ directory, with the underscore.
   (`src/main.rs`) over a library that the `control` fuzz target also
   calls. One `ko-pane` process runs for each terminal pane; a page
   pane has none (design-webview.md, "Page panes").
-- `ko_pane_wire/` is the frame codec and the ring.
+- `ko_pane_wire/` is the frame codec, the ring and the grammars of
+  OSC 7502 (`webview.rs`) and OSC 7577 (`resume.rs`).
   `ko_pane_wire::frame` is the one source of the frame's constants
   for both processes.
 - `ko_wire/` is the crate `ko_wire`: what the server and its clients
@@ -410,6 +411,8 @@ configuration.
                         and generated ko-api.d.ts, also installed with ko
       ui/               the React component library of the webview pages, bundled
                         into each page (design-koa.md, "The component library")
+      app/              the app runtime ko:app and its tool koapp
+                        (design-node-app.md), which builds koa; not installed with ko
     .pi/prompts/        gh-watch.md, /gh-watch: starts scripts/main-watch.sh streamed;
                         release.md, /release: Kido.app first, then ko, koa,
                         kodiff and kow
@@ -433,7 +436,9 @@ configuration.
                         .cargo/config.toml, under
                         its names zig-cc-<arch>-linux-musl; verus.sh,
                         nightly.sh, fuzz.sh, miri.sh, bindgen.sh;
-                        quiet-limit
+                        build-quic-test-image.sh and quic-test-image/,
+                        the image of the QUIC network tests
+                        (verification.md); quiet-limit
     third_party/ghostty the Ghostty fork, a git submodule (AGENTS.md, "One Ghostty")
     website/            the kido.tools site
     bench/              the benchmark scripts, streams and C helpers

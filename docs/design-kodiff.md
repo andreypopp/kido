@@ -124,7 +124,7 @@ none, and a missing git is the failure `git`.
 `kodiff/kodiff.ts` serves the routes; `kodiff/records.ts` holds their
 records and validates each request body. One document holds the
 page's script and style inline, as koa's does (design-koa.md, "One
-document, one instance"). `/worker.js` is the highlighter's worker,
+document, one process"). `/worker.js` is the highlighter's worker,
 served from the page's own origin ("Performance").
 
 **The review has a revision.** The page sends the whole review after

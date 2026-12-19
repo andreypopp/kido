@@ -175,8 +175,14 @@ are the verified stream path
 `state/webview.rs` the proxy and the serve stream (protocol.md,
 section 16), with the wire types in `ko_wire`'s `protocol/webview.rs`;
 `state/forward.rs` the port forward's connect and splice (protocol.md,
-section 18);
-`conn.rs`, `ws.rs` (the WebSocket's state, queue and pings) and
+section 18), over the verified machine of `state/forward/machine.rs`;
+`state/media.rs` the image fetches, the clipboard and the search, and
+`state/prompt.rs` the prompt routes (protocol.md, sections 5, 9 and
+11); `saved.rs` the saved sessions (4.5) and `resume.rs` a pane's
+resume record (protocol.md, section 17);
+`conn.rs`, `link.rs` (the role of an upgraded connection), `ws.rs`
+(the WebSocket's state, queue and pings), `spill.rs` (a view's spill
+file, 4.6) and
 `deflate.rs` the connection, the server's framing and the slice codec;
 `router.rs` answers the routes. The status model is `telemetry.rs`,
 `program_status.rs`, `pane_kind.rs`, `pane_status.rs` and `model.rs`
@@ -184,7 +190,7 @@ section 18);
 `clipboard.rs`, `shm.rs` and `agent.rs` own a pane's
 message queue (its routes in `state/messages.rs`), the clipboard
 answerer, the shared-memory leak record and the `agent.sock` link; `config.rs` the
-options and the knobs. `runtime/` holds the
+options and the knobs, and `diagnostics.rs` the records of the log (4.13). `runtime/` holds the
 runtimes' registry, links and exec helpers over the configuration of
 `ko_config`, with
 `state/runtime_ops.rs`, `state/exec_ops.rs` and `state/visit_ops.rs`
@@ -612,7 +618,7 @@ these names:
 
 Session and window variables live inside the layout document.
 
-### 4.10 Status, runs and the model
+### 4.10 Status and the model
 
 The model (`ko_server/src/model.rs`) runs when an event marks a pane
 dirty, at most once per 16 ms, and never otherwise: a dirty mark arms
@@ -638,8 +644,8 @@ rule needs a recorded decision before it is built.
 
 `ko` with no arguments is the terminal client (`ko_tui`). It shows the
 client's current window as the layout document draws it, and lists
-every pane in a sidebar grouped by session, with a subagent's pane one
-column deeper than its parent's. It is a client like any other: it
+every pane in a sidebar grouped by session, each pane a top-level row
+(design.md, "The sidebar tree"). It is a client like any other: it
 opens one view for each visible pane, mirrors each in libghostty-vt
 and closes the view when the pane leaves the screen.
 
@@ -863,7 +869,7 @@ active pane leaves the shown window, or the view closes.
 A press on a divider starts a drag. The motions of one read of stdin
 become one step, the last position, which goes as one
 `Edit::ResizePair` with Kido.app's arguments
-(`PaneGeometry/Layout.swift`): the first leaves of the two children
+(`app/Packages/PaneGeometry/Sources/PaneGeometry/Layout.swift`): the first leaves of the two children
 beside the divider, and the position less the first child's origin as
 the first size. Where dividers meet, the outer split's divider wins.
 A layout change during the drag finds the pair's divider again in the

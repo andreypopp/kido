@@ -53,7 +53,7 @@ check the pinned releases (docs/release.md, "kow").
 
 `kow NAME init` makes `./NAME` (mode 0700) and refuses an existing
 folder. In the repository, keep workspaces in `kow/`, whose
-`.gitignore` ignores everything but the script. The folder holds:
+`.gitignore` ignores everything but the script and its README. The folder holds:
 
 - `id_ed25519`: the deployment's own SSH key pair, without a
   passphrase. Cloud-init gives its public half to `me`. Your own SSH

@@ -1,7 +1,7 @@
 # koa: `/reload` reloads the page
 
 Status: units 1 and 2 are built; their design is in docs/design-koa.md
-("Reload, restart and failure", "One document, one instance",
+("Reload, restart and failure", "One document, one process",
 "Views"). Two items are open, below.
 
 ## Open
