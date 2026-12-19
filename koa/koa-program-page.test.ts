@@ -25,6 +25,19 @@ test("page koa routes its root and title without terminal controls, and takes an
   assert.doesNotMatch(app.stderr(), /koa: status: ko api: HTTP 400/);
 });
 
+test("a page publishes the root unread label without a stream and removes it on read", async t => {
+  const topic = "aaaaaaaa";
+  const app = await realFixture(t, { page: true, settings: { koa: { topics: { model: 'off' } } }, replies: posted(topic, "answer") });
+  const sessionId = app.records().findLast(ofType("state"))?.sessionId;
+  assert.ok(sessionId);
+  const root = async () => (await app.statusRevisions()).at(-1)?.status.records.find(record => record.id === "");
+  app.disconnect();
+  assert.equal((await app.call("prompt", { topic, text: "work", mode: "prompt", attachments: [] })).status, 200);
+  await pollUntil(async () => (await root())?.label === "1", 5000, "page root unread label");
+  assert.equal((await app.call("seen", { sessionId, topics: [{ topic, at: Number.MAX_SAFE_INTEGER }] })).status, 200);
+  await pollUntil(async () => { const record = await root(); return record !== undefined && record.label === undefined; }, 5000, "page root unread label clears");
+});
+
 test("page root close is refused for a pane and asks once for a running user command", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
   await app.feed({ id: "foreign-close", kind: "close", text: "", from: { type: "pane", pane: "pane_2" } });

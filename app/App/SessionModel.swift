@@ -31,6 +31,7 @@ struct SessionModel: Equatable {
         let name: String
         let active: Bool
         let status: SidebarRow.Status
+        var unread: String? = nil
     }
 
     var sessions: [Session] = []
@@ -45,12 +46,17 @@ struct SessionModel: Equatable {
     }
 
     func navigation(_ snapshot: Snapshot?, activePanes: [WindowID: PaneID] = [:]) -> (model: SessionModel, tabs: [Tab]) {
-        let projection = sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: session, surviving: Set(windows.map(\.id)), activePanes: activePanes)
+        let panes = PaneProjection(snapshot)
+        let projection = sidebarWindows(snapshot, projection: panes, session: session, surviving: Set(windows.map(\.id)), activePanes: activePanes)
         var model = self
         model.sessions = arranged(sessions, by: snapshot?.sessions.map(\.id) ?? [], \.id)
         model.windows = arranged(windows, by: projection.order, \.id)
-        return (model, model.windows.map { Tab(id: $0.id, name: projection.labels[$0.id] ?? $0.name, active: $0.id == window,
-                                              status: projection.statuses[$0.id] ?? .quiet) })
+        return (model, model.windows.map {
+            let title = projection.labels[$0.id]
+            let unread = title == nil ? nil : activePanes[$0.id].flatMap { panes.items[$0]?.item.pane.rootRecord?.label }
+            return Tab(id: $0.id, name: title ?? $0.name, active: $0.id == window,
+                       status: projection.statuses[$0.id] ?? .quiet, unread: unread)
+        })
     }
 
     func select(_ step: WindowStep) -> Navigation? {

@@ -571,6 +571,35 @@ import WebKit
         }
     }
 
+    func testPaneAndTopicUnreadLabels() async throws {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 100),
+                          styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.colorSpace = .displayP3
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        window.contentView = list
+        let records: [KoSchema.ProgramRecord] = [
+            .idle(.init(id: "", label: "12")), .idle(.init(colour: 2, id: "topic/plan", label: "3", title: "Plan")),
+        ]
+        let fixture = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Koa", piLifecycle(), records: records)])])
+        let board = NSPasteboard(name: .init("unread-labels-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        for (name, dark) in [("light", false), ("dark", true)] {
+            runtime.previewTheme("kido-\(name)")
+            runtime.flushTheme()
+            try await drain(runtime)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            list.theme = runtime.chromeTheme
+            list.terminalDark = dark
+            list.layer?.backgroundColor = runtime.background.cgColor
+            list.showFixture(fixture, expanded: [.pane(.init(number: 0), .init(number: 0))])
+            XCTAssertEqual(list.visualRows.map(\.label), ["12", "3"])
+            let pane = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+            XCTAssertTrue(pane.accessibilityLabel()?.contains("12 unread") == true)
+            sidebarSnapshot(list, name)
+        }
+    }
+
     func testRecordColours() async throws {
         let cssURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("webview/ui/topic-colour.css")
         let css = try String(contentsOf: cssURL, encoding: .utf8)

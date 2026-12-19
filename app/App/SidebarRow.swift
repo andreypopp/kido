@@ -332,7 +332,11 @@ final class SidebarCell: NSTableCellView {
         toolTip = row.runtime?.failure
         runtimeText = row.runtime.map(suffixText)
         let folded = row.hidden.isEmpty ? "" : "\(row.hidden.count) folded children"
-        setAccessibilityLabel([row.title, row.label, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        let label = row.label.map { label in
+            if case .pane = row.kind { return "\(label) unread" }
+            return label
+        }
+        setAccessibilityLabel([row.title, label, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityValue(nil)
         updateClock(now: now)
         needsLayout = true
@@ -445,7 +449,10 @@ final class SidebarCell: NSTableCellView {
             }
             context?.setAlpha(1)
             if dirtyRect.intersects(g.clock) {
-                SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: row.label != nil ? row.colour.map { theme.recordInk($0) } ?? theme.faint : theme.faint)
+                let ink = if row.label == nil { theme.faint }
+                    else if case .pane = row.kind { theme.ink }
+                    else { row.colour.map { theme.recordInk($0) } ?? theme.faint }
+                SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: ink)
             }
             if row.status != .quiet, close.isHidden, dirtyRect.intersects(g.close) {
                 context?.setAlpha(pending ? 0.5 : 1)

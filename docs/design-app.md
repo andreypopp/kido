@@ -1061,8 +1061,16 @@ centre line, never cut, so the title cuts before it. It is the
 record's topic ink when the record has a colour, otherwise the
 clock's faint tone, at full strength on an error or a quiet row,
 because it is not status (design agent, 2026-12-13). The app does not
-format it; koa writes "99+". The pane row and the folded children
-line show no label.
+format it; koa writes "99+". The folded children line shows no
+label.
+
+A pane row shows its root record's `label` in the same slot, by the
+same layout. koa in a page pane writes its unread total there (design-koa.md,
+"Surfaces"); a root that OSC 7501 reports has none. Its ink is the
+plain ink, never a topic ink or the error colour, with no pill: the
+pane row has no topic, and red is only for errors (design agent,
+2026-12-19). Its accessibility text is "N unread". At no label the
+clock is back.
 `webview/ui/topic-colour.css` is the one source of the hue rotations
 and the ink rule: `app/scripts/gen-topic-colours.py` writes them into
 `app/App/TopicColours.swift` (`make schemas`; lint compares). The
@@ -2972,7 +2980,15 @@ client's current window is the active tab. Each title is
 the sidebar row title of that window's focus pane, or of the client's active
 pane in the shown window: one rule (`rowTitle` in SidebarFeed) gives both,
 with its display-only @ prefix and its "Terminal" for a quiet shell. Every tab
-label is regular, the active tab included: its cell and its ink mark it. WindowView's active
+label is regular, the active tab included: its cell and its ink mark it.
+When the pane that gives the title has a root record `label`, the tab
+draws it 5pt after the title, in the system font at 11pt semibold with
+tabular digits, in the ink of the active tab on every tab. The title
+cuts first and the count never cuts. When the title would keep less than
+24pt, the tab draws no count. The index, the mark and the close control
+do not move. The user chose a plain number over a capsule and a red
+badge (2026-12-19). The accessibility label adds ", N unread".
+WindowView's active
 pane, from the layout and the client's selection, is shared with terminal
 focus. Each tab combines the panes of its window into one status mark,
 ranked error (including unseen failed outcomes, command exits

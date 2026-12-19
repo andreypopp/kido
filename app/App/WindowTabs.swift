@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SidebarFeed
 import PaneGeometry
 import KoModel
@@ -388,9 +389,34 @@ final class WindowTabs: NSView {
                     ("\(index + 1)" as NSString).draw(in: NSRect(x: x + 14, y: bounds.midY - 8, width: label.minX - x - 20, height: 14), withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular), .foregroundColor: theme.background.faint])
                 }
                 let status = tab.status
-                (tab.name as NSString).draw(in: label,
-                    withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: tab.active || hoveredTab == index ? theme.background.ink : theme.background.secondary,
-                                     .paragraphStyle: paragraph])
+                let titleFont = NSFont.systemFont(ofSize: 12)
+                let titleInk = tab.active || hoveredTab == index ? theme.background.ink : theme.background.secondary
+                var drewCount = false
+                if let unread = tab.unread, let context = NSGraphicsContext.current?.cgContext {
+                    let count = SidebarText(unread, font: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold))
+                    let gap: CGFloat = 5
+                    let available = label.width - ceil(CTLineGetTypographicBounds(count.line, nil, nil, nil)) - gap
+                    if available >= 24 {
+                        let title = SidebarText(tab.name, font: titleFont).line
+                        let ellipsis = SidebarText("…", font: titleFont).line
+                        let line = CTLineCreateTruncatedLine(title, available, .end, ellipsis) ?? title
+                        let titleWidth = CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+                        let baseline = label.maxY - titleFont.ascender
+                        context.saveGState()
+                        context.textMatrix = .identity
+                        context.setFillColor(titleInk.cgColor)
+                        context.textPosition = CGPoint(x: label.minX, y: baseline)
+                        CTLineDraw(line, context)
+                        context.setFillColor(theme.background.ink.cgColor)
+                        context.textPosition = CGPoint(x: label.minX + titleWidth + gap, y: baseline)
+                        CTLineDraw(count.line, context)
+                        context.restoreGState()
+                        drewCount = true
+                    }
+                }
+                if !drewCount {
+                    (tab.name as NSString).draw(in: label, withAttributes: [.font: titleFont, .foregroundColor: titleInk, .paragraphStyle: paragraph])
+                }
                 if status != .quiet && hovered != index {
                     drawStatusMark(status, at: NSPoint(x: rect.maxX - 14, y: rect.midY), flipped: false, color: theme.background.status(status))
                 }
@@ -416,7 +442,7 @@ final class WindowTabs: NSView {
             element.setAccessibilityRole(.button)
             element.setAccessibilityParent(self)
             element.setAccessibilityFrameInParentSpace(NSRect(x: origin(index, geometry), y: bounds.midY - 14, width: tabWidth, height: 28))
-            let suffix = tab.status.accessibilitySuffix
+            let suffix = tab.status.accessibilitySuffix + (tab.unread.map { ", \($0) unread" } ?? "")
             element.setAccessibilityLabel("Window: " + tab.name + suffix)
             element.setAccessibilityValue(tab.active ? "selected" : "")
             return element

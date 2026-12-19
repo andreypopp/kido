@@ -188,11 +188,15 @@ onInit({ options: {
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
     let statusWrite: { pending: RootStatus | undefined } | undefined;
-    const publishRoot = () => {
+    let sentRootLabel: string | undefined;
+    const publishRoot = (mode: "status" | "unread" = "status") => {
       const question = closeDialog?.title ?? rootReport.question;
       if (view.surface?.type === "page") {
+        const label = loaded && liveRecords(loaded.tree.root).totalLabel;
+        if (mode === "unread" && label === sentRootLabel) return;
+        sentRootLabel = label;
         const title = cleanLine(rootReport.title, 192), msg = cleanLine(question ?? rootReport.message, 2048);
-        const status: RootStatus = { app: "koa", closeable: started, ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(question ? { state: "blocked", kind: "question" } : { state: rootReport.state }) };
+        const status: RootStatus = { app: "koa", closeable: started, ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(label ? { label } : {}), ...(question ? { state: "blocked", kind: "question" } : { state: rootReport.state }) };
         if (statusWrite) { statusWrite.pending = status; return; }
         const current = view;
         const writing: { pending: RootStatus | undefined } = { pending: status };
@@ -201,11 +205,14 @@ onInit({ options: {
           try {
             while (writing.pending) {
               const next = writing.pending; writing.pending = undefined;
-              await current.status(next).catch(error => { if (!stopping()) process.stderr.write(`koa: status: ${errorText(error)}\n`); });
+              await current.status(next).catch(error => {
+                sentRootLabel = undefined;
+                if (!stopping()) process.stderr.write(`koa: status: ${errorText(error)}\n`);
+              });
             }
           } finally { statusWrite = undefined; }
         })());
-      } else {
+      } else if (mode === "status") {
         const encoded = Buffer.from(cleanLine(question ?? rootReport.message, 2048)).toString("base64");
         process.stdout.write(`\x1b]7501;state=${question ? "blocked" : rootReport.state}:app=koa${question ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}\x1b\\`);
       }
@@ -335,7 +342,7 @@ onInit({ options: {
         closed: stopping,
         cancelEditor: () => { if (edit && edit.agent === agentRef()) void edit.editor.cancel(); },
         shutdown: () => { if (first) stop('user'); },
-        changed: () => loaded?.tree.changed(),
+        changed: () => { loaded?.tree.changed(); publishRoot("unread"); },
       });
     };
     const rootView = makeView({ type: 'root' });

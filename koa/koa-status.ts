@@ -43,6 +43,8 @@ export const jobRecord = (agent: Agent, job: BackgroundJob): string => `${agent.
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
+const unreadLabel = (count: number): string | undefined => count > 99 ? "99+" : count ? String(count) : undefined;
+
 export function liveRecords(root: Agent) {
   const selection = root.host.browser ? {} : { selectable: true };
   const children: Exclude<Entry, { kind: "topic" }>[] = [];
@@ -67,13 +69,16 @@ export function liveRecords(root: Agent) {
   const keep = new Set(children.flatMap(child => child.topic ? [child.topic] : []));
   const snapshot = root.view.topicsState(keep), counts = root.view.unreadCounts();
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
+  let total = 0;
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
     const address = addressOf(root.view.topics, topic.id);
     if (!address) continue;
     const unread = counts.get(topic.id) ?? 0;
-    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, ...selection, ...(unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });
+    total += unread;
+    const label = unreadLabel(unread);
+    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, ...selection, ...(label ? { label } : {}) } });
   }
-  return { children, topics, snapshot, keep };
+  return { children, topics, snapshot, keep, totalLabel: unreadLabel(total) };
 }
 
 function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number {

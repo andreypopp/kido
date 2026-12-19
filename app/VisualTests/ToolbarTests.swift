@@ -130,6 +130,43 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
     }
 
+    func testTabUnreadLabels() throws {
+        let fixture = fixtureSnapshot(window: 0, pane: 0, [("main", [
+            .window(.init(id: .init(number: 0), children: [
+                fixtureItem(4, "Other pane", piLifecycle(), records: [.idle(.init(id: "", label: "8"))]),
+                fixtureItem(0, "Koa reference", piLifecycle(), records: [.idle(.init(id: "", label: "3"))]),
+            ])),
+            fixtureNode(1, "Release 0.32", piLifecycle(), records: [.idle(.init(id: "", label: "12"))]),
+            fixtureNode(2, "Protocol notes for release and verification", piLifecycle(), records: [.idle(.init(id: "", label: "99+"))]),
+            fixtureNode(3, "Terminal", shellLifecycle()),
+        ])])
+        let entries = SessionModel(fixture: fixture).navigation(fixture, activePanes: [0, 1, 2, 3].reduce(into: [:]) {
+            $0[WindowID(number: $1)] = PaneID(number: $1)
+        }).tabs
+        XCTAssertEqual(entries.map(\.unread), ["3", "12", "99+", nil])
+        XCTAssertEqual(entries.map(\.active), [true, false, false, false])
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("tab-unread-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("tab-unread-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        for (name, background, foreground) in [("light", "fff9ec", "424242"), ("dark", "171717", "c9c9c9")] {
+            try configYAML(at: config, background: background, foreground: foreground).write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.window.setContentSize(NSSize(width: 720, height: 360))
+            owner.sidebar.isCollapsed = true
+            let tabs = owner.sidebar.tabs
+            tabs.entries = entries
+            owner.window.display()
+            tabs.layoutSubtreeIfNeeded()
+            let labels = tabs.accessibilityChildren()?.compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() }
+            XCTAssertEqual(labels?.map { $0.components(separatedBy: ", ").dropFirst().first }, ["3 unread", "12 unread", "99+ unread", nil])
+            let image = try headerImage(tabs)
+            checkSnapshot { verifySnapshot(of: image, as: .pixels, named: name, record: $0) }
+        }
+    }
+
     func testTabActivityMarks() throws {
         let config = FileManager.default.temporaryDirectory.appendingPathComponent("tab-marks-\(UUID().uuidString).yaml")
         defer { try? FileManager.default.removeItem(at: config) }

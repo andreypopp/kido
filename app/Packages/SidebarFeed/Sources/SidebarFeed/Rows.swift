@@ -172,9 +172,11 @@ extension KoSchema.ProgramRecord {
 }
 
 extension KoSchema.PaneJson {
-    public var rootCloseable: Bool {
-        status?.programStatus.records.first { $0.id.isEmpty }?.closeable == true
+    public var rootRecord: KoSchema.ProgramRecord? {
+        status?.programStatus.records.first { $0.id.isEmpty }
     }
+
+    public var rootCloseable: Bool { rootRecord?.closeable == true }
 }
 
 extension Item {
@@ -338,7 +340,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             let shown = shown[item.id] ?? .root
             let markedRecord: String? = if isClient, case .record(let id) = shown, records.contains(where: { $0.id == id }) { id } else { nil }
             let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
-                                 title: item.rowTitle, second: item.second,
+                                 title: item.rowTitle, label: item.pane.rootRecord?.label, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focus: isClient ? (markedRecord == nil ? .selected : .within) : .none,
                                  quietShell: item.quietShell, root: root,

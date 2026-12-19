@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPublisher, deriveRecords, agentPath } from "./koa-status.ts";
+import { createPublisher, deriveRecords, agentPath, liveRecords } from "./koa-status.ts";
 import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import type { Reply } from "./runtime-exec.ts";
@@ -19,6 +19,21 @@ test('only visible topics get sidebar records', () => {
   assert.deepEqual(topicIds(), ['topic/00000001-00000001', 'topic/00000002-00000002']);
   child.stopping = true;
   assert.deepEqual(topicIds(), ['topic/00000001-00000001']);
+});
+
+test('the total unread label counts only listed topics and caps their sum', () => {
+  const topics = noTopics(), root = member('');
+  const first = parseTopicId('00000000'), second = parseTopicId('00000001'), unlisted = parseTopicId('00000002');
+  assert.ok(first && second && unlisted);
+  for (const topic of [first, second, unlisted]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  const counts = new Map([[first, 6], [second, 5], [unlisted, 99]]);
+  Object.assign(root.view, { topics, unreadCounts: () => counts, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, 100], [second, 200]]), keep) });
+  assert.equal(liveRecords(root).totalLabel, '11');
+  counts.set(first, 60); counts.set(second, 50);
+  assert.deepEqual(deriveRecords(root, 20).records.map(record => record.label), ['50', '60']);
+  assert.equal(liveRecords(root).totalLabel, '99+');
+  counts.delete(first); counts.delete(second);
+  assert.equal(liveRecords(root).totalLabel, undefined);
 });
 
 test('topic records are offered, retain unread labels and have stable child addresses', () => {

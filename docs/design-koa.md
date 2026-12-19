@@ -458,7 +458,8 @@ on support. Without support both print
 a notice and keep serving. The surface decides only these edges:
 
 - Root status and title: in a page pane, the status route
-  (`view.status`), whose root record carries the title; in a terminal
+  (`view.status`), whose root record carries the title and the
+  unread total ("Status records and signals"); in a terminal
   pane, OSC 7501 and OSC 0. A route root names an agent only in a
   page pane. Each status call replaces the whole root record, so koa
   keeps the latest state, message, question and title and publishes
@@ -3354,7 +3355,12 @@ client shows. The counts come from the host's read state
 falling count is published at once; a rising count waits 300 ms,
 and each rise starts the wait again, so a reply that an attentive
 client reads in that time gives no label (user decision). The
-page's own counts have no wait. Each topic row of the root's state
+page's own counts have no wait. In a page pane the root record
+carries the total of the same counts over the same topics as its
+label, capped the same way, so the pane row and its tab show the sum
+of the topic rows; it changes with the topic labels, at the same
+wait. A terminal pane's root comes from OSC 7501, which has no label,
+so it shows no total (user decision). Each topic row of the root's state
 carries its record id (`record`), as each child carries its own, so
 the page can name the shown topic's record without the address
 formula.
