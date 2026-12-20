@@ -34,7 +34,7 @@ comment text only as text nodes.
   `webview/editor-float.ts` holds the editor rules that koa has too
   (the editor setting order, the float's place and size, the draft
   file's name and mode), as pure functions, so koa can import them
-  later; koa does not use it yet (plans/kodiff-design-sync.md).
+  later; koa does not use it yet.
 - `kodiff/records.ts` and `kodiff/review.ts` use no Node and no DOM
   global; the program and the page import them. `review.ts` owns
   every operation on the review, so the program and the page apply

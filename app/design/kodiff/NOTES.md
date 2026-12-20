@@ -655,8 +655,7 @@ reference for it.
 
 ## The sync with Koa's decisions (the user decided the four questions, 2026-12-20)
 
-plans/kodiff-design-sync.md compares kodiff with Koa's page. The
-user chose from rendered alternatives; the designer ruled the rest.
+kodiff follows Koa's page here. The user chose from rendered alternatives; the designer ruled the rest.
 These hold over the sections above where they differ ("Layout",
 "A file header's order", "The three lines", "Hiding the tree").
 
