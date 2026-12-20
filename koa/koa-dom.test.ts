@@ -164,9 +164,9 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   assert.equal(key('x'), true); assert.equal(key('Enter'), true);
   assert.equal(app.text(), ''); assert.deepEqual(requests.filter(path => ['/history', '/prompt', '/abort'].includes(path)), []);
   key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true); assert.equal(requests.includes('/abort'), false);
-  key('Escape'); assert.equal(requests.filter(path => path === '/abort').length, 1);
+  key('Escape'); assert.equal(requests.includes('/abort'), false);
+  enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 1);
   await settle();
-  enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 2);
   key('End');
   evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
   assert.equal(app.text(), '> Marked message\n\n'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
@@ -2589,7 +2589,7 @@ test('bang composer mode and live command render without blocking agent controls
     if (!element('field').classList.contains('ko-draft-code')) throw Error('missing bang font');
     state.bash=[{id:'ko-run',phase:'running',command:'echo hi',excludeFromContext:true,started:1000,output:{text:'live',cut:0}}];
     editor.setText(''); renderDirty(); refreshComposer(); renderWork();
-    if (element('prompt').children[0].placeholder !== 'running… ⎋ cancels') throw Error('missing running placeholder');
+    if (element('prompt').children[0].placeholder !== 'running… ⌃C cancels') throw Error('missing running placeholder');
     if (transcript.rowEl('cko-run')) throw Error('a running command is in the chat');
     editor.setText('!next');
     if (canSend(activeBinding())) throw Error('second command accepted');
@@ -2625,15 +2625,22 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
   assert.equal(Reflect.get(app.context.window, 'dockShown').alert ?? '', '');
 });
 
-test('Escape cancels a command before taking back and aborting a concurrent turn', async () => {
+test('Escape clears only the draft; Control-C stops a concurrent command before the turn', async () => {
   const app = await page(), requests: string[] = [];
-  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { steering: [], followUp: [] }; };
-  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
-  const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
-  escape(); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/abort']);
-  cancelling(); escape(); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/abort', '/abort', '/queueClear']);
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
+    requests.push(path === '/abort' ? `${path}:${JSON.parse(init?.body ?? '{}').target}` : path ?? '');
+    return { steering: [], followUp: [] };
+  };
+  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};editor.setText('draft');(()=>{state.bash[0].phase='cancelling'})`);
+  const key = (key: string, ctrlKey = false) => app.listeners.get('keydown')?.({ key, ctrlKey, target: app.prompt(), preventDefault() {} });
+  key('Escape'); assert.equal(app.text(), 'draft'); assert.deepEqual(requests, []);
+  key('Escape'); assert.equal(app.text(), ''); assert.deepEqual(requests, []);
+  key('Escape'); assert.deepEqual(requests, []);
+  key('c', true); await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ['/abort:command']);
+  cancelling(); key('Escape'); assert.deepEqual(requests, ['/abort:command']);
+  key('c', true); await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ['/abort:command', '/abort:turn', '/queueClear']);
 });
 
 test('prompt history restores the draft selection and exits after an edit', async () => {
@@ -2805,7 +2812,7 @@ test('Return during compaction keeps the draft and attachments without a request
   assert.equal(f.prompt()?.placeholder, 'Message koa…');
 });
 
-test('Escape aborts compaction after the slash command has returned', async () => {
+test('Stop aborts compaction after the slash command has returned', async () => {
   const f = await page();
   const result = await f.run(`
     state={...state,life:{type:'ready'}};editor.setText('/compact');const requests=[];
@@ -4515,7 +4522,7 @@ test('step previews require exactly Shift-Command and a stationary press', async
   assert.equal(app.run(`(()=>{const urls=[];window.ko={preview:url=>urls.push(url)};const block={type:'tool',name:'read',args:{text:JSON.stringify({path:'file.txt'})},state:{type:'done',error:false,result:{text:'ok',images:[]}}};const item={seq:7,at:0,final:true,stop:'stop',blocks:[block]};const tree=run([{kind:'block',key:'7:2',index:2,item,block,slots:new Map()}]);const row=tree.children[1].children[0].children[0],label=row.children[1].children.find(node=>node?.classList?.contains('preview-file'));label.getBoundingClientRect=()=>({x:0,y:0,width:30,height:20});const event={button:0,clientX:2,clientY:3,shiftKey:true,metaKey:true,altKey:false,ctrlKey:false,preventDefault(){},stopPropagation(){}};label.onmousedown(event);label.onclick(event);for(const changes of [{shiftKey:false},{altKey:true},{ctrlKey:true}]){label.onmousedown({...event,...changes});label.onclick({...event,...changes})}label.onmousedown(event);label.onclick({...event,shiftKey:false,metaKey:false});if(urls.length!==2)return false;label.onmousedown(event);label.onclick({...event,clientX:5});return urls.length===2&&urls[0]===url(stepFile,{sessionId:undefined},7,2)})()`), true);
 });
 
-test('browser lightbox Escape closes before abort and keeps the draft', async () => {
+test('browser lightbox Escape closes it and keeps the draft', async () => {
   const app = await page();
   const requests: string[] = []; app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   assert.equal(app.run(`(()=>{state.life={type:'ready'};state.turn={since:0,from:0};editor.setText('draft');const target=node('button');preview('/images/0',target,'image',composerFocus);return document.querySelector('.lightbox')!==null})()`), true);

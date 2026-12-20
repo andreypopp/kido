@@ -566,7 +566,7 @@ function refreshComposer() {
   activeBinding().editor.readonly(editing());
   draft.layout(attachmentHost, draftRecord(draftKey(bottomTarget())).attachments, !state.edit && !!bottomEditor.bash(), true);
   const addressed = viewedName();
-  bottomEditor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : state.view.type === 'root' && topics.shown().type === 'all' ? 'New topic' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
+  bottomEditor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⌃C cancels' : hasFailed() ? 'koa could not start the agent' : state.view.type === 'root' && topics.shown().type === 'all' ? 'New topic' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
   renderDock(dockModel());
 }
 const renderQuestion = mountQuestion(questionHost, { async answer(id, value) {
@@ -639,6 +639,7 @@ async function stop() {
   if (isSubmitting() || state.life.type !== 'ready' || state.dialogs.length) return;
   const command = bashHere().some(item => item.phase === 'running'), turn = !!state.turn;
   if (!command && !turn) return;
+  escaped = !command;
   owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId;
   try {
@@ -2090,11 +2091,6 @@ document.addEventListener('copy', event => {
     catch (error) { void text.catch(() => {}); void html.catch(() => {}); reportError(error); }
   }
 });
-function stopRunning(): boolean {
-  if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
-  if (!!state.turn) { escaped = true; void stop(); return true; }
-  return false;
-}
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
   const rows = rowsActive();
@@ -2106,7 +2102,7 @@ document.addEventListener('keydown', event => {
     const index = ids.indexOf(typeof current === 'string' ? current : current?.owner ?? 'all');
     event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
   }
-  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) void stop(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
   }
@@ -2170,7 +2166,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click();
   if (event.key === 'Escape') {
     event.preventDefault();
-    if (editing() || stopRunning()) return;
+    if (editing()) return;
     if (escaped) activeBinding().editor.setText(''); else escaped = true;
   }
 });

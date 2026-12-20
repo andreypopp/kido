@@ -972,16 +972,17 @@ font.
 
 **Cancel, and a busy pi.** While a command runs and pi is idle, the
 field stays in `!` mode with the text cleared, placeholder "running…
-⎋ cancels", state cell "running Ns" with the breathing dot; Return
-sends nothing, Escape cancels (pi's `abort_bash`), typing starts the
+⌃C cancels", state cell "running Ns" with the breathing dot; Return
+sends nothing, Control-C cancels (pi's `abort_bash`; Escape never
+stops work, user 2026-12-20), typing starts the
 next message. While pi works, a `!` message runs at once, as pi 1.5.0
 does (only the session record waits for the turn's end): its line is
 appended at the end of the transcript, under the streaming reply, and
 streams there while the reply goes on above it; the state cell stays
 "working Ns" (the turn is the session's state; the command's spinner
 says it runs); the field returns to the working placeholder "Steer
-koa…". Escape then cancels the command first (`abort_bash`); a second
-Escape aborts the turn.
+koa…". Control-C then cancels the command first (`abort_bash`); a
+second Control-C aborts the turn.
 
 **Tab completes, from bash** (user, 2026-11-10: Tab only, bash
 only, where the command runs). Tab asks bash for the completions of
@@ -1509,7 +1510,7 @@ queue".
 - Gone: the "N queued · take back" footer and the mono `steer` /
   `follow-up` tags. Option-Up still takes every entry back into the
   draft, as today (the only keyboard path; a per-entry take-back is
-  not in this proposal). Escape's stop keeps its take-back-then-abort.
+  not in this proposal). The stop (Control-C) keeps its take-back-then-abort.
 - Open for the user: should a click on a queued block's text take
   that one entry back into the composer for editing? Recommended
   yes, as a later step; not drawn.
@@ -2185,8 +2186,8 @@ CSS px.
   (`cursor: pointer`, the whole line), as today; folded, the command
   is followed by the output's line count in the faint terminal
   .8em ("· 42 lines"), so the fold is visible; a fold is the user's
-  and is forgotten at a reset (C4). Keys: Escape cancels a running
-  command, as today.
+  and is forgotten at a reset (C4). Keys: Control-C cancels a running
+  command.
 
 ## Agent messages and jobs are steps of the run (user, 2026-11-20, spec; steps.html section 2)
 

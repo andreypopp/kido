@@ -623,14 +623,15 @@ page binds each request to the view and the session of the state
 that it shows when it sends (`sessionOf` in `koa/koa-records.ts`), so a
 later switch does not redirect it. Process and root
 session commands remain root-only. A job view refuses agent actions;
-Escape does not abort the job owner's turn.
+no key in it aborts the job owner's turn.
 
 The page prevents every plain Control-C keydown, so in Kido.app the
-key never reaches koa as an interrupt (koa quits on SIGINT). Where
-Escape would stop work, Control-C stops it the same way: a running
-`!` command first, then the turn, each only in the chat that shows
-it ("Topics", "The page"). When nothing runs, Control-C does
-nothing; it does not clear a draft as a second Escape does.
+key never reaches koa as an interrupt (koa quits on SIGINT).
+Control-C is the one stop key: a running `!` command first, then
+the turn, each only in the chat that shows it ("Topics", "The
+page"). Escape never stops work, in any state (user decision). When
+nothing runs, Control-C does nothing; it does not clear a draft as
+a second Escape does.
 
 The page keeps drafts by target and scroll positions by view, and
 in the root view by selection ("Topics"), with session
@@ -1824,8 +1825,8 @@ topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
 
 A prompt sent while working uses pi's prompt method with streaming
-behavior. This still lets extension commands run. Escape takes back
-queued user text before aborting, so queued work cannot start after
+behavior. This still lets extension commands run. The stop takes
+back queued user text before it aborts, so queued work cannot start after
 the abort. The abort request names its target, a command or a turn. pi's
 `clearQueue` discards custom agent messages with the user text, so
 `clearPrompts` (`koa/koa-agents.ts`) reads the entries that were not
@@ -1847,8 +1848,9 @@ A leading `!` runs a user shell command, not a model prompt or a
 background job. The double form excludes it from model context.
 `runBash` in `koa/koa-agents.ts` emits user_bash first, so routed
 operations can handle it without a host fallback. Only one such
-command runs at a time; it has no product deadline. Escape cancels
-it before aborting the agent turn, in the chat that shows it.
+command runs at a time; it has no product deadline. Control-C
+cancels it before it aborts the agent turn, in the chat that shows
+it.
 Attachments are refused. The command belongs to the topic in which
 it was typed ("Topics", "Rows").
 
@@ -1975,8 +1977,8 @@ nothing: the read rule applies only to what the view shows.
   other stop, and on a row wholly out of the view, it does nothing
   (user decision). Return never sends.
 - Escape gives the focus to the composer and does nothing else: it
-  does not stop work and does not arm the clear of the draft (user
-  decision). Control-C still stops at once.
+  does not arm the clear of the draft (user decision). Control-C
+  stops work at once.
 - A printable key does nothing, and a paste goes nowhere (user
   decision). Space keeps its native scroll.
 - Cmd-O (Control-O in a browser) with no selection quotes the
@@ -2039,8 +2041,9 @@ stops (user decision); the widget has their actions.
 the session picker or the rename field, each with its own Escape;
 an open completion; the topics popup or the path popup, which close;
 the rows or the topics region, which gives the focus to the
-composer; else the draft region's Escape ("The page" under
-"Topics"). Kido.app's find
+composer; else the draft region's Escape, which arms the draft and
+clears it at a second press. Escape never stops work (user
+decision). Kido.app's find
 bar is native, so its Escape never reaches the page, and a find
 navigation does not set the mark.
 
@@ -3186,10 +3189,9 @@ toggles; a drag that rests on "show N more" for 600 ms opens it.
 The designer's notes (`app/design/koa2/NOTES.md`) give the look.
 
 The work line and a dialog of the agent show in every chat while
-the session works (`state.turn`). Escape and the stop act in every
-chat, from the draft region (from a mark or the widget, the first
-Escape only returns to the composer, "Keyboard navigation"), in
-this order: a running `!` command that shows there; else,
+the session works (`state.turn`). Control-C stops in every chat,
+from every region (Escape never stops, user decision), in this
+order: a running `!` command that shows there; else,
 while the session works, the stop of the run, which gives the queued
 prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt
