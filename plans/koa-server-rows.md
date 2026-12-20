@@ -273,6 +273,13 @@ restated rows above them up to the place where both projections
 agree again. When they do not agree under the bound, the bound
 grows. The parity check proves the result on real sessions.
 
+A page alone also cannot compute its own filing: the item of
+another topic that closes a segment is not among a topic's selected
+items. So a projection of selected items takes its filing from the
+host's index (`koa/koa-history.ts`), which knows every item. The
+stage's lists over its own window keep the filing of that window,
+which is unfiltered.
+
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
 two projections. The destination of a move and the target of a
