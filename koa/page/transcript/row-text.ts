@@ -3,7 +3,7 @@ import { unitsOf } from '../reveal.ts';
 import { annotations } from '../annotations.ts';
 import { pathToken } from '../../path-token.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
-import { indexedProse, type Row } from './rows.ts';
+import { indexedProse, type Row } from '../../rows.ts';
 import type { WireItem } from '../../koa-records.ts';
 import { dateLabel } from '../../../webview/ui/topic-row.ts';
 import { dateAttributes } from '../../../webview/ui/date-label.ts';

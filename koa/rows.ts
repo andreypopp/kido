@@ -1,10 +1,9 @@
 import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
-  isInput, firstRunPart, runParts, summarize,
-  type Source } from '../../runs.ts';
-import { noticeOf } from '../../steps.ts';
-import { through, type Bash, type Ref, type State, type Summary, type QueuedPrompt, type WireItem } from '../../koa-records.ts';
-import type { TopicId } from '../../records.ts';
-import { postTopic } from './unread.ts';
+  isInput, firstRunPart, runParts, summarize, postTopic,
+  type Filing, type Source } from './runs.ts';
+import { noticeOf } from './steps.ts';
+import { through, type Bash, type Ref, type RowScope, type State, type Summary, type QueuedPrompt, type WireItem } from './koa-records.ts';
+import type { TopicId } from './records.ts';
 
 export type RowKey = string;
 export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
@@ -18,46 +17,41 @@ export type Row =
   | { kind: 'user'; key: RowKey; seq: number; preview?: Preview }
   | (LocalSend & { key: RowKey; seq?: undefined; preview?: Preview })
   | { kind: 'text'; key: RowKey; seq: number; index: number; preview?: Preview }
-  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[] }
+  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[]; merged?: readonly RunRow[]; tailOf?: number }
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
   | { kind: 'bash'; key: RowKey; seq: number }
-  | { kind: 'card'; key: RowKey; seq?: undefined; id: string }
+  | { kind: 'card'; key: RowKey; seq?: undefined; id: string; sendId?: string }
   | { kind: 'title'; key: RowKey; seq?: undefined; topic: TopicId; unread: number }
   | { kind: 'reply'; key: RowKey; seq?: undefined; topic: TopicId }
   | { kind: 'unread'; key: RowKey; seq: number }
   | { kind: 'ending'; key: RowKey; seq?: undefined }
   | { kind: 'log'; key: RowKey; seq: number };
+export type RunRow = Extract<Row, { kind: 'run' }>;
 type ThreadRange = { title: number; reply: number; topic: TopicId };
-export function threadAt(view: View, index: number): ThreadRange | undefined {
-  const ranges = view.threads;
-  if (!ranges) return;
-  let low = 0, high = ranges.length;
-  while (low < high) { const mid = (low + high) >> 1; if (ranges[mid].reply < index) low = mid + 1; else high = mid; }
-  const range = ranges[low];
-  if (range && range.title <= index) return range;
+export function rowIsMoving(row: Row, moving: ReadonlySet<number>): boolean {
+  return row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(step => moving.has(step.seq));
 }
 export type View = {
   threads?: readonly ThreadRange[];
   rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
   messages: ReadonlyMap<number, readonly RowKey[]>; live: number; owners: ReadonlyMap<string, Source>;
-  open: ReadonlySet<string>; work?: Work;
+  open: ReadonlySet<string>; moving: ReadonlySet<number>; work?: Work;
 };
 type Work = { topic?: TopicId; steps: readonly Source[] };
 export type InboxTopic = { id: TopicId; unread: number };
-type Scope = { type: 'agent' } | { type: 'topic'; topic: TopicId }
+type Scope = RowScope
   | { type: 'inbox'; topics: readonly InboxTopic[]; unread(item: WireItem): boolean; waiting: Set<string> };
 type LocalSend = { kind: 'local-user'; prompt: QueuedPrompt; at: number }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
 export type SendPlacement = { after: number; work: readonly Source[]; local?: LocalSend };
 export type Projection = {
-  items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope;
+  items: readonly WireItem[]; filing?: Filing; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope;
   first: boolean; covered: number;
   cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
   turn: number | undefined; job: boolean;
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
 export const runKey = (source: Source) => 'r' + source.seq + (source.kind === 'block' ? '.' + source.index : '');
-export const runFold = (source: Source) => 'run:' + sourceKey(source);
 export const refKey = (ref: Ref) => ref.seq + ':' + ref.revision + ':' + (ref.part ?? 'all');
 export function sourceRef(item: WireItem | undefined, source: Source): Ref | undefined {
   if (item?.kind === 'digest') return { seq: item.seq, revision: item.revision };
@@ -84,6 +78,36 @@ export function lastWorkTopic(items: readonly WireItem[]) {
     }
   }
   return joined;
+}
+
+function refsOf(items: ReadonlyMap<number, WireItem>, sources: readonly Source[]): Ref[] {
+  return [...new Map(sources.flatMap(source => {
+    const ref = sourceRef(items.get(source.seq), source); return ref ? [[refKey(ref), ref] as const] : [];
+  })).values()];
+}
+
+export function runSends(items: ReadonlyMap<number, WireItem>, steps: readonly Source[]): Set<string> {
+  const sends = new Set<string>();
+  for (const step of steps) {
+    const item = items.get(step.seq);
+    if (item && 'sendId' in item && item.sendId) sends.add(item.sendId);
+  }
+  return sends;
+}
+
+export function mergeRuns(rows: readonly [RunRow, ...RunRow[]], items: ReadonlyMap<number, WireItem>, positions: ReadonlyMap<number, number>): RunRow {
+  const [first] = rows;
+  if (rows.length === 1) return first;
+  const spans = rows.flatMap(row => row.summary.span ?? []).sort((a, b) => a.start - b.start);
+  let elapsed = 0, end = -Infinity;
+  for (const span of spans) {
+    elapsed += Math.max(0, span.end - Math.max(end, span.start));
+    end = Math.max(end, span.end);
+  }
+  const sources = rows.flatMap(row => row.steps).sort((a, b) => (positions.get(a.seq) ?? 0) - (positions.get(b.seq) ?? 0)
+    || (a.kind === 'block' ? a.index : Infinity) - (b.kind === 'block' ? b.index : Infinity));
+  return { ...first, steps: sources, refs: refsOf(items, sources), merged: rows, summary: { ...(spans.length && { elapsed }),
+    failed: rows.some(row => row.summary.failed), aborted: rows.some(row => row.summary.aborted) } };
 }
 
 export function project(input: Projection): View {
@@ -195,10 +219,10 @@ export function project(input: Projection): View {
       rows.push({ kind: 'reply', key: replyKey(topic), topic });
     }
     return { rows, threads: ranges, items, messages, sends, index: new Map(rows.map((row, at) => [row.key, at])),
-      live: rows.length, owners: new Map(), open,
+      live: rows.length, owners: new Map(), open, moving: new Set(),
       work: input.turn === undefined ? undefined : { topic: lastWorkTopic(input.items), steps: [] } };
   }
-  const filing = fileSegments(input.items);
+  const filing = input.filing ?? fileSegments(input.items);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
   let list: readonly Input[] = display;
   if (scope.type === 'topic') {
@@ -247,32 +271,17 @@ export function project(input: Projection): View {
     seq: item.seq }));
   const rows: Row[] = [], messages = new Map<number, RowKey[]>();
   const positions = new Map(list.map((item, index) => [item.seq, index]));
-  const refsOf = (sources: readonly Source[]) => [...new Map(sources.flatMap(source => {
-    const ref = sourceRef(items.get(source.seq), source); return ref ? [[refKey(ref), ref] as const] : [];
-  })).values()];
   const mergedOwners = new Map<string, Source>();
-  let adjacent: Extract<Row, { kind: 'run' }>[] = [];
+  let adjacent: RunRow[] = [];
   const flushRuns = () => {
-    if (!adjacent.length) return;
-    const first = adjacent[0];
-    if (adjacent.length === 1) rows.push(first);
-    else {
-      const spans = adjacent.flatMap(row => row.summary.span ?? []).sort((a, b) => a.start - b.start);
-      let elapsed = 0, end = -Infinity;
-      for (const span of spans) {
-        elapsed += Math.max(0, span.end - Math.max(end, span.start));
-        end = Math.max(end, span.end);
-      }
-      for (const row of adjacent.slice(1)) mergedOwners.set(sourceKey(row.owner), first.owner);
-      const sources = adjacent.flatMap(row => row.steps).sort((a, b) => (positions.get(a.seq) ?? 0) - (positions.get(b.seq) ?? 0)
-        || (a.kind === 'block' ? a.index : Infinity) - (b.kind === 'block' ? b.index : Infinity));
-      rows.push({ ...first, steps: sources, refs: refsOf(sources), summary: { ...(spans.length && { elapsed }),
-        failed: adjacent.some(row => row.summary.failed), aborted: adjacent.some(row => row.summary.aborted) } });
-    }
+    const [first, ...rest] = adjacent;
+    if (!first) return;
+    for (const row of rest) mergedOwners.set(sourceKey(row.owner), first.owner);
+    rows.push(mergeRuns([first, ...rest], items, positions));
     adjacent = [];
   };
   const push = (row: Row) => { flushRuns(); rows.push(row); };
-  const runRow = (owner: Source, seq: number) => {
+  const runRow = (owner: Source, seq: number, tailOf?: number) => {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
     const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
@@ -299,19 +308,19 @@ export function project(input: Projection): View {
       }
     }
     const placed = normalize(owner);
-    adjacent.push({ kind: 'run', key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(sources), summary });
+    adjacent.push({ kind: 'run', key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(items, sources), summary, ...(tailOf !== undefined && { tailOf }) });
   };
   for (const item of list) {
     while (cards.length && !('local' in item) && cards[0].ended <= item.at) {
       const card = cards.shift();
-      if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
+      if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id, sendId: card.sendId });
     }
     if (unloaded.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, local = 'local' in item;
     if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     const tail = trailing.get(seq);
-    if (tail?.kind === 'item' && tail.seq === seq) runRow(tail, seq);
+    if (tail?.kind === 'item' && tail.seq === seq) runRow(tail, seq, seq);
     const text = (index: number) => {
       const key = textKey(seq, index);
       push({ kind: 'text', key, seq, index });
@@ -347,7 +356,7 @@ export function project(input: Projection): View {
     if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
   }
-  for (const card of cards) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
+  for (const card of cards) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id, sendId: card.sendId });
   if (!input.job) push({ kind: 'ending', key: 'end' });
   flushRuns();
   for (const [key, owner] of owners) {
@@ -359,21 +368,20 @@ export function project(input: Projection): View {
   const last = work || cardsHere.length ? list.at(-1) : undefined;
   if (last && !('local' in last)) moving.add(last.seq);
   const localLive = last && 'local' in last && last.local.kind === 'local-user' ? keyForSend(last.local.prompt.id) : undefined;
-  let liveFrom = rows.findIndex(row => row.kind === 'card' || row.key === localLive || row.seq !== undefined && moving.has(row.seq)
-    || row.kind === 'run' && row.steps.some(step => moving.has(step.seq)));
+  let liveFrom = rows.findIndex(row => row.kind === 'card' || row.key === localLive || rowIsMoving(row, moving));
   if (liveFrom < 0) liveFrom = rows.length;
   const sendId = (item: WireItem | undefined) => item && 'sendId' in item ? item.sendId : undefined;
-  const sends = new Map<string, RowKey>(), cardIds = new Map(input.cards.map(card => [card.id, card.sendId]));
+  const sends = new Map<string, RowKey>();
   for (const row of rows) {
     if (decoration(row) || row.kind === 'notice' && row.warning) continue;
     if (row.kind === 'run') {
-      for (const step of row.steps) { const id = sendId(items.get(step.seq)); if (id) sends.set(id, row.key); }
+      for (const id of runSends(items, row.steps)) sends.set(id, row.key);
     } else {
-      const id = row.kind === 'waiting' || row.kind === 'local-user' ? row.prompt.id : row.kind === 'card' ? cardIds.get(row.id)
+      const id = row.kind === 'waiting' || row.kind === 'local-user' ? row.prompt.id : row.kind === 'card' ? row.sendId
         : sendId(items.get(row.seq));
       if (id) sends.set(id, row.key);
     }
   }
   return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages,
-    live: liveFrom, owners, open, ...(work ? { work } : {}) };
+    live: liveFrom, owners, open, moving, ...(work ? { work } : {}) };
 }

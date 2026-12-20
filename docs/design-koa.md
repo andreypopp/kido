@@ -1110,7 +1110,7 @@ work shows in the topics that the projection files it into ("Topics",
 "Where the work shows"). The feed has no hole in its seqs, so the one real gap is the
 unloaded history above the lowest shown row, where the walk ends.
 A run is one row of the projection (`project` in
-`koa/page/transcript/rows.ts`), built by one walk over the shown
+`koa/rows.ts`), built by one walk over the shown
 parts; the host's "a page does not cut a run" reads the same rule in
 `koa/runs.ts`. Its key
 names its first work message and the stretch's original index, also
@@ -1285,7 +1285,7 @@ No dots stand in the chat.
 
 A steer or a follow-up that the user sends while the session works
 is a row of the chat at once, a `waiting` row of the projection
-(`koa/page/transcript/rows.ts`), not a row of the dock. The design is
+(`koa/rows.ts`), not a row of the dock. The design is
 in `app/design/koa2/NOTES.md`, "A waiting message in the chat", with
 the order that the user set after the demo: the chat
 works like a messenger. A send stands at once directly after the
@@ -1357,7 +1357,7 @@ return the prompt to the draft.
 **The local row.** A send is a row of the chat in the frame after
 the Enter, with no wait for the server (user decision, after a report
 of a delay). The page mounts it from its own text and attachments
-(`koa/page/transcript/rows.ts`). It has no feed sequence. While the session
+(`koa/rows.ts`). It has no feed sequence. While the session
 works it is the waiting row above, and in an idle session it is the
 delivered user row at once, in the topic's band and ink with the
 local clock as its time, because the agent takes it at once (design
@@ -1379,7 +1379,8 @@ is the landing's row, and find and copy read it as the final row.
 ### Windowing, scrolling, find and copy
 
 The transcript is one data flow, in `koa/page/transcript/`. Records
-change the store (`store.ts`); a pure projection (`rows.ts`) turns
+change the store (`koa/row-store.ts`); a pure projection
+(`koa/rows.ts`) turns
 the store, the scope, the topics, the ended `!` cards, the "new messages"
 line and the open work into the final list of rows and the work
 line's steps; a prefix sum
@@ -3055,7 +3056,7 @@ so the step names the target and is hidden in the target's chat.
 
 The page keeps one store of every loaded row and shows a projection
 of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, and the
-thread projection of the Inbox in `koa/page/transcript/rows.ts`). The host
+thread projection of the Inbox in `koa/rows.ts`). The host
 does not project: it keeps an index of the same filing
 (`koa/koa-history.ts`) and answers a topic's window from it. Both
 use the filing rules of `koa/runs.ts`, so they agree. Runs, the layout table, find
@@ -3092,7 +3093,7 @@ The Inbox shows one thread for each live topic; the mockup
 `app/design/koa2/inbox.html` draws its states, and
 `app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
 its rounds) gives the rules. The thread projection
-(`koa/page/transcript/rows.ts`) makes, for each topic, a title row
+(`koa/rows.ts`) makes, for each topic, a title row
 (the name, its unread count and the time of its last activity), the
 topic's last delivered user message, its unread posts, or with none
 the one last post when it comes after that user message, the

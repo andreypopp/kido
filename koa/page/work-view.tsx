@@ -5,7 +5,8 @@ import { Popup } from '../../webview/ui/popup.tsx';
 import { duration, worked } from './transcript/row-run.ts';
 import { phase } from './working.ts';
 import { Dots, WorkChip } from './work-chip.tsx';
-import type { WorkLine, WorkStep } from './work.ts';
+import type { WorkStep } from '../koa-records.ts';
+import type { WorkLine } from './work.ts';
 
 const Steps = memo(function Steps({ steps }: { steps: readonly WorkStep[] }) {
   return <div className="koa-work-viewport"><div>{steps.map(step => <div key={step.key} className={'ko-row koa-work-step' + (step.state.type === 'ended' && step.state.failed ? ' failed' : '')} onMouseDown={event => event.preventDefault()}>

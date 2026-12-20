@@ -1,23 +1,32 @@
-import { countedMessage, shownInTopic } from '../../runs.ts';
+import { countedMessage, postTopic, shownInTopic } from '../../runs.ts';
 import { through, type PageRecord, type Patch, type Ref, type RunsOperation, type Step, type WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
-import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
-import { indexedProse, project, runFold, threadAt, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
+import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from '../../row-store.ts';
+import { indexedProse, project, type SendPlacement, type Projection, type Row, type RowKey, type View } from '../../rows.ts';
 import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
-import { isUnread, postTopic, readPosts, readable, rootLedger, settleSeen, type Ledger, type RootLedger, type Unread } from './unread.ts';
+import { isUnread, readPosts, readable, rootLedger, settleSeen, type Ledger, type RootLedger, type Unread } from './unread.ts';
 import { element, firstTextBox, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
 
 import { callSignal } from '../call.ts';
 import { calls } from '../../koa-calls.ts';
 import { textRow } from './row-text.ts';
-import { runRow } from './row-run.ts';
+import { runFold, runRow } from './row-run.ts';
 import { plainRow } from './row-plain.ts';
+
+function threadAt(view: View, index: number) {
+  const ranges = view.threads;
+  if (!ranges) return;
+  let low = 0, high = ranges.length;
+  while (low < high) { const mid = (low + high) >> 1; if (ranges[mid].reply < index) low = mid + 1; else high = mid; }
+  const range = ranges[low];
+  if (range && range.title <= index) return range;
+}
 
 type Env = Host & {
   scope(): Scope;
@@ -703,7 +712,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const jobRows: Row[] = rows.map(row => ({ kind: 'log', key: 'j' + row.dataset.byte, seq: Number(row.dataset.byte) }));
     const jobView: View = { rows: jobRows, sends: new Map(), index: new Map(jobRows.map((row, at) => [row.key, at])),
       items: new Map(), messages: new Map(),
-      live: jobRows.length, owners: new Map(), open: new Set() };
+      live: jobRows.length, owners: new Map(), open: new Set(), moving: new Set() };
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
     const placement = place(scroll, { top, viewport, lead: 0, bottomInset: 0, origin: 0, end: max, hold: 0,

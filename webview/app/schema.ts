@@ -75,6 +75,18 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
     if (node && isPropertyDeclaration(node)) return node.type;
   }
 
+  function component(symbol: Symbol, type: Type, ignoreMissing: boolean): Schema {
+    const existing = components.get(symbol.name);
+    if (existing && existing.symbol.id !== symbol.id) fail(`Duplicate schema name ${symbol.name}: ${source(existing.symbol)} and ${source(symbol)}`);
+    if (!existing) {
+      const entry = { symbol, schema: false as Schema };
+      components.set(symbol.name, entry);
+      const decl = symbol.declarations[0]?.resolve();
+      entry.schema = walk(checker.getDeclaredTypeOfSymbol(symbol) ?? type, ignoreMissing, decl && isTypeAliasDeclaration(decl) ? decl.type : undefined, symbol);
+    }
+    return { $ref: `#/components/schemas/${symbol.name}` };
+  }
+
   function walk(type: Type, ignoreMissing = false, node?: TypeNode, inline?: Symbol): Schema {
     while (node && isParenthesizedTypeNode(node)) node = node.type;
     if (node) {
@@ -90,15 +102,7 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
     const symbol = named ?? type.getAliasSymbol() ?? type.getSymbol();
     if (symbol && symbol.id !== inline?.id && (symbol.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) &&
       !type.getAliasTypeArguments().length && !(type.isTypeReference() && checker.getTypeArguments(type).length)) {
-      const existing = components.get(symbol.name);
-      if (existing && existing.symbol.id !== symbol.id) fail(`Duplicate schema name ${symbol.name}: ${source(existing.symbol)} and ${source(symbol)}`);
-      if (!existing) {
-        const entry = { symbol, schema: false as Schema };
-        components.set(symbol.name, entry);
-        const decl = symbol.declarations[0]?.resolve();
-        entry.schema = walk(checker.getDeclaredTypeOfSymbol(symbol) ?? type, ignoreMissing, decl && isTypeAliasDeclaration(decl) ? decl.type : undefined, symbol);
-      }
-      return { $ref: `#/components/schemas/${symbol.name}` };
+      return component(symbol, type, ignoreMissing);
     }
     if (type.isIntersectionType()) {
       const primitive = type.getTypes().filter(t => t.flags & (TypeFlags.StringLike | TypeFlags.NumberLike | TypeFlags.BooleanLike));
@@ -159,6 +163,14 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
     const file = program.getSourceFile(module.path);
     const symbol = file && checker.getSymbolAtLocation(file);
     const exported = symbol ? checker.getExportsOfModule(symbol) : [];
+    for (const exportedSymbol of exported) {
+      const alias = exportedSymbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(exportedSymbol) : exportedSymbol;
+      if (!alias || !(alias.flags & SymbolFlags.TypeAlias)) continue;
+      const decl = alias.declarations[0]?.resolve();
+      if (!decl || !isTypeAliasDeclaration(decl) || decl.typeParameters?.length) continue;
+      location = `${relative(root, module.path)}: ${exportedSymbol.name}`;
+      component(alias, checker.getDeclaredTypeOfSymbol(alias) ?? fail("Type alias not found"), true);
+    }
     for (const entry of module.exports) {
       location = `${relative(root, module.path)}:${entry.line}: ${entry.name}`;
       const fn = exported.find(e => e.name === entry.name) ?? fail("Export not found");

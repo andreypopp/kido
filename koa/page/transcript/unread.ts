@@ -1,6 +1,6 @@
 import type { TopicId } from '../../records.ts';
 import type { PageRecord, WireItem } from '../../koa-records.ts';
-import { countedMessage } from '../../runs.ts';
+import { countedMessage, postTopic } from '../../runs.ts';
 
 export type Unread = Extract<PageRecord, { type: 'unread' }>;
 export type RootLedger = {
@@ -14,10 +14,6 @@ export type Ledger = RootLedger | { type: 'child'; unread: Set<number> };
 export const rootLedger = (view: string, sessionId: string | undefined): RootLedger => ({
   type: 'root', view, sessionId, pending: new Map(), line: { type: 'waiting' },
 });
-
-export function postTopic(item: WireItem): TopicId | undefined {
-  return item.kind === 'assistant' && item.post && countedMessage(item) ? item.topic : undefined;
-}
 
 export function isUnread(ledger: Ledger, epoch: string, item: WireItem): boolean {
   if (ledger.type === 'child') return (item.kind === 'assistant' || item.kind === 'work') && ledger.unread.has(item.seq) && countedMessage(item);

@@ -1,4 +1,4 @@
-import type { Row } from './rows.ts';
+import type { Done, Row } from '../../rows.ts';
 import type { TextMemo } from './row-text.ts';
 import type { Ref, RunsReply, RunsOperation, State, Step, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
@@ -80,7 +80,7 @@ export type Host = {
   previewFile(label: HTMLElement, url: () => string): void;
   reply(view: HTMLElement, row: Extract<Row, { kind: 'reply' }>): void;
   warning(seq: number): string | undefined;
-  card(id: string): import('./rows.ts').Done | undefined;
+  card(id: string): Done | undefined;
 };
 export type Ctx = {
   host: Host;

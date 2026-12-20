@@ -3,7 +3,7 @@ import { sourceKey, type Source } from '../../runs.ts';
 import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD, markdownPlain } from '../markdown.ts';
-import { decoration, refKey, runKey, textKey, type Row } from './rows.ts';
+import { decoration, refKey, runKey, textKey, type Row } from '../../rows.ts';
 import type { Transcript } from './engine.ts';
 
 type Match = { segment: number; start: number };

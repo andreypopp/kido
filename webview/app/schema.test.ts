@@ -20,6 +20,8 @@ type Id = string & { readonly brand: unique symbol };
 type Parent = { child: Child; literal: Ready; count: 42; yes: true; id: Id; optional?: string; omitted: string | undefined;
   tagged: Choice; untagged: Untagged; lookup: Record<string, Child>; tuple: readonly [number, boolean];
   mapped: Omit<Child & { internal: number }, "internal">; selected: Extract<Untagged, { x: number }> };
+export type { Fault as Refusal } from "./fault.ts";
+export type Detached = "detached";
 export async function* events(input: Parent, signal?: AbortSignal): AsyncGenerator<Parent> { yield input; }
 export async function call(first: number, second?: string, signal?: AbortSignal): Promise<void> {}
 export async function file(): Promise<Blob> { return new Blob(); }
@@ -32,6 +34,7 @@ export async function file(): Promise<Blob> { return new Blob(); }
   await Promise.all([
     writeFile(config, JSON.stringify({ compilerOptions: { strict: true }, files: ["schema.ts"] })),
     writeFile(path, source),
+    writeFile(join(root, "fault.ts"), 'export type Fault = { kind: "gone"; view: string } | { kind: "stale" };'),
   ]);
   const generate = () => withProject(root, config, project => schemaDocument(project, root, modules, "fixture"));
   const bytes = await generate();
@@ -42,6 +45,12 @@ export async function file(): Promise<Blob> { return new Blob(); }
   assert.notEqual(JSON.parse(await generate()).info.version, schema.info.version);
   const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
   const { schemas } = schema.components;
+  assert.deepEqual(schemas.Detached, { const: "detached" });
+  assert.equal(schemas.Refusal, undefined);
+  assert.deepEqual(schemas.Fault, { oneOf: [
+    { type: "object", properties: { kind: { const: "gone" }, view: { type: "string" } }, required: ["kind", "view"] },
+    { type: "object", properties: { kind: { const: "stale" } }, required: ["kind"] },
+  ] });
   assert.deepEqual(schemas.Ready, { const: "ready" });
   assert.deepEqual(schemas.Id, { type: "string" });
   assert.deepEqual(schemas.Parent, { type: "object", required: ["child", "literal", "count", "yes", "id", "tagged", "untagged", "lookup", "tuple", "mapped", "selected"], properties: {

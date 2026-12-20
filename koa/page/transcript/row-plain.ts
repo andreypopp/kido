@@ -9,7 +9,7 @@ import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timeNode, timestamp } from './row-text.ts';
 import { fold, bareRun, thumbnails } from './row-run.ts';
-import type { Done, Row } from './rows.ts';
+import type { Done, Row } from '../../rows.ts';
 
 type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
 

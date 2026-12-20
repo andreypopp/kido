@@ -1,6 +1,6 @@
-import { countedMessage, failedBlock, hasRunStep, visibleText } from '../../runs.ts';
-import { through, type Patch, type WireItem } from '../../koa-records.ts';
-import { keys, setKey, type Order } from '../../seq-index.ts';
+import { countedMessage, failedBlock, hasRunStep, visibleText } from './runs.ts';
+import { through, type Patch, type WireItem } from './koa-records.ts';
+import { keys, setKey, type Order } from './seq-index.ts';
 
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 export type Store = {

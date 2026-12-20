@@ -22,8 +22,8 @@ import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { referenceWindow } from './testdata/reference-window.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
-import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
-import { project } from './page/transcript/rows.ts';
+import { createStore, installStore, patchStore, putItem, sorted } from './row-store.ts';
+import { project } from './rows.ts';
 const { foldTopics: fold, stepTopics: step } = await import('./koa-topics.ts');
 const { foldTopics: referenceFold, stepTopics: referenceStep } = await import('./testdata/reference-topics.ts');
 

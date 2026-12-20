@@ -35,16 +35,15 @@ import { element, firstTextBox, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
 import { rescopeImages } from './transcript/row-run.ts';
-import { stepsOf } from '../steps.ts';
-import { workStep } from './work.ts';
+import { stepsOf, workStep } from '../steps.ts';
 import { mountWork } from './work-view.tsx';
-import { liveSource, mergePostBuckets } from '../runs.ts';
+import { liveSource, mergePostBuckets, postTopic } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
-import { isUnread, postTopic, seenReport, settleSeen } from './transcript/unread.ts';
+import { isUnread, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
-import { sorted } from './transcript/store.ts';
-import { replyKey, userKey, lastWorkTopic, type Done, type InboxTopic, type Row } from './transcript/rows.ts';
+import { sorted } from '../row-store.ts';
+import { replyKey, userKey, lastWorkTopic, type Done, type InboxTopic, type Row } from '../rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
 const bottomTarget = (): DraftTarget => { const topic = activeTopic(); return state.view.type !== 'root' ? { type: 'agent', view: state.view.id } : topic ? { type: 'topic', topic } : { type: 'new' }; };
@@ -413,7 +412,12 @@ function renderWork() {
   const commandTopic = running[0]?.topic;
   const ids = state.view.type === 'root' && 'topics' in state ? state.turn ? state.turn.topics : commandTopic ? [commandTopic] : [] : [];
   const timing = { since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps() {
-    const steps = stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? []).map(step => workStep(step, topicLabel));
+    const steps = stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? []).map(step => {
+      const work = workStep(step), post = work.post;
+      if (!post) return work;
+      const id = post.type === 'name' ? parseTopicId(post.name) : post.topic;
+      return { ...work, summary: (id && topicLabel(id)) ?? work.summary };
+    });
     for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
     return steps.sort((a, b) => a.start - b.start);
   } };

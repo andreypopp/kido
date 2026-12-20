@@ -91,6 +91,32 @@ export type Step = {
   body?: { text: string; style: 'output' | 'plain' };
   parts: StepPart[];
 };
+export type RowScope = { type: 'agent' } | { type: 'topic'; topic: TopicId };
+export type RunTime = { type: 'span'; start: number; end: number } | { type: 'elapsed'; ms: number };
+type WireRunSummary = { time?: RunTime; failed: boolean; aborted: boolean };
+export type RunPart = { type: 'ref'; ref: Ref } | { type: 'step'; step: Step };
+export type WireRun = { key: string; seq: number; summary: WireRunSummary; parts: RunPart[]; sends: string[] };
+export type WireRow = { key: string; seq: number } & (
+  | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; counted: boolean }
+  | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
+  | { kind: 'text'; item: number; index: number; at: number; text: string; final: boolean; topic?: TopicId; post?: { at: number }; counted: boolean; annotations: Annotation[] }
+  | (WireRun & { kind: 'run'; split?: { at: number; rows: [WireRun, WireRun]; live?: string } })
+  | { kind: 'notice'; item: number; notice: NoticeData; sendId?: string }
+  | { kind: 'bash'; item: number; at: number; command: string; excludeFromContext: boolean; result: BashResult; topic?: TopicId; sendId?: string }
+  | { kind: 'card'; id: string; sendId?: string }
+);
+export type RowList = { scope: RowScope; from: number; more: boolean; rows: WireRow[]; live?: string };
+export type RowChange = { scope: RowScope; from: number; to?: number; rows: WireRow[]; live?: string };
+export type Thread = { topic: TopicId; rows: WireRow[] };
+export type WorkStep = { key: string; start: number; name: string; summary: string; post?: PostTarget; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
+export type RowRecord =
+  | { type: 'reset'; epoch: string; version: number; through: number; lists: RowList[]; threads: Thread[] }
+  | { type: 'rows'; version: number; through: number; changes: RowChange[] }
+  | { type: 'text'; version: number; key: string; suffix: string }
+  | { type: 'threads'; version: number; threads: Thread[] }
+  | { type: 'work'; version: number; scope: RowScope; topic?: TopicId; steps: WorkStep[] }
+  | { type: 'resume'; epoch: string; version: number };
+export type RowCursor = { epoch: string; version: number };
 export type Ref = { seq: number; revision: number; part?: number };
 export type RunsOperation = { refs: Ref[] } & ({ type: 'details' } | { type: 'find'; query: string } | { type: 'copy' });
 export type RunsRequest = RunsOperation & { sessionId: string | undefined; view?: string; epoch: string; topic?: TopicId | 'all' };

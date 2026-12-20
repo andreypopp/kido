@@ -9,7 +9,8 @@ import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
-import { refKey, runFold, sourceRef, type Row, type RunSummary } from './rows.ts';
+import { refKey, sourceRef, type Row, type RunSummary } from '../../rows.ts';
+import { sourceKey, type Source } from '../../runs.ts';
 
 type StepMarks = {
   key: string; links: string; cwd: string; child: HTMLElement; sum: HTMLElement; name?: HTMLElement;
@@ -328,6 +329,8 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
   };
   return { view, patch, dispose: opened.dispose };
 }
+
+export const runFold = (source: Source) => 'run:' + sourceKey(source);
 
 export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
   const el = node('div');

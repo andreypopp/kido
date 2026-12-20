@@ -1,4 +1,4 @@
-import type { Row, RowKey, View } from './rows.ts';
+import type { Row, RowKey, View } from '../../rows.ts';
 
 export type Height = { px: number; exact: boolean; lead?: number; trail?: number };
 export type Layout = { tops: Float64Array; heights: Float64Array; total: number };

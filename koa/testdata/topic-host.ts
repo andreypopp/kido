@@ -1,8 +1,8 @@
 import type { PageRecord, RootState } from '../koa-records.ts';
 import { decodeSeenTimes } from '../koa-seen.ts';
 import { isRecord } from '../text.ts';
-import { createStore, installStore, patchStore, putItem, retopic, sorted } from '../page/transcript/store.ts';
-import { postTopic } from '../page/transcript/unread.ts';
+import { createStore, installStore, patchStore, putItem, retopic, sorted } from '../row-store.ts';
+import { postTopic } from '../runs.ts';
 
 export function createTopicHost() {
   let root: (RootState & { type: 'state' }) | undefined;

@@ -333,3 +333,7 @@ function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, So
 }
 
 export const countedMessage = (item: WireItem | undefined) => item?.kind === 'user' ? !!(item.text.trim() || item.images.length || item.attachments.length) : item?.kind === 'assistant' ? item.blocks.some(visibleText) : item?.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text');
+
+export function postTopic(item: WireItem): TopicId | undefined {
+  return item.kind === 'assistant' && item.post && countedMessage(item) ? item.topic : undefined;
+}

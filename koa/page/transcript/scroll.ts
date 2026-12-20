@@ -1,5 +1,5 @@
 import { rowAt, type Layout } from './layout.ts';
-import { decoration, type RowKey, type View } from './rows.ts';
+import { decoration, type RowKey, type View } from '../../rows.ts';
 import type { RootSelection } from '../../records.ts';
 
 export type Anchor = { key: RowKey; seq?: number; offset: number; holdEnd?: true };

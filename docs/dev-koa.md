@@ -20,6 +20,10 @@ Start at these owners rather than duplicating their contracts:
   the entries, the fold, the agent's topic references and the small
   model; what a topic
   shows; the page's selection.
+- `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the item
+  store, the projection of rows and their wire form. They are shared
+  modules: the page runs them now, and the host's stage will run
+  them (plans/koa-server-rows.md).
 - `koa/page/`: page composition, editor, Markdown and pure rendering models.
   `koa/page/page.html` is the real DOM structure used by tests.
 - `koa/scripts/`: the check entry `test.sh`, the Node gate `node.sh`, the

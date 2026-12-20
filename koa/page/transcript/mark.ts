@@ -1,5 +1,5 @@
 import { rowAt, type Layout } from './layout.ts';
-import type { Row, View } from './rows.ts';
+import type { Row, View } from '../../rows.ts';
 import type { Alignment, Anchor } from './scroll.ts';
 
 export type Mark = Pick<Anchor, 'key' | 'seq'>;

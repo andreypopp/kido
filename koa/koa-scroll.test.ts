@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { project, type View } from "./page/transcript/rows.ts";
+import { project, type View } from "./rows.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
 import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
 import { markAnchor, resolveMark, walkMark } from './page/transcript/mark.ts';

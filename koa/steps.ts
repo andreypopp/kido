@@ -1,6 +1,26 @@
 import { markdownLine } from './markdown-line.ts';
 import { failedBlock, failedJob, liveSource, runParts, sourceKey, type Source } from './runs.ts';
-import { pathArg, toolArgs, type AgentCall, type Block, type NoticeData, type Step, type StepLabel, type StepPart, type WireAssistant, type WireItem } from './koa-records.ts';
+import { pathArg, toolArgs, type AgentCall, type Block, type NoticeData, type Step, type StepLabel, type StepPart, type WireAssistant, type WireItem, type WorkStep } from './koa-records.ts';
+
+export function workStep(step: Step): WorkStep {
+  const { time, agent, post, label, detail, live, failed } = step;
+  const state: WorkStep['state'] = live ? { type: 'live' } : { type: 'ended', ms: time.type === 'span' ? time.ms : undefined, failed };
+  const start = time.type === 'span' ? time.start : time.at;
+  const named = (name: string, summary: string) => ({ key: step.key, start, name, summary, state });
+  if (agent) return named('@' + agent.ref.name, detail || label);
+  if (post) {
+    return { ...named('post', post.type === 'name' ? post.name : 'New topic'), post };
+  }
+  if (step.job) return named('job', step.job.name);
+  if (step.kind === 'notice') {
+    const part = step.parts.find(part => part.kind === 'notice');
+    return live ? named('compacting', '') : named(part?.row.name ?? step.kind, label);
+  }
+  if (!step.tool) return named(step.kind, step.kind === 'thinking' ? detail : '');
+  const tool = step.tool;
+  if (step.labelKind === 'command' || step.labelKind === 'path') return named(tool, label);
+  return named(tool, label === tool ? '' : label.startsWith(tool + ' ') ? label.slice(tool.length + 1) : label);
+}
 
 export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
