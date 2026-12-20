@@ -30,15 +30,13 @@
   border-end-end-radius: var(--r-control);
 }
 .ko-filled-arrow::after {
-  content: "";
+  content: "‹";
   position: absolute;
-  inset: 0;
-  width: var(--s-2);
-  height: var(--s-2);
-  margin: auto;
-  border: solid var(--on-accent);
-  border-width: 0 1px 1px 0;
-  transform: translateY(-25%) rotate(45deg);
+  top: calc(50% - var(--chevron-y));
+  left: calc(50% - var(--chevron-x));
+  font: var(--chevron-font);
+  transform-origin: var(--chevron-x) var(--chevron-y);
+  rotate: -90deg;
 }
 .ko-filled-arrow:disabled { opacity: 0.45; }
 .ko-filled-main:focus-visible, .ko-filled-arrow:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

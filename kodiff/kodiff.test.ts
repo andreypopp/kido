@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, writeFile, rm, readFile, realpath } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { repository } from "./testdata/repository.ts";
+import { fakeKo, readKoCalls } from "./testdata/ko.ts";
 import type { Contents, State } from "./records.ts";
 
 const program = resolve("../build/kodiff/share/kodiff/kodiff.js");
@@ -16,8 +17,8 @@ test("built program routes, input failures, usage and exits", async () => {
   const children = new Set<ReturnType<typeof spawn>>();
   try {
     await repository(repo, env);
-    async function start(args: string[], input: string | Buffer, cwd = root, path = env.PATH) {
-      const child = spawn(process.execPath, [program, "--browser", ...args], { cwd, env: { ...env, PATH: path }, stdio: "pipe" });
+    async function start(args: string[], input: string | Buffer, cwd = root, path = env.PATH, pane?: string) {
+      const child = spawn(process.execPath, [program, "--browser", ...args], { cwd, env: { ...env, PATH: path, ...(pane ? { KO_PANE: pane, EDITOR: "nvim" } : {}) }, stdio: "pipe" });
       children.add(child);
       child.once("exit", () => children.delete(child));
       const exited = once(child, "exit");
@@ -79,7 +80,8 @@ test("built program routes, input failures, usage and exits", async () => {
     assert.equal(unchanged.revision, 1);
     await reader.cancel();
     stdin.child.kill("SIGTERM"); assert.deepEqual(await stdin.exited, [0, null]);
-    const git = await start(["HEAD"], "ignored", repo);
+    await fakeKo(root);
+    const git = await start(["HEAD"], "ignored", repo, env.PATH, "pane_9");
     const state: State = JSON.parse(await fetch(`${git.url}state`).then(response => response.text()));
     if (state.input.type !== "diff" || state.input.source.type !== "git") throw Error("git source missing");
     const entries = state.input.source.entries;
@@ -87,7 +89,89 @@ test("built program routes, input failures, usage and exits", async () => {
     const file: Contents = JSON.parse(await fetch(`${git.url}file?entry=${block}`).then(response => response.text()));
     assert.match(file.new ?? "", /added1/);
     for (const index of [999, entries.findIndex(entry => entry.binary)]) assert.equal((await fetch(`${git.url}file?entry=${index}`)).status, 404);
-    await fetch(`${git.url}quit`, { method: "POST" }); assert.deepEqual(await git.exited, [0, null]);
+    const openFile = (entry: number, line?: number) => fetch(`${git.url}file/open`, { method: "POST", body: JSON.stringify({ entry, line }) });
+    const text = await openFile(block, 50);
+    assert.equal(text.status, 200, "a review entry can open a file");
+    assert.deepEqual(await text.json(), { type: "opened", pane: "pane_12" });
+    const calls = (await readKoCalls(root));
+    const placement = calls.find(call => call.args.at(-1) === "/layout" && call.args.includes("PUT"));
+    assert.ok(placement);
+    const float = JSON.parse(placement.input).layout.sessions[0].floats.at(-1);
+    assert.deepEqual([float.x, float.y, float.cols, float.rows, float.cell_px], [20, 8, 96, 36, { width: 8, height: 16 }]);
+    const created = float.pane.new;
+    assert.equal(created.parent, "pane_9");
+    assert.deepEqual(created.command.argv.slice(-3), ["nvim", "+50", join(await realpath(repo), "src/block.ts")]);
+    const binary = entries.findIndex(entry => entry.binary);
+    const preview = await openFile(binary).then(response => response.json());
+    if (!preview || typeof preview !== "object" || !("type" in preview) || preview.type !== "preview" || !("url" in preview) || typeof preview.url !== "string") assert.fail(JSON.stringify(preview));
+    const bytes = await fetch(new URL(preview.url, git.url));
+    assert.equal(bytes.status, 200);
+    assert.match(bytes.headers.get("content-disposition") ?? "", /^inline; filename\*=UTF-8''/);
+    assert.deepEqual(Buffer.from(await bytes.arrayBuffer()), Buffer.from([0, 3, 4, 5]));
+    assert.equal((await fetch(`${git.url}file/preview?token=made-up`)).status, 404);
+    assert.equal((await openFile(999)).status, 404);
+    assert.equal((await openFile(block, 0)).status, 400);
+    const edit = (opener: string, text: string) => fetch(`${git.url}editor`, { method: "POST", body: JSON.stringify({ opener, text }) });
+    const result = () => fetch(`${git.url}editor?opener=review-draft`).then(response => response.json());
+    const opened = await edit("review-draft", "Before");
+    assert.equal(opened.status, 200, "Control-G opens a child float");
+    assert.deepEqual(await opened.json(), { type: "opened", pane: "pane_12" });
+    assert.deepEqual(await edit("review-draft", "Ignored").then(response => response.json()), { type: "opened", pane: "pane_12" });
+    assert.equal((await edit("other-draft", "Other")).status, 409);
+    assert.equal((await fetch(`${git.url}editor?opener=other-draft`)).status, 409);
+    assert.deepEqual(await result(), { type: "editing", pane: "pane_12" });
+    const draftCalls = (await readKoCalls(root));
+    const draftPlacement = draftCalls.filter(call => call.args.at(-1) === "/layout" && call.args.includes("PUT"));
+    assert.equal(draftPlacement.length, 2, "repeat did not place another float");
+    const draft = JSON.parse(draftPlacement[1].input).layout.sessions[0].floats.at(-1).pane.new;
+    assert.equal(draft.close, "on_exit");
+    const draftPath = draft.command.argv.at(-1);
+    assert.match(draftPath, /\/kodiff-draft-pane_9\.md$/);
+    assert.equal((await stat(draftPath)).mode & 0o777, 0o600);
+    assert.equal(await readFile(draftPath, "utf8"), "Before");
+    const notices = await fetch(`${git.url}events`, { signal: AbortSignal.timeout(5000) });
+    const updates = notices.body?.getReader();
+    if (!updates) assert.fail("missing editor event stream");
+    await updates.read();
+    await writeFile(draftPath, "After\n");
+    await writeFile(join(root, "editor-exit"), "dock");
+    const docked = Date.now() + 2000;
+    for (;;) {
+      if (await stat(join(root, "editor-docked")).catch(() => undefined)) break;
+      if (Date.now() >= docked) assert.fail("fake did not dock the editor");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await writeFile(join(root, "editor-exit"), "0");
+    assert.match(new TextDecoder().decode((await updates.read()).value), /event: editor/);
+    assert.deepEqual(await result(), { type: "finished", result: { type: "changed", text: "After" } });
+    await assert.rejects(() => stat(draftPath), { code: "ENOENT" });
+    assert.equal((await fetch(`${git.url}editor?opener=review-draft`, { method: "DELETE" })).status, 204);
+    assert.deepEqual(await result(), { type: "idle" });
+    await updates.cancel();
+    for (const outcome of ["7", "remove", "quit"]) {
+      assert.deepEqual(await edit("review-draft", "Keep").then(response => response.json()), { type: "opened", pane: "pane_12" });
+      const calls = await readKoCalls(root);
+      const placed = calls.findLast(call => call.args.at(-1) === "/layout" && call.args.includes("PUT"));
+      assert.ok(placed);
+      const path = JSON.parse(placed.input).layout.sessions[0].floats.at(-1).pane.new.command.argv.at(-1);
+      assert.equal(await readFile(path, "utf8"), "Keep");
+      if (outcome === "quit") {
+        await fetch(`${git.url}quit`, { method: "POST" }); assert.deepEqual(await git.exited, [0, null]);
+      } else {
+        await writeFile(path, "Do not replace");
+        await writeFile(join(root, "editor-exit"), outcome);
+        const deadline = Date.now() + 3000;
+        for (;;) {
+          const state = await result();
+          if (JSON.stringify(state) === JSON.stringify({ type: "finished", result: { type: "unchanged" } })) break;
+          if (Date.now() >= deadline) assert.fail(JSON.stringify(state));
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.equal((await fetch(`${git.url}editor?opener=review-draft`, { method: "DELETE" })).status, 204);
+      }
+      await assert.rejects(() => stat(path), { code: "ENOENT" });
+      assert.equal((await readKoCalls(root)).filter(call => call.args.includes("DELETE") && call.args.at(-1) === "/panes/pane_12").length, 2 + ["7", "remove", "quit"].indexOf(outcome));
+    }
     for (const [args, code] of [[["--help"], 0], [["-bad"], 124], [["one", "two"], 124], [["--", "file"], 124]] as const) {
       const child = spawn(process.execPath, [program, ...args], { cwd: root, env, stdio: "pipe" });
       let out = "", err = "";

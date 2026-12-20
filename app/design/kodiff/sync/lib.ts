@@ -13,20 +13,21 @@ export async function start() {
   const run = await harness("mockup");
   const state = await fetch(`${run.url}state`).then(response => response.json());
   const realSource = state.input.source;
-  async function open(options: { width: number; height: number; scheme: Scheme; css?: string; review?: Partial<Review>; send?: unknown }) {
+  async function open(options: { width: number; height: number; scheme: Scheme; css?: string; review?: Partial<Review>; send?: unknown; failure?: unknown }) {
     const page = await run.browser.newPage({ viewport: { width: options.width, height: options.height }, colorScheme: options.scheme, timezoneId: "UTC", deviceScaleFactor: 2 });
     await page.clock.setFixedTime(new Date("2026-12-08T14:02:00Z"));
     await page.addInitScript("const timeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>timeout(fn,ms===5000?600000:ms,...args)");
     if (options.css) await page.addInitScript(`{const sheet=new CSSStyleSheet();sheet.replaceSync(${JSON.stringify(options.css)});document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}`);
     const review: Review = { ...initial, comments, ...options.review };
     let revision = 0;
-    await page.route("**/state", route => route.fulfill({ json: { input: { type: "diff", source: { ...realSource, label: source.label, directory: source.directory, home: source.home } }, review, revision } }));
+    await page.route("**/state", route => route.fulfill({ json: { input: options.failure ? { type: "failed", label: source.label, failure: options.failure } : { type: "diff", source: { ...realSource, label: source.label, directory: source.directory, home: source.home } }, review, revision } }));
     await page.route("**/review", route => { revision++; return route.fulfill({ json: { revision } }); });
     if (options.send) await page.route("**/send", route => route.fulfill({ json: options.send }));
     page.setDefaultTimeout(5000);
     await page.goto(run.url);
     await page.waitForFunction("document.documentElement.dataset.ready === 'true'");
     await page.addStyleTag({ content: "*{caret-color:transparent!important}" });
+    if (options.failure) return page;
     await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.element.shadowRoot?.querySelector('[data-line]'))");
     await settle(page);
     await page.waitForFunction("document.querySelector('#send-button button')?.textContent==='Send to @kido-main'");
@@ -35,6 +36,7 @@ export async function start() {
   return { run, open };
 }
 export async function settle(page: import("playwright").Page) {
+  if (await page.evaluate("!window.kodiff?.pool")) { await ready(page); return; }
   await page.waitForFunction("(()=>{const pool=window.kodiff.pool,stats=pool.getStats();return pool.isWorkingPool()&&!pool.shouldUseLocalFallback()&&stats.readyWorkers>0&&!stats.workersFailed&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
   await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   await ready(page);

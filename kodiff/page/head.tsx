@@ -1,5 +1,4 @@
 import type { Ref } from "react";
-import { TextButton } from "../../webview/ui/text-button.tsx";
 import { LineField } from "../../webview/ui/line-field.tsx";
 import type { Source } from "../records.ts";
 import { directoryLabel } from "./text.ts";
@@ -12,7 +11,7 @@ export function Head(props: {
   const source = props.source;
   return <>
     <div className="source-block">
-      <div className="source-line"><div className="source">{source.type === "stdin" ? "patch from stdin" : source.label}</div><span id="column-toggle" hidden={props.forced}><TextButton kind="rest" label={props.hidden ? "Show the tree column" : "Hide the tree column"} onClick={props.onColumn}>{props.hidden ? "⇥" : "⇤"}</TextButton></span></div>
+      <div className="source-line"><div className="source">{source.type === "stdin" ? "patch from stdin" : source.label}</div><span id="column-toggle" hidden={props.forced}><button type="button" className="ko-text-button" aria-label={props.hidden ? "Show the tree column" : "Hide the tree column"} onClick={props.onColumn} /></span></div>
       <div id="totals" className="secondary"><span className="dir" title={source.type === "git" ? source.directory : undefined}><bdi>{source.type === "git" ? directoryLabel(source.directory, source.home) : ""}</bdi></span><span className="sum">{source.type === "git" ? "\u00a0· " : ""}{props.files} files <span className="add">+{props.additions}</span>{" "}<span className="del">−{props.deletions}</span>{source.type === "git" && source.untrackedLeftOut ? ` · ${source.untrackedLeftOut} untracked files left out` : ""}{props.viewed ? ` · ${props.viewed} viewed` : ""}</span></div>
     </div>
     <div className="filter"><LineField value={props.filter} state="rest" rest="none" label="Filter files" placeholder="Filter files" hint="/" inputRef={props.inputRef} onChange={props.onFilter} /></div>

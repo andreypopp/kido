@@ -22,10 +22,11 @@ type Annotation = { content:
 };
 
 export function createView(
-  host: HTMLElement, patch: string, source: Source, themeType: "light" | "dark",
+  host: HTMLElement, head: HTMLElement, patch: string, source: Source, themeType: "light" | "dark",
   metrics: { px: number; line: number; header: number; control: number; row: number },
   onFold: (index: number, folded: boolean) => void, onFileInView: (index: number) => void,
   onRowClick: (cursor: Cursor) => void, actions: CommentActions,
+  onPath?: (entry: number, line: number | undefined, anchor: DOMRect) => void,
 ) {
   const comments = createComments(actions);
   let wrap = true;
@@ -195,11 +196,124 @@ export function createView(
   function itemMetrics(value: typeof metrics) {
     return { lineHeight: value.line, diffHeaderHeight: value.header, hunkSeparatorHeight: value.control, spacing: 0, paddingBottom: 0 };
   }
+  let headItem: CodeViewDiffItem<Annotation> | undefined;
   let headerFocus: { control: HTMLElement; file: string; selector: string } | undefined;
   for (const event of ["keydown", "pointerdown", "wheel"]) document.addEventListener(event, () => {
     if (headerFocus && !headerFocus.control.isConnected) headerFocus = undefined;
   }, { capture: true });
   host.addEventListener("scroll", () => { headerFocus = undefined; });
+  function renderHeaderRow(item: CodeViewDiffItem<Annotation>) {
+    const hidden = item.id === headItem?.id || item.id === String(context.files[0]?.index);
+    const row = hidden ? document.createElement("div") : renderHeader(item);
+    row.classList.add("file-header-row");
+    row.toggleAttribute("data-kodiff-file-line", !hidden);
+    return row;
+  }
+  function renderHeader(item: CodeViewDiffItem<Annotation>) {
+    const file = files[Number(item.id)];
+    const header = document.createElement("div");
+    header.className = "fh";
+    header.onclick = event => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest("button,input,label")) {
+        onRowClick({ type: "header", file: file.index });
+      }
+    };
+    header.dataset.file = item.id;
+    const fold = document.createElement("button");
+    fold.className = "fold";
+
+    fold.setAttribute("aria-label", item.collapsed ? "Unfold file" : "Fold file");
+    fold.setAttribute("aria-expanded", String(!item.collapsed));
+    fold.onclick = () => onFold(Number(item.id), !item.collapsed);
+    const status = document.createElement("span");
+    status.className = `status ${file.status}`;
+    status.textContent = file.status;
+    const path = document.createElement("span");
+    path.className = "path";
+    if (onPath) {
+      path.classList.add("path-link");
+      let press: { x: number; y: number } | undefined;
+      path.onmousedown = event => { press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined; };
+      path.onclick = event => {
+        const start = press; press = undefined;
+        if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3 || document.getSelection()?.isCollapsed === false) return;
+        event.stopPropagation();
+        const selected = cursor;
+        const line = selected.type !== "line" || selected.file !== file.index ? undefined : selected.side === "new" ? selected.line
+          : selectionRegions(file, "split", loaded.get(file.index)).flatMap(region => region.rows).find(row => row.old === selected.line)?.new;
+        onPath(file.entry, line, path.getBoundingClientRect());
+      };
+    }
+    path.title = file.status === "R" ? `${file.oldPath} → ${file.path}` : file.path;
+    const pathText = document.createElement("bdi");
+    pathText.dir = "ltr";
+    if (file.status === "R") pathText.append(`${file.oldPath} → `);
+    const slash = file.path.lastIndexOf("/") + 1;
+    const dir = document.createElement("span");
+    dir.className = "dir";
+    dir.textContent = file.path.slice(0, slash);
+    const name = document.createElement("b");
+    name.textContent = file.path.slice(slash);
+    pathText.append(dir, name);
+    path.append(pathText);
+    const counts = document.createElement("span");
+    counts.className = "counts";
+    const add = document.createElement("span");
+    const del = document.createElement("span");
+    add.className = "add";
+    add.textContent = `+${file.additions}`;
+    del.className = "del";
+    del.textContent = `−${file.deletions}`;
+    if (file.additions) counts.append(add);
+    if (file.additions && file.deletions) counts.append(" ");
+    if (file.deletions) counts.append(del);
+    header.append(fold, status, path);
+    if (file.additions || file.deletions) header.append(counts);
+    const viewed = document.createElement("label");
+    const box = document.createElement("input");
+    viewed.className = "viewed";
+    box.type = "checkbox";
+    box.className = "ko-checkbox";
+    box.checked = review.viewed.includes(file.index);
+    box.onchange = () => actions.viewed(file.index, box.checked);
+    viewed.append(box, "Viewed");
+    const comment = textButton("rest", "Comment on file");
+    comment.classList.add("comment");
+    comment.onclick = () => actions.start(file.index, { type: "file" });
+    comment.setAttribute("aria-pressed", String(fileCommentOpen(file.index)));
+    const bubble = document.createElement("span");
+    bubble.className = "bubble";
+    comment.append(bubble);
+    const count = review.comments.filter(comment => comment.file === file.index).length;
+    const countLabel = document.createElement("span");
+    countLabel.className = "ko-count";
+    countLabel.textContent = count ? String(count) : "";
+    comment.append(countLabel);
+    header.append(viewed, comment);
+    if (item.collapsed) {
+      const info = document.createElement("span");
+      info.className = "fold-info";
+      info.textContent = file.status === "D" ? `deleted · ${file.deletions} lines · ` : `${file.additions + file.deletions} changed lines · `;
+      const show = textButton("rest");
+      show.classList.add("show");
+      show.textContent = "Show";
+      show.onclick = () => onFold(Number(item.id), false);
+      info.append(show);
+      fold.title = info.textContent ?? "";
+      header.append(info);
+    }
+
+    for (const control of header.querySelectorAll<HTMLElement>("button,input")) {
+      control.tabIndex = -1;
+      control.onblur = () => queueMicrotask(() => {
+        if (control.isConnected && headerFocus?.control === control) headerFocus = undefined;
+      });
+      control.onfocus = () => {
+        headerFocus = { control, file: item.id, selector: control === fold ? ".fold" : control === box ? "input" : control === comment ? ".comment" : ".show" };
+      };
+    }
+    return header;
+  }
   const options: CodeViewOptions<Annotation, undefined> = {
     enableLineSelection: true, controlledSelection: true, enableGutterUtility: true,
     onSearchStateChange(state) { find.onSearchStateChange(state); },
@@ -207,7 +321,7 @@ export function createView(
     onLineSelectionChange(range, context) { select(range, Number(context.item.id), false); },
     onLineSelectionEnd(range, context) { select(range, Number(context.item.id), true); },
     onGutterUtilityClick(range, context) { select(range, Number(context.item.id), true); },
-    theme: "kodiff", themeType, diffStyle: "split", diffIndicators: "classic", overflow: "wrap", stickyHeaders: true,
+    theme: "kodiff", themeType, diffStyle: "split", diffIndicators: "classic", overflow: "wrap", stickyHeaders: false,
     parseDiffOptions: { disableLineMatching: true }, searchOptions: { disableShortcuts: true },
     itemMetrics: itemMetrics(metrics),
     layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
@@ -224,25 +338,25 @@ export function createView(
 [data-utility-button]{width:var(--lh-small)!important;height:var(--lh-small)!important;border-radius:var(--r-1)!important;
 background:var(--ko-bg)!important;color:var(--accent)!important;
 font:600 var(--ko-font-size)/var(--lh-small) var(--prose)!important}
-[data-column-number][data-kodiff-comment],[data-column-number][data-kodiff-draft],
-[data-gutter-buffer="annotation"][data-kodiff-comment]{box-shadow:inset 2px 0 var(--accent)}
+[data-column-number][data-kodiff-comment],[data-gutter-buffer="annotation"][data-kodiff-band]{box-shadow:inset 2px 0 var(--accent)}
+[data-column-number][data-kodiff-draft],[data-gutter-buffer="annotation"][data-kodiff-composer]:not([data-kodiff-band]){box-shadow:inset 2px 0 var(--kodiff-draft-mark)}
 [data-gutter-buffer="annotation"][data-kodiff-comment]{background:var(--ko-bg)!important}
 
 [data-kodiff-draft],[data-kodiff-range]{background-color:color-mix(in srgb,var(--accent) 14%,var(--ko-bg))!important}
 [data-kodiff-cursor="line"]{
-background-image:linear-gradient(var(--accent),var(--accent)),linear-gradient(var(--accent),var(--accent));
+background-image:linear-gradient(var(--kodiff-cursor),var(--kodiff-cursor)),linear-gradient(var(--kodiff-cursor),var(--kodiff-cursor));
 background-size:100% 1px;background-position:top,bottom;background-repeat:no-repeat}
 [data-line-annotation][data-kodiff-cursor="comment"]{position:relative;z-index:4}
 [data-line-annotation][data-kodiff-cursor="comment"]::after{content:"";position:absolute;z-index:3;
-inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));box-shadow:inset 0 1px var(--accent),inset 0 -1px var(--accent);pointer-events:none}
-[data-column-number][data-kodiff-cursor="line"]{box-shadow:inset 2px 0 var(--accent)}
+inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));box-shadow:inset 0 1px var(--kodiff-cursor),inset 0 -1px var(--kodiff-cursor);pointer-events:none}
+[data-column-number][data-kodiff-cursor="line"]:not([data-kodiff-comment],[data-kodiff-draft]){box-shadow:inset 2px 0 var(--kodiff-cursor)}
 :host([data-kodiff-keyboard]) [data-utility-button],:host(:has(.composer)) [data-utility-button]{display:none!important}
 :host([data-kodiff-rename]) [data-content]{grid-column:1 / -1!important;width:100%}
 :host([data-kodiff-rename]) [data-line-annotation]{grid-column:1 / -1!important;width:100%}
 :host([data-kodiff-rename]) [data-gutter]{display:none}
 [data-column-number][data-kodiff-cursor="line"],[data-kodiff-cursor="line"] [data-line-number-content]{color:var(--ko-fg)!important;font-weight:600!important}
 [data-kodiff-cursor="gap"] [data-separator-wrapper]::after{content:"";position:absolute;inset:0;z-index:3;
-box-shadow:inset 0 1px var(--accent),inset 0 -1px var(--accent);pointer-events:none}
+box-shadow:inset 0 1px var(--kodiff-cursor),inset 0 -1px var(--kodiff-cursor);pointer-events:none}
 [data-separator]{font:var(--fs-small)/var(--h-control) var(--prose)!important;height:var(--h-control)!important;background:var(--ko-bg);border:0;color:var(--faint-text)}
 [data-separator-wrapper],[data-separator-content]{background:var(--ko-bg)!important}
 [data-expand-button]{display:none!important}
@@ -270,7 +384,7 @@ display:flex!important;justify-content:flex-start!important;inset-inline:0 auto!
 
 [data-separator-first]{border-top-color:transparent}
 [data-additions] [data-gutter]{border-left-color:transparent}
-[data-kodiff-cursor="line"][data-kodiff-composer-line]{background-size:100% 1px,0 0}
+[data-kodiff-cursor="line"][data-kodiff-composer-line]{--kodiff-cursor:var(--kodiff-draft-mark);background-size:100% 1px,0 0}
 [data-selected-line]{--diffs-computed-selected-line-bg:var(--diffs-computed-diff-line-bg)!important}
 [data-line-annotation][data-selected-line],[data-gutter-buffer][data-selected-line]{background-color:var(--ko-bg)!important}
 ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor:default!important}" : ""}
@@ -283,98 +397,8 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       return { oldFile: { name: fileDiff.prevName ?? fileDiff.name, contents: contents.old ?? "" },
         newFile: { name: fileDiff.name, contents: contents.new ?? "" } };
     } } : {}),
-    renderCustomHeader(_diff, headerContext) {
-      const item = headerContext.item;
-      const file = files[Number(item.id)];
-      const header = document.createElement("div");
-      header.className = "fh";
-      header.toggleAttribute("data-kodiff-file-line", file.index !== context.files[0]?.index);
-      header.onclick = event => {
-        if (!(event.target instanceof HTMLElement) || !event.target.closest("button,input,label")) {
-          onRowClick({ type: "header", file: file.index });
-        }
-      };
-      header.dataset.file = item.id;
-      const fold = document.createElement("button");
-      fold.className = "fold";
-
-      fold.setAttribute("aria-label", item.collapsed ? "Unfold file" : "Fold file");
-      fold.setAttribute("aria-expanded", String(!item.collapsed));
-      fold.onclick = () => onFold(Number(item.id), !item.collapsed);
-      const status = document.createElement("span");
-      status.className = `status ${file.status}`;
-      status.textContent = file.status;
-      const path = document.createElement("span");
-      path.className = "path";
-      path.title = file.status === "R" ? `${file.oldPath} → ${file.path}` : file.path;
-      const pathText = document.createElement("bdi");
-      pathText.dir = "ltr";
-      if (file.status === "R") pathText.append(`${file.oldPath} → `);
-      const slash = file.path.lastIndexOf("/") + 1;
-      const dir = document.createElement("span");
-      dir.className = "dir";
-      dir.textContent = file.path.slice(0, slash);
-      const name = document.createElement("b");
-      name.textContent = file.path.slice(slash);
-      pathText.append(dir, name);
-      path.append(pathText);
-      const counts = document.createElement("span");
-      counts.className = "counts";
-      const add = document.createElement("span");
-      const del = document.createElement("span");
-      add.className = "add";
-      add.textContent = `+${file.additions}`;
-      del.className = "del";
-      del.textContent = `−${file.deletions}`;
-      if (file.additions) counts.append(add);
-      if (file.additions && file.deletions) counts.append(" ");
-      if (file.deletions) counts.append(del);
-      header.append(fold, status, path);
-      if (file.additions || file.deletions) header.append(counts);
-      const viewed = document.createElement("label");
-      const box = document.createElement("input");
-      viewed.className = "viewed";
-      box.type = "checkbox";
-      box.className = "ko-checkbox";
-      box.checked = review.viewed.includes(file.index);
-      box.onchange = () => actions.viewed(file.index, box.checked);
-      viewed.append(box, "Viewed");
-      const comment = textButton("rest", "Comment on file");
-      comment.classList.add("comment");
-      comment.onclick = () => actions.start(file.index, { type: "file" });
-      comment.setAttribute("aria-pressed", String(fileCommentOpen(file.index)));
-      const bubble = document.createElement("span");
-      bubble.className = "bubble";
-      comment.append(bubble);
-      const count = review.comments.filter(comment => comment.file === file.index).length;
-      const countLabel = document.createElement("span");
-      countLabel.className = "ko-count";
-      countLabel.textContent = count ? String(count) : "";
-      comment.append(countLabel);
-      header.append(viewed, comment);
-      if (item.collapsed) {
-        const info = document.createElement("span");
-        info.className = "fold-info";
-        info.textContent = file.status === "D" ? `deleted · ${file.deletions} lines · ` : `${file.additions + file.deletions} changed lines · `;
-        const show = textButton("rest");
-        show.classList.add("show");
-        show.textContent = "Show";
-        show.onclick = () => onFold(Number(item.id), false);
-        info.append(show);
-        fold.title = info.textContent ?? "";
-        header.append(info);
-      }
-
-      for (const control of header.querySelectorAll<HTMLElement>("button,input")) {
-        control.tabIndex = -1;
-        control.onblur = () => queueMicrotask(() => {
-          if (control.isConnected && headerFocus?.control === control) headerFocus = undefined;
-        });
-        control.onfocus = () => {
-          headerFocus = { control, file: item.id, selector: control === fold ? ".fold" : control === box ? "input" : control === comment ? ".comment" : ".show" };
-        };
-      }
-      return header;
+    renderCustomHeader(_diff, { item }) {
+      return renderHeaderRow(items[Number(item.id)]);
     },
     renderAnnotation(annotation) {
       const data = annotation.metadata.content;
@@ -395,7 +419,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
     onPostRender(node, instance, phase, itemContext) {
       const file = Number(itemContext.item.id);
-      node.querySelector(".fh")?.toggleAttribute("data-kodiff-file-line", file !== context.files[0]?.index);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
       if (phase === "unmount") {
         gapAnchors.delete(file);
@@ -429,7 +452,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           if (y !== undefined && Math.abs(y - anchor.y) >= 1) {
             view.scrollTo({ type: "line", id: String(file), lineNumber: anchor.selected.line,
               side: anchor.selected.side === "old" ? "deletions" : "additions", align: "start",
-              offset: anchor.y - host.getBoundingClientRect().top - metrics.header });
+              offset: anchor.y - host.getBoundingClientRect().top });
             view.render(true);
           }
           if (instance instanceof VirtualizedFileDiff && !instance.getDiffForSearch()?.isPartial) {
@@ -456,11 +479,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         const target = Math.max(0, Math.min(maximum, Math.max(minimum, opening.scrollTop)));
         if (target !== host.scrollTop) { scrollPosition(target); view.render(true); }
       });
-      synchronizeSelection();
+      queueHeaderLayout();
       markRows(node, file);
       const header = node.querySelector<HTMLElement>(".fh");
       if (header) {
-        layoutHeaders([header]);
+        queueHeaderLayout(header);
         if (headerFocus && headerFocus.file === header.dataset.file && !headerFocus.control.isConnected) {
           if (document.activeElement === document.body || !document.activeElement?.isConnected) {
             const replacement = header.querySelector<HTMLElement>(headerFocus.selector);
@@ -547,6 +570,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     }
     items[index] = { ...item, annotations, version: Number(item.version) + 1 };
     if (display === "full" || excerpts.has(index)) view.updateItem(items[index]);
+    if (headItem?.id === item.id) synchronizeSelection();
   }
   function markRows(node: HTMLElement, index: number) {
     const root = node.shadowRoot;
@@ -642,7 +666,8 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     switch (selected.type) {
       case "line": return lineNodes(selected);
       case "header": {
-        const element = mounted(file)?.element.querySelector<HTMLElement>(`.fh[data-file="${file}"]`);
+        const element = headItem?.id === String(file) ? head.querySelector<HTMLElement>(".fh")
+          : mounted(file)?.element.querySelector<HTMLElement>(`.fh[data-file="${file}"]`);
         return element ? [element] : [];
       }
       case "gap": return [...mounted(file)?.element.shadowRoot
@@ -722,6 +747,19 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     } : null;
     view.setSelectedLines(selection, { notify: false, activeLineSide: side });
   }
+  const headerLayouts = new Set<HTMLElement>();
+  let headerLayoutQueued = false;
+  function queueHeaderLayout(header?: HTMLElement) {
+    if (header) headerLayouts.add(header);
+    if (headerLayoutQueued) return;
+    headerLayoutQueued = true;
+    queueMicrotask(() => {
+      synchronizeSelection();
+      layoutHeaders([...headerLayouts].filter(header => header.isConnected));
+      headerLayouts.clear();
+      headerLayoutQueued = false;
+    });
+  }
   function layoutHeaders(headers: HTMLElement[]) {
     const placements = headers.flatMap(header => {
       const info = header.querySelector<HTMLElement>(".fold-info");
@@ -744,7 +782,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const adjust = () => {
       const viewport = host.getBoundingClientRect();
       const item = selected.type === "header" ? view.getScrollTargetRect({ type: "item", id: String(file) }) : undefined;
-      if (selected.type === "header" && behavior === "target") return false;
+      if (selected.type === "header" && (behavior === "target" || headItem?.id === String(file))) return false;
       const bounds = item
         ? [{ top: viewport.top + item.top - host.scrollTop, bottom: viewport.top + item.top - host.scrollTop + metrics.header }]
         : cursorElements(selected).map(element => element.getBoundingClientRect()).filter(rect => rect.height > 0);
@@ -805,7 +843,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     event.preventDefault();
   }, { passive: false });
   window.addEventListener("keydown", event => {
-    if (event.composedPath().includes(host)) { gapAnchors.clear(); setKeyboard(true); }
+    if (event.composedPath().some(node => node === host || node === head)) { gapAnchors.clear(); setKeyboard(true); }
   }, { capture: true });
   function moveCursor(motion: Motion) {
     setKeyboard(true);
@@ -814,7 +852,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       return;
     }
     view.render(true);
-    const budget = Math.max(metrics.line, (host.clientHeight - metrics.header - 3 * metrics.line) / 2);
+    const budget = Math.max(metrics.line, Math.round((host.clientHeight - metrics.header - 3 * metrics.line) / 2));
     const destination = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, host.scrollTop + motion.direction * budget));
     const viewportBefore = host.getBoundingClientRect();
     const delta = destination - host.scrollTop;
@@ -825,9 +863,9 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const anchor = view.getScrollAnchor(destination);
     if (destinationRow) view.scrollTo({ type: "line", id: destinationRow.file, lineNumber: Number(destinationRow.element.dataset.line),
       side: destinationRow.element.closest("[data-deletions]") || destinationRow.element.dataset.lineType === "change-deletion" ? "deletions" : "additions",
-      align: "start", offset: destinationRow.bounds.top - viewportBefore.top - delta - metrics.header });
+      align: "start", offset: destinationRow.bounds.top - viewportBefore.top - delta });
     else if (anchor?.type === "line") view.scrollTo({ type: "line", id: anchor.id, lineNumber: anchor.lineNumber,
-      side: anchor.side, align: "start", offset: anchor.viewportOffset - metrics.header });
+      side: anchor.side, align: "start", offset: anchor.viewportOffset });
     else if (anchor?.type === "item") view.scrollTo({ type: "item", id: anchor.id, align: "start", offset: anchor.viewportOffset });
     else scrollPosition(destination);
     view.render(true);
@@ -893,9 +931,38 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       markCursor();
   }
   function synchronizeSelection() {
-    const anchor = view.getScrollAnchor(view.getScrollTop());
-    const id = anchor?.id ?? view.getRenderedItems()[0]?.id;
-    if (id !== undefined) onFileInView(Number(id));
+    const top = view.getScrollTop();
+    head.toggleAttribute("data-scrolled", top > 0);
+    let low = 0, high = context.files.length;
+    while (low + 1 < high) {
+      const middle = Math.floor((low + high) / 2);
+      const rect = view.getScrollTargetRect({ type: "item", id: String(context.files[middle].index) });
+      if (rect && rect.top <= top) low = middle;
+      else high = middle;
+    }
+    const file = context.files[low];
+    const next = file && items[file.index];
+    if (headItem === next) return;
+    const previous = headItem;
+    headItem = next;
+    if (!next) { head.replaceChildren(); return; }
+    const header = renderHeader(next);
+    const focus = headerFocus?.file === next.id && document.activeElement === headerFocus.control ? headerFocus.selector : undefined;
+    head.replaceChildren(header);
+    if (focus) header.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+    if (previous?.id !== next.id) {
+      for (const item of [previous, next]) {
+        if (!item) continue;
+        const index = Number(item.id);
+        const row = mounted(index)?.element.querySelector<HTMLElement>(".file-header-row");
+        if (!row) continue;
+        const replacement = renderHeaderRow(items[index]);
+        row.replaceWith(replacement);
+        if (replacement.matches(".fh")) queueHeaderLayout(replacement);
+      }
+      onFileInView(file.index);
+    }
+    if (cursor.type === "header") markCursor();
   }
   function rebuild() {
     const selected = cursor;
@@ -926,14 +993,14 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     options.hunkSeparators = display === "full" ? "line-info" : "metadata";
     view.setOptions(options);
     view.setItems(items.filter(item => display === "full" || excerpts.has(Number(item.id))));
+    synchronizeSelection();
     find.invalidate();
     cursor = normalize(context, selected);
     setCursor(cursor, false);
     preserveCursor(anchor);
   }
   function scrollPosition(position: number) {
-    // @pierre/diffs CodeView.js:1654 subtracts the sticky header unless the supplied position is clamped.
-    view.scrollTo({ type: "position", position: position + metrics.header });
+    view.scrollTo({ type: "position", position });
   }
   function captureAnchor(selected: Cursor) {
     const cursorY = cursorElements(selected)[0]?.getBoundingClientRect().top;
@@ -963,13 +1030,13 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     if (anchor.type === "header") view.scrollTo({ type: "item", id: String(anchor.file), align: "start", offset: anchor.cursorY - host.getBoundingClientRect().top });
     else view.scrollTo({ type: "line", id: String(anchor.file), lineNumber: anchor.line,
       side: anchor.side === "old" ? "deletions" : "additions", align: "start",
-      offset: anchor.y - host.getBoundingClientRect().top - metrics.header });
+      offset: anchor.y - host.getBoundingClientRect().top });
     view.render(true);
     const top = cursorElements(cursor)[0]?.getBoundingClientRect().top;
     if (top !== undefined && Math.abs(top - anchor.cursorY) >= 1) {
       if (anchor.type === "line") view.scrollTo({ type: "line", id: String(anchor.file), lineNumber: anchor.line,
         side: anchor.side === "old" ? "deletions" : "additions", align: "start",
-        offset: anchor.y - host.getBoundingClientRect().top - metrics.header - (top - anchor.cursorY) });
+        offset: anchor.y - host.getBoundingClientRect().top - (top - anchor.cursorY) });
       else scrollPosition(host.scrollTop + top - anchor.cursorY);
       view.render(true);
     }
@@ -978,6 +1045,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   const baseCSS = options.unsafeCSS ?? "";
   view.setup(host);
   view.setItems(items);
+  synchronizeSelection();
   view.subscribeToScroll(() => {
     synchronizeSelection();
     if (!restoring && host.clientWidth === stable.width && host.clientHeight === stable.height) stable.anchor = captureAnchor(cursor);
@@ -995,6 +1063,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   }).observe(host);
   return {
     files, context, loaded, treeInput,
+    getFileInView: () => headItem && Number(headItem.id),
     resize(change: () => void) {
       const anchor = host.clientWidth === stable.width && host.clientHeight === stable.height ? captureAnchor(cursor) : stable.anchor;
       resizeAnchor = anchor;
@@ -1020,7 +1089,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     updateComposer() {
       if (!draft) return;
       const target = draft.target;
-      comments.updateWarning(draft, target.type === "edit" && !review.comments.some(comment => comment.id === target.id));
+      comments.updateDraft(draft, target.type === "edit" && !review.comments.some(comment => comment.id === target.id));
     },
     expandGap,
     setReview(next: Review) {
@@ -1048,6 +1117,37 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           !== JSON.stringify(next.comments.filter(comment => comment.file === index))) update(index);
       }
     },
+    async restoreDraft(saved: Draft) {
+      const { file, place } = draftLocation(saved, review.comments);
+      if (place.type === "lines") {
+        const { side, first, last } = place;
+        const column = side === "old" ? "deletions" : "additions";
+        const outside = [first, last].some(number => !line(files[file], side, number));
+        if (outside) {
+          await loadContents(file);
+          view.scrollTo({ type: "item", id: String(file), align: "start" });
+          view.render(true);
+          const item = mounted(file);
+          if (item?.type !== "diff") throw Error("The draft file is not visible.");
+          let hunk = 0;
+          for (const region of context.regions(file)) {
+            if (region.type === "hunk") hunk++;
+            else if (region.rows.some(row => { const number = row[side]; return number !== undefined && number >= first && number <= last; })) {
+              item.instance.expandHunk(hunk, "both", region.rows.length);
+            }
+          }
+          const deadline = performance.now() + 3000;
+          while (!context.shown(file, side, last)) {
+            if (performance.now() >= deadline) throw Error("The draft line is not available.");
+            await new Promise(requestAnimationFrame);
+            view.render(true);
+          }
+        }
+        setCursor({ type: "line", file, side, line: last }, false);
+        view.scrollTo({ type: "line", id: String(file), lineNumber: last, side: column, align: "start", offset: metrics.header });
+        view.render(true);
+      } else setCursor({ type: "header", file });
+    },
     setDraft(next: Draft | undefined) {
       const previous = draft;
       draft = next;
@@ -1069,6 +1169,8 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       }
     },
     setFolded(folded: ReadonlySet<number>) {
+      const current = headItem && Number(headItem.id);
+      const align = current !== undefined && display === "full" && folded.has(current) && !items[current].collapsed;
       fullFolded = folded;
       context.folded = display === "full" ? folded : new Set();
       const next = normalize(context, cursor);
@@ -1080,6 +1182,12 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         if (draft && draftLocation(draft, review.comments).file === index) comments.prepare();
         if (display === "full" || excerpts.has(index)) view.updateItem(items[index]);
       }
+      if (align) {
+        view.render(true);
+        view.scrollTo({ type: "item", id: String(current), align: "start" });
+        view.render(true);
+      }
+      synchronizeSelection();
       markCursor();
     },
     setWrap(next: boolean) {

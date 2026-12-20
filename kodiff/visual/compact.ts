@@ -31,7 +31,7 @@ try {
     else { await page.locator("#diff").focus(); await page.keyboard.press("C"); }
     await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
     await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-    const result = await js<{ top: number; visible: boolean; focused: boolean }>(page, `(()=>{const composer=document.querySelector('.composer').getBoundingClientRect(),host=document.querySelector('#diff').getBoundingClientRect(),header=document.querySelector('.fh').getBoundingClientRect();return {top:window.kodiff.view.getScrollTop(),visible:composer.top>=host.top+header.height&&composer.bottom<=host.bottom,focused:document.activeElement===document.querySelector('.composer textarea')}})()`);
+    const result = await js<{ top: number; visible: boolean; focused: boolean }>(page, `(()=>{const composer=document.querySelector('.composer').getBoundingClientRect(),host=document.querySelector('#diff').getBoundingClientRect(),head=document.querySelector('#diff-head').getBoundingClientRect();return {top:window.kodiff.view.getScrollTop(),visible:composer.top>=head.bottom&&composer.bottom<=host.bottom,focused:document.activeElement===document.querySelector('.composer textarea')}})()`);
     if (result.top !== before || !result.visible || !result.focused) failures.push(`file ${file} ${action}: scroll ${before} -> ${result.top}, visible=${result.visible}, focused=${result.focused}`);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
   }
@@ -69,22 +69,34 @@ try {
       await longPage.keyboard.press("C");
     }
     await js(longPage, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))");
-    const result = await js<{ visible: boolean; focused: boolean; top: number }>(longPage, `(()=>{const composer=document.querySelector('.composer'),host=document.querySelector('#diff').getBoundingClientRect(),header=document.querySelector('.fh').getBoundingClientRect(),box=composer?.getBoundingClientRect();return {top:window.kodiff.view.getScrollTop(),box:box&&{top:box.top,bottom:box.bottom},host:{top:host.top,bottom:host.bottom},visible:!!box&&box.top>=host.top+header.height&&box.bottom<=host.bottom,focused:!!composer&&document.activeElement===composer.querySelector('textarea')}})()`);
+    const result = await js<{ visible: boolean; focused: boolean; top: number }>(longPage, `(()=>{const composer=document.querySelector('.composer'),host=document.querySelector('#diff').getBoundingClientRect(),head=document.querySelector('#diff-head').getBoundingClientRect(),box=composer?.getBoundingClientRect();return {top:window.kodiff.view.getScrollTop(),box:box&&{top:box.top,bottom:box.bottom},host:{top:head.bottom,bottom:host.bottom},visible:!!box&&box.top>=head.bottom&&box.bottom<=host.bottom,focused:!!composer&&document.activeElement===composer.querySelector('textarea')}})()`);
     if (!result.visible || !result.focused || top > 0 && result.top !== 0) failures.push(`${action} file composer from ${top}: ${JSON.stringify(result)}`);
     await longPage.keyboard.press("Escape");
   }
-  await longPage.close();
+  await longPage.locator('#diff').evaluate(node => { node.scrollTop = 1800; });
+  await longPage.waitForFunction("window.kodiff.view.getScrollTop()===1800 && document.querySelector('#diff-head .fh').dataset.file==='0'");
+  await longPage.locator('#diff-head .fold').click();
+  await longPage.waitForFunction("window.kodiff.view.getScrollTop()===0 && document.querySelector('#diff-head .fh').dataset.file==='0'");
+  await longPage.locator('#diff-head .fold').click();
   for (const size of [11, 13, 19.5]) {
+    await js(longPage, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'));const {view}=window.kodiff;view.scrollTo({type:'position',position:0});view.render(true)})()`);
+    const first = await js<number[]>(longPage, `(()=>{
+      const head=document.querySelector('#diff-head'),item=window.kodiff.view.getRenderedItems().find(item=>item.id==='0');
+      return [head.getBoundingClientRect().bottom,item?.element.querySelector('.file-header-row')?.getBoundingClientRect().bottom,item?.element.shadowRoot.querySelector('[data-line]')?.getBoundingClientRect().top];
+    })()`);
+    assert.deepEqual(first, [40, 40, 40], `${size}px: the first header ends and the first code row starts at the head's bottom`);
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await page.locator('.fh[data-file="0"] .fold').click();
     await page.locator('.fh[data-file="1"] .fold').click();
-    const values = await js<number[]>(page, `(()=>{const a=document.querySelector('.fh[data-file="0"]').getBoundingClientRect(),b=document.querySelector('.fh[data-file="1"]').getBoundingClientRect();const line=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line]')])[0].getBoundingClientRect();return [a.height-line.height,b.top-a.bottom]})()`);
+    await page.locator('#diff-head .fold-info').waitFor();
+    const values = await js<number[]>(page, `(()=>{const a=document.querySelector('.fh[data-file="0"]').getBoundingClientRect(),b=document.querySelector('.fh[data-file="1"]').getBoundingClientRect();const line=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line]')])[0].getBoundingClientRect();return [b.height-line.height,b.top-a.bottom]})()`);
     if (values.some(value => Math.abs(value) > .01)) failures.push(`${size}px header/code height and folded gap offsets: ${values}`);
     const controls = await js<boolean>(page, `(()=>{const header=document.querySelector('.fh[data-file="0"]'),bounds=header.getBoundingClientRect(),children=[...header.querySelectorAll('button,.status,.counts,.viewed,input')];const boxes=()=>children.map(element=>{const box=element.getBoundingClientRect();return [box.x,box.width,box.height]});const before=boxes();const fits=children.every(element=>{const box=element.getBoundingClientRect();return box.top>=bounds.top&&box.bottom<=bounds.bottom});header.querySelector('.comment').focus({preventScroll:true});const checkbox=header.querySelector('input');checkbox.checked=true;const after=boxes();checkbox.checked=false;return fits&&JSON.stringify(before)===JSON.stringify(after)})()`);
     assert.equal(controls, true, `${size}px header controls fit without focus/check size changes`);
     await page.locator('.fh[data-file="0"] .fold').click();
     await page.locator('.fh[data-file="1"] .fold').click();
   }
+  await longPage.close();
   await page.close();
   assert.deepEqual(failures, []);
   process.stdout.write("PASS compact headers and file composers preserve or minimally adjust scroll\n");

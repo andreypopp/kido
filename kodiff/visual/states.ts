@@ -78,7 +78,7 @@ try {
         if (state === "hidden-open") await page.getByRole("button", { name: "Open the tree" }).click();
         if (state === "stuck") {
           await page.locator("#diff").evaluate(node => { node.scrollTop = 520; });
-          await page.waitForFunction(`(()=>{const header=document.querySelector('.fh[data-file="3"][data-kodiff-file-line]'),host=document.getElementById("diff");return header&&Math.abs(header.getBoundingClientRect().top-host.getBoundingClientRect().top)<=1})()`);
+          await page.locator('#diff-head[data-scrolled] .fh[data-file="3"]').waitFor();
         }
         if (state === "edge") {
           await page.locator("#diff").focus(); await page.keyboard.press("G");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readKoCalls } from "../testdata/ko.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { harness, ready, mockup, source } from "./harness.ts";
@@ -33,7 +34,15 @@ try {
     copied = await page.locator('html').getAttribute('data-copied') ?? '';
     assert.match(copied, /On the file:\n\n<b>literal<\/b> <script>literal<\/script>/);
     await page.keyboard.press('S'); await page.getByRole('menu').waitFor();
-    assert.equal(await page.getByRole('menu').getByRole('menuitem').count(), 5);
+    const menuItems = page.getByRole('menu').getByRole('menuitem');
+    assert.equal(await menuItems.count(), 5);
+    for (const [agent, label, kind] of [['@kido-main', 'working', 'running'], ['@ios', 'waiting', 'waiting']]) {
+      const dot = menuItems.filter({ hasText: agent }).locator(`.ko-dot.ko-dot-${kind}`);
+      assert.equal(await dot.count(), 1, `${agent} has a state dot`);
+      assert.equal(await dot.getAttribute('aria-label'), label);
+      assert.equal(await dot.getAttribute('title'), label);
+    }
+    assert.equal(await menuItems.filter({ hasText: '@reviewer' }).locator('.ko-dot').count(), 0);
     await page.keyboard.press('Tab'); await page.getByRole('menu').waitFor({ state: 'hidden' });
     await page.locator('#diff').focus(); await page.keyboard.press('S'); await page.getByRole('menu').waitFor();
     const secondItem = page.getByRole('menuitem').nth(1);
@@ -43,11 +52,21 @@ try {
     assert.equal(await page.evaluate("getComputedStyle(document.querySelectorAll('.ko-popup button')[1]).backgroundColor"), selectedFill);
     assert.notEqual(await page.evaluate("getComputedStyle(document.querySelectorAll('.ko-popup button')[0]).backgroundColor"), selectedFill);
     assert.equal(await secondItem.getAttribute('aria-selected'), 'true');
+    await page.clock.setFixedTime(new Date(2000, 0, 1, 12));
     await page.keyboard.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @reviewer' }).waitFor();
     await page.locator('.comment-band.sent').waitFor();
     assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.comment-band.sent')).opacity"), '0.7');
-    assert.match(await page.locator('#sent-summary').textContent() ?? '', /1 sent to @reviewer \d\d:\d\d/);
+    const commentTime = page.locator('.comment-band.sent .comment-controls time');
+    const summaryTime = page.locator('#sent-summary time');
+    assert.equal(await commentTime.count(), 1, 'sent comment has a time element');
+    assert.match(await commentTime.textContent() ?? '', /^\d{4} [A-Z][a-z]{2} \d{1,2} \d\d:\d\d$/);
+    assert.match(await commentTime.getAttribute('datetime') ?? '', /^\d{4}-\d\d-\d\dT/);
+    assert.ok(await commentTime.getAttribute('title'));
+    assert.equal(await summaryTime.getAttribute('datetime'), await commentTime.getAttribute('datetime'));
+    assert.equal(await summaryTime.getAttribute('title'), await commentTime.getAttribute('title'));
+    assert.equal(await page.locator('#sent-summary').textContent(), `1 sent to @reviewer ${await commentTime.textContent()}`);
+    await page.clock.setFixedTime(new Date());
     await page.setViewportSize({ width: 440, height: 820 });
     await page.getByRole("button", { name: "Open the tree" }).click();
     await page.locator('#sent-summary').waitFor({ state: 'visible', timeout: 5000 });
@@ -64,7 +83,7 @@ try {
     await page.getByRole('status').filter({ hasText: 'may have arrived; not resent' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Copy', exact: true }).click();
-    const calls = (await readFile(join(run.scratch, 'ko-calls.jsonl'), 'utf8')).trim().split('\n').map(text => JSON.parse(text)).filter(call => call.args.at(-1) === '/prompt');
+    const calls = (await readKoCalls(run.scratch)).filter(call => call.args.at(-1) === '/prompt');
     const last = calls.slice(-4).map(call => JSON.parse(call.input)); assert.equal(new Set(last.map(body => body.id)).size, 4);
     assert.equal(await readFile(join(run.scratch, 'ko-count'), 'utf8'), '4');
     await page.route('**/send', route => route.fulfill({ json: { type: 'too_large' } }));

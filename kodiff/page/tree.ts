@@ -2,7 +2,7 @@ import { FileTree, type FileTreeOptions, type FileTreePreparedInput } from "@pie
 import type { File } from "./files.ts";
 import { initial, type Review } from "../review.ts";
 
-export function createTree(host: HTMLElement, files: File[], preparedInput: FileTreePreparedInput, rowHeight: number, onFile: (index: number) => void) {
+export function createTree(host: HTMLElement, files: File[], preparedInput: FileTreePreparedInput, rowHeight: number, currentFile: () => number | undefined, onFile: (index: number) => void) {
   let review = initial;
   const indices = new Map<string, number>();
   for (const [index, path] of preparedInput.paths.entries()) indices.set(path, index);
@@ -26,6 +26,11 @@ export function createTree(host: HTMLElement, files: File[], preparedInput: File
 [data-file-tree-virtualized-scroll="true"]{overflow-y:scroll;overscroll-behavior:contain}
 [data-item-type="file"] [data-item-section="icon"]{display:none}
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
+[data-item-type="folder"] [data-item-section="icon"]{display:grid;place-items:center;color:var(--faint-text)}
+[data-item-type="folder"] [data-item-section="icon"] svg{display:none}
+[data-item-type="folder"] [data-item-section="icon"]::before{content:"‹";font:var(--chevron-font);transform-origin:var(--chevron-x) var(--chevron-y);rotate:-90deg}
+[data-item-type="folder"][aria-expanded="false"] [data-item-section="icon"]::before{rotate:180deg}
+[data-item-type="folder"]:is(:hover,:focus-visible,[data-item-focused="true"]) [data-item-section="icon"]{color:var(--ko-fg)}
 [data-type="item"]{font-weight:400;border-radius:0}
 [data-type="item"]::after{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:transparent;pointer-events:none}
 [data-item-selected="true"]{background:color-mix(in srgb,var(--accent) 12%,var(--ko-bg))}
@@ -63,6 +68,11 @@ ${deletedRules.join("\n")}
     tree.render({ containerWrapper: host });
     const shadow = tree.getFileTreeContainer()?.shadowRoot;
     shadow?.append(viewedStyle);
+    host.removeAttribute("data-scrolled");
+    shadow?.addEventListener("scroll", event => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.hasAttribute("data-file-tree-virtualized-scroll")) host.toggleAttribute("data-scrolled", target.scrollTop > 0);
+    }, { capture: true });
     if (!shadow || !files.some(file => file.status === "R")) return;
     const title = (row: HTMLElement) => {
       const index = indices.get(row.dataset.itemPath ?? "");
@@ -79,20 +89,26 @@ ${deletedRules.join("\n")}
     });
     observer.observe(shadow, { childList: true, subtree: true });
   }
+  function selectFile(index: number, scroll = true) {
+    const path = preparedInput.paths[index];
+    if (path === undefined) return;
+    const selected = tree.getSelectedPaths();
+    for (const other of selected) if (other !== path) tree.getItem(other)?.deselect();
+    if (!selected.includes(path)) {
+      tree.getItem(path)?.select();
+      if (scroll) tree.scrollToPath(path, { focus: false });
+    }
+  }
   const click = (event: Event) => {
     const row = event.composedPath().find(node => node instanceof HTMLElement && node.dataset.itemType === "file");
-    if (!(row instanceof HTMLElement)) {
-      const files = tree.getSelectedPaths().filter(path => indices.has(path));
-      queueMicrotask(() => {
-        for (const path of tree.getSelectedPaths()) if (!indices.has(path)) tree.getItem(path)?.deselect();
-        for (const path of files) tree.getItem(path)?.select();
-      });
-      return;
+    if (row instanceof HTMLElement) {
+      const index = indices.get(row.dataset.itemPath ?? "");
+      if (index !== undefined) onFile(index);
     }
-    const index = indices.get(row.dataset.itemPath ?? "");
-    if (index !== undefined) onFile(index);
+    const index = currentFile();
+    if (index !== undefined) selectFile(index, false);
   };
-  host.addEventListener("click", click, { capture: true });
+  host.addEventListener("click", click);
   mount();
   return {
     setRowHeight(height: number) {
@@ -128,18 +144,9 @@ ${deletedRules.join("\n")}
     filter(query: string) {
       tree.setSearch(query || null);
     },
-    selectFile(index: number) {
-      if (tree.getSelectedPaths().some(path => indices.get(path) === index)) return;
-      for (const [path, file] of indices) {
-        if (file !== index) continue;
-        for (const selected of tree.getSelectedPaths()) tree.getItem(selected)?.deselect();
-        tree.getItem(path)?.select();
-        tree.scrollToPath(path, { focus: false });
-        break;
-      }
-    },
+    selectFile,
     focus(index?: number) {
-      const path = index === undefined ? tree.getSearchMatchingPaths().find(path => indices.has(path)) : [...indices].find(([, file]) => file === index)?.[0];
+      const path = index === undefined ? tree.getSearchMatchingPaths().find(path => indices.has(path)) : preparedInput.paths[index];
       if (path) { tree.focusPath(path); tree.scrollToPath(path); }
       else tree.focusFirstItem();
       tree.getFileTreeContainer()?.shadowRoot?.querySelector<HTMLElement>('[role="tree"]')?.focus();

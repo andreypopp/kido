@@ -6,6 +6,11 @@ import { inline } from "./text.ts";
 import type { Comment } from "../review.ts";
 import type { Context, Cursor } from "./rows.ts";
 
+export function selectionRange(host: HTMLElement): StaticRange | undefined {
+  const shadowRoots = [...host.querySelectorAll("diffs-container")].flatMap(node => node.shadowRoot ? [node.shadowRoot] : []);
+  return document.getSelection()?.getComposedRanges({ shadowRoots })[0];
+}
+
 export function createFind(host: HTMLElement, surface: {
   code: Pick<CodeView<unknown, unknown>, "getItem" | "openSearch" | "closeSearch" | "render" | "navigateSearch">;
   context: Pick<Context, "files" | "layout" | "comments" | "regions">;
@@ -28,13 +33,9 @@ export function createFind(host: HTMLElement, surface: {
   };
   let find: Find | undefined;
   let highlight: { node: Node; nodeOffset: number; offset: number; file: number; element(): Element | null | undefined } | undefined;
-  function selectionRange() {
-    const shadowRoots = [...host.querySelectorAll("diffs-container")].flatMap(node => node.shadowRoot ? [node.shadowRoot] : []);
-    return document.getSelection()?.getComposedRanges({ shadowRoots })[0];
-  }
   document.addEventListener("selectionchange", () => {
     if (!highlight?.node.isConnected) return;
-    const range = selectionRange();
+    const range = selectionRange(host);
     if (range?.startContainer !== highlight.node || range.startOffset !== highlight.nodeOffset
       || range.endContainer !== highlight.node || range.endOffset !== highlight.nodeOffset) highlight = undefined;
   });
@@ -202,7 +203,7 @@ export function createFind(host: HTMLElement, surface: {
     host.focus({ preventScroll: true });
     const node = collapse(element, offset);
     if (node) {
-      highlight = { node, nodeOffset: selectionRange()?.startOffset ?? 0, offset, file: target.type === "comment" ? target.comment.file : Number(target.match.itemId), element: matchElement };
+      highlight = { node, nodeOffset: selectionRange(host)?.startOffset ?? 0, offset, file: target.type === "comment" ? target.comment.file : Number(target.match.itemId), element: matchElement };
       mine.current = target;
       mine.pending = undefined;
       return { index: index + 1, count: list.length, loading: false };
@@ -216,12 +217,12 @@ export function createFind(host: HTMLElement, surface: {
       const selected = highlight;
       if (selected?.file === file) queueMicrotask(() => {
         if (highlight !== selected || selected.node.isConnected || document.activeElement !== host || surface.composing()) return;
-        const range = selectionRange();
+        const range = selectionRange(host);
         if (range && (range.startContainer !== range.endContainer || range.startOffset !== range.endOffset
           || range.startContainer.nodeType === Node.TEXT_NODE)) return;
         const element = selected.element();
         const node = element && collapse(element, selected.offset);
-        if (node) { selected.node = node; selected.nodeOffset = selectionRange()?.startOffset ?? 0; }
+        if (node) { selected.node = node; selected.nodeOffset = selectionRange(host)?.startOffset ?? 0; }
       });
       const stamp = `${value.cutLength}:${[...value.expandedLines.additions]}:${[...value.expandedLines.deletions]}`;
       if (cuts.get(file)?.stamp !== stamp && find?.scan) {

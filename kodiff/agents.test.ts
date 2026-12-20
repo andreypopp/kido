@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fakeKo } from "./testdata/ko.ts";
+import { fakeKo, readKoCalls } from "./testdata/ko.ts";
 import type { State, Agents, Sent } from "./records.ts";
 
 test("program agents and send use checked wire targets, revisions and one-shot delivery", async () => {
@@ -24,7 +24,7 @@ test("program agents and send use checked wire targets, revisions and one-shot d
   plan.layout.panes[3].status.kind = { type: "runtime", pane: { type: "some_agent", name: "pi", status: { state: { type: "idle" } } } };
   plan.layout.panes[4].status.kind = { type: "ssh", pane: { type: "agent", name: "pi", status: { state: { type: "waiting" } } } };
   await writeFile(planPath, JSON.stringify(plan));
-  const calls = async () => (await readFile(join(root, "ko-calls.jsonl"), "utf8")).trim().split("\n").map(text => JSON.parse(text));
+  const calls = async () => (await readKoCalls(root));
   const get = async <T>(path: string): Promise<T> => fetch(url + path).then(async response => JSON.parse(await response.text()));
   const post = (path: string, value: unknown, method = "POST") => fetch(url + path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
   try {

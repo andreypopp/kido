@@ -4,16 +4,28 @@ export type Source = { type: "stdin" } | { type: "git"; label: string; directory
 export type Entry = { path: string; binary?: { bytes: number } };
 export type Failure = { type: "empty" } | { type: "bad_range"; message: string } | { type: "no_repository"; message: string; directory: string } | { type: "not_a_patch"; message: string } | { type: "too_large"; bytes: number } | { type: "git"; message: string };
 export type Input = { type: "diff"; source: Source } | { type: "failed"; label: string; failure: Failure };
-export type State = { input: Input; review: Review; revision: number };
+export type State = { input: Input; review: Review; revision: number; editor?: { pane: string; run: string } };
 type ReviewPut = { revision: number; review: Review };
 export type ReviewAnswer = { revision: number; review?: Review };
 export type Contents = { old?: string; new?: string };
 export type AgentRow = { target: string; title: string; window: "this" | "other"; session: string; state?: import("../webview/ko-api.d.ts").components["schemas"]["AgentState"] };
+export type EditorOpen = { type: "opened"; pane: string } | { type: "refused"; message: string };
+export type FileOpen = EditorOpen | { type: "preview"; url: string };
+export type EditorResult = { type: "unchanged" } | { type: "changed"; text: string } | { type: "failed"; message: string };
+export type DraftEditorState = { type: "idle" } | { type: "editing"; pane?: string } | { type: "finished"; result: EditorResult };
 export type Agents = { type: "agents"; rows: AgentRow[]; nearest?: string } | { type: "unavailable"; message: string };
 type SendRequest = { revision: number; target: string; text: string; comments: string[] };
 export type Sent = { type: "sent"; at: number; revision: number } | { type: "too_large" } | { type: "refused" | "uncertain"; message: string };
 function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function integer(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0; }
+export function editorOpener(value: unknown): value is string { return typeof value === "string" && value.length <= 128 && value.trim().length > 0; }
+export function editorRequest(value: unknown): { opener: string; text: string } | undefined {
+  if (record(value) && editorOpener(value.opener) && typeof value.text === "string") return { opener: value.opener, text: value.text };
+}
+export function fileOpenRequest(value: unknown): { entry: number; line?: number } | undefined {
+  if (!record(value) || !integer(value.entry) || value.line !== undefined && (!integer(value.line) || value.line === 0)) return;
+  return { entry: value.entry, line: value.line };
+}
 export function sendRequest(value: unknown): SendRequest | undefined {
   if (!record(value)) return;
   const body = value;

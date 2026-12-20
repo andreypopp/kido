@@ -25,5 +25,5 @@ figcaption b{display:inline-block;min-width:22px}
 .kido.dark{background-image:url(../../../VisualTests/__Snapshots__/FlatSidebarTests/testFocusedHierarchyTint.docked-pane-dark.png)}
 .guide{position:absolute;left:0;right:0;top:40px;border-top:1px dashed #e0218a;pointer-events:none}
 .guide::after{content:"40 px";position:absolute;right:4px;top:1px;font:10px/12px -apple-system,sans-serif;color:#e0218a}
-.zooms{display:grid;grid-template-columns:repeat(6,auto);gap:4px 6px;justify-content:start;margin-top:8px;font-size:11px;line-height:14px;color:var(--soft)}
-.zooms img{display:block;width:108px;height:72px;outline:1px solid #0002;image-rendering:auto}
+.shot{position:relative}
+.toolbar{position:absolute;top:4px;right:8px;height:32px;border:1px dashed #e0218a;border-radius:12px;pointer-events:none}

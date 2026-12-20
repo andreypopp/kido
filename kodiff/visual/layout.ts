@@ -119,9 +119,9 @@ try {
   await shared.mouse.move(code.x, code.y);
   await shared.mouse.wheel(80, 0);
   await shared.waitForFunction(`document.getElementById('horizontal-scroll').scrollLeft>${offset}`);
-  const geometry = await js<{ gutter: number; height: number; bottom: number; pane: number }>(shared, "(()=>{const s=document.getElementById('horizontal-scroll');return {gutter:s.offsetHeight-s.clientHeight,height:document.getElementById('diff').getBoundingClientRect().height,bottom:s.getBoundingClientRect().bottom,pane:document.getElementById('diff').getBoundingClientRect().bottom}})()");
+  const geometry = await js<{ gutter: number; height: number; inset: number; bottom: number; pane: number }>(shared, "(()=>{const s=document.getElementById('horizontal-scroll'),diff=document.getElementById('diff').getBoundingClientRect(),head=document.getElementById('diff-head').getBoundingClientRect();return {gutter:s.offsetHeight-s.clientHeight,height:diff.height,inset:diff.top-head.top,bottom:s.getBoundingClientRect().bottom,pane:diff.bottom}})()");
   assert.equal(geometry.gutter, 0);
-  assert.equal(geometry.height, 820);
+  assert.equal(geometry.height + geometry.inset, 820, 'the head and scroll area fill the viewport');
   assert.equal(geometry.bottom, geometry.pane);
   await shared.keyboard.press('0');
   await shared.waitForFunction("document.getElementById('horizontal-scroll').scrollLeft===0", undefined, { timeout: 5000 });

@@ -26,7 +26,8 @@ try {
     assert.equal(result.tree, tree, `${font}px exact tree thickness and colour`);
     assert.equal(await js(page, "window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-kodiff-split-line]').closest('[data-additions]')!==null"), true);
     assert.ok(result.accents.every(shadow => shadow !== result.code), "comment bars replace the neutral line");
-    assert.ok(result.geometry.every(height => height === Math.ceil(font / 13 * 19)), "lines take no geometry");
+    assert.equal(result.geometry[0], 40, "the fixed head stays 40 px");
+    assert.ok(result.geometry.slice(1).every(height => height === Math.ceil(font / 13 * 19)), "file lines take no row geometry");
   }
   await page.locator("#diff").focus(); await page.keyboard.press("s");
   await page.waitForFunction("window.kodiff.options.diffStyle==='unified'");

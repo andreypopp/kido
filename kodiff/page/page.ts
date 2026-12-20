@@ -8,13 +8,20 @@ import { Foot, Toast, type ToastMessage } from "./foot.tsx";
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
-import { deliveryTime } from "./text.ts";
 import { markdown } from "../markdown.ts";
-import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
+import type { Agents, AgentRow, DraftEditorState, EditorOpen, FileOpen, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
-import type { CommentActions } from "./comments.ts";
+import type { CommentActions, Draft } from "./comments.ts";
 import { binding, bindings, isControlC, keyGroups, draftLocation, type Mode, type Action } from "./keys.ts";
 import { move, cursorFile, type Cursor } from "./rows.ts";
+import { selectionRange } from "./find.ts";
+
+declare global {
+  interface Window {
+    __koComposer?: (state: { type: "focus" | "quote" }) => void;
+    __koQuoteSelection?: () => void;
+  }
+}
 
 let accepted: State;
 let queue = Promise.resolve();
@@ -64,6 +71,8 @@ function readMetrics() {
 let metrics = readMetrics();
 const widths = { stacked: 700, tree: { split: 1000, stacked: 720 }, headerToolbar: 560 };
 let resizeTheme = () => {};
+function fitToolbar() { document.body.classList.toggle("tight", document.body.clientWidth < widths.headerToolbar * metrics.px); }
+new ResizeObserver(fitToolbar).observe(document.body);
 function appearance(): "light" | "dark" {
   if (!("ko" in window)) document.documentElement.toggleAttribute("data-browser-dark", dark.matches);
   return getComputedStyle(document.documentElement).getPropertyValue("--ko-appearance").trim() === "dark" ? "dark" : "light";
@@ -73,6 +82,7 @@ function theme() {
   diff?.setThemeType(themeType);
   metrics = readMetrics();
   diff?.setMetrics(metrics);
+  fitToolbar();
   resizeTheme();
 }
 window.addEventListener("ko-theme", theme);
@@ -109,18 +119,42 @@ window.addEventListener("keydown", event => {
 const state: State = await fetch("/state").then(response => response.json());
 accepted = state;
 let mode: Mode = { type: "diff" };
+function markKeyOwner() {
+  const owner = !document.hasFocus() ? undefined : mode.type === "diff" ? "diff"
+    : mode.type === "composer" && mode.editor.type === "local" && document.activeElement?.matches(".composer textarea") ? "composer" : undefined;
+  if (owner) document.body.dataset.keys = owner;
+  else delete document.body.dataset.keys;
+}
+function setMode(next: Mode) {
+  mode = next;
+  markKeyOwner();
+}
+window.addEventListener("focus", markKeyOwner);
+window.addEventListener("blur", markKeyOwner);
+document.addEventListener("focusout", () => queueMicrotask(markKeyOwner));
 let origin: Cursor | undefined;
+function linePlace(cursor: Extract<Cursor, { type: "line" }>): Place {
+  return { type: "lines", side: cursor.side,
+    first: Math.min(cursor.anchor ?? cursor.line, cursor.line), last: Math.max(cursor.anchor ?? cursor.line, cursor.line) };
+}
 function start(file: number, place: Place, id?: string) {
-  if (mode.type === "composer" && mode.text) return;
+  if (mode.type === "composer" && (mode.text || mode.editor.type !== "local")) return;
   const comment = id ? accepted.review.comments.find(comment => comment.id === id) : undefined;
   setFileFolded(file, false);
   const cursor = diff?.getCursor();
   origin = cursor?.type === "line" ? { type: "line", file: cursor.file, side: cursor.side, line: cursor.line } : cursor;
-  mode = {
+  const draft: Draft = {
     type: "composer", target: id ? { type: "edit", id, saved: { file, place } } : { type: "new", file, place },
-    text: comment?.text ?? "", discard: "idle", caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],
+    text: comment?.text ?? "", discard: "idle", editor: { type: "local" }, caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],
   };
-  diff?.setDraft(mode); updateReviewControls();
+  setMode(draft);
+  diff?.setDraft(draft); updateReviewControls();
+}
+function replaceDraftText(draft: Draft, text: string) {
+  draft.text = text;
+  draft.caret = [text.length, text.length];
+  draft.discard = "idle";
+  diff?.updateComposer();
 }
 const actions: CommentActions = {
   start,
@@ -136,6 +170,7 @@ const actions: CommentActions = {
   input(text, caret) { if (mode.type === "composer") { mode.text = text; mode.caret = caret; } },
   cancel() {
     const current = mode;
+    if (current.type === "composer" && current.editor.type !== "local") return;
     const previous = origin;
     if (previous?.type === "comment" && current.type === "composer"
       && !accepted.review.comments.some(comment => comment.id === previous.id)) {
@@ -143,13 +178,13 @@ const actions: CommentActions = {
       origin = place.type === "file" ? { type: "header", file }
         : { type: "line", file, side: place.side, line: place.last };
     }
-    mode = { type: "diff" };
+    setMode({ type: "diff" });
     diff?.setDraft(undefined); updateReviewControls();
     if (origin) diff?.setCursor(origin, false);
     host.focus({ preventScroll: true });
   },
   submit() {
-    if (mode.type !== "composer") return;
+    if (mode.type !== "composer" || mode.editor.type !== "local") return;
     const current = mode;
     if (!current.text.trim()) return;
     const target = current.target;
@@ -161,7 +196,7 @@ const actions: CommentActions = {
       : { type: "line", file, side: place.side, line: place.last };
     mutate(review => target.type === "edit" ? edit(review, target.id, current.text)
       : add(review, { id, file, place, text: current.text }));
-    mode = { type: "diff" }; updateReviewControls(); host.focus({ preventScroll: true });
+    setMode({ type: "diff" }); updateReviewControls(); host.focus({ preventScroll: true });
     void queue.then(() => {
       if (diff?.getDraft() !== current) return;
       diff.setDraft(undefined);
@@ -179,16 +214,28 @@ function setFileFolded(index: number, collapsed: boolean) {
 if (state.input.type === "failed") showFailure(state.input.label, state.input.failure);
 else {
   const source = state.input.source;
+  const bridge: { focus?(pane: string): void; preview?(url: string, rect: DOMRect): void } | undefined = Reflect.get(window, "ko");
+  const editorBridge = state.editor && bridge?.focus ? bridge : undefined;
+  const availableBindings = editorBridge ? bindings : bindings.filter(entry => entry.action.type !== "external_editor");
   const patch = await fetch("/patch").then(response => response.text());
   const folded = foldedFiles;
   let tree: ReturnType<typeof createTree> | undefined;
   try {
-    diff = createView(host, patch, source, appearance(), metrics, setFileFolded, index => tree?.selectFile(index), cursor => {
+    diff = createView(host, element("diff-head"), patch, source, appearance(), metrics, setFileFolded, index => tree?.selectFile(index), cursor => {
       if (mode.type === "composer") return;
-      mode = { type: "diff" };
+      setMode({ type: "diff" });
       diff?.setCursor(cursor, false);
       host.focus({ preventScroll: true });
-    }, actions);
+    }, actions, source.type === "git" && editorBridge?.preview ? (entry, line, anchor) => {
+      void (async () => {
+        const response = await fetch("/file/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ entry, line }) });
+        if (!response.ok) throw Error("The file is not available.");
+        const action: FileOpen = await response.json();
+        if (action.type === "opened") editorBridge.focus?.(action.pane);
+        else if (action.type === "preview") editorBridge.preview?.(new URL(action.url, location.href).href, anchor);
+        else toast(action.message);
+      })().catch(error => toast(error instanceof Error ? error.message : String(error)));
+    } : undefined);
   } catch (error) {
     showFailure(label(source), { type: "not_a_patch", message: error instanceof Error ? error.message : String(error) });
   }
@@ -209,7 +256,9 @@ else {
       backToDiff();
       view.setCursor({ type: "header", file: index }, "target");
     };
-    tree = createTree(element("tree"), files, view.treeInput, metrics.row, onTreeFile);
+    tree = createTree(element("tree"), files, view.treeInput, metrics.row, view.getFileInView, onTreeFile);
+    const currentFile = view.getFileInView();
+    if (currentFile !== undefined) tree.selectFile(currentFile);
     resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
     treeSurface.onclick = event => { if (event.target instanceof Element && !event.target.closest("button")) treeButton.click(); };
     const inputRef = (node: HTMLInputElement | null) => { if (node) filter = node; };
@@ -249,7 +298,7 @@ else {
         treeButtonRoot.render(createElement(TreeButton, {
           files: files.length, unsent: unsentCount, disabled: mode.type === "composer",
           expanded: presentation === "hidden-open", buttonRef,
-          onClick: () => { showFiles(); mode = { type: "tree" }; tree?.focus(cursorFile(view.context, view.getCursor())); },
+          onClick: () => { showFiles(); setMode({ type: "tree" }); tree?.focus(cursorFile(view.context, view.getCursor())); },
         }));
         footRoot.render(createElement(Foot, {
           count, comments: view.getDisplay() === "comments", layout: accepted.review.layout, wrap: accepted.review.wrap,
@@ -271,11 +320,14 @@ else {
                 const agent = row.agent, label = agent.window === "this" ? "This window" : `Session ${agent.session}`;
                 const heading = label !== group ? label : undefined; group = label;
                 return { label: `@${agent.title.replace(/^@/, "")}`, group: heading,
-                  state: agent.state?.type === "running" ? "working" : agent.state?.type,
+                  state: agent.state,
                   chosen: agent.target === chosen()?.target };
               }) };
           })() : undefined,
-          summary: latest && !unsentCount ? `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}` : undefined,
+          summary: latest && !unsentCount ? {
+            count: accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length,
+            title: latest.title, at: latest.at,
+          } : undefined,
           toast: presentation === "hidden-closed" ? undefined : toastMessage,
           onComments: toggleComments, onLayout: layout => mutate(review => ({ ...review, layout })),
           onWrap: () => mutate(review => ({ ...review, wrap: !review.wrap })), onSend: () => send(),
@@ -349,7 +401,7 @@ else {
       if (mode !== openingMode || overlay !== openingOverlay) return;
       menuRows = agentList?.type === "agents" ? agentList.rows.map(agent => ({ type: "agent", agent })) : [];
       menuRows.push({ type: "copy" });
-      mode = { type: "send_menu", marked: 0 }; updateControls();
+      setMode({ type: "send_menu", marked: 0 }); updateControls();
       const selected = menuRows.findIndex(row => row.type === "agent" && row.agent.target === chosen()?.target);
       if (keyboard || selected >= 0) markMenu(Math.max(0, selected));
     }
@@ -384,6 +436,86 @@ else {
       window.dispatchEvent(new Event("kodiff-review"));
     };
     const events = new EventSource("/events");
+    const storedEditor = state.editor && `kodiff-editor:${state.editor.pane}`;
+    let readingEditor = false, editorChanged = false, postingEditor = false, restoringEditor = false;
+    function updateEditor(draft: Draft) {
+      if (storedEditor) try {
+        if (draft.editor.type === "local") localStorage.removeItem(storedEditor);
+        else localStorage.setItem(storedEditor, JSON.stringify({ run: state.editor?.run, draft }));
+      } catch {}
+      view.updateComposer();
+      markKeyOwner();
+    }
+    async function editorRequest(url: string, method: "GET" | "DELETE") {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await fetch(url, { method, signal: AbortSignal.timeout(3000) });
+          if (response.ok) return response;
+        } catch {}
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)));
+      }
+      throw Error("Could not check the draft editor. Press Control-G to try again.");
+    }
+    async function readEditor() {
+      if (readingEditor) { editorChanged = true; return; }
+      if (postingEditor || restoringEditor || mode.type !== "composer" || mode.editor.type === "local") return;
+      const draft = mode, target = mode.editor;
+      const url = `/editor?opener=${encodeURIComponent(target.opener)}`;
+      readingEditor = true;
+      try {
+        const result: DraftEditorState = await (await editorRequest(url, "GET")).json();
+        if (mode !== draft || draft.editor !== target) return;
+        if (result.type === "editing") {
+          if (result.pane) draft.editor = { type: "editing", opener: target.opener, pane: result.pane };
+          updateEditor(draft);
+          return;
+        }
+        if (result.type === "finished") {
+          if (result.result.type === "changed") replaceDraftText(draft, result.result.text);
+          updateEditor(draft);
+          await editorRequest(url, "DELETE");
+          if (mode !== draft || draft.editor !== target) return;
+          if (result.result.type === "failed") toast(result.result.message);
+        }
+        draft.editor = { type: "local" };
+        updateEditor(draft);
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error));
+      } finally {
+        readingEditor = false;
+        if (editorChanged) { editorChanged = false; void readEditor(); }
+      }
+    }
+    async function openEditor() {
+      if (!editorBridge?.focus || postingEditor || mode.type !== "composer") return;
+      const draft = mode;
+      if (draft.editor.type !== "local") {
+        if (draft.editor.type === "editing") editorBridge.focus(draft.editor.pane);
+        void readEditor();
+        return;
+      }
+      postingEditor = true;
+      const opener = crypto.randomUUID();
+      draft.editor = { type: "opening", opener };
+      updateEditor(draft);
+      try {
+        const response = await fetch("/editor", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opener, text: draft.text }), signal: AbortSignal.timeout(10000) });
+        if (!response.ok && response.status !== 409) throw Error("The draft editor did not answer.");
+        const result: EditorOpen = response.status === 409 ? { type: "refused", message: "The draft editor is busy." } : await response.json();
+        if (mode !== draft) return;
+        if (result.type === "opened") {
+          draft.editor = { type: "editing", opener, pane: result.pane };
+          editorBridge.focus(result.pane);
+        } else {
+          draft.editor = { type: "local" };
+          toast(result.message);
+        }
+        updateEditor(draft);
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error));
+      } finally { postingEditor = false; void readEditor(); }
+    }
+    if (editorBridge) events.addEventListener("editor", () => { void readEditor(); });
     events.addEventListener("review", event => {
       const revision = Number(event.data);
       if (revision <= accepted.revision) return;
@@ -404,7 +536,6 @@ else {
       if (next !== presentation && mode.type === "send_menu") closeMenu();
       const change = () => {
         document.body.classList.toggle("compact", width < widths.stacked * metrics.px);
-        document.body.classList.toggle("tight", width < widths.headerToolbar * metrics.px);
         document.body.dataset.tree = next;
         columnForced = forced;
         presentation = next;
@@ -424,7 +555,7 @@ else {
       if (columnChanged || view.context.layout !== layout) view.resize(() => { change(); view.setLayout(layout); });
       else change();
       if (columnChanged) {
-        if (mode.type === "tree" || mode.type === "filter") mode = { type: "diff" };
+        if (mode.type === "tree" || mode.type === "filter") setMode({ type: "diff" });
         if (mode.type === "diff") host.focus({ preventScroll: true });
       }
       updateControls();
@@ -434,6 +565,40 @@ else {
     view.setCursor(view.getCursor(), false);
     await new Promise<void>(resolve => requestAnimationFrame(() => { view.setCursor(view.getCursor()); resolve(); }));
     host.focus({ preventScroll: true });
+    if (editorBridge && storedEditor) {
+      try {
+        const raw = localStorage.getItem(storedEditor);
+        const saved: { run: string; draft: Draft } | undefined = raw ? JSON.parse(raw) : undefined;
+        if (saved && (saved.run !== state.editor?.run || saved.draft.editor.type === "local")) localStorage.removeItem(storedEditor);
+        else if (saved) {
+          const { draft } = saved;
+          const { file } = draftLocation(draft, accepted.review.comments);
+          if (files[file]) {
+            restoringEditor = true;
+            setFileFolded(file, false);
+            setMode(draft);
+            view.setDraft(draft);
+            await view.restoreDraft(draft);
+            const deadline = performance.now() + 3000;
+            let input = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+            while (!input && performance.now() < deadline) {
+              await new Promise(requestAnimationFrame);
+              input = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+            }
+            if (!input) throw Error("Could not restore the draft at its line.");
+            input.focus({ preventScroll: true });
+            updateControls();
+            restoringEditor = false;
+            void readEditor();
+          }
+        }
+      } catch (error) {
+        restoringEditor = false;
+        view.setDraft(undefined);
+        setMode({ type: "diff" });
+        toast(error instanceof Error ? error.message : String(error));
+      }
+    }
     const treeHost = element("tree");
     let returnFocus: HTMLElement = host;
     const cardNode = element("keys-card");
@@ -444,7 +609,7 @@ else {
       restoreFocus(returnFocus);
     }
     const cardRoot = createRoot(card);
-    flushSync(() => cardRoot.render(createElement(KeysCard, { title: "Keys", groups: keyGroups(bindings), onClose: closeCard })));
+    flushSync(() => cardRoot.render(createElement(KeysCard, { title: "Keys", groups: keyGroups(availableBindings), onClose: closeCard })));
     card.addEventListener("cancel", event => { event.preventDefault(); closeCard(); });
     function dismissOutside(dialog: HTMLDialogElement, close: () => void) {
       const outside = (event: MouseEvent) => {
@@ -466,7 +631,7 @@ else {
       overlay = "closed";
       resize();
       if (mode.type === "composer") return;
-      mode = { type: "diff" }; host.focus({ preventScroll: true });
+      setMode({ type: "diff" }); host.focus({ preventScroll: true });
     }
     function showFiles() {
       if (presentation === "column") return;
@@ -486,12 +651,12 @@ else {
         : treeHost.contains(target) || presentation === "hidden-open" && treeDialog.contains(target) ? { type: "tree" } : { type: "diff" };
     }
     function restoreFocus(target: HTMLElement) {
-      mode = focusMode(target);
+      setMode(focusMode(target));
       target.focus({ preventScroll: true });
     }
     window.addEventListener("focusin", event => {
-      if (mode.type === "composer" || mode.type === "keys" || mode.type === "send_menu") return;
-      if (event.target instanceof Node) mode = focusMode(event.target);
+      if (mode.type === "composer" || mode.type === "keys" || mode.type === "send_menu") markKeyOwner();
+      else if (event.target instanceof Node) setMode(focusMode(event.target));
     });
     function tab(backwards: boolean) {
       if (mode.type === "send_menu") closeMenu();
@@ -512,7 +677,7 @@ else {
       if (target === treeHost) {
         showFiles();
         const firstMatch = mode.type === "filter" && filter.value.length > 0;
-        mode = { type: "tree" };
+        setMode({ type: "tree" });
         tree?.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
       } else {
         if (target === filter) showFiles();
@@ -543,6 +708,7 @@ else {
         case "escape":
           if (mode.type === "send_menu") closeMenu();
           else if (mode.type === "composer") {
+            if (mode.editor.type !== "local") break;
             if (!mode.text || mode.discard === "asked") actions.cancel();
             else { mode.discard = "asked"; view.updateComposer(); }
           } else if (activeMode === "filter") {
@@ -559,10 +725,7 @@ else {
         case "file_comment": start(file, { type: "file" }); break;
         case "comment":
           if (cursor.type === "header") start(file, { type: "file" });
-          else if (cursor.type === "line") {
-            start(file, { type: "lines", side: cursor.side,
-              first: Math.min(cursor.anchor ?? cursor.line, cursor.line), last: Math.max(cursor.anchor ?? cursor.line, cursor.line) });
-          }
+          else if (cursor.type === "line") start(file, linePlace(cursor));
           break;
         case "activate":
           if (mode.type === "send_menu") selectMenu(mode.marked);
@@ -597,19 +760,19 @@ else {
         case "column_toggle": toggleColumn(); break;
         case "tree_toggle":
           if (presentation === "hidden-open" || activeMode === "tree") backToDiff();
-          else { showFiles(); mode = { type: "tree" }; tree?.focus(file); }
+          else { showFiles(); setMode({ type: "tree" }); tree?.focus(file); }
           break;
         case "filter": showFiles(); filter.focus(); break;
         case "tree":
           showFiles();
-          mode = { type: "tree" };
+          setMode({ type: "tree" });
           tree?.focus(activeMode === "filter" ? undefined : file);
           break;
         case "help":
           if (mode.type === "keys") closeCard();
           else {
             returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : host;
-            mode = { type: "keys" };
+            setMode({ type: "keys" });
             card.showModal();
             card.focus({ preventScroll: true });
             card.scrollTop = 0;
@@ -620,6 +783,7 @@ else {
           else { closeUntil = performance.now() + 3000; toast(`${unsent().length} ${unsent().length === 1 ? "comment is" : "comments are"} not sent. q again closes.`, undefined, 3000); }
           break;
         case "submit": actions.submit(); break;
+        case "external_editor": void openEditor(); break;
         case "tab": tab(false); break;
         case "backtab": tab(true); break;
         default: { const unreachable: never = action; return unreachable; }
@@ -628,7 +792,7 @@ else {
     window.addEventListener("keydown", event => {
       if (event.repeat && event.key === "q") return;
       if (event.isComposing || event.keyCode === 229) return;
-      const action = binding(mode.type, event);
+      const action = binding(mode.type, event, availableBindings);
       const escape = event.key === "Escape" || action?.type === "escape";
       if (event.repeat && escape && mode.type === "composer") return;
       if (mode.type === "composer" && !host.querySelector(".composer textarea")) {
@@ -654,6 +818,59 @@ else {
       event.stopImmediatePropagation();
       dispatch(action);
     }, { capture: true });
+    if (Reflect.get(window, "ko")) {
+      function diffSelection() {
+        const selection = document.getSelection();
+        if (!selection || selection.rangeCount === 0 || selection.type === "Caret") return;
+        const range = selectionRange(host);
+        if (!range || range.collapsed) return;
+        if ([range.startContainer, range.endContainer].every(node => {
+          const root = node.getRootNode();
+          return root instanceof ShadowRoot ? host.contains(root.host)
+            : host.contains(node) && !node.parentElement?.closest(".composer");
+        })) return range;
+      }
+      let composerAction: "quote" | "focus" | undefined;
+      function reportComposer() {
+        const type = diffSelection() ? "quote" : "focus";
+        if (type !== composerAction && window.__koComposer) {
+          composerAction = type;
+          window.__koComposer({ type });
+        }
+      }
+      window.__koQuoteSelection = () => {
+        const selected = diffSelection();
+        const selection = document.getSelection();
+        let quote = selected && selection?.toString();
+        if (selected && !quote && selected.startContainer.getRootNode() === selected.endContainer.getRootNode()) {
+          const range = document.createRange();
+          range.setStart(selected.startContainer, selected.startOffset);
+          range.setEnd(selected.endContainer, selected.endOffset);
+          quote = range.toString();
+        }
+        if (mode.type !== "composer") {
+          if (mode.type === "keys") closeCard();
+          backToDiff();
+          const cursor = view.getCursor();
+          const file = cursorFile(view.context, cursor);
+          const place = cursor.type === "line" ? linePlace(cursor) : cursor.type === "comment" ? accepted.review.comments.find(comment => comment.id === cursor.id)?.place : undefined;
+          start(file, place ?? { type: "file" });
+        }
+        if (mode.type !== "composer" || mode.editor.type !== "local") return;
+        if (quote) {
+          selection?.removeAllRanges();
+          const text = mode.text;
+          const separator = !text || text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+          replaceDraftText(mode, text + separator + quote.split("\n").map(line => line ? `> ${line}` : ">").join("\n") + "\n\n");
+        }
+        host.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus({ preventScroll: true });
+        reportComposer();
+      };
+      document.addEventListener("selectionchange", reportComposer);
+      window.addEventListener("kodiff-review", reportComposer);
+      reportComposer();
+    }
+    markKeyOwner();
     Object.assign(window, { kodiff: { ...view.debug, get tree() { return tree?.debug.tree; }, files } });
   }
 }

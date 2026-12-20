@@ -649,38 +649,145 @@ over them:
   on, the tree's and the sent band's opacities, a comment's text
   as typed, the foot's words at 11.
 
-`mockup.html` is changed for each of these before the unit that
-builds it; until then it shows the look before this decision.
+`mockup.html` shows the look before this decision; the built page
+and its snapshots (`kodiff/visual/__Snapshots__/`) are the
+reference for it.
 
-## The sync with Koa's decisions: four questions for the user (2026-12-20)
+## The sync with Koa's decisions (the user decided the four questions, 2026-12-20)
 
-plans/kodiff-design-sync.md compares kodiff with Koa's page. Four
-of its questions are about the look, and the user decides them from
-pages that show the alternatives side by side, in light and dark,
-wide and narrow. The pages are in `sync/`, each with its capture as
-a PNG of the same name:
+plans/kodiff-design-sync.md compares kodiff with Koa's page. The
+user chose from rendered alternatives; the designer ruled the rest.
+These hold over the sections above where they differ ("Layout",
+"A file header's order", "The three lines", "Hiding the tree").
 
-| Question | Page | Recommendation |
+`sync/states.html` (capture: `sync/states.png`) shows every state
+below by its name, in light and dark (`sync/shots/NAME-light.png`,
+`NAME-dark.png`). Each tile is the built kodiff page in WebKit with
+the overrides of `sync/capture.ts`, not a drawing; the overrides
+are the design in CSS, and the script's first lines give the
+command. `mockup.html` is the hand-drawn proposal of 2026-12-07 and
+shows none of this.
+
+### The head (unit 3)
+
+- **The tree column's head** is `--ko-header-height` (40 px) high at
+  every font size. In it: the source, vertically centred, and the
+  column arrow at the right. The totals line starts where the head
+  ends, then the filter, then the list. States: `wide`, `stacked-scrolled`.
+- **The source** is a title, so it is in the prose font: 600 at
+  15/22 design px, Koa's title (`.ko-topics-line-name`). The same
+  rule for "patch from stdin" and for the failure page's source.
+  Paths, status letters and key marks stay in the code font.
+- **The diff's head** is 40 px high, over the diff's whole width. It
+  carries the whole header of the current file (fold, status, path,
+  counts, Viewed, comment), vertically centred, each control in its
+  slot. The current file is the last file whose header row has
+  reached the head. So the first file has no header row under the
+  head, and a later file's header row goes fully under the head
+  before the head changes to it: the pane never shows one file's
+  name two times, and the title changes in one frame, with no push.
+  States: `wide`, `wide-scrolled`, `narrow`, `narrow-scrolled`,
+  `hidden-scrolled`, `stacked-scrolled`.
+- **The other files' headers** stay one code row, with the 2 px file
+  line, and scroll with the diff. They are not stuck.
+- **The shadow.** A head with content behind it has Koa's mark
+  (`webview/ui/topics-list.css`, `.ko-topic-group::after`): a 1 px
+  line at 18% and a 16 px gradient, four times as strong in dark.
+  The diff's head has it when the diff is not at its top; the
+  tree's has it under the filter when the list is not at its top,
+  and it ends at the column's line. At rest a head has no line.
+  States: `wide-scrolled`, `wide-tree-scrolled`.
+- **The cursor on the current file's header** is drawn on the head:
+  1 px accent lines at its top and bottom, in place of the shadow's
+  line; the gradient stays. State: `wide-header-cursor`.
+- **A folded current file** shows its fold text in the head, and the
+  next file's header row is directly under the head. The fold text
+  ends before the toolbar's room, and the path is cut to make that
+  so. State: `wide-folded` (its tiles are captures of the built
+  unit 3, because the override put the fold text in the toolbar's
+  room).
+- **The toolbar.** Only the head keeps room for the pane's toolbar;
+  the one-row headers under it use the full width. The room stays
+  one value, 207 px, in every pane: the page cannot know its pane's
+  kind, and the loss in a float (104 px of the head's path, with a
+  67 pt toolbar) is one row now. Under 560 design px the head keeps
+  no room, as a header today. A variable from Kido.app for the
+  toolbar's width is a possible later unit, not this one. States:
+  `wide` (171 pt), `hidden-scrolled` (67 pt).
+- **The floating tree** keeps its compact head (the source at 8 px
+  from the surface's top, one row): it stands 8 px from the pane's
+  top and has no strip to align with. Its list has the same shadow
+  under the filter. States: `narrow-floating`, `hidden-floating`.
+- **The failure page's** source line is the same head: 40 px, the
+  title's font, 12 px from the left as the tree's title. State:
+  `failure`.
+
+### One chevron (unit 3)
+
+Koa's glyph (`.ko-topic-chevron`): the character "‹" in the prose
+font at 15/22 design px, 400, in the faint text colour (45%), turned
+about its ink's centre (`transform-origin: .214em .817em`); the
+text colour on hover and focus. It replaces every drawn chevron:
+
+| Place | Open or shown | Folded or hidden |
 | --- | --- | --- |
-| The diff's top | `sync/top.html` | (b) a 40 px head with the current file |
-| The chevron | `sync/chevron.html` | (a+) Koa's glyph, the tree's folders too |
-| The long toast | `sync/toast.html` | (b) three lines at most, with the tooltip |
-| The comment band | `sync/band.html` | (a) no tint, the bar on the gutter |
+| A file's fold | turned -90° (points down) | turned 180° (points right) |
+| A folder in the tree | the same | the same |
+| The Send arrow | -90°, in `--on-accent` | - |
+| The column arrow | 0° (points left: hide) | 180° (points right: show, in the floating tree) |
 
-- Each tile is the built kodiff page in WebKit with a small
-  override, not a drawing. `sync/capture.ts` has every override and
-  makes the tiles (`sync/shots/`) and the PNGs again; its first
-  lines give the command.
-- In all three alternatives of the diff's top, the tree column has a
-  head of `--ko-header-height` with the source on its centre line,
-  and a stuck head has Koa's 1 px line and 16 px gradient. The
-  sidebar beside the wide tiles is Kido.app's own visual snapshot.
-- In (b) of the diff's top, the head carries the whole header of
-  the current file (fold, status, path, counts, Viewed, comment),
-  so the first file has no second header under it; the headers of
-  the other files stay one row and are not stuck.
-- A tooltip does not show in a capture, so (a) of the toast is
-  today's picture.
-- These are not decisions yet. When the user decides, the chosen
-  alternative goes into `mockup.html` and into the sections above,
-  and the other tiles can go.
+The tree's folders get it through the tree library's icon option or
+its `unsafeCSS`; the slot's width does not change. "⇤" and "⇥" go.
+The Send arrow is the library's `FilledButton`, which only kodiff
+uses, so the change is in `webview/ui/filled-button.css`. States:
+`wide-folded`, `hidden-floating`.
+
+### The toast, the Send menu and a pending send (unit 2)
+
+- **A long toast** shows three lines at most (the library's
+  `.ko-notice-clamp` in place of `.ko-notice-line`), with the whole
+  text as its `title`. It grows up: over the tree's list in the
+  column, and in the tree button's surface, whose counts stay on
+  its last line. The action (Retry, Copy, Undo) stays on the first
+  line, at the right. A short toast looks as today. States:
+  `toast-long`, `toast-long-narrow`.
+- **An agent's state in the Send menu** is the library's dot at the
+  row's end, not a word: green (`.ko-dot-running`, with its pulse)
+  for working, the warning colour (`.ko-dot-waiting`) for an agent
+  that waits for the user, no mark for idle. The word is the dot's
+  accessible label and tooltip. kodiff's page imports
+  `webview/ui/dot.css`; `.ko-dot-waiting` is in `topics-list.css`
+  today and moves to `dot.css`, with no change of Koa's look.
+  State: `menu-dots`.
+- **A pending send** gets no new mark. The disabled button at 45%
+  is the mark; a send ends in a few frames, and working dots would
+  flash. The toast or the summary gives the result.
+
+### The marks when keys go elsewhere (unit 4)
+
+The accent says where keys go. Keys go to the diff when the document
+has the focus and no composer, tree, filter, menu or keys card has
+them.
+
+- **The diff's cursor** (a line's two 1 px lines and its 2 px gutter
+  bar, a header's and a gap's lines, a comment's lines) is in the
+  accent only while keys go to the diff. Otherwise the same lines
+  are in the secondary text colour (`--secondary`). Width, place
+  and the line number's weight do not change, so nothing moves.
+  States: `cursor-here`, `cursor-away`.
+- **An open composer's** gutter bar and its line's cursor are in the
+  accent while typing goes to the composer, and in `--secondary`
+  when the document has no focus or a control outside the composer
+  has it. The range tint and the Comment button do not change.
+  States: `composer-here`, `composer-away`.
+- A saved comment's bar stays in the accent: it marks the comment,
+  not the keys.
+
+### Not changed
+
+The comment band keeps no tint and its bar on the gutter (the
+user, again, 2026-12-20). Control-C is Escape (unit 1). kodiff
+takes Cmd-O, Control-G and file links (unit 4), with Koa's rules
+and no look of their own: a file header's path is a link only on
+hover (the pointer and an underline), so the header at rest is as
+above.
