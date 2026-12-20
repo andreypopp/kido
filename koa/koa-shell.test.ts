@@ -24,29 +24,29 @@ test('shell completion quotes words, preserves mid-line spans, and rejects subst
     await writeFile(path.join(cwd, 'hello world'), '');
     await mkdir(path.join(cwd, 'hello directory'));
     const context = { type: 'host' as const, cwd };
-    const command = await shellComplete('prin', 4, context, 'ko', new AbortController().signal);
+    const command = await shellComplete('prin', 4, context, 'ko', process.env, new AbortController().signal);
     assert.ok(command.options.some(item => item.label === 'printf'));
-    const result = await shellComplete('cat < hel tail', 9, context, 'ko', new AbortController().signal);
+    const result = await shellComplete('cat < hel tail', 9, context, 'ko', process.env, new AbortController().signal);
     assert.equal(result.from, 6); assert.equal(result.to, 9);
     assert.ok(result.options.some(item => item.insert === "\'hello world\' "));
     assert.ok(result.options.some(item => item.insert === "\'hello directory/\'"));
-    assert.equal((await shellComplete('cat $(touch owned)', 17, context, 'ko', new AbortController().signal)).options.length, 0);
-    assert.equal((await shellComplete('cat `touch owned`', 16, context, 'ko', new AbortController().signal)).options.length, 0);
+    assert.equal((await shellComplete('cat $(touch owned)', 17, context, 'ko', process.env, new AbortController().signal)).options.length, 0);
+    assert.equal((await shellComplete('cat `touch owned`', 16, context, 'ko', process.env, new AbortController().signal)).options.length, 0);
     await assert.rejects(readFile(path.join(cwd, 'owned')), { code: 'ENOENT' });
     await writeFile(path.join(cwd, 'line\nbreak'), '');
-    const newline = await shellComplete('cat < li', 8, context, 'ko', new AbortController().signal);
+    const newline = await shellComplete('cat < li', 8, context, 'ko', process.env, new AbortController().signal);
     assert.deepEqual(newline.options, [{ label: 'line\nbreak', insert: "'line\nbreak' " }]);
     await mkdir(path.join(cwd, 'é-dir'));
     await writeFile(path.join(cwd, 'é-dir/inner'), '');
-    const directory = await shellComplete('cat < é', 7, context, 'ko', new AbortController().signal);
+    const directory = await shellComplete('cat < é', 7, context, 'ko', process.env, new AbortController().signal);
     assert.equal(directory.options[0]?.insert, "'é-dir/'");
     const secondLine = 'cat < ' + directory.options[0]?.insert + 'in';
-    const second = await shellComplete(secondLine, secondLine.length, context, 'ko', new AbortController().signal);
+    const second = await shellComplete(secondLine, secondLine.length, context, 'ko', process.env, new AbortController().signal);
     assert.equal(second.options[0]?.insert, "'é-dir/inner' ");
     await writeFile(path.join(cwd, "it's"), '');
-    const apostrophe = await shellComplete('cat < it', 8, context, 'ko', new AbortController().signal);
+    const apostrophe = await shellComplete('cat < it', 8, context, 'ko', process.env, new AbortController().signal);
     assert.equal(apostrophe.options[0]?.insert, "'it'\\''s' ");
-    const middle = await shellComplete('cat < hello tail', 9, context, 'ko', new AbortController().signal);
+    const middle = await shellComplete('cat < hello tail', 9, context, 'ko', process.env, new AbortController().signal);
     assert.equal(middle.to, 11);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -60,7 +60,7 @@ test('registered Bash functions control quoting, nospace, empty answers, separat
     await writeFile(path.join(data, 'bash-completion/bash_completion'), `_koa_test() { compopt -o nospace; COMPREPLY=(\"hello world\"); }; complete -F _koa_test widget\n_koa_empty() { COMPREPLY=(); }; complete -F _koa_empty empty\n_koa_dir() { compopt -o filenames; COMPREPLY=(\"hello directory\"); }; complete -F _koa_dir directory\n_koa_unicode() { [[ $COMP_POINT == 15 && $COMP_CWORD == 2 && $COMP_LINE == 'unicode 😀 he' ]] && COMPREPLY=(hello); }; complete -F _koa_unicode unicode\n_koa_newline() { COMPREPLY=($'line\\nbreak'); }; complete -F _koa_newline newline\n`);
     const env = { ...process.env, XDG_DATA_HOME: data, HOME: cwd };
     if (!await functionCompletion(t, cwd, env)) return;
-    const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const context={type:'host',cwd:${JSON.stringify(cwd)}};const signal=new AbortController().signal;const results=[];for(const line of ['widget he','widget \"he','cat x; widget he','empty hel','unicode 😀 he','directory he','cat ~/hel','newline li'])results.push(await shellComplete(line,line.length,context,'ko',signal));process.stdout.write(JSON.stringify(results));`;
+    const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const context={type:'host',cwd:${JSON.stringify(cwd)}};const signal=new AbortController().signal;const results=[];for(const line of ['widget he','widget \"he','cat x; widget he','empty hel','unicode 😀 he','directory he','cat ~/hel','newline li'])results.push(await shellComplete(line,line.length,context,'ko',process.env,signal));process.stdout.write(JSON.stringify(results));`;
     const { stdout } = await promisify(execFile)(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', code], { env, timeout: 5000 });
     const results = JSON.parse(stdout);
     assert.equal(results[0].options[0]?.insert, "\'hello world\'");
@@ -96,7 +96,7 @@ _utfvalid() { COMPREPLY=(préé préê); }; complete -F _utfvalid utfvalid
     const lines = ['gitfixture ch', 'utf ', 'defaults hel', 'bashdefaults hel', 'dirs hel', 'dynamic hel', 'plus hel', 'lazy lo', 'FOO=x widget wo', '>out widget wo', '2>out widget wo', 'widget >out wo', 'widget wo\\\nrk', 'filename fi', 'plus-empty hel', 'retry-loop wo', 'unsetdefault hel', 'utfvalid pr'];
     const env = { ...process.env, XDG_DATA_HOME: data, HOME: cwd };
     if (!await functionCompletion(t, cwd, env)) return;
-    const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const results=[];for(const line of ${JSON.stringify(lines)})results.push(await shellComplete(line,line.length,{type:'host',cwd:${JSON.stringify(cwd)}},'ko',new AbortController().signal));process.stdout.write(JSON.stringify(results));`;
+    const code = `import { shellComplete } from ${JSON.stringify(new URL('./koa-shell.ts', import.meta.url).href)};const results=[];for(const line of ${JSON.stringify(lines)})results.push(await shellComplete(line,line.length,{type:'host',cwd:${JSON.stringify(cwd)}},'ko',process.env,new AbortController().signal));process.stdout.write(JSON.stringify(results));`;
     const { stdout } = await promisify(execFile)(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', code], { env, timeout: 5000 });
     const results = JSON.parse(stdout);
     await t.test('Git-style acceptance suffix', () => { assert.equal(results[0].options[0]?.insert, 'checkout '); assert.equal(results[0].common, 'che'); });
@@ -119,10 +119,10 @@ test('runtime completion sends the mapped cwd without host environment and never
   try {
     const ko = path.join(cwd, 'ko');
     await writeFile(ko, `#!${process.execPath}\nlet input='';process.stdin.on('data',chunk=>input+=chunk);process.stdin.on('end',()=>{const value=JSON.parse(input.trim());if(process.argv.slice(2).join(' ')!=='api --stream /runtimes/dev/exec'||value.cwd!=='/mapped'||'env' in value||value.argv[0]!=='sh'||value.argv[1]!=='-c'||!value.argv[2].includes('command -v bash')||!value.argv[4].startsWith('cd -- \"$4\"')||value.argv.at(-1)!=='/mapped')process.exit(91);process.stdout.write(JSON.stringify({type:'stdout',data:Buffer.from('4\\0'+'6\\0'+'remote\\0'+'1\\0'+'remote\\0'+'remote \\0').toString('base64')})+'\\n'+JSON.stringify({type:'exit',status:0})+'\\n')});`, { mode: 0o700 });
-    const result = await shellComplete('cat re', 6, { type: 'runtime', name: 'dev', cwd: '/mapped' }, ko, new AbortController().signal);
+    const result = await shellComplete('cat re', 6, { type: 'runtime', name: 'dev', cwd: '/mapped' }, ko, process.env, new AbortController().signal);
     assert.equal(result.options[0]?.insert, 'remote ');
-    assert.deepEqual((await shellComplete('echo h', 6, { type: 'runtime', name: 'missing', cwd }, ko, new AbortController().signal)).options, []);
-    assert.deepEqual((await shellComplete('echo h', 6, { type: 'unavailable' }, ko, new AbortController().signal)).options, []);
+    assert.deepEqual((await shellComplete('echo h', 6, { type: 'runtime', name: 'missing', cwd }, ko, process.env, new AbortController().signal)).options, []);
+    assert.deepEqual((await shellComplete('echo h', 6, { type: 'unavailable' }, ko, process.env, new AbortController().signal)).options, []);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -133,10 +133,10 @@ test('malformed shell records are refused and a cancelled signal starts no exec'
     const records = { outofbounds: ['0', '999', 'a', '1', 'a', 'a', ''], partial: ['0', '7', 'a', '2', 'a', 'a', ''], unsafe: ['0', '6', 'a', '9007199254740992', 'a', 'a', ''], extra: ['0', '5', 'a', '0', 'a', 'a', ''], negative: ['-1', '8', 'a', '1', 'a', 'a', ''], decimal: ['0.0', '7', 'a', '1', 'a', 'a', ''], unterminated: ['0', '12', 'a', '1', 'a', 'a'], '😀': ['1', '4', 'a', '1', 'a', 'a', ''] };
     await writeFile(ko, `#!${process.execPath}\nimport fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'started');let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{const line=JSON.parse(input.trim()).argv.at(-3),records=${JSON.stringify(records)},data=Buffer.from((records[line]??[]).join('\\0'));process.stdout.write(JSON.stringify({type:'stdout',data:data.toString('base64')})+'\\n'+JSON.stringify({type:'exit',status:0})+'\\n')});`, { mode: 0o700 });
     const context = { type: 'runtime' as const, name: 'dev', cwd };
-    for (const line of Object.keys(records)) await t.test(line, async () => assert.deepEqual((await shellComplete(line, line.length, context, ko, new AbortController().signal)).options, []));
+    for (const line of Object.keys(records)) await t.test(line, async () => assert.deepEqual((await shellComplete(line, line.length, context, ko, process.env, new AbortController().signal)).options, []));
     await rm(marker, { force: true });
     const aborted = new AbortController(); aborted.abort();
-    assert.deepEqual((await shellComplete('cancel', 6, context, ko, aborted.signal)).options, []);
+    assert.deepEqual((await shellComplete('cancel', 6, context, ko, process.env, aborted.signal)).options, []);
     await assert.rejects(readFile(marker), { code: 'ENOENT' });
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -147,7 +147,7 @@ test('cancelling a running remote exec ends the completion', async () => {
     const ko = path.join(cwd, 'ko'), marker = path.join(cwd, 'started');
     await writeFile(ko, `#!${process.execPath}\nimport fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'started');process.stdin.resume();setInterval(()=>{},1000);`, { mode: 0o700 });
     const controller = new AbortController();
-    const pending = shellComplete('cancel', 6, { type: 'runtime', name: 'dev', cwd }, ko, controller.signal);
+    const pending = shellComplete('cancel', 6, { type: 'runtime', name: 'dev', cwd }, ko, process.env, controller.signal);
     await pollUntil(() => readFile(marker).then(() => true, () => false), 5000, 'the exec starts');
     controller.abort();
     assert.deepEqual((await pending).options, []);
@@ -159,7 +159,7 @@ test('shell completion caps output but computes common prefix over all matches',
   try {
     await Promise.all(Array.from({ length: 205 }, (_, i) => writeFile(path.join(cwd, `prefix${i}`), '')));
     await writeFile(path.join(cwd, 'prezz'), '');
-    const result = await shellComplete('cat pre', 7, { type: 'host', cwd }, 'ko', new AbortController().signal);
+    const result = await shellComplete('cat pre', 7, { type: 'host', cwd }, 'ko', process.env, new AbortController().signal);
     assert.equal(result.options.length, 200); assert.equal(result.more, 6); assert.equal(result.common, 'pre');
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

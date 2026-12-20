@@ -122,6 +122,7 @@ test("a failed parent publication never publishes a job alone and a lost respons
   const serials: number[] = [];
   const logs: string[] = [];
   const publisher = createPublisher({
+    env: process.env,
     active: true, pane: "pane_1",
     derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: [
       { id: "agents/a", state: "working" },
@@ -158,7 +159,7 @@ test("a lost response cannot suppress a return to the acknowledged empty tree", 
   let committed: string[] = [];
   const sent: string[][] = [];
   const applied = Promise.withResolvers<void>(), lost = Promise.withResolvers<void>();
-  const publisher = createPublisher({ active: true, pane: "pane_1", log: () => {}, derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: live ? [{ id: "agents/a", state: "working" }] : [] }), transport: async (method, path, body) => {
+  const publisher = createPublisher({ env: process.env, active: true, pane: "pane_1", log: () => {}, derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: live ? [{ id: "agents/a", state: "working" }] : [] }), transport: async (method, path, body) => {
     if (path === "/version") return { status: 200, body: JSON.stringify({ status_record_limit: 64, status_record_byte_limit: 262144 }) };
     if (method === "GET") return { status: 200, body: "{}" };
     committed = body?.records.map(record => record.id) ?? [];
@@ -178,7 +179,7 @@ test("changes coalesce while a request is gated and supersede its failed retry",
   let name = "a";
   const sent: string[] = [];
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  const publisher = createPublisher({ active: true, pane: "pane_1", log: () => {}, derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: [{ id: `jobs/${name}`, state: "working" }] }), transport: async (method, path, body) => {
+  const publisher = createPublisher({ env: process.env, active: true, pane: "pane_1", log: () => {}, derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: [{ id: `jobs/${name}`, state: "working" }] }), transport: async (method, path, body) => {
     if (path === "/version") return { status: 200, body: JSON.stringify({ status_record_limit: 64, status_record_byte_limit: 262144 }) };
     if (method === "GET") return { status: 200, body: "{}" };
     const id = body?.records.at(0)?.id;
@@ -197,7 +198,7 @@ test("capacity refusal refreshes preserved records and inactive mode makes no ca
   const budgets: number[] = [];
   let outside = 1, posts = 0, calls = 0;
   let live = false;
-  const publisher = createPublisher({ active: true, pane: "pane_1", retry: async () => {}, log: () => {}, derive: budget => { budgets.push(budget); return { type: "replace_subtrees", roots: ["agents", "jobs"], records: live ? [{ id: "jobs/a", state: "working" }] : [] }; }, transport: async (method, path) => {
+  const publisher = createPublisher({ env: process.env, active: true, pane: "pane_1", retry: async () => {}, log: () => {}, derive: budget => { budgets.push(budget); return { type: "replace_subtrees", roots: ["agents", "jobs"], records: live ? [{ id: "jobs/a", state: "working" }] : [] }; }, transport: async (method, path) => {
     calls++;
     if (path === "/version") return { status: 200, body: JSON.stringify({ status_record_limit: 4, status_record_byte_limit: 262144 }) };
     if (method === "GET") return { status: 200, body: JSON.stringify({ status: { program_status: { records: Array.from({ length: outside }, (_, id) => ({ id: `outside/${id}` })) } } }) };
@@ -215,7 +216,7 @@ test("capacity refusal refreshes preserved records and inactive mode makes no ca
   const reconciled = calls;
   publisher.changed(true); assert.equal(await publisher.drain(), true);
   assert.equal(calls, reconciled + 2, "forced reconciliation reads and posts an equal body");
-  const inactive = createPublisher({ active: false, pane: "", derive: () => { throw Error("inactive derivation"); }, transport: async () => { throw Error("inactive request"); } });
+  const inactive = createPublisher({ env: process.env, active: false, pane: "", derive: () => { throw Error("inactive derivation"); }, transport: async () => { throw Error("inactive request"); } });
   inactive.changed(); assert.equal(await inactive.drain(), true); inactive.close();
 });
 
@@ -279,7 +280,7 @@ test("publication exhaustion is bounded and the next change recovers", async () 
   for (const failure of [{ error: "offline" }, { status: 404, body: "pane not found" }]) {
     let fail = true;
     let attempts = 0;
-    const publisher = createPublisher({ active: true, pane: "pane_1", derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: [] }), log: () => {}, retry: async () => {}, transport: async () => {
+    const publisher = createPublisher({ env: process.env, active: true, pane: "pane_1", derive: () => ({ type: "replace_subtrees", roots: ["agents", "jobs"], records: [] }), log: () => {}, retry: async () => {}, transport: async () => {
       attempts++;
       return fail ? failure : { status: 200, body: JSON.stringify({ status_record_limit: 64, status_record_byte_limit: 262144, status: { program_status: { records: [] } } }) };
     } });

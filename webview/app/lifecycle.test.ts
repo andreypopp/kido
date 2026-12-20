@@ -43,7 +43,7 @@ syncBuiltinESMExports();
   delete env.KO_PANE_TOKEN;
   function start(t: TestContext, args: string[], { surface, openLog }: { surface?: "page" | "terminal"; openLog?: string } = {}) {
     const child = spawn(command, args, { env: { ...env, KO_PANE: surface ? "test-pane" : undefined,
-      KO_TEST_SURFACE: surface, APP_OPEN_LOG: openLog, NODE_OPTIONS: `--import=${hook}` }, stdio: ["pipe", "pipe", "pipe"] });
+      X: "1", KO_TEST_SURFACE: surface, APP_OPEN_LOG: openLog, NODE_OPTIONS: `--import=${hook}` }, stdio: ["pipe", "pipe", "pipe"] });
     let output = "", errors = "";
     child.stdout.setEncoding("utf8").on("data", part => { output += part; });
     child.stderr.setEncoding("utf8").on("data", part => { errors += part; });
@@ -90,8 +90,17 @@ syncBuiltinESMExports();
   }
   const help = await exec(command, ["--help"], { env, timeout: 2000 });
   for (const word of ["Flag", "Alias", "Text", "List", "Mode", "First", "Next", "Tail", "Other"]) assert.match(help.stdout, new RegExp(`${word} help`));
-  assert.doesNotMatch(help.stdout, /http:\/\/|init-only|first init/);
+  assert.doesNotMatch(help.stdout, /http:\/\/|init-only|first init|\bX\b|\btake\b/);
   assert.equal((await exec(command, ["-h"], { env, timeout: 2000 })).stdout, help.stdout);
+
+  await t.test("gives a taken variable only to the declaring init", async t => {
+    const app = start(t, ["--mode=take", "first"], { surface: "page" });
+    await app.wait(/second init/);
+    assert.match(app.output(), /^taken \["1",null,"undefined"\]$/m);
+    assert.match(app.output(), /^other taken \[\]$/m);
+    app.child.stdin.end();
+    assert.deepEqual(await app.closed, [0, null], app.errors());
+  });
 
   const call = (url: string, name: string, args: string[] = []) => fetch(`${url}@rpc/testdata/app/lifecycle/${name}`, {
     method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build },

@@ -22,8 +22,8 @@ export type Program<Req, Picker> = {
 type Bound = Pick<Program<never, never>, 'agentStart' | 'closeDialog' | 'events'> & { run: typeof run; runPicker: typeof runPicker };
 let bound: Bound | undefined;
 
-export function bind<Req, Picker>(p: Program<Req, Picker>): void {
-  bound = {
+export function bind<Req, Picker>(p: Program<Req, Picker>): Bound {
+  return bound = {
     agentStart: p.agentStart, closeDialog: p.closeDialog, events: p.events,
     run(name, scope, ...args) {
       const request = args[0];

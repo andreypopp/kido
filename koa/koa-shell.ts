@@ -5,7 +5,7 @@ import type { ShellCompletion } from './koa-records.ts';
 import type { bashCommand } from './prompt.ts';
 import { output } from './koa-complete.ts';
 
-export async function shellComplete(text: string, caret: number, context: CompletionContext, ko: string, signal: AbortSignal, bang?: ReturnType<typeof bashCommand>): Promise<ShellCompletion> {
+export async function shellComplete(text: string, caret: number, context: CompletionContext, ko: string, env: NodeJS.ProcessEnv, signal: AbortSignal, bang?: ReturnType<typeof bashCommand>): Promise<ShellCompletion> {
   const empty: ShellCompletion = { type: 'shell', from: caret, to: caret, options: [], common: '', more: 0 };
   const prefix = bang?.prefixLength ?? 0, line = text.slice(prefix), pos = caret - prefix;
   if (context.type === 'unavailable' || signal.aborted || line.length > 65536 || !Number.isInteger(pos) || pos < 0 || pos > line.length) return empty;
@@ -17,13 +17,14 @@ export async function shellComplete(text: string, caret: number, context: Comple
       const stop = new AbortController(), chunks: Buffer[] = [];
       let size = 0;
       const result = await runtimeExec(ko, context.name, {
+        env,
         argv: ['sh', '-c', 'shell=$(command -v bash 2>/dev/null) || shell=sh; script=$1; shift; exec "$shell" -lc "$script" koa-complete "$@"', 'koa-complete', 'cd -- "$4" || exit 1; exec sh -c "$1" koa-complete "$1" "$2" "$3"', ...args, context.cwd],
         cwd: context.cwd, signal: AbortSignal.any([signal, stop.signal]),
         onStdout(data) { size += data.length; if (size > 1024 * 1024) stop.abort(); else chunks.push(data); },
       });
       if (stop.signal.aborted || result.end.type !== 'exit' || result.end.code !== 0) return empty;
       body = Buffer.concat(chunks);
-    } else body = await output('/bin/sh', ['-c', script, 'koa-complete', ...args], signal, context.cwd);
+    } else body = await output('/bin/sh', ['-c', script, 'koa-complete', ...args], env, signal, context.cwd);
     if (!body || signal.aborted) return empty;
     const fields = new TextDecoder('utf-8', { fatal: true }).decode(body).split('\0');
     if (![fields[0], fields[1], fields[3]].every(value => /^(0|[1-9][0-9]*)$/.test(value ?? ''))) return empty;

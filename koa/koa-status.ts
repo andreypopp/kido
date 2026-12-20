@@ -122,6 +122,7 @@ type Publication =
   | { type: "closed" };
 
 export function createPublisher(options: {
+  env: NodeJS.ProcessEnv;
   active: boolean;
   pane: string;
   derive(budget: number, bytes: number): Replacement;
@@ -129,7 +130,7 @@ export function createPublisher(options: {
   retry?(ms: number): Promise<void>;
   log?(message: string): void;
 }) {
-  const transport = options.transport ?? apiCall;
+  const transport = options.transport ?? ((method, path, body) => apiCall(options.env, method, path, body));
   const log = options.log ?? (message => { process.stderr.write(`koa: ${message}\n`); });
   let state: Publication = { type: "idle" };
   let revision = 0, acknowledged = 0;
@@ -235,7 +236,7 @@ export function createPublisher(options: {
       close();
       if (!options.active) return;
       const body: Replacement = { type: "replace_subtrees", roots: ["topic", "z"], records: [] };
-      const result = spawnSync(ko, apiArgs("POST", `/panes/${options.pane}/status`, body), { timeout: 1000, input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+      const result = spawnSync(ko, apiArgs("POST", `/panes/${options.pane}/status`, body), { env: options.env, timeout: 1000, input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
       if (result.error || result.status !== 0) log(`status exit cleanup failed: ${result.error ? errorText(result.error) : result.stderr.trim()}`);
     },
   };

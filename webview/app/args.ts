@@ -1,7 +1,7 @@
 type Item = { help: string };
 type Option = Item & { short?: string } & ({ type: "flag" } | { type: "value" | "values"; value: string });
 type Positional = Item & { name: string; type: "one" | "optional" | "rest" };
-export type ArgSpec = { options?: Record<string, Option>; positionals?: readonly Positional[] };
+export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[] };
 export type Args<S extends ArgSpec> = {
   [K in keyof S["options"]]: S["options"][K] extends { type: "flag" } ? boolean
     : S["options"][K] extends { type: "values" } ? string[] : string | undefined;

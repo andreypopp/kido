@@ -60,7 +60,7 @@ test('each path click opens a new float beside the draft; missing paths warn and
   const f = await editing(t);
   const file = join(f.app.cwd, 'review.ts');
   await writeFile(file, 'review');
-  const open = (text: string | { path: string }) => withEnv({ KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: f.panes, PATH: `${f.dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, { type: 'host', cwd: f.app.cwd }, f.app.agentDir, 'pane_1', () => true, () => 'preview-token'));
+  const open = (text: string | { path: string }) => withEnv({ KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: f.panes, PATH: `${f.dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, { type: 'host', cwd: f.app.cwd }, f.app.agentDir, 'pane_1', process.env, () => true, () => 'preview-token'));
   await writeFile(join(f.app.cwd, 'binary.pdf'), Buffer.from([0, 1, 2]));
   assert.deepEqual(await open('binary.pdf'), { type: 'preview', token: 'preview-token' });
   const browser = await f.app.call('editorPath', { text: 'review.ts' });

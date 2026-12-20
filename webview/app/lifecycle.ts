@@ -4,7 +4,15 @@ import { restartCommand, rpcAdmission, serve, stopWatching, type RestartMode } f
 
 export { UsageError, type Args, type ArgSpec };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
-export type Init = { view: Webview; argv: readonly string[] };
+export type Init = {
+  view: Webview;
+  argv: readonly string[];
+  taken: Readonly<Record<string, string | undefined>>;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  tty: boolean;
+  write(text: string): void;
+};
 export type Teardown = (reason: StopReason) => void | Promise<void>;
 export type Lifecycle = { stop?: Teardown; restart?: () => { args: string[]; env: Record<string, string> } };
 type Callback = (args: never, ctx: Init) => Promise<void | Lifecycle>;
@@ -107,6 +115,14 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => { void shutdown?.({ reason: signal === "SIGINT" ? "user" : "shutdown" }); });
   }
+  const prepared = inits.map(({ spec, run }) => {
+    const values: Record<string, string | undefined> = Object.create(null);
+    for (const name of spec.take ?? []) {
+      values[name] = process.env[name];
+      delete process.env[name];
+    }
+    return { run, taken: values };
+  });
   opening = serve({ target: parsed.browser ? "browser" : undefined, admission: admission.wait });
   try {
     const view = await opening;
@@ -118,10 +134,10 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
       if (stopping) return;
       process.stdout.write(`${view.url}\n`);
     }
-    const ctx: Init = { view, argv: parsed.argv };
+    const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env: process.env, cwd: process.cwd(), tty: !!process.stdout.isTTY, write: text => { process.stdout.write(text); } };
     let answer: Lifecycle["restart"];
-    for (const [i, init] of inits.entries()) {
-      const lifecycle = await init.run(parsed.args[i] as never, ctx);
+    for (const [i, init] of prepared.entries()) {
+      const lifecycle = await init.run(parsed.args[i] as never, { ...ctx, taken: init.taken });
       if (stopping) return;
       if (lifecycle?.restart) {
         if (answer) throw new Error("A restart callback is already registered");

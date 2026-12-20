@@ -15,7 +15,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   t.after(() => f.restore());
   await writeFile(join(dir, 'review.ts'), 'runtime');
   const context = { type: 'runtime', name: 'dev', cwd: dir } as const;
-  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', () => true, () => 'preview-token'));
+  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', process.env, () => true, () => 'preview-token'));
   f.setRuntimes({ dev: { cwd: dir, env: { HOME: dir, EDITOR: '/bin/nvim -u NONE' } } });
   const result = await open('~/review.ts:12:3');
   const execs = f.execLog();

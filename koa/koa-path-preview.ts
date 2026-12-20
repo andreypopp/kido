@@ -9,7 +9,7 @@ export function textual(head: Uint8Array): boolean {
   try { new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: true }); return true; } catch { return false; }
 }
 
-export function pathPreviews(now = Date.now) {
+export function pathPreviews(env: NodeJS.ProcessEnv, now = Date.now) {
   const entries = new Map<string, { path: string; name: string; owner: object; context: Exclude<CompletionContext, { type: 'unavailable' }>; session: string | undefined; expires: number }>();
   return {
     add(path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, session: string | undefined, name: string, owner: object): string {
@@ -25,11 +25,12 @@ export function pathPreviews(now = Date.now) {
       if (entry.session !== session || entry.owner !== owner) throw Error('Preview is not available in this session');
       const { path, context, name } = entry;
       if (context.type === 'host') return fileBlob(path, name);
-      const ko = findOnPath('ko');
+      const ko = findOnPath('ko', env.PATH ?? '');
       if (!ko) throw Error('The runtime is not up');
       const stop = new AbortController(), chunks: Uint8Array<ArrayBuffer>[] = [];
       let size = 0;
       const result = await runtimeExec(ko, context.name, {
+        env,
         argv: ['sh', '-lc', 'cd -- "$1" && test -f "$2" && cat -- "$2"', 'sh', context.cwd, path],
         signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
         onStdout(data) {

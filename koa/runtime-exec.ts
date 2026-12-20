@@ -31,14 +31,15 @@ export function lineReader(hold: { partial: Buffer }, onLine: (line: string) => 
   };
 }
 
-export function openStream(ko: string, path: string, stderr: "pipe" | "ignore" = "ignore"): ChildProcess {
-  const child = spawn(ko, ["api", "--stream", path], { stdio: ["pipe", "pipe", stderr], env: process.env });
+export function openStream(ko: string, path: string, env: NodeJS.ProcessEnv, stderr: "pipe" | "ignore" = "ignore"): ChildProcess {
+  const child = spawn(ko, ["api", "--stream", path], { stdio: ["pipe", "pipe", stderr], env });
   child.on("error", () => {});
   child.stdin?.on("error", () => {});
   return child;
 }
 
 export type ExecOptions = {
+  env: NodeJS.ProcessEnv;
   onSpawn?: (child: ChildProcess, completion: Promise<ExecResult>) => void;
   argv: string[];
   cwd?: string;
@@ -50,7 +51,7 @@ export type ExecOptions = {
 
 export function runtimeExec(ko: string, runtime: string, opts: ExecOptions): Promise<ExecResult> {
   if (opts.signal?.aborted) return Promise.reject(new Error("aborted"));
-  const child = openStream(ko, `/runtimes/${runtime}/exec`, "pipe");
+  const child = openStream(ko, `/runtimes/${runtime}/exec`, opts.env, "pipe");
   const completion = new Promise<ExecResult>((resolve, reject) => {
     const stdin = child.stdin;
     let ended: ExecResult | Error | undefined;
@@ -120,9 +121,9 @@ export function runtimeExec(ko: string, runtime: string, opts: ExecOptions): Pro
   return completion;
 }
 
-export async function runCommand(command: string, args: string[], opts: { timeoutMs: number; env?: NodeJS.ProcessEnv; input?: string } = { timeoutMs: KO_TIMEOUT_MS }): Promise<RunResult> {
+export async function runCommand(command: string, args: string[], opts: { timeoutMs: number; env: NodeJS.ProcessEnv; input?: string }): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: opts.env ?? process.env });
+    const child = spawn(command, args, { stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: opts.env });
     if (opts.input !== undefined) {
       child.stdin?.on("error", () => {});
       child.stdin?.end(opts.input);
@@ -159,8 +160,8 @@ export const apiArgs = (method: string, path: string, body: unknown): string[] =
   path,
 ];
 
-export async function apiCall(method: string, path: string, body?: unknown, timeoutMs = KO_TIMEOUT_MS): Promise<Reply> {
-  const res = await runCommand("ko", apiArgs(method, path, body), { timeoutMs, input: body === undefined ? undefined : JSON.stringify(body) });
+export async function apiCall(env: NodeJS.ProcessEnv, method: string, path: string, body?: unknown, timeoutMs = KO_TIMEOUT_MS): Promise<Reply> {
+  const res = await runCommand("ko", apiArgs(method, path, body), { timeoutMs, env, input: body === undefined ? undefined : JSON.stringify(body) });
   if (res.ok) return { status: 200, body: res.raw };
   const status = /ko api: HTTP (\d+)/.exec(res.err)?.[1];
   return status ? { status: Number(status), body: res.out.trim() } : { error: res.error };

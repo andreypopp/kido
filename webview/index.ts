@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createServer, request, STATUS_CODES, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import type { Readable } from "node:stream";
 import type { Socket } from "node:net";
 import type { components } from "./ko-api.d.ts";
 
@@ -12,7 +13,7 @@ export type Surface = components["schemas"]["Surface"];
 type RootSet = Extract<components["schemas"]["StatusReport"], { type: "set" }>;
 export type RootStatus = RootSet extends infer T ? T extends RootSet ? Omit<T, "id" | "type"> : never : never;
 type StatusLine = Extract<components["schemas"]["ServeOut"], { type: "surface" | "supported" }>;
-type Options = { ko?: string; target?: "pane" | "browser"; timeoutMs?: number };
+type Options = { ko?: string; target?: "pane" | "browser"; timeoutMs?: number; env?: NodeJS.ProcessEnv; lifetime?: Readable };
 
 export type Webview = {
   readonly url?: string;
@@ -41,6 +42,8 @@ function stderrTail(child: ChildProcess): () => string {
 export function webview(server: Server, options: Options & { target: "browser" }): Promise<Webview>;
 export function webview(server: Server, options?: Options): Promise<Webview | null>;
 export async function webview(server: Server, options: Options = {}): Promise<Webview | null> {
+  const env = options.env ?? process.env;
+  const lifetime = options.lifetime ?? process.stdin;
   const timeoutMs = options.timeoutMs === undefined ? 5000 : options.timeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw new Error("timeoutMs must be a positive timer duration");
   const dir = mkdtempSync(join(tmpdir(), "kido-webview-"));
@@ -88,9 +91,9 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   const end = () => { if (!ended && !closed) { ended = true; events.emit("end"); } };
   const consume = () => {};
   const watchLifetime = () => {
-    process.stdin.on("data", consume);
-    process.stdin.once("end", end);
-    if (process.stdin.readableEnded) end();
+    lifetime.on("data", consume);
+    lifetime.once("end", end);
+    if (lifetime.readableEnded) end();
   };
   let shown: { path: string | undefined } | undefined;
   let closed = false;
@@ -106,7 +109,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     return () => clearTimeout(timer);
   };
   const command = (executable: string, args: string[], stdio: "ignore" | ["ignore", "inherit", "pipe"] | ["pipe", "ignore", "pipe"], budget = timeoutMs, input?: string) => new Promise<void>((resolve, reject) => {
-    const child = spawn(executable, args, { stdio });
+    const child = spawn(executable, args, { stdio, env });
     const stderr = stderrTail(child);
     child.stdin?.on("error", () => {});
     if (input !== undefined) child.stdin?.end(input);
@@ -128,14 +131,14 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   let inboxBackoff = 0;
   const answered = new Map<string, components["schemas"]["StreamRequest"]["type"]>();
   const panePath = () => {
-    const pane = process.env.KO_PANE;
+    const pane = env.KO_PANE;
     if (!pane) throw new Error("webview pane API requires KO_PANE");
     return `/panes/${pane}`;
   };
   const openInbox = () => {
     if (closed) throw new Error("webview is closed");
     if (transport.kind === "browser" || inbox || inboxRestart) return;
-    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"], env });
     inbox = child;
     own(child, "bridge", () => { void stop(child); });
     child.stdin.on("error", () => {});
@@ -176,8 +179,8 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     for (const socket of sockets) socket.destroy();
     server.off("connection", track);
     rmSync(dir, { recursive: true, force: true });
-    process.stdin.off("data", consume); process.stdin.off("end", end);
-    if (surface?.type === "page") process.stdin.pause();
+    lifetime.off("data", consume); lifetime.off("end", end);
+    if (surface?.type === "page") lifetime.pause();
     events.removeAllListeners(); process.off("exit", cleanup);
   };
   process.once("exit", cleanup);
@@ -263,7 +266,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     const pane = transport;
     const start = (initial: boolean) => new Promise<boolean>((resolve, reject) => {
       if (closed) { resolve(false); return; }
-      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe" });
+      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe", env });
       let ready = false, ended = false;
       let failure: Error | undefined;
       const stderr = stderrTail(bridge);

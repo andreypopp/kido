@@ -51,7 +51,7 @@ test("the stream acks what it delivered once, acks a repeat without delivering i
   try {
     fx.setPanes([selfPane()]);
     const r = recorder();
-    const inbox = openInbox("ko", "pane_1", r.dispatch, async () => {});
+    const inbox = openInbox("ko", "pane_1", process.env, r.dispatch, async () => {});
     await pollUntil(() => fx.streamOpens("/panes/pane_1/messages") === 1, 2000, "the stream");
     fx.feed({ id: "once-0001", kind: "user", text: "hello", record: "", from: { type: "user" } });
     await pollUntil(() => fx.acks().length === 1, 2000, "the ack");

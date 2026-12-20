@@ -6,6 +6,7 @@ import type { NotifyLevel } from "./koa-records.ts";
 import { createFloat, placeFloat, type FloatEnd } from "./koa-float.ts";
 import { findOnPath, KO_TIMEOUT_MS, runtimeExec } from "./runtime-exec.ts";
 import type { Api } from './koa-program.ts';
+import type { HostFacts } from "./koa-agents.ts";
 import type { CompletionContext } from "./completion-context.ts";
 import { pathToken } from "./path-token.ts";
 import { fileBlob } from './koa-file.ts';
@@ -46,11 +47,11 @@ export function pathEditorCommand(argv: string[], path: string, line?: number): 
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Awaited<ReturnType<Api['editorPath']>>> {
+export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, env: NodeJS.ProcessEnv, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Awaited<ReturnType<Api['editorPath']>>> {
   const text = typeof input === 'string' ? input : input.path;
   const warn = (reason: string) => ({ type: 'warning' as const, text: `${text}: ${reason}` });
   const token: ReturnType<typeof pathToken> = typeof input === 'string' ? pathToken(input) : input;
-  const ko = findOnPath("ko");
+  const ko = findOnPath("ko", env.PATH ?? "");
   if (!token || !ko) return warn('cannot open the editor');
   let argv: string[], cwd: string, runtime: string | undefined;
   switch (context.type) {
@@ -70,7 +71,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
         }
       } catch (error) { return warn(isRecord(error) && error.code === 'ENOENT' ? 'no such file' : errorText(error)); }
       if (!valid()) return warn('the session changed');
-      argv = [ko, 'shell', '--', 'sh', '-c', 'k=$1; shift; "$@"; ' + keepFailedPath, 'sh', ko, ...pathEditorCommand(editorCommand(agentDir, cwd, process.env), path, token.line)];
+      argv = [ko, 'shell', '--', 'sh', '-c', 'k=$1; shift; "$@"; ' + keepFailedPath, 'sh', ko, ...pathEditorCommand(editorCommand(agentDir, cwd, env), path, token.line)];
       break;
     }
     case 'runtime': {
@@ -79,6 +80,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
       let bytes = 0;
       try {
         const result = await runtimeExec(ko, runtime, {
+          env,
           argv: ['sh', '-lc', 'cd -- "$2" || exit 2; p=$1; case "$p" in "~") p=$HOME;; "~/"*) p=$HOME/${p#??};; esac; case "$p" in /*) ;; *) p=$PWD/$p;; esac; printf "%s\\000%s\\000" "${EDITOR:-vi}" "$p"; test -e "$p" || exit 1; if test -d "$p"; then printf "d\\000"; elif test -f "$p"; then printf "f\\000"; head -c 8192 -- "$p"; else printf "d\\000"; fi', 'sh', token.path, cwd],
           signal: AbortSignal.any([AbortSignal.timeout(KO_TIMEOUT_MS), stop.signal]),
           onStdout(data) { bytes += data.length; if (bytes > 65536) stop.abort(); else chunks.push(data); },
@@ -97,17 +99,18 @@ export async function openPathEditor(input: string | { path: string }, context: 
     }
   }
   if (!valid()) return warn('the session changed');
-  const placed = await placeFloat({ command: { type: 'argv', argv }, ...(runtime ? { runtime } : { cwd }), parent: self, fixed_title: text, close_confirm: 'never' }, self, valid);
+  const placed = await placeFloat({ command: { type: 'argv', argv }, ...(runtime ? { runtime } : { cwd }), parent: self, fixed_title: text, close_confirm: 'never' }, self, env, valid);
   return 'error' in placed ? warn(placed.error) : { type: 'opened', pane: placed.pane };
 }
 
 const clean = (text: string) => text.replace(/^\uFEFF/, "").replace(/\n$/, "");
 
-export function koaEditor(options: { agentDir: string; cwd: () => string; session: () => string | undefined; name: () => string; replace(text: string): void; notify(text: string, level: NotifyLevel): void; changed(): void }) {
+export function koaEditor(options: { facts: Pick<HostFacts, "env" | "pane" | "runtime">; agentDir: string; cwd: () => string; session: () => string | undefined; name: () => string; replace(text: string): void; notify(text: string, level: NotifyLevel): void; changed(): void }) {
+  const { env, pane, runtime } = options.facts;
   let current: Open | undefined;
   let opening: Promise<{ pane: string } | { error: string }> | undefined;
   let preparing: { cancelled: boolean; session: string | undefined; editor: string } | undefined;
-  const float = createFloat({ label: "Editor", notify: options.notify, changed: options.changed });
+  const float = createFloat({ env, label: "Editor", notify: options.notify, changed: options.changed });
   const outcome = async (open: Open, end: FloatEnd): Promise<{ notice?: Notice; text?: string }> => {
     switch (end.type) {
       case "removed": return { notice: REMOVED };
@@ -163,12 +166,12 @@ export function koaEditor(options: { agentDir: string; cwd: () => string; sessio
       if (view?.type === 'open') return Promise.resolve({ pane: view.pane });
       if (preparing && opening) return opening;
       if (float.busy() || current) return Promise.resolve({ error: "The editor is busy" });
-      const self = process.env.KO_PANE;
+      const self = pane;
       if (!self) return Promise.resolve({ error: "C-g needs a ko pane" });
-      if (process.env.KO_RUNTIME) return Promise.resolve({ error: "C-g cannot open an editor from inside a runtime" });
-      const ko = findOnPath("ko");
+      if (runtime) return Promise.resolve({ error: "C-g cannot open an editor from inside a runtime" });
+      const ko = findOnPath("ko", env.PATH ?? "");
       if (!ko) return Promise.resolve({ error: "ko is not on PATH" });
-      opening = start(text, self, ko, editorCommand(options.agentDir, options.cwd(), process.env));
+      opening = start(text, self, ko, editorCommand(options.agentDir, options.cwd(), env));
       options.changed();
       return opening;
     },

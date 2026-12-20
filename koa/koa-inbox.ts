@@ -75,7 +75,7 @@ export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Prom
   }
 }
 
-export function openInbox(ko: string, pane: string, dispatch: Dispatch, gate: () => Promise<void>): Inbox {
+export function openInbox(ko: string, pane: string, env: NodeJS.ProcessEnv, dispatch: Dispatch, gate: () => Promise<void>): Inbox {
   const ring: string[] = [];
   let child: ChildProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -107,13 +107,13 @@ export function openInbox(ko: string, pane: string, dispatch: Dispatch, gate: ()
   const open = (): void => {
     timer = undefined;
     if (!active) return;
-    const next = openStream(ko, `/panes/${pane}/messages`);
+    const next = openStream(ko, `/panes/${pane}/messages`, env);
     child = next;
     next.stdout?.on("data", lineReader({ partial: Buffer.alloc(0) }, line => { backoff = 0; onLine(line); }));
     const exited = (): void => {
       if (child === next) child = undefined;
       if (!active || timer) return;
-      backoff = reconnectBackoff(backoff);
+      backoff = reconnectBackoff(backoff, env);
       timer = later(open, backoff);
       timer.unref();
     };

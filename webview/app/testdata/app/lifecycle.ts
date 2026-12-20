@@ -1,4 +1,5 @@
 "use server";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import * as app from "ko:app";
 
@@ -19,7 +20,11 @@ onInit({ options: {
   { type: "one", name: "first", help: "First help" },
   { type: "optional", name: "next", help: "Next help" },
   { type: "rest", name: "tail", help: "Tail help" },
-] }, async (args, { argv, view }) => {
+], take: ["X"] }, async (args, { argv, view, taken, env }) => {
+  if (args.mode === "take") {
+    const child = execFileSync(process.execPath, ["-p", "String(process.env.X)"], { encoding: "utf8" }).trim();
+    console.log("taken", JSON.stringify([taken.X, env.X, child]));
+  }
   if (process.env.APP_OPEN_LOG && (await readFile(process.env.APP_OPEN_LOG, "utf8")).trim() !== view.url) throw new Error("Browser did not open before init");
   [true, true, true, true, true, true] satisfies [Equal<typeof args.flag, boolean>, Equal<typeof args.text, string | undefined>,
     Equal<typeof args.list, string[]>, Equal<typeof args.first, string>, Equal<typeof args.next, string | undefined>, Equal<typeof args.tail, string[]>];
@@ -41,7 +46,8 @@ onInit({ options: {
     },
   };
 });
-onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args, { argv }) => {
+onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args, { argv, taken }) => {
+  if (argv.includes("--mode=take")) console.log("other taken", JSON.stringify(Object.keys(taken)));
   if ("flag" in args) throw new Error("Foreign option");
   if (argv.includes("--mode=fail")) throw new Error("Init failed");
   if (argv.includes("--mode=usage")) throw new UsageError("Invalid combination");

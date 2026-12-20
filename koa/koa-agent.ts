@@ -30,8 +30,8 @@ const ENTRY_ENDED = "koa.ended";
 type SendKind = Api["SendKind"];
 
 
-const apiCallSync = (method: string, path: string, body: unknown): void => {
-  spawnSync("ko", apiArgs(method, path, body), { timeout: 1000, input: JSON.stringify(body), stdio: ["pipe", "ignore", "ignore"] });
+const apiCallSync = (env: NodeJS.ProcessEnv, method: string, path: string, body: unknown): void => {
+  spawnSync("ko", apiArgs(method, path, body), { env, timeout: 1000, input: JSON.stringify(body), stdio: ["pipe", "ignore", "ignore"] });
 };
 
 const apiBody = (reply: Reply): string | undefined => ("error" in reply || reply.status !== 200 ? undefined : reply.body);
@@ -60,8 +60,8 @@ function isRuntimeInfo(value: unknown): value is Api["RuntimeInfo"] {
   return isRecord(value) && typeof value.name === "string" && Array.isArray(value.paths) && (value.koa === "host" || value.koa === "runtime") && isRecord(value.state);
 }
 
-async function fetchRuntime(name: string): Promise<Api["RuntimeInfo"] | { error: string }> {
-  const answer = await apiCall("GET", `/runtimes/${name}`);
+async function fetchRuntime(env: NodeJS.ProcessEnv, name: string): Promise<Api["RuntimeInfo"] | { error: string }> {
+  const answer = await apiCall(env, "GET", `/runtimes/${name}`);
   const info = apiJson(answer);
   return isRuntimeInfo(info) ? info : { error: apiError(answer).message };
 }
@@ -72,8 +72,8 @@ function isErrorKind(value: unknown): value is Api["Error"]["kind"] {
   return typeof value === "string" && ERROR_KINDS.includes(value);
 }
 
-async function listPanesResult(timeoutMs = KO_TIMEOUT_MS): Promise<{ ok: boolean; panes: PaneInfo[] }> {
-  const body = apiBody(await apiCall("GET", "/layout", undefined, timeoutMs));
+async function listPanesResult(env: NodeJS.ProcessEnv, timeoutMs = KO_TIMEOUT_MS): Promise<{ ok: boolean; panes: PaneInfo[] }> {
+  const body = apiBody(await apiCall(env, "GET", "/layout", undefined, timeoutMs));
   if (body === undefined) return { ok: false, panes: [] };
   try {
     const layout: Api["LayoutPanes"] = JSON.parse(body);
@@ -130,7 +130,7 @@ const STREAM_CUSTOM_TYPE = "ko-stream";
 export const PARENT_GUIDANCE =
   "\n\nThe child stays alive after it reports. End it with stop_agent when you need nothing more from it. To continue it, use message_agent.";
 
-const envMs = (key: string, fallback: number): number => Number(process.env[key]) || fallback;
+const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
 
 const reply = (text: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text }], details });
 
@@ -193,6 +193,7 @@ type JobOutput = {
   stream: { held: number; lines: string[]; dropped: number; cut: boolean; split: SplitState; carry: Buffer; timer: NodeJS.Timeout | null; lastBatch: number };
 };
 export type Job = {
+  env: NodeJS.ProcessEnv;
   topic?: TopicId;
   id: string;
   command: string;
@@ -228,6 +229,7 @@ class MovedToJob extends Error {
   }
 }
 export type JobRegistry = {
+  env: NodeJS.ProcessEnv;
   maxLines: number;
   session: string;
   stopAll(): string[];
@@ -265,7 +267,7 @@ function validateJobTimeout(timeout: number | undefined): void {
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0 || timeout * 1000 > 2147483647)) throw new Error("Invalid timeout: must be a finite positive number of seconds within the timer limit");
 }
 
-const jobKillMs = (): number => envMs("KO_JOB_KILL_MS", 5000);
+const jobKillMs = (env: NodeJS.ProcessEnv): number => envMs(env, "KO_JOB_KILL_MS", 5000);
 
 function armJobDeadline(job: Job, seconds: number, at = performance.now() + seconds * 1000): void {
   if (job.deadline) clearTimeout(job.deadline);
@@ -298,13 +300,13 @@ function stopJob(job: Job, end: JobEnd = { type: "stopped" }): void {
       job.where.child.once("exit", closeReaders);
       signalJob(job, "SIGKILL");
     } else closeReaders();
-  }, jobKillMs());
+  }, jobKillMs(job.env));
   timer.unref();
   job.stopping = { end, timer, discarded: false };
 }
 
-async function waitJobs(jobs: Job[]): Promise<boolean> {
-  await Promise.race([Promise.all(jobs.map((job) => job.closed)), sleep(2 * jobKillMs())]);
+async function waitJobs(jobs: Job[], env: NodeJS.ProcessEnv): Promise<boolean> {
+  await Promise.race([Promise.all(jobs.map((job) => job.closed)), sleep(2 * jobKillMs(env))]);
   return jobs.every((job) => job.state.type === "ended");
 }
 
@@ -320,10 +322,10 @@ function pruneJobs(registry: JobRegistry): void {
   }
 }
 
-function createJobRegistry(session: string, maxLines: number): JobRegistry {
+function createJobRegistry(env: NodeJS.ProcessEnv, session: string, maxLines: number): JobRegistry {
   const jobs = new Map<string, Job>();
   const registry: JobRegistry = {
-    session, jobs, owner: null, maxLines,
+    env, session, jobs, owner: null, maxLines,
     stopAll() {
       const live = [...jobs.values()].filter((job) => job.state.type !== "ended");
       for (const job of live) {
@@ -348,13 +350,14 @@ export type JobSink = {
 };
 
 // The jobs of one agent live as long as the agent: a reload replaces the extension that delivers their notices, not them.
-export function createJobs(sdk: Pick<PiSdk, 'DEFAULT_MAX_LINES' | 'truncateTail'>, options: { changed(): void; path: (job: BackgroundJob) => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
-  const registry = createJobRegistry("", sdk.DEFAULT_MAX_LINES);
+export function createJobs(sdk: Pick<PiSdk, 'DEFAULT_MAX_LINES' | 'truncateTail'>, options: { env: NodeJS.ProcessEnv; changed(): void; path: (job: BackgroundJob) => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
+  const { env } = options;
+  const registry = createJobRegistry(env, "", sdk.DEFAULT_MAX_LINES);
   let working = false;
   const recordOf = (record: string): BackgroundJob | undefined => {
     return [...registry.jobs.values()].find((job): job is BackgroundJob => isBackgroundJob(job) && job.state.type === "running" && options.path(job) === record);
   };
-  const interval = (): number => envMs("KO_STREAM_INTERVAL_MS", 5000);
+  const interval = (): number => envMs(env, "KO_STREAM_INTERVAL_MS", 5000);
   const untilDue = (stream: BackgroundJob["mode"]["stream"]): number => stream.lastBatch + interval() - performance.now();
   const background = (): BackgroundJob[] => [...registry.jobs.values()].filter(isBackgroundJob);
   const flush = (job: BackgroundJob): void => {
@@ -567,6 +570,7 @@ function observeJob(registry: JobRegistry, where: Job["where"], command: string,
   let id: string;
   do { id = "j" + randomBytes(6).readUIntBE(0, 6).toString(36).padStart(7, "0").slice(-7); } while (registry.jobs.has(id));
   const job: Job = {
+    env: registry.env,
     id, command, startedAt: new Date().toISOString(), where, tail: Buffer.alloc(0), producedBytes: 0,
     mode: { type: "foreground", call: null }, state: { type: "running" }, deadline: null, stopping: null, closed: Promise.resolve(),
   };
@@ -605,11 +609,11 @@ function promoteJob(registry: JobRegistry, job: Job, origin: JobOutput["origin"]
   return moved;
 }
 
-function getShellEnv(agentDir: string): NodeJS.ProcessEnv {
+function getShellEnv(agentDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const bin = join(agentDir, "bin");
-  const key = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-  const path = process.env[key] ?? "";
-  return { ...process.env, [key]: path.split(delimiter).filter(Boolean).includes(bin) ? path : [bin, path].filter(Boolean).join(delimiter) };
+  const key = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  const path = env[key] ?? "";
+  return { ...env, [key]: path.split(delimiter).filter(Boolean).includes(bin) ? path : [bin, path].filter(Boolean).join(delimiter) };
 }
 
 function localCompletion(child: ChildProcess): Promise<ExecResult> {
@@ -623,7 +627,7 @@ function localCompletion(child: ChildProcess): Promise<ExecResult> {
 function localJob(sdk: Pick<PiSdk, 'getAgentDir' | 'SHELL_COMMAND_ENV_VAR'>, registry: JobRegistry, shell: ReturnType<PiSdk['getShellConfig']>, command: string, cwd: string, options: Parameters<JobOperations["exec"]>[2]): ReturnType<BashOperations["exec"]> {
   if (options.signal?.aborted) return Promise.reject(new Error("aborted"));
   const stdin = shell.commandTransport === "stdin";
-  const env = options.env ?? getShellEnv(sdk.getAgentDir());
+  const env = options.env ?? getShellEnv(sdk.getAgentDir(), registry.env);
   const child = spawn(shell.shell, stdin || shell.commandTransport === "env" ? shell.args : [...shell.args, command], { cwd, env: shell.commandTransport === "env" ? { ...env, [sdk.SHELL_COMMAND_ENV_VAR]: command } : env, detached: true, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
   if (stdin) { child.stdin?.on("error", () => {}); child.stdin?.end(command); }
   const observed = observeJob(registry, { type: "local", child }, command, options, localCompletion(child));
@@ -640,6 +644,7 @@ async function routedJob(registry: JobRegistry, r: Routed, command: string, cwd:
   let start: Parameters<JobOperations["exec"]>[2] | null = options;
   let observed: ReturnType<typeof observeJob> | undefined;
   void runtimeExec(r.ko, runtime, {
+    env: registry.env,
     argv: [shell, "-lc", command], cwd: toRuntime(r, cwd),
     onSpawn(child, completion) {
       if (start) observed = observeJob(registry, { type: "routed", runtime, child }, command, start, completion);
@@ -806,8 +811,8 @@ function validateModelRows(argument: string, rows: ModelRow[]): string | null {
   return `model ${quote(argument)} is not a model of a configured provider; configured: ${configuredList}`;
 }
 
-async function gitCommonDir(cwd: string): Promise<string | undefined> {
-  const env = { ...process.env };
+async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const env = { ...treeEnv };
   delete env.GIT_DIR;
   delete env.GIT_COMMON_DIR;
   delete env.GIT_WORK_TREE;
@@ -836,6 +841,7 @@ const SIGNAL_NUMBERS: Record<Exclude<Api["ExitSignal"], "OTHER">, number> = { HU
 type PathMap = Api["PathMap"];
 
 type Routed = {
+  env: NodeJS.ProcessEnv;
   name: string;
   ko: string;
   hostCwd: string;
@@ -863,10 +869,11 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   });
 }
 
-async function execRun(r: Pick<Routed, "ko" | "name">, opts: ExecOptions): Promise<Run> {
+async function execRun(r: Pick<Routed, "ko" | "name" | "env">, opts: Omit<ExecOptions, "env">): Promise<Run> {
   const out: Buffer[] = [];
   const err: Buffer[] = [];
   const { end } = await runtimeExec(r.ko, r.name, {
+    env: r.env,
     ...opts,
     onStdout: (data) => {
       out.push(data);
@@ -882,7 +889,7 @@ async function execRun(r: Pick<Routed, "ko" | "name">, opts: ExecOptions): Promi
 
 const commandFailure = (run: Pick<Run, "err" | "exitCode">, program: string): Error => new Error(run.err.toString("utf8").trim() || `${program} exited with ${run.exitCode}`);
 
-async function execChecked(r: Pick<Routed, "ko" | "name">, opts: ExecOptions): Promise<Run> {
+async function execChecked(r: Pick<Routed, "ko" | "name" | "env">, opts: Omit<ExecOptions, "env">): Promise<Run> {
   const run = await execRun(r, opts);
   if (run.exitCode !== 0) throw commandFailure(run, opts.argv[0] ?? "command");
   return run;
@@ -912,16 +919,16 @@ while :; do
   d=$(dirname -- "$d")
 done`;
 
-async function readRuntimeContext(ko: string, name: string, cwd: string | undefined): Promise<{ cwd: string; contextFiles: Routed["contextFiles"] }> {
-  const run = await execChecked({ ko, name }, { argv: ["sh", "-c", CONTEXT_SCRIPT, "sh", ...(cwd === undefined ? [] : [cwd])], ...(cwd === undefined ? {} : { cwd }) });
+async function readRuntimeContext(ko: string, name: string, env: NodeJS.ProcessEnv, cwd: string | undefined): Promise<{ cwd: string; contextFiles: Routed["contextFiles"] }> {
+  const run = await execChecked({ ko, name, env }, { argv: ["sh", "-c", CONTEXT_SCRIPT, "sh", ...(cwd === undefined ? [] : [cwd])], ...(cwd === undefined ? {} : { cwd }) });
   const [dir = "", ...records] = run.out.toString("utf8").split("\0");
   const contextFiles: Routed["contextFiles"] = [];
   for (let at = 0; at + 1 < records.length; at += 2) contextFiles.unshift({ path: records[at] ?? "", content: (records[at + 1] ?? "").replace(/^\uFEFF/, "") });
   return { cwd: dir, contextFiles };
 }
 
-async function probeFacts(ko: string, name: string): Promise<Facts> {
-  const run = await execRun({ ko, name }, { argv: ["sh", "-c", 'printf "%s\\n" "$HOME"; for p in bash fd rg; do command -v "$p" 2>/dev/null; done'] }).catch(() => undefined);
+async function probeFacts(ko: string, name: string, env: NodeJS.ProcessEnv): Promise<Facts> {
+  const run = await execRun({ ko, name, env }, { argv: ["sh", "-c", 'printf "%s\\n" "$HOME"; for p in bash fd rg; do command -v "$p" 2>/dev/null; done'] }).catch(() => undefined);
   const [home = "", ...found] = (run?.out.toString("utf8") ?? "").split("\n");
   return { home, programs: new Map(found.filter((line) => line.startsWith("/")).map((path) => [posix.basename(path), path])) };
 }
@@ -997,7 +1004,7 @@ const findOperations = (r: Routed): FindOperations => ({
       if (found.length < limit) found.push(line);
       if (found.length >= limit) stop.abort();
     });
-    const ended = await runtimeExec(r.ko, r.name, { argv, signal: stop.signal, onStdout: onLine, onStderr: (data) => stderr.push(data) }).catch((error: unknown) => {
+    const ended = await runtimeExec(r.ko, r.name, { env: r.env, argv, signal: stop.signal, onStdout: onLine, onStderr: (data) => stderr.push(data) }).catch((error: unknown) => {
       if (stop.signal.aborted) return undefined;
       throw error;
     });
@@ -1058,7 +1065,7 @@ async function routedGrep(sdk: Pick<PiSdk, 'truncateHead' | 'truncateLine' | 'fo
   });
   let exitCode: number | null = 0;
   try {
-    exitCode = execCode((await runtimeExec(r.ko, r.name, { argv, signal: stop.signal, onStdout: onLine, onStderr: (data) => stderr.push(data) })).end, "routed");
+    exitCode = execCode((await runtimeExec(r.ko, r.name, { env: r.env, argv, signal: stop.signal, onStdout: onLine, onStderr: (data) => stderr.push(data) })).end, "routed");
   } catch (error) {
     if (signal?.aborted || !state.limitReached) throw error;
   } finally {
@@ -1091,6 +1098,7 @@ async function routedGrep(sdk: Pick<PiSdk, 'truncateHead' | 'truncateLine' | 'fo
 }
 
 export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI): void => {
+  const { env } = host.facts;
   const {
     SessionManager, parseSessionEntries, getAgentDir, getShellConfig,
     createBashToolDefinition, createEditTool, createEditToolDefinition, createFindTool, createFindToolDefinition,
@@ -1131,7 +1139,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       const next = [...wantedVars].find(([key, value]) => written.get(key) !== JSON.stringify(value));
       if (!next || varsStopped) return;
       const [key, value] = next;
-      const reply = await apiCall("PUT", varPath(key), value, 2000);
+      const reply = await apiCall(env, "PUT", varPath(key), value, 2000);
       if ("error" in reply || reply.status >= 500) {
         if (!varRetry && !varsStopped) {
           varRetry = setTimeout(() => { varRetry = undefined; void flushVars(); }, 1000);
@@ -1167,14 +1175,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const unsetVars = async (): Promise<void> => {
     if (!pane || !ownSessionId) return;
     for (const key of varKeys()) written.delete(key);
-    await apiCall("DELETE", varsPath(), unsetVarsBody(), 2000);
+    await apiCall(env, "DELETE", varsPath(), unsetVarsBody(), 2000);
   };
 
   // An uncaught crash exits without session_shutdown, so this runs at exit and
   // leaves a killed process (SIGKILL, SIGTERM) with the variables still set.
   const unsetVarsSync = (): void => {
     if (!pane || !ownSessionId) return;
-    apiCallSync("DELETE", varsPath(), unsetVarsBody());
+    apiCallSync(env, "DELETE", varsPath(), unsetVarsBody());
   };
 
   // ---- the registry: custom entries of the own session ----
@@ -1345,7 +1353,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
           recordPeers(checkLinks);
         }
       };
-      const child = openStream(ko, "/client");
+      const child = openStream(ko, "/client", env);
       peerClient = child;
       const hello: Api["ClientRequest"] = { type: "hello", name: "koa", webview: false, focused: false, sizing: { type: "disabled" } };
       child.stdin?.write(JSON.stringify(hello) + "\n");
@@ -1355,7 +1363,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       child.on("close", () => {
         if (peerClient === child) { peerClient = undefined; paneScopeLive = false; }
         if (peerStopped || refused) return;
-        delay = reconnectBackoff(delay);
+        delay = reconnectBackoff(delay, env);
         peerRetry = setTimeout(connect, delay);
         peerRetry.unref();
       });
@@ -1396,7 +1404,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const layout = async (maxAgeMs: number): Promise<{ ok: boolean; panes: PaneInfo[] }> => {
     if (!host.facts.insideKo) return { ok: true, panes: [] };
     if (layoutRead && Date.now() - layoutRead.at < maxAgeMs) return layoutRead.value;
-    const value = await listPanesResult();
+    const value = await listPanesResult(env);
     if (value.ok) layoutRead = { at: Date.now(), value };
     return value;
   };
@@ -1520,7 +1528,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const postOnce = async (target: string, kind: SendKind, text: string, id: string, data?: unknown): Promise<SendOutcome> => {
     const body: Api["SendMessage"] = { id, kind, text, ...(data === undefined ? {} : { data }) };
-    const answer = await apiCall("POST", `/panes/${target}/messages`, body);
+    const answer = await apiCall(env, "POST", `/panes/${target}/messages`, body);
     const posted = apiJson(answer);
     if (isPosted(posted)) return posted;
     const failure = apiError(answer);
@@ -1532,7 +1540,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     const id = opts.id ?? mintId();
     let last = await postOnce(target, kind, text, id, opts.data);
     for (let again = 1; !opts.once && again < RESEND_TRIES && (last.state === "delivered" || last.state === "io"); again++) {
-      await sleep(envMs("KO_RESEND_MS", 1000));
+      await sleep(envMs(env, "KO_RESEND_MS", 1000));
       last = await postOnce(target, kind, text, id, opts.data);
     }
     return last;
@@ -1711,7 +1719,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     exec(command, cwd, options) {
       validateJobTimeout(options.timeout);
       const started = performance.now();
-      const moveMs = envMs("KO_JOB_MOVE_MS", 60000);
+      const moveMs = envMs(env, "KO_JOB_MOVE_MS", 60000);
       const controller = new AbortController();
       const abort = (): void => controller.abort();
       options.signal?.addEventListener("abort", abort, { once: true });
@@ -1765,7 +1773,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       return await definition.execute(...args);
     } catch (error) {
       if (!(error instanceof MovedToJob)) throw error;
-      const why = error.reason === "timeout" ? `still running after ${envMs("KO_JOB_MOVE_MS", 60000) / 1000} s` : "still running";
+      const why = error.reason === "timeout" ? `still running after ${envMs(env, "KO_JOB_MOVE_MS", 60000) / 1000} s` : "still running";
       const details: NonNullable<Awaited<ReturnType<typeof definition.execute>>["details"]> & { job: JobRef } = { job: host.jobs.reference(error.job) };
       return { content: [{ type: "text" as const, text: `${why}; it continues as job ${error.job.id}; a notice arrives when it ends; output so far:\n${jobTail(error.job)}\nlog: ${error.job.mode.log}` }], details };
     }
@@ -1843,7 +1851,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const trustedCwd = async (cwd: string): Promise<string | undefined> => {
     if (!session?.isProjectTrusted()) return undefined;
-    const [mine, theirs] = await Promise.all([gitCommonDir(session.cwd), gitCommonDir(cwd)]);
+    const [mine, theirs] = await Promise.all([gitCommonDir(session.cwd, env), gitCommonDir(cwd, env)]);
     return mine !== undefined && mine === theirs ? cwd : undefined;
   };
 
@@ -1929,7 +1937,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       session: plan.koSession,
       ...(plan.task ? { vars: { [VAR_TASK]: taskVar(plan.task) } } : {}),
     };
-    const answer = await apiCall("POST", "/panes", body, envMs("KO_SPAWN_TIMEOUT_MS", 5000));
+    const answer = await apiCall(env, "POST", "/panes", body, envMs(env, "KO_SPAWN_TIMEOUT_MS", 5000));
     const placement = apiJson(answer);
     return isPlacement(placement) ? { placement } : { error: apiError(answer).message };
   };
@@ -1991,14 +1999,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const deliverTask = async (): Promise<void> => {
     if (!pane || !isRoot()) return;
-    const { ok, panes } = await listPanesResult();
+    const { ok, panes } = await listPanesResult(env);
     if (startupCancelled || !ok) return;
     const task = panes.find((p) => p.pane === pane)?.task;
     if (!isRecord(task)) return;
     const text = str(task.text);
     const from = isRecord(task.from) ? task.from : {};
     if (text.trim()) deliverAgentMessage({ name: str(from.name) || str(from.session) || "another agent", ...(typeof from.session === "string" ? { session: from.session } : {}), ...(typeof from.pane === "string" ? { pane: from.pane } : {}) }, "sibling", text, false);
-    if (!startupCancelled) await apiCall("DELETE", varPath(VAR_TASK));
+    if (!startupCancelled) await apiCall(env, "DELETE", varPath(VAR_TASK));
   };
 
   pi.on("input", (event) => {
@@ -2280,7 +2288,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         if (runtime !== host.facts.runtime) return refuse(`this agent runs inside runtime ${host.facts.runtime}; its children run there too`);
       } else if (runtime) {
         if (!ko) return refuse("ko is not on PATH");
-        const info = await fetchRuntime(runtime);
+        const info = await fetchRuntime(env, runtime);
         if ("error" in info) return refuse(info.error);
         runtimeInfo = info;
         childRuntime = { name: info.name, mode: info.koa === "runtime" ? "inside" : "routed" };
@@ -2396,7 +2404,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         const request = await sendIntent(paneOf(target), "stop", "");
         if (request.state !== "acked" && request.state !== "refused") requestFailure = "message" in request ? request.message : request.state;
       }
-      const stopped = await apiCall("POST", `/panes/${paneOf(target)}/stop`, { wait_ms: params.force ? 0 : STOP_WAIT_MS } satisfies Api["StopPane"], STOP_CALL_MS);
+      const stopped = await apiCall(env, "POST", `/panes/${paneOf(target)}/stop`, { wait_ms: params.force ? 0 : STOP_WAIT_MS } satisfies Api["StopPane"], STOP_CALL_MS);
       if ("error" in stopped || stopped.status !== 200) {
         const failure = apiError(stopped);
         if (failure.kind === "not_found") return reply(`${name} had already ended: its pane was removed`);
@@ -2498,7 +2506,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       if (job.state.type === "ended") return reply(`job ${job.id} (${job.mode.name}) had already ended: ${jobEndText(job.state.end)}; log: ${job.mode.log}`);
       stopJob(job);
       detachJob(job);
-      if (!await waitJobs([job])) return reply(`stop requested for job ${job.id} (${job.mode.name}); it still runs; log: ${job.mode.log}`);
+      if (!await waitJobs([job], jobRegistry().env)) return reply(`stop requested for job ${job.id} (${job.mode.name}); it still runs; log: ${job.mode.log}`);
       return reply(`stopped job ${job.id} (${job.mode.name});${job.stopping?.discarded ? " processes that left the job's process group may still run;" : ""} log: ${job.mode.log}`);
     },
   });
@@ -2596,18 +2604,18 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       ctx.ui?.notify(message, "error");
     };
     if (!ko) return refuse(`runtime ${name}: ko is not on PATH`);
-    const info = await fetchRuntime(name);
+    const info = await fetchRuntime(env, name);
     if ("error" in info) return refuse(info.error);
     if (info.koa === "runtime") return refuse(`runtime ${name} runs koa inside it: start koa in a pane of that runtime`);
     const found = mapHostPath(info.paths, ctx.cwd) ?? info.cwd;
     const program = ko;
     let facts: Promise<Facts> | undefined;
     let attempt: Promise<void> | undefined;
-    const r: Routed = { name, ko: program, hostCwd: ctx.cwd, paths: info.paths, facts: () => (facts ??= probeFacts(program, name)), cwd: found ?? "", contextFiles: [], ready: (signal) => abortable((attempt ??= load()), signal) };
+    const r: Routed = { name, ko: program, env, hostCwd: ctx.cwd, paths: info.paths, facts: () => (facts ??= probeFacts(program, name, env)), cwd: found ?? "", contextFiles: [], ready: (signal) => abortable((attempt ??= load()), signal) };
     const announce = (): void => ctx.ui?.notify(runtimeText(r), "info");
     const load = async (): Promise<void> => {
       try {
-        const started = await readRuntimeContext(program, name, found);
+        const started = await readRuntimeContext(program, name, env, found);
         r.cwd = started.cwd;
         r.contextFiles = started.contextFiles;
         if (found === undefined) {
@@ -2781,10 +2789,10 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       for (const call of calls) call.cancel(reason);
       if (reason === "new" || reason === "resume" || reason === "fork") await host.stopDescendants();
       host.jobs.registry.stopAll();
-      await waitJobs([...host.jobs.registry.jobs.values()]);
+      await waitJobs([...host.jobs.registry.jobs.values()], host.jobs.registry.env);
       if (active && isRoot()) await unsetVars();
     }
-    process.removeListener("exit", unsetVarsSync);
+    process.off("exit", unsetVarsSync);
     await host.records.drain();
     host.extension = undefined;
     active = false;
