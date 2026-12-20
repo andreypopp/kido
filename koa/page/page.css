@@ -80,7 +80,7 @@ body:has(#topics[data-form=narrow]) :is(.ko-topic-title-row:not(.ko-topic-stuck)
 .ko-topic-group>:is(.ko-thread-count,.ko-inbox-marks){align-self:center}
 body:has(#topics[data-form=wide]){--edge-overhang:calc(var(--s-6) - var(--s-2))}
 body:has(#topics[data-form=wide]) #transcript:has(.ko-topic-stuck){overflow-x:visible}
-body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group)::after{
+body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group,.koa-dock-edge)::after{
   right:calc(-1 * var(--edge-overhang));
   mask-image:linear-gradient(to right,#000 calc(100% - var(--edge-overhang)),transparent);
 }

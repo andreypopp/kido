@@ -2181,7 +2181,9 @@ Latest is described under "Latest". While it shows, chat is behind
 the dock, so the dock's top has the header's 1px line and 16 px
 shadow turned upward (`.koa-dock-edge`, the shared
 `.ko-scroll-shadow` of `webview/ui/tokens.css`, with its 120 ms fade
-and its Reduce Motion rule); at the chat's end there is neither. The
+and its Reduce Motion rule); at the chat's end there is neither. In
+the wide layout it has the header's right overhang and fade (user
+request). The
 edge stays on the dock's top whatever the band shows, also a
 question.
 

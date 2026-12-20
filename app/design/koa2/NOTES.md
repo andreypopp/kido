@@ -1822,3 +1822,7 @@ the comma or the time. No workaround and no measuring; the comma
 stays faint and outside the name. The captures of the unit were
 approved for recording; the page's two-topic state is checked again
 when the host gives the turn's topics.
+
+The user at the demo (2026-12-20): in the wide layout the dock's
+edge has the header's right overhang and fade (approved by the
+designer in light and dark).

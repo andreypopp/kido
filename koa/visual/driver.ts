@@ -642,8 +642,34 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       if (width === 960) await captureThemes(context, 'stuck');
       await web.locator('#topics .ko-topic-name').filter({ hasText: /^Release 0\.32$/ }).click();
       await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
-      await scroll(90);
+      await web.locator('#scroll').evaluate(node => {
+        node.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }));
+        node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
+        node.dispatchEvent(new Event('scroll'));
+      });
       await check('#topics>.ko-topic-title');
+      await context.until(web, "getComputedStyle(document.querySelector('.koa-dock-edge'),'::after').opacity==='1'");
+      const dockEdge = await web.evaluate(() => {
+        const header = document.querySelector('#topics>.ko-topic-title'), dock = document.querySelector('.koa-dock-edge');
+        const widget = document.querySelector<HTMLElement>('#topics>.ko-topics');
+        if (!header || !dock || !widget) throw Error('Missing wide layout landmarks');
+        const head = getComputedStyle(header, '::after'), edge = getComputedStyle(dock, '::after');
+        const dockBox = dock.getBoundingClientRect(), widgetBox = widget.getBoundingClientRect();
+        const right = dockBox.right - parseFloat(edge.right), headerRight = header.getBoundingClientRect().right - parseFloat(head.right);
+        const x = (dockBox.right + right) / 2, y = dockBox.top - 2;
+        const translate = widget.style.translate;
+        const through = !!document.elementFromPoint(x, y)?.closest('#scroll');
+        let widgetHit = false;
+        try {
+          widget.style.translate = `${x - widgetBox.left - 2}px ${y - widgetBox.top - 2}px`;
+          const hit = document.elementFromPoint(x, y);
+          widgetHit = !!hit && widget.contains(hit);
+        } finally { widget.style.translate = translate; }
+        return { right, headerRight, clear: widgetBox.left - right, pointer: edge.pointerEvents, mask: edge.maskImage, headerMask: head.maskImage, through, widgetHit };
+      });
+      near(dockEdge.right, dockEdge.headerRight, .5, 'The dock and header fades end at the same x');
+      require(dockEdge.clear >= 3.5, 'The dock fade leaves 4px clear before the widget');
+      equal([dockEdge.pointer, dockEdge.mask, dockEdge.through, dockEdge.widgetHit], ['none', dockEdge.headerMask, true, true], 'The dock uses the header mask and does not take pointer hits, even under the widget');
       if (width === 960) await captureThemes(context, 'topic');
       await web.locator('#topics .ko-topic-all').click();
     }
