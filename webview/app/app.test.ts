@@ -28,7 +28,7 @@ test("a served build swap aborts an upload before refusing its next chunk", asyn
     const reader = source.stream().getReader();
     try { await reader.read(); } finally { reader.releaseLock(); }
   } } }, streams: {}, bytes: {} } }, { type: "bundle", name: "fixture", server }, pathToFileURL(path));
-  const view = await serve({ target: "browser" });
+  const view = await serve({ target: "browser", env: process.env, tree: {} });
   t.after(() => view.close());
   const id = "39d64382-e6e2-44e1-9a4f-377291313b76";
   const send = (target: string, type: string, body: string) => fetch(new URL(target, view.url), {

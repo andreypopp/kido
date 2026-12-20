@@ -602,6 +602,7 @@ export interface components {
             type: "exit";
         } | {
             args: string[];
+            /** @description The whole environment of the new process. */
             env: {
                 [key: string]: string;
             };

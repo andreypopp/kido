@@ -222,6 +222,39 @@ exec /bin/cat >/dev/null
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("webview SDK serves a remote pane and uses its lifetime", { timeout: 5000 }, async () => {
+  const app = createServer();
+  const surface = { type: "terminal" } as const;
+  const actions: (string | undefined)[] = [];
+  let status: (line: { type: "surface"; surface: typeof surface } | { type: "supported"; supported: boolean }) => void;
+  const lifetime = Promise.withResolvers<() => void>();
+  const view = await webview(app, { ko: join(tmpdir(), "missing-remote-ko", "ko"), target: {
+    serve(socket: string) {
+      assert.equal(app.address(), socket);
+      status({ type: "surface", surface });
+      status({ type: "supported", supported: true });
+    },
+    onStatus(listener: typeof status) { status = listener; },
+    onEnd(listener: () => void) { lifetime.resolve(listener); },
+    show(path: string) { actions.push(path); },
+    hide() { actions.push(undefined); },
+  } });
+  try {
+    assert.ok(view);
+    assert.deepEqual(view.surface, surface);
+    assert.equal(view.supported, true);
+    await view.show("/remote");
+    await view.hide();
+    await view.show();
+    assert.deepEqual(actions, ["/remote", undefined, "/"]);
+    assert.equal(view.ended, false);
+    const ended = new Promise<void>(resolve => view.on("end", resolve));
+    (await lifetime.promise)();
+    await ended;
+    assert.equal(view.ended, true);
+  } finally { await view?.close(); }
+});
+
 test("webview SDK support events, TTY, arguments, restart and close", async () => {
   const fx = makeFixture();
   const tty = process.stdout.isTTY;

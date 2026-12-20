@@ -14,14 +14,15 @@ export class UsageError extends Error {}
 
 type Values = Record<string, boolean | string | string[] | undefined>;
 type Entry = { scope: "app"; name: string; item: Option; values: Values }
-  | { scope: "runtime"; name: "help" | "ko-browser"; item: Option & { type: "flag" } };
+  | { scope: "runtime"; name: "help" | "ko-browser"; item: Option & { type: "flag" } }
+  | { scope: "runtime"; name: "ko-host"; item: Option & { type: "value" } };
 
 export function usesBrowser(args: readonly string[]) {
   const end = args.indexOf("--");
   return (end === -1 ? args : args.slice(0, end)).includes("--ko-browser");
 }
 
-export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
+export function parse(specs: readonly ArgSpec[], raw: readonly string[], binding: "own" | "attached") {
   const names = new Set<string>();
   const add = (name: string) => {
     if (name === "help" || name.startsWith("ko-") || names.has(name)) throw new Error(`Conflicting argument name: ${name}`);
@@ -39,6 +40,7 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
   };
   addOption({ scope: "runtime", name: "help", item: { type: "flag", short: "h", help: "Show this help" } });
   addOption({ scope: "runtime", name: "ko-browser", item: { type: "flag", help: "Open the app in a browser" } });
+  if (binding === "own") addOption({ scope: "runtime", name: "ko-host", item: { type: "value", value: "PATH", help: "Listen for attached panes" } });
   let positionals: { items: readonly Positional[]; values: Values } | undefined;
   const args = specs.map(spec => {
     const values: Values = Object.create(null);
@@ -73,7 +75,8 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
     if (item.type === "flag" && equals !== -1) throw new UsageError(`Option ${key} does not take a value`);
     if (entry.scope === "runtime") {
       if (entry.name === "help") showHelp = true;
-      else browser = true;
+      else if (entry.name === "ko-browser") browser = true;
+      else if (equals === -1 && (!raw[++i] || raw[i]!.startsWith("-"))) throw new UsageError(`Option ${key} requires PATH`);
       continue;
     }
     argv.push(word);

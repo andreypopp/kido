@@ -277,10 +277,17 @@ fn webview_attach_relays_exit_restart_and_death() {
     assert_eq!(run.stdout, "hi");
     assert_eq!(run.stderr, "bye\n");
     let pane = s.token_pane("exec cat");
+    let (mut env, argv) = fake.command(&s, Some(&pane), "restart", &fake.program, &["restart:a,b"]);
+    env.push(b"OLD=1".to_vec());
     assert_eq!(
-        fake.run(&s, Some(&pane), "restart", &fake.program, &["restart:a,b"])
-            .ok(),
-        "ARGS:a b\nMARK:restarted\n"
+        run_ko(
+            &s.scratch,
+            &env,
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+            "",
+        )
+        .ok(),
+        "ARGS:a b\nMARK:restarted\nOLD:None\n"
     );
     let pane = s.token_pane("exec cat");
     let death = fake

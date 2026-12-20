@@ -528,7 +528,11 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                             }
                             AttachHost::Restart { args, env } => {
                                 return Err(Failure::Restart(
-                                    Command::new(&attach.program).args(args).envs(env).exec(),
+                                    Command::new(&attach.program)
+                                        .args(args)
+                                        .env_clear()
+                                        .envs(env)
+                                        .exec(),
                                 ));
                             }
                         }

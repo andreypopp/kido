@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import * as app from "ko:app";
 
-const { onInit, restart, stop, UsageError } = app;
+const { onInit, restart, UsageError } = app;
 if (Object.hasOwn(app, "onRestart") || Object.hasOwn(app, "prepareRestart")) throw new Error("Old lifecycle exports");
 
 let value: unknown;
@@ -46,7 +46,7 @@ onInit({ options: {
     },
   };
 });
-onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args, { argv, taken }) => {
+const instance = onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args, { argv, taken, stop }) => {
   if (argv.includes("--mode=take")) console.log("other taken", JSON.stringify(Object.keys(taken)));
   if ("flag" in args) throw new Error("Foreign option");
   if (argv.includes("--mode=fail")) throw new Error("Init failed");
@@ -56,6 +56,7 @@ onInit({ options: { other: { type: "flag", help: "Other help" } } }, async (args
   if (argv.includes("--mode=held-fail")) throw new Error("Held init failed");
   initialized = true;
   return {
+    value: { argument: argv[0], stop },
     stop(reason) { console.log(`second ${reason}`); },
     restart: argv.includes("--mode=duplicate") ? () => ({ args: [], env: {} }) : undefined,
   };
@@ -73,9 +74,15 @@ export async function read(): Promise<string> {
   if (!initialized) throw new Error("RPC ran before init finished");
   return JSON.stringify(value);
 }
+export async function access(signal: AbortSignal) {
+  const value = instance(signal).argument;
+  try { instance(new AbortController().signal); }
+  catch { return { value, foreign: "refused" }; }
+  return { value, foreign: "accepted" };
+}
 export async function* events() { yield await read(); }
 export async function late() { onInit(async () => {}); }
-export async function quit() { setImmediate(() => stop("user")); }
+export async function quit(signal: AbortSignal) { const { stop } = instance(signal); setImmediate(() => stop("user")); }
 
 let pending: PromiseWithResolvers<void>;
 export async function requestRestart(mode: "missing" | "cancel" | "go") {

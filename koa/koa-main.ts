@@ -18,7 +18,7 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type PickerScope, type Program, type Scope } from "./koa-program.ts";
-import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, refresh, restart, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -65,7 +65,7 @@ void [thinkingLevelsMatch, commandSourcesMatch, statsMatch];
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
 
-onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -76,7 +76,7 @@ onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
   "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
-} }, async (args, { view, argv, env, cwd, tty, write, taken }) => {
+} }, async (args, { view, argv, env, cwd, tty, write, taken, stop }) => {
   const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
@@ -930,7 +930,7 @@ onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
     }
-    bind<Req, PickerReq>({
+    const instance = bind<Req, PickerReq>({
       enter,
       picker: {
         async sessionsList(target, request, signal) {
@@ -987,7 +987,7 @@ onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return { stop: shutdown, restart: () => ({
+    return { value: instance, stop: shutdown, restart: () => ({
       args: restartArgs(rootView.state.sessionFile),
       env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },

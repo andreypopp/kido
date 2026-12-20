@@ -148,9 +148,10 @@ pub(crate) fn run(program: &str, args: &[String]) -> io::Result<()> {
     else {
         return writeln!(
             io::stdout().lock(),
-            "ARGS:{}\nMARK:{}",
+            "ARGS:{}\nMARK:{}\nOLD:{:?}",
             args.join(" "),
-            std::env::var("MARK").unwrap_or_default()
+            std::env::var("MARK").unwrap_or_default(),
+            std::env::var_os("OLD")
         );
     };
     let root = Path::new(path)

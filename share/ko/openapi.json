@@ -222,6 +222,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
+                "description": "The whole environment of the new process.",
                 "type": "object"
               },
               "type": {

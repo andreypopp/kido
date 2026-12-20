@@ -35,10 +35,11 @@ function button(text: string, action: () => void) {
   return element;
 }
 
+const pageSignal = new AbortController().signal;
 let revision = 0;
 async function refresh() {
   const request = ++revision;
-  const rows = await list();
+  const rows = await list(pageSignal);
   if (revision !== request) return;
   images.replaceChildren(...rows.map(({ id, name, size }) => {
     const row = document.createElement("li");
@@ -49,12 +50,12 @@ async function refresh() {
     title.textContent = `${name} · ${size.toLocaleString()} bytes`;
     row.append(preview, title, button("Copy size", () => {
       try {
-        const text = image(id).then(blob => new Blob([String(blob.size)], { type: "text/plain" }));
+        const text = image(id, pageSignal).then(blob => new Blob([String(blob.size)], { type: "text/plain" }));
         void navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(() => {
           status.textContent = "Size copied";
         }).catch(report);
       } catch (error) { report(error); }
-    }), button("Remove", () => { void remove(id).then(() => { if (!subscription) return refresh(); }).catch(report); }));
+    }), button("Remove", () => { void remove(id, pageSignal).then(() => { if (!subscription) return refresh(); }).catch(report); }));
     return row;
   }));
 }

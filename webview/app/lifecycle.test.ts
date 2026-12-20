@@ -106,6 +106,15 @@ syncBuiltinESMExports();
     method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build },
     body: JSON.stringify(args), signal: AbortSignal.timeout(2000),
   });
+  await t.test("an init accessor reads the call owner and refuses a foreign signal", async t => {
+    const app = start(t, ["--ko-browser", "first"]);
+    const url = await app.wait(/http:\/\/127\.0\.0\.1:\d+\//);
+    const result = await call(url, "access");
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { value: "first", foreign: "refused" });
+    await call(url, "quit");
+    assert.deepEqual(await app.closed, [0, null]);
+  });
   await t.test("shows the page before initializing and holds RPCs", async t => {
     const argv = ["--mode=wait", "--text=-x", "-f", "-a", "--a", "--list", "a", "-l", "b", "first", "--", "-next", "tail"];
     const app = start(t, ["--ko-browser", ...argv], { surface: "page", openLog: join(out, "opened") });

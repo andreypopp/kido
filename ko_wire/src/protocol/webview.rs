@@ -316,6 +316,7 @@ pub enum AttachHost {
     },
     Restart {
         args: Vec<String>,
+        /// The whole environment of the new process.
         env: BTreeMap<String, String>,
     },
 }

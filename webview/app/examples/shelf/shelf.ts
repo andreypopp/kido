@@ -5,23 +5,27 @@ import { on } from "node:events";
 import { createWriteStream, openAsBlob, watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { setTimeout } from "node:timers/promises";
-import type { Upload } from "ko:app";
+import { setTimeout as delay } from "node:timers/promises";
+import { onInit, restart, type Upload } from "ko:app";
 
-const configured = process.env.SHELF_DIR;
-const dir = configured || await mkdtemp(join(tmpdir(), "kido-shelf-"));
-if (configured) await mkdir(dir, { recursive: true });
+const shelf = onInit(async (_args, { env, cwd }) => {
+  const configured = env.SHELF_DIR;
+  const dir = configured ? resolve(cwd, configured) : await mkdtemp(join(tmpdir(), "kido-shelf-"));
+  if (configured) await mkdir(dir, { recursive: true });
+  return { value: { dir }, stop: () => { if (!configured) return rm(dir, { recursive: true, force: true }); } };
+});
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const imageType = /^image\/(?:png|jpeg|gif|webp|avif)$/;
 
-async function entries() {
+async function entries(dir: string) {
   return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory() && validId.test(entry.name));
 }
 
-export async function list(): Promise<{ id: string; name: string; size: number }[]> {
-  const rows = await Promise.all((await entries()).map(async ({ name: id }) => {
+export async function list(signal: AbortSignal): Promise<{ id: string; name: string; size: number }[]> {
+  const { dir } = shelf(signal);
+  const rows = await Promise.all((await entries(dir)).map(async ({ name: id }) => {
     try {
       const folder = join(dir, id);
       const { name } = JSON.parse(await readFile(join(folder, "file.json"), "utf8"));
@@ -34,22 +38,23 @@ export async function list(): Promise<{ id: string; name: string; size: number }
   return rows.filter(row => row !== undefined).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function imageDir(id: string) {
+function imageDir(dir: string, id: string) {
   if (!validId.test(id)) throw new Error("Invalid image ID");
   return join(dir, id);
 }
 
-export async function remove(id: string): Promise<void> {
-  await rm(imageDir(id), { recursive: true, force: true });
+export async function remove(id: string, signal: AbortSignal): Promise<void> {
+  await rm(imageDir(shelf(signal).dir, id), { recursive: true, force: true });
 }
 
-export async function* changes(signal?: AbortSignal): AsyncGenerator<{ count: number }> {
+export async function* changes(signal: AbortSignal): AsyncGenerator<{ count: number }> {
+  const { dir } = shelf(signal);
   const watcher = watch(dir, { signal });
   const events = on(watcher, "change", { signal, close: ["close"] });
   try {
-    yield { count: (await entries()).length };
+    yield { count: (await entries(dir)).length };
     for await (const [, name] of events) {
-      if (name === null || validId.test(name)) yield { count: (await entries()).length };
+      if (name === null || validId.test(name)) yield { count: (await entries(dir)).length };
     }
   } finally {
     watcher.close();
@@ -57,7 +62,8 @@ export async function* changes(signal?: AbortSignal): AsyncGenerator<{ count: nu
   }
 }
 
-export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: string }> {
+export async function add(file: Upload, signal: AbortSignal): Promise<{ id: string }> {
+  const { dir } = shelf(signal);
   if (!imageType.test(file.type)) throw new Error("Choose a PNG, JPEG, GIF, WebP or AVIF image");
   const id = randomUUID();
   const staging = join(dir, `.${id}`);
@@ -65,21 +71,31 @@ export async function add(file: Upload, signal?: AbortSignal): Promise<{ id: str
   try {
     await pipeline(file.stream(), async function* (chunks) {
       for await (const chunk of chunks) {
-        await setTimeout(120, undefined, { signal });
+        await delay(120, undefined, { signal });
         yield chunk;
       }
     }, createWriteStream(join(staging, "image")), { signal });
     await writeFile(join(staging, "file.json"), JSON.stringify({ name: file.name || "Image", type: file.type }), { signal });
     signal?.throwIfAborted();
-    await rename(staging, imageDir(id));
+    await rename(staging, imageDir(dir, id));
     return { id };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
 }
 
-export async function image(id: string): Promise<Blob> {
-  const folder = imageDir(id);
+export async function image(id: string, signal: AbortSignal): Promise<Blob> {
+  const folder = imageDir(shelf(signal).dir, id);
   const { type } = JSON.parse(await readFile(join(folder, "file.json"), "utf8"));
   return openAsBlob(join(folder, "image"), { type });
+}
+
+export async function reopen(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  restart();
+}
+
+export async function fault(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  setTimeout(() => { throw new Error("Shelf host fault"); }, 0);
 }

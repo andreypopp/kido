@@ -1,7 +1,9 @@
 import { RpcError } from '../webview/app/types.ts';
+import { program } from './koa-main.ts';
 import type { Subscriber } from './koa-feed.ts';
 import type { FeedCursor, Refusal, Session } from './koa-records.ts';
 
+export { program };
 export type Api = typeof import('./koa-api.ts');
 type PickerRpc = Pick<Api, 'sessionsList' | 'sessionsSwitch' | 'sessionsNew'>;
 type Rpc = Omit<Api, keyof PickerRpc | 'agentStart'> & typeof import('./koa-files.ts');
@@ -20,10 +22,9 @@ export type Program<Req, Picker> = {
 };
 
 type Bound = Pick<Program<never, never>, 'agentStart' | 'closeDialog' | 'events'> & { run: typeof run; runPicker: typeof runPicker };
-let bound: Bound | undefined;
 
 export function bind<Req, Picker>(p: Program<Req, Picker>): Bound {
-  return bound = {
+  return {
     agentStart: p.agentStart, closeDialog: p.closeDialog, events: p.events,
     run(name, scope, ...args) {
       const request = args[0];
@@ -36,17 +37,18 @@ export function bind<Req, Picker>(p: Program<Req, Picker>): Bound {
   };
 }
 
-export function program(): Bound {
-  if (!bound) throw new Error('koa program is not bound');
-  return bound;
+function signalOf(args: readonly unknown[]): AbortSignal {
+  const signal = args.at(-1);
+  if (!(signal instanceof AbortSignal)) throw new Error('RPC has no signal');
+  return signal;
 }
 
 export function run<K extends keyof Rpc>(name: K, scope: Scope, ...args: Parameters<Rpc[K]>): ReturnType<Rpc[K]> {
-  return program().run(name, scope, ...args);
+  return program(signalOf(args)).run(name, scope, ...args);
 }
 
 export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope, ...args: Parameters<PickerRpc[K]>): ReturnType<PickerRpc[K]> {
-  return program().runPicker(name, scope, ...args);
+  return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
 export function refuse(message: string, refusal: Refusal): RpcError { return new RpcError(message, refusal); }
