@@ -407,7 +407,7 @@ test("opening a child cannot change a delayed root request", async t => {
   socket.write(body);
   await pollUntil(() => answer.includes("\r\n\r\n"), 5000, "the answer");
   assert.match(answer, /^HTTP\/1\.1 200/);
-  assert.equal((await app.call('history', { sessionId: rootSession })).status, 200);
+  assert.equal((await app.call('history', { sessionId: rootSession, topic: 'all' })).status, 200);
   assert.equal((await child.call('history')).status, 200);
   const command = child.records().length;
   assert.equal((await child.call('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
@@ -491,7 +491,7 @@ test("a view request cannot move a root subscriber", async t => {
   assert.ok(!seen(app.records().slice(before), "ping kid"));
   assert.equal(state(app).view.id, rootId);
   const kidHistory: { entries: string[] } = await (await kidView.call('history')).json();
-  const rootHistory: { entries: string[] } = await (await rootView.call('history')).json();
+  const rootHistory: { entries: string[] } = await (await rootView.call('history', { topic: 'all' })).json();
   assert.ok(kidHistory.entries.includes("ping kid") && !rootHistory.entries.includes("ping kid"));
   const kidItems: { items: object[] } = await (await kidView.call('items', { before: 100 })).json();
   assert.ok(seen(kidItems.items, "pong"));

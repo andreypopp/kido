@@ -705,6 +705,8 @@ test('a message move changes one user row and rebuild keeps the same projection'
   entries.forEach((entry, index) => { entry.parentId = entries[index - 1]?.id ?? null; });
   const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
   view.rebuild(entries, 'session');
+  assert.deepEqual(view.historyEntries(A).entries, ['first']);
+  assert.deepEqual(view.historyEntries(B).entries, ['second']);
   const execution: SessionEntry = { type: 'message', id: '00000007', parentId: '00000006', timestamp: new Date(8).toISOString(), message: { role: 'bashExecution', timestamp: 8, command: 'unpaired', output: '', exitCode: 0, cancelled: false, truncated: false } };
   entries.push(execution); stepTopics(topics, execution); view.message(execution.message, 'end');
   const lines = captureFeed(view, record), epoch = view.epoch;
@@ -721,6 +723,14 @@ test('a message move changes one user row and rebuild keeps the same projection'
   assert.equal(replay.item.topic, undefined);
   view.rebuild(entries, 'session');
   assert.deepEqual(view.page(99, B).items, live.map((row: WireItem) => ({ ...row, revision: 0 })));
+  assert.deepEqual(view.historyEntries(A).entries, []);
+  assert.deepEqual(view.historyEntries(B).entries, ['second', 'first']);
+  assert.deepEqual(view.historyEntries('all').entries, ['!unpaired', 'second', 'first']);
+  stepTopics(topics, entry('00000009', MESSAGE, { type: 'user', topic: A, at: 9, index: 0 }));
+  view.message({ role: 'user', content: 'third', timestamp: 9 }, 'end');
+  assert.deepEqual(view.historyEntries(A).entries, ['third']);
+  stepTopics(topics, entry('00000010', TOPIC, { topic: B, change: { type: 'merge', into: A } }));
+  assert.deepEqual(view.historyEntries(A).entries, ['third', 'second', 'first']);
 });
 test('late bash ownership corrects the persisted row at its ordinal', t => {
   const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
@@ -745,6 +755,7 @@ test('late bash ownership corrects the persisted row at its ordinal', t => {
   assert.equal(view.epoch, epoch);
   view.rebuild([first, made, next, owner], 'session');
   assert.deepEqual(rows(), fresh(live));
+  assert.deepEqual(view.historyEntries(topic).entries, ['!old']);
 });
 
 test('following saved entries seals work and replaces the running compaction with a digest', t => {

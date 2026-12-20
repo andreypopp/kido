@@ -27,7 +27,7 @@ export const scenarios: Scenarios = {
       stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Unread message in the Inbox.' }] };
     const above = more[0];
     return { open: [state, { type: 'reset', epoch: 'keyboard-nav', more: false, items }], steps: [
-      expect({ on: { fn: 'history' }, reply: { json: { entries: ['prior prompt'] } } }),
+      expect({ on: { fn: 'history', body: value => same(value, { sessionId: state.sessionId, topic: A }) }, reply: { json: { entries: ['prior prompt'] } } }),
       expect({ on: { fn: 'complete' }, reply: { json: { type: 'prompt', from: 0, to: 2, options: ['first', 'second', 'third']
         .map(label => ({ kind: 'file', label, insert: '@' + label })) } } }),
       expect({ on: { fn: 'complete' }, reply: { json: { type: 'shell', from: 1, to: 3, common: '', more: 0,

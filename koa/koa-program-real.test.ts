@@ -54,7 +54,7 @@ test("root slash commands need no topic but prompts and bash do", async t => {
     if (text === '/model' || text === '/thinking') assert.equal(result.row, false);
   }
   assert.deepEqual(app.provider.requests, []);
-  assert.deepEqual((await (await app.call('history')).json()).entries, []);
+  assert.deepEqual((await (await app.call('history', { topic: 'all' })).json()).entries, []);
 });
 
 test("model, thinking, statistics, copy and export use real pi", async t => {

@@ -896,11 +896,15 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       stage = undefined;
     });
   };
-  const historyEntries = () => {
+  const historyEntries = (selection?: string) => {
+    const scope = parseRootSelection(selection);
+    if (topics ? !scope : selection !== undefined) throw new Error('The history scope is invalid');
+    const topic = scope?.type === 'topic' && bound ? resolveTopic(bound, scope.topic) : undefined;
     const entries: string[] = [];
     for (let index = items.length - 1; index >= 0 && entries.length < 100; index--) {
       const item = items[index];
-      const text = (item?.kind === 'user' ? item.text : item?.kind === 'bash' ? (item.excludeFromContext ? '!!' : '!') + item.command : '').trim();
+      if (item.kind !== 'user' && item.kind !== 'bash' || topic !== undefined && itemTopic(item) !== topic) continue;
+      const text = (item.kind === 'user' ? item.text : (item.excludeFromContext ? '!!' : '!') + item.command).trim();
       if (text && entries.at(-1) !== text) entries.push(text);
     }
     return { entries };

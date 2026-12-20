@@ -10,9 +10,6 @@ import { parser, GFM, Subscript, Superscript, Emoji } from '@lezer/markdown';
 import { bashCommand } from '../prompt.ts';
 import { completion } from './complete.ts';
 import { promptHistory } from './history.ts';
-import { callSignal } from './call.ts';
-import { calls } from '../koa-calls.ts';
-
 import type { PromptMode } from '../koa-records.ts';
 
 export const composerLanguage = new Language(markdownLanguage.data, parser.configure([GFM, Subscript, Superscript, Emoji, {
@@ -25,7 +22,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(): void; send(mode: PromptMode): void; leave?(): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
+export function composer(host: HTMLElement, handlers: { input(): void; send(mode: PromptMode): void; loadHistory(): Promise<string[]>; leave?(): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -36,7 +33,7 @@ export function composer(host: HTMLElement, handlers: { input(): void; send(mode
   const completions = completion(() => handlers.send('prompt'), mode, () => !plain);
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
-  const prompts = promptHistory(async () => (await calls.history({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined }, callSignal())).entries);
+  const prompts = promptHistory(handlers.loadHistory);
   const visualEdge = (direction: -1 | 1) => view.moveToLineBoundary(EditorSelection.cursor(direction === -1 ? 0 : view.state.doc.length), direction === 1, true).head;
   let recalling = false;
   const navigate = (direction: -1 | 1): boolean => {
@@ -249,6 +246,7 @@ export function composer(host: HTMLElement, handlers: { input(): void; send(mode
     insert(text: string) { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.type' }); },
     readonly(value: boolean) { if (value !== view.state.readOnly) view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(value)) }); },
     history: navigate,
+    resetHistory: prompts.reset,
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
     composing: () => view.compositionStarted,

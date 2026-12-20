@@ -10,14 +10,15 @@ import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, Dialog
 import type { TopicId } from './records.ts';
 
 type Empty = Record<string, never>;
+type TranscriptScope = Session & { topic?: TopicId | 'all' };
 
 export async function attach(file: Upload, signal: AbortSignal): Promise<Attachment> { return run('attach', { scope: 'root' }, file, signal); }
 export async function detach(request: { id: string }, signal: AbortSignal): Promise<Empty> { return run('detach', { scope: 'root' }, request, signal); }
 
 export async function prompt(request: Session & { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string }, signal: AbortSignal): Promise<PromptResult> { return run('prompt', { scope: 'agent', access: 'session' }, request, signal); }
 export async function complete(request: Session & CompletionQuery, signal: AbortSignal): Promise<CompletionResult> { return run('complete', { scope: 'agent', access: 'alive' }, request, signal); }
-export async function history(request: Session, signal: AbortSignal): Promise<{ entries: string[] }> { return run('history', { scope: 'agent', access: 'any' }, request, signal); }
-export async function items(request: Session & { before: number; topic?: TopicId | 'all'; inbox?: true }, signal: AbortSignal): Promise<{ epoch: string; from: number; more: boolean; items: WireItem[] }> { return run('items', { scope: 'agent', access: 'any' }, request, signal); }
+export async function history(request: TranscriptScope, signal: AbortSignal): Promise<{ entries: string[] }> { return run('history', { scope: 'agent', access: 'any' }, request, signal); }
+export async function items(request: TranscriptScope & { before: number; inbox?: true }, signal: AbortSignal): Promise<{ epoch: string; from: number; more: boolean; items: WireItem[] }> { return run('items', { scope: 'agent', access: 'any' }, request, signal); }
 export async function rows(request: Session & { scope: RowScope; before: number; until?: number }, signal: AbortSignal): Promise<RowsPage> { return run('rows', { scope: 'agent', access: 'any' }, request, signal); }
 export async function runs(request: RunsRequest, signal: AbortSignal): Promise<RunsReply> { return run('runs', { scope: 'agent', access: 'any' }, request, signal); }
 export async function sessionsList(request: Session & { scope: SessionScope }, signal: AbortSignal): Promise<{ rows: SessionRow[] }> { return runPicker('sessionsList', { scope: 'picker', access: 'ready' }, request, signal); }

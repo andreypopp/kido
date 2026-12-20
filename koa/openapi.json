@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "4256b7f5d717518a38ea3fb44f38dfadb9abe1ef67c40a9756fabac3650b772d"
+    "version": "29855a45d5e76a4d95f012fff16023928836998e7be627897da7132c09fb5226"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -337,7 +337,7 @@
                 "type": "array",
                 "prefixItems": [
                   {
-                    "$ref": "#/components/schemas/Session"
+                    "$ref": "#/components/schemas/TranscriptScope"
                   }
                 ],
                 "minItems": 1,
@@ -399,9 +399,6 @@
                       "view": {
                         "type": "string"
                       },
-                      "before": {
-                        "type": "number"
-                      },
                       "topic": {
                         "anyOf": [
                           {
@@ -411,6 +408,9 @@
                             "const": "all"
                           }
                         ]
+                      },
+                      "before": {
+                        "type": "number"
                       },
                       "inbox": {
                         "const": true
@@ -8690,6 +8690,27 @@
       },
       "TopicId": {
         "type": "string"
+      },
+      "TranscriptScope": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              {
+                "const": "all"
+              }
+            ]
+          }
+        }
       },
       "ViewEntry": {
         "type": "object",

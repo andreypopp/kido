@@ -451,7 +451,12 @@ const draft = mountAttachments(refreshComposer, () => composerBlocked() ? 'editi
 function leave(token?: string) { if (token) void calls.leave({ token }, callSignal()).catch(() => {}); }
 function quit() { if (!draft.count && !draft.busy) void calls.quit(sessionOf(state), callSignal()).then(({ token }) => leave(token)).catch(reportError); }
 let switchingInput = false;
+async function loadPromptHistory(topic = activeTopic()) {
+  const scope = topic && !topics.provisional(topic) ? topic : 'all';
+  return (await calls.history({ ...sessionOf(state), ...(state.view.type === 'root' ? { topic: scope } : {}) }, callSignal())).entries;
+}
 const bottomEditor = composer(promptHost, {
+  loadHistory: loadPromptHistory,
   drop: event => refuseTopicDrop(event) || draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
   input() { if (!switchingInput && !focusedReply) saveBottomDraft(); refreshSessions(); refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
@@ -468,6 +473,7 @@ const activeBinding = (): EditorBinding => {
 window.composer = bottomEditor;
 const inlineHost = node('div', undefined, 'ko-draft');
 const inline = composer(inlineHost, {
+  loadHistory: () => loadPromptHistory(focusedReply?.topic),
   input() { if (switchingInput || !focusedReply) return; if (!sessionSearching) writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   drop: event => draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
@@ -953,8 +959,10 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
     restoreChild = root.children?.find(child => child.id === id)?.view;
     if (restoreChild) restoringChild = true;
   }
-  const bottomKey = draftKey(bottomTarget());
+  const bottomKey = draftKey(bottomTarget()), provisional = activeTopic();
+  const wasProvisional = provisional !== undefined && topics.provisional(provisional);
   const topicState = root ? topics.state(root.sessionId, root.topics, root.merged) : undefined;
+  if (wasProvisional && provisional === activeTopic() && !topics.provisional(provisional)) bottomEditor.resetHistory();
   const moves = topicState?.moves ?? [];
   if (!scopeChanged && topicState?.selection) saveBottomDraft(bottomKey);
   const nativeTopic = nativePick !== undefined ? recordTopic(nativePick, root) : undefined;
@@ -1393,10 +1401,10 @@ function startMetrics(mode: MetricsMode) {
     if (metrics.error) throw Error(metrics.error);
   },
   async timeHistory() {
-    const binding = sessionOf(state), elapsed: number[] = [];
+    const elapsed: number[] = [];
     for (let i = 0; i < 200; i++) {
       const start = performance.now();
-      await calls.history(binding, callSignal());
+      await loadPromptHistory();
       elapsed.push(performance.now() - start);
     }
     return elapsed;

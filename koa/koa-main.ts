@@ -637,7 +637,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (target.type !== 'job') throw Error('no job is open');
         return snapshotFile(await openFile(target.job.mode.log), basename(target.job.mode.log));
       },
-      async history({ agent }) { return agent.view.feed.historyEntries(); },
+      async history({ agent }, { topic }) { return agent.view.feed.historyEntries(topic); },
       async items({ agent }, { before, topic, inbox }) { return agent.view.feed.page(before, topic, inbox); },
       async rows({ agent }, { scope, before, until }) { return agent.view.feed.rowsPage(scope, before, until); },
       async runs({ agent, valid }, value, signal) {

@@ -19,7 +19,7 @@ test('run reads bind to the named view, session, epoch and revision', async t =>
   const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
   const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, after: -1 });
   assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, after: -1 });
-  const history = await (await app.call('history')).json();
+  const history = await (await app.call('history', { topic: 'all' })).json();
   assert.deepEqual(history.entries, ['Read it']);
 
 

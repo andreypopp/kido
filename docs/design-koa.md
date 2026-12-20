@@ -1859,7 +1859,13 @@ both, so `!` mode, which drops the language, has neither.
 
 Prompt history comes from the session transcript, including user
 shell commands, when browsing begins. It is not a second saved
-history. Up and Down browse it (user decision). In a draft of
+history. A topic's composer and an Inbox reply field browse only
+the prompts of that topic, by the transcript's current filing, so a
+merged topic includes the prompts of the topic merged into it and a
+retagged prompt belongs to its new topic (user decision). The
+Inbox's top composer and the new-topic screen browse the whole
+session. The `history` call takes the same topic scope as `items`,
+and the host filters. Up and Down browse it (user decision). In a draft of
 several lines Up first moves the caret one line up; on the first
 visual line it moves the caret to the line's start and then starts
 the history. Down acts only while the history is browsed; else it

@@ -36,7 +36,7 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   const cursor = one.state.records.length;
   assert.equal((await one.call('prompt', prompt('first only'))).status, 200);
   await one.until(ofType('item', ({ item }) => item.kind === 'assistant' && !!item.post && JSON.stringify(item).includes('first tree answer')), cursor);
-  assert.equal((await two.call('history')).status, 200);
+  assert.equal((await two.call('history', { topic: 'all' })).status, 200);
   assert.equal(JSON.stringify(two.state.records).includes('first tree answer'), false);
   await pollUntil(() => fx.provider.requests.length === 2, 5000, 'the first tree to finish its post');
   assert.deepEqual(fx.provider.violations, []);
@@ -188,6 +188,6 @@ test('detaching during a variable write does not start the peer client', { timeo
   await opening.closed;
   await writeFile(join(fx.dir, 'release'), '');
   await pollUntil(async () => (await opening.api()).some(call => call.method === 'DELETE' && call.path === '/panes/pane_1/vars'), 5000, 'the stopped root to clear its vars');
-  assert.equal((await keep.call('history')).status, 200);
+  assert.equal((await keep.call('history', { topic: 'all' })).status, 200);
   await assert.rejects(stat(join(fx.dir, 'peer')), { code: 'ENOENT' });
 });
