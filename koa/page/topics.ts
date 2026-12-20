@@ -1,5 +1,5 @@
 import type { Topic, TopicChild } from '../koa-records.ts';
-import { joinTopicDays, localDay, topicActivityOrder, type TopicKid } from '../../webview/ui/topic-row.ts';
+import { compareTopicDays, joinTopicDays, localDay, topicActivityOrder, type TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 const all: RootSelection = { type: 'all' };
@@ -18,7 +18,7 @@ export function createTopics(deps: { changed(): void }) {
   const sessions = new Map<string | undefined, { shown: Selection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
   const shownIn = (id: string | undefined) => rootSelection(sessions.get(id)?.shown ?? all);
   const shown = () => shownIn(session);
-  let visit: { now: Date; live: { id: TopicId; day: number; at?: number }[]; archived: Set<TopicId> } | undefined;
+  let visit: { day: number; live: { id: TopicId; day: number; at?: number }[]; archived: Set<TopicId> } | undefined;
   return {
     shown, shownIn,
     state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): Change {
@@ -34,18 +34,20 @@ export function createTopics(deps: { changed(): void }) {
       return { ...(sameSession && changed ? { selection: { from, to } } : {}), moves };
     },
     inbox(rows: readonly Topic[], now = new Date()): TopicId[] {
-      const previous = visit, dateNow = previous?.now ?? now;
+      const previous = visit, today = localDay(now.getTime()), rolled = previous !== undefined && previous.day !== today;
       const remaining = new Map(rows.filter(row => !row.archived).map(row => [row.id, row]));
       const held = (previous?.live ?? []).flatMap(entry => {
         const row = remaining.get(entry.id);
         if (!row) return [];
         remaining.delete(entry.id);
-        return [localDay(row.at ?? dateNow.getTime()) === entry.day ? { ...entry, at: row.at } : entry];
+        const day = row.at === undefined ? today : localDay(row.at);
+        return [rolled || day === entry.day ? { id: entry.id, day, at: row.at } : entry];
       });
-      const added = topicActivityOrder([...remaining.values()], row => row.at, dateNow)
-        .map(row => ({ id: row.id, day: localDay(row.at ?? dateNow.getTime()), at: row.at }));
-      const live = previous ? joinTopicDays(held, added, entry => previous.archived.has(entry.id), dateNow) : added;
-      visit = { now: dateNow, live, archived: new Set(rows.filter(row => row.archived).map(row => row.id)) };
+      if (rolled) held.sort((a, b) => compareTopicDays(a.day, b.day, today));
+      const added = topicActivityOrder([...remaining.values()], row => row.at, now)
+        .map(row => ({ id: row.id, day: row.at === undefined ? today : localDay(row.at), at: row.at }));
+      const live = previous ? joinTopicDays(held, added, entry => previous.archived.has(entry.id), now) : added;
+      visit = { day: today, live, archived: new Set(rows.filter(row => row.archived).map(row => row.id)) };
       return live.map(entry => entry.id);
     },
     leaveInbox() { visit = undefined; },

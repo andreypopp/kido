@@ -4,7 +4,7 @@ import { TopicTitle } from './topic-title.tsx';
 import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, archiveControl, initialTopicMark, nextTopicMark, type TopicStop, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; now: Date; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -25,14 +25,8 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const expanded = typeof props.current === 'string' ? props.current : props.current.owner;
   const holder = props.holder ?? owner.current;
   order.hold(holder, !!(props.hold || props.form === 'wide' && (pointer || drag || edit || marked)));
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const clock = new Date(), midnight = new Date(clock.getFullYear(), clock.getMonth(), clock.getDate() + 1);
-    const timer = setTimeout(() => { setNow(new Date()); props.onDayChange?.(); }, midnight.getTime() - clock.getTime());
-    return () => clearTimeout(timer);
-  }, [now]);
-  const { shown: entries, hidden, groups, archive: label, dateNow } = order.rows(props.rows, expanded,
-    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, now, props.liveOrder);
+  const { shown: entries, hidden, groups, archive: label } = order.rows(props.rows, expanded,
+    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, props.now, props.liveOrder);
   const rows = entries.map(entry => entry.row), ids = rows.map(row => row.id);
   const canReveal = props.form === 'wide' && hidden.length > 0 && !open;
   const cancelReveal = () => { clearTimeout(heldReveal.current); heldReveal.current = undefined; };
@@ -104,7 +98,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const rendered = rows.map((row, index) => {
     const listed = row.type === 'listed' ? row : undefined;
     const stamp = listed?.archived ? listed.at : entries[index].at;
-    const sign = topicMark(listed ? { ...listed, at: stamp } : row, dateNow);
+    const sign = topicMark(listed ? { ...listed, at: stamp } : row, props.now);
     const kids = listed?.kids ?? [];
     const folded = row.id === expanded ? kidFold(kids) : 0;
     const unfolded = more === row.id || row.id === child?.owner && kids.findIndex(kid => kid.id === child.child) >= folded;

@@ -495,6 +495,16 @@ test('Inbox inserts restored topics by time and new topics at the end of their d
   assert.deepEqual(topics.inbox(update, now), expected);
 });
 
+test('Inbox regroups at midnight without releasing its held order', () => {
+  const topics = createTopics({ changed() {} });
+  const before = new Date(2026, 11, 20, 23, 59), after = new Date(2026, 11, 21, 0, 1);
+  const [late, early, undated, today] = [before.getTime(), before.getTime() - 1000, undefined, after.getTime()]
+    .map((at, index) => ({ id: topicId(`aaaaaaa${index}`), at, archived: false, colour: 0 as const }));
+  assert.deepEqual(topics.inbox([early, late, undated], before), [late.id, early.id, undated.id]);
+  const update = [today, { ...early, at: before.getTime() + 1000 }, late, undated];
+  assert.deepEqual(topics.inbox(update, after), [undated.id, today.id, late.id, early.id]);
+});
+
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });

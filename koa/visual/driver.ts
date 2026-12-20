@@ -186,9 +186,15 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
+    let wallTime = ${now};
     window.Date = class extends NativeDate {
-      constructor(...args) { super(...(args.length ? args : [${now}])); }
-      static now() { return ${now}; }
+      constructor(...args) { super(...(args.length ? args : [wallTime])); }
+      static now() { return wallTime; }
+    };
+    window.advanceDay = () => {
+      const next = new Date();
+      next.setDate(next.getDate() + 1);
+      return wallTime = next.setHours(0, 0, 1, 0);
     };
     window.koaFocused = true;
     window.inboxRequests = [];
@@ -401,6 +407,20 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     const added = await order();
     equal(added.inbox, added.widget, 'A newly listed topic enters the same held order');
     await captureThemes(context, 'held');
+    await push(`const midnight = new Date(); midnight.setDate(midnight.getDate() + 1);
+      push({...topicsState,topics:[...topicsState.topics,{id:'f1f1f1f1',name:'Next day topic',colour:0,archived:false,at:midnight.setHours(0,0,0,0)}]})`);
+    const widget = web.locator('#topics>.ko-topics');
+    await widget.getByText('Next day topic', { exact: true }).waitFor();
+    await js(web, 'window.advanceDay()');
+    await context.until(web, `(() => {
+      const day = document.querySelector('#topics>.ko-topics .ko-topic-day');
+      return day?.textContent === 'Yesterday' && day.parentElement.previousElementSibling?.querySelector('.ko-topic-name')?.textContent === 'Next day topic';
+    })()`);
+    const rolled = await order();
+    equal(rolled.widget, rolled.inbox, 'The widget and Inbox regroup together at midnight');
+    equal(rolled.widget.slice(0, 4), ['f0f0f0f0', 'f1f1f1f1', third, second], 'Today moves above yesterday without changing its held order');
+    const head = await widget.locator('.ko-topic, .ko-topic-day').allTextContents();
+    require(head[1]?.includes('New undated topic') && head[2]?.includes('Next day topic') && head[3] === 'Yesterday', 'Today has no date header');
     context.captured.add('order');
     return;
   }

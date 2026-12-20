@@ -40,7 +40,7 @@ function TopicsFixture(props: { action(name: string): void; extraArchives?: bool
     <button type="button" onClick={() => setRows(old => [...old].reverse())}>Reverse</button>
     <button type="button" onClick={() => setRows(old => old.map(row => row.id === 'c' ? { ...row, waiting: true } : row))}>Wait c</button>
     <button type="button" onClick={() => setShown(false)}>Unmount</button>
-    {shown && <TopicsList onChild={() => {}} hold={hold} rows={rows} current={current} all="all" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
+    {shown && <TopicsList now={new Date()} onChild={() => {}} hold={hold} rows={rows} current={current} all="all" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
   </>;
 }
 

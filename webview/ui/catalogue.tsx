@@ -47,7 +47,7 @@ const childRows: ListedTopic[] = [
 ];
 function TopicChildren(): ReactNode {
   const [current, setCurrent] = useState<TopicCurrent>('stop');
-  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current={current} all="all" form="wide" onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={child => setCurrent({ child, owner: childRows.find(row => row.kids.some(kid => kid.id === child))?.id })} /></div></section>;
+  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList now={new Date(day)} rows={childRows} current={current} all="all" form="wide" onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={child => setCurrent({ child, owner: childRows.find(row => row.kids.some(kid => kid.id === child))?.id })} /></div></section>;
 }
 function Topics(): ReactNode {
   const [order] = useState(createTopicOrder);
@@ -63,7 +63,7 @@ function Topics(): ReactNode {
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
     return () => { if (pane?.ownerDocument.activeElement === pane?.ownerDocument.body) pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }); };
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList order={order} rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); chat.current?.focus({ preventScroll: true }); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList now={new Date(day)} order={order} rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); chat.current?.focus({ preventScroll: true }); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;
@@ -85,7 +85,7 @@ function Topics(): ReactNode {
 function InboxWidget(): ReactNode {
   const [current, setCurrent] = useState('all');
   const rows = topicRows.map(row => ({ ...row, unread: row.id === 'stop' ? 2 : row.archived ? 9 : row.unread }));
-  return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} all="all" form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
+  return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList now={new Date(day)} rows={rows} current={current} all="all" form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
 }
 function Theme(): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);

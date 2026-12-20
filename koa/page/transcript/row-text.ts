@@ -134,21 +134,21 @@ export function timeNode(at: number, text: string, className = 'ko-time'): HTMLT
   return Object.assign(node('time', text, className), dateAttributes(at));
 }
 
-export function messageTime(message: HTMLElement, at: number | HTMLElement, column = false) {
+export function messageTime(message: HTMLElement, at: number | HTMLElement, today: Date, column = false) {
   let time = message.querySelector<HTMLElement>(column ? ':scope>.message-time' : '.message-time');
   if (!time) {
     if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
     else {
       const stamp = timeNode(at, '', 'message-time');
-      stamp.append(node('span', timestamp(at, undefined, column ? 'thread' : 'message'), 'ko-time'));
+      stamp.append(node('span', undefined, 'ko-time'));
       time = stamp;
     }
   }
+  if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) {
+    setText(time.firstElementChild, timestamp(at, today, column ? 'thread' : 'message'));
+    if (time.tagName === 'TIME' && Date.parse(time.getAttribute('datetime') ?? '') !== at) Object.assign(time, dateAttributes(at));
+  }
   if (column) {
-    if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) {
-      setText(time.firstElementChild, timestamp(at, undefined, 'thread'));
-      if (time.tagName === 'TIME' && Date.parse(time.getAttribute('datetime') ?? '') !== at) Object.assign(time, dateAttributes(at));
-    }
     if (time.parentElement !== message) message.append(time);
     return;
   }
@@ -200,10 +200,11 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       const message = prose(ctx, key, text, final, ctx.annotations(row.seq, row.index), 'assistant');
       const earlier = item.kind === 'assistant' ? item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())
         : item.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text' && part.index < row.index);
+      const today = ctx.host.today();
       if (row.preview) message.querySelector('.message-time')?.remove();
-      else if (!earlier) messageTime(message, item.at);
+      else if (!earlier) messageTime(message, item.at, today);
       if (el.firstChild !== message) el.replaceChildren(message);
-      if (row.preview && !earlier) messageTime(el, item.at, true);
+      if (row.preview && !earlier) messageTime(el, item.at, today, true);
       else el.querySelector(':scope>.message-time')?.remove();
       el.dataset.seq = String(row.seq);
       const memo = ctx.texts.get(key);

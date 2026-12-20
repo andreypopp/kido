@@ -8,9 +8,9 @@ import { TopicsList } from './topics-list.tsx';
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> = {}): Extract<TopicRow, { type: 'listed' }> => ({ type: 'listed', id, name: id, colour: 0, archived: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList now={now} rows={rows} current={current} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
-const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList now={now} rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 const archive = Array.from({ length: 10 }, (_, index) => row(`a${index + 1}`, { archived: true }));
 const names = (markup: string) => [...markup.matchAll(/class="ko-topic-name">([^<]*)</g)].map(match => match[1]);
@@ -27,7 +27,7 @@ test('the keyboard mark starts on the shown topic and walks only topic stops', (
 });
 
 test('dated groups hold their boundaries while a topic gains activity', () => {
-  const today = new Date(), yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 9, 5);
+  const today = now, yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 9, 5);
   const order = createTopicOrder(), holder = {}, rows = [row('today', { at: today.getTime() }), row('old', { at: yesterday.getTime() })];
   const markup = list(rows, 'all', 'wide', order);
   assert.match(markup, />Inbox<.*>today<.*>Yesterday<.*>archive all<.*>old<.*>09:05</);
@@ -40,20 +40,19 @@ test('dated groups hold their boundaries while a topic gains activity', () => {
   assert.doesNotMatch(list(update, 'all', 'wide', order), /Yesterday/);
 });
 
-test('day boundaries roll at local midnight after the widget hold releases', () => {
+test('day boundaries roll at local midnight without releasing the widget hold', () => {
   const before = new Date(2026, 11, 12, 23, 59), after = new Date(2026, 11, 13, 0, 1);
-  const rows = [row('dated', { at: before.getTime() }), row('undated', { at: undefined })];
-  const order = createTopicOrder(), holder = {};
+  const rows = [row('late', { at: before.getTime() }), row('early', { at: before.getTime() - 1000 }), row('undated', { at: undefined })];
+  const order = createTopicOrder();
   order.rows(rows, undefined, undefined, undefined, before);
-  order.hold(holder, true);
-  const held = order.rows(rows, undefined, undefined, undefined, after);
-  assert.deepEqual(held.shown.map(entry => entry.row.id), ['dated', 'undated']);
-  assert.equal(held.dateNow, before);
-  assert.deepEqual(held.groups.map(group => group.members.length), [2]);
-  order.hold(holder, false);
-  const released = order.rows(rows, undefined, undefined, undefined, after);
-  assert.deepEqual(released.shown.map(entry => entry.row.id), ['undated', 'dated']);
-  assert.deepEqual(released.groups.map(group => group.title), [undefined, 'Yesterday']);
+  order.hold({}, true);
+  const update = [row('new-day', { at: after.getTime() }), { ...rows[1], at: before.getTime() + 1000 }, rows[0], rows[2]];
+  for (let render = 0; render < 2; render += 1) {
+    const held = order.rows(update, undefined, undefined, undefined, after);
+    assert.deepEqual(held.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
+      [undefined, ['undated', 'new-day']], ['Yesterday', ['late', 'early']],
+    ]);
+  }
 });
 
 test('archived topics fold only when at least two rows would be hidden', () => {
@@ -87,7 +86,7 @@ test('the archive setting belongs to the order, not a list mount', () => {
 
 test('a hold keeps a just-archived row visible until the hold ends', () => {
   const order = createTopicOrder(), holder = {}, rows = archive.slice(0, 7);
-  order.rows([row('live'), ...rows]);
+  order.rows([row('live'), ...rows], undefined, undefined, undefined, now);
   order.hold(holder, true);
   const update = [...rows, row('live', { archived: true })];
   assert.match(list(update, 'all', 'wide', order), />live<.*>show 2 more</);
@@ -163,9 +162,9 @@ test('narrow Inbox leaves header controls to the transcript', () => {
 
 test('all stays first while the supplied topic order is held', () => {
   const order = createTopicOrder(), holder = {};
-  order.rows([row('a'), row('b')]);
+  order.rows([row('a'), row('b')], undefined, undefined, undefined, now);
   order.hold(holder, true);
-  const markup = renderToStaticMarkup(<TopicsList rows={[row('b'), row('a')]} current="a" all="all" form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+  const markup = renderToStaticMarkup(<TopicsList now={now} rows={[row('b'), row('a')]} current="a" all="all" form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
   assert.ok(markup.indexOf('>Inbox<') < markup.indexOf('>a<'));
   assert.ok(markup.indexOf('>a<') < markup.indexOf('>b<'));
   assert.deepEqual(order.ids(), ['a', 'b']);

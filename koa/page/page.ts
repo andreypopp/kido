@@ -28,7 +28,7 @@ import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, newestActivityFirst, through } from '../koa-records.ts';
 import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
-import { topicActivityOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
+import { localDay, topicActivityOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage, itemsRequest, reopenHistory, stopHistory, type HistoryCoverage } from './transcript-history.ts';
 import { element, firstTextBox, node, setText } from './transcript/dom.ts';
@@ -244,7 +244,9 @@ function topicColour(id: TopicId | undefined) {
 let latestShown: { unread: number } | undefined, locationPending = true;
 let resetHandoff = false;
 const handedOff = new Set<string>();
+let today = new Date(localDay(Date.now()));
 const transcript = createTranscript({
+  today: () => today,
   state: () => state, editor(key) {
     if (composerBlocked() || sessionsOpen()) return;
     if (!allTopics()) return activeBinding().editor;
@@ -668,7 +670,7 @@ function exited() {
   exitHost.hidden = life.type !== 'failed';
   if (life.type === 'failed' && shownExit !== life.at) closePicker();
   shownExit = life.type === 'failed' ? life.at : undefined;
-  renderExit(life.type === 'failed' ? { at: life.at, label: timestamp(life.at), message: life.message, fresh: !state.sessionFile } : undefined);
+  renderExit(life.type === 'failed' ? { at: life.at, label: timestamp(life.at, today), message: life.message, fresh: !state.sessionFile } : undefined);
 }
 let pickerModel: Picker | undefined;
 const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
@@ -1181,7 +1183,7 @@ function projectionScope() {
   if (selection.type === 'topic') return selection;
   const unread = topicUnread();
   if (inboxCache?.topics !== state.topics || inboxCache.unread !== unread) {
-    inboxCache = { topics: state.topics, unread, rows: topics.inbox(state.topics).map(id => ({ id, unread: unread.get(id) ?? 0 })) };
+    inboxCache = { topics: state.topics, unread, rows: topics.inbox(state.topics, today).map(id => ({ id, unread: unread.get(id) ?? 0 })) };
   }
   return { type: 'inbox', topics: inboxCache.rows } as const;
 }
@@ -1224,14 +1226,14 @@ function renderTopics() {
     ? lastWorkTopic(sorted(stored.store)) : undefined;
   const workTopic = child ? hiddenWork : transcript.view.work?.topic;
   paintedWorkTopic = child ? undefined : workTopic;
-  const active = topicActivityOrder(root.topics.filter(row => !row.archived), row => row.at);
+  const active = topicActivityOrder(root.topics.filter(row => !row.archived), row => row.at, today);
   const archived = root.topics.filter(row => row.archived).sort((a, b) => newestActivityFirst(a.at, b.at));
   const rows: TopicRow[] = [...active, ...archived].map(topic => ({ ...topic, type: 'listed', name: topic.name,
     waiting: !!root.dialogs.length && workTopic === topic.id || kids.get(topic.id)?.some(kid => kid.status === 'waits') === true, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });
-  const liveOrder = !child && selection.type === 'all' ? topics.inbox(root.topics) : undefined;
-  topicsView.render({ rows, liveOrder, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, onDayChange: () => { if (allTopics()) transcript.refresh(); }, focus: () => bottomEditor.focus(), onShow: showTopic,
+  const liveOrder = !child && selection.type === 'all' ? topics.inbox(root.topics, today) : undefined;
+  topicsView.render({ rows, liveOrder, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, now: today, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void calls.topicsName({ ...binding, topic, name }, callSignal()).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void calls.topicsArchive({ ...binding, topic, archived }, callSignal()).catch(reportError); },
     onTitleArchive(id, archived, keyboard) { const topic = parseTopicId(id); if (topic) archiveThread(topic, archived, keyboard); },
@@ -1604,7 +1606,7 @@ window.addEventListener('pagehide', () => { closed = true; transcriptHistory.can
 window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); if (childStream) connect(childStream); } });
 let sessionAnswer: Parameters<typeof mountQuestion>[1]['answer'] | undefined;
 let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
-let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
+let sessionList: { source: SessionRow[]; today: Date; model: Extract<Sessions, { kind: 'list' }> } | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
 let sessionPicker: 'closed' | 'loading' | 'list' | 'error' | 'switching' | 'confirm' = 'closed';
 let sessionSearching = false, sessionError = '';
@@ -1669,17 +1671,18 @@ function sessionsModel(): Sessions {
   if (sessionPicker === 'loading') return { kind: 'loading' };
   if (sessionPicker === 'error') return { kind: 'error', message: sessionError };
   const query = activeBinding().editor.text().trim().toLocaleLowerCase(), source = sessionRows[sessionScope] ?? [];
-  if (sessionList?.source === source && sessionList.model.query === query && sessionList.model.scope === sessionScope) return sessionList.model;
+  const cached = sessionList?.source === source && sessionList.model.query === query && sessionList.model.scope === sessionScope ? sessionList : undefined;
+  if (cached?.today === today) return cached.model;
   const rows = source.flatMap(row => {
     const texts = [row.name || row.firstMessage || row.id, row.name ? row.firstMessage : '', displayPath(row.cwd, state.home)];
     const parts = texts.map(text => marked(text, query));
     if (parts.every(part => part === undefined)) return [];
     const [name, first, directory] = parts.map((part, index) => part ?? [{ text: texts[index], match: false }]);
-    return [{ path: row.path, name, first, directory, count: row.messageCount, modified: row.modified, time: timestamp(row.modified, new Date(), 'session'), current: row.id === state.sessionId }];
+    return [{ path: row.path, name, first, directory, count: row.messageCount, modified: row.modified, time: timestamp(row.modified, today, 'session'), current: row.id === state.sessionId }];
   });
-  const selected = query ? 0 : Math.max(0, rows.findIndex(row => !row.current));
+  const selected = cached?.model.marked ?? (query ? 0 : Math.max(0, rows.findIndex(row => !row.current)));
   const model: Extract<Sessions, { kind: 'list' }> = { kind: 'list', query, scope: sessionScope, marked: selected, rows };
-  sessionList = { source, model };
+  sessionList = { source, today, model };
   return model;
 }
 function refreshSessions() {
@@ -2013,6 +2016,7 @@ function composerReceivesKeys() {
 function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || activeBinding().editor.hasFocus())) activeBinding().editor.focus(); }
 window.addEventListener('focus', () => {
+  checkDay();
   if (bodyActive() && fieldHost.hasAttribute('tabindex')) fieldHost.focus({ preventScroll: true });
   else if (!(bodyActive() || rowsActive()) || !transcript.focusMark()) focusComposer();
   schedule();
@@ -2035,6 +2039,7 @@ window.addEventListener('pagehide', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { transcript.endSlide(); writeLocation(true); flushLocation(); }
+  else checkDay();
   transcript.cancel(); schedule();
 });
 document.addEventListener('focusin', event => {
@@ -2242,7 +2247,19 @@ function applyDockResize() {
   if (height !== undefined) { dockResized(height); positionPicker(); }
 }
 for (const id of ['scroll', 'jobv', 'dock']) layoutObserver.observe(element(id));
+function checkDay() {
+  const day = localDay(Date.now());
+  if (today.getTime() === day) return;
+  today = new Date(day);
+  inboxCache = undefined;
+  topicsDirty = true;
+  if (hasFailed()) exited();
+  if (sessionPicker === 'list') refreshSessions();
+  transcript.refreshParked();
+  transcript.refresh();
+}
 function clock() {
+  checkDay();
   job.tick();
   work.tick();
   setTimeout(clock, 1000 - Date.now() % 1000);

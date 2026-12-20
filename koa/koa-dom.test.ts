@@ -39,7 +39,7 @@ import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.t
 import { createTopicHost } from './testdata/topic-host.ts';
 import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, resolveSelection, topicKids } from './page/topics.ts';
-import { canArchive, dateLabel, topicActivityOrder } from '../webview/ui/topic-row.ts';
+import { canArchive, dateLabel, localDay, topicActivityOrder } from '../webview/ui/topic-row.ts';
 import { dateAttributes } from '../webview/ui/date-label.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { trailingRows, trailingDemo } from './testdata/trailing.ts';
@@ -826,9 +826,10 @@ async function allTopicsQuestions(clock?: () => number) {
     document.createTreeWalker=root=>{const nodes=root.childNodes;let index=0;return{nextNode(){this.currentNode=nodes[index++];return !!this.currentNode}}};
     document.querySelectorAll=selector=>element('items').querySelectorAll(selector);
     apply(records.find(record=>record.type==='state'));
-    const items=['bbbbbbbb','aaaaaaaa','bbbbbbbb'].map((topic,seq)=>({kind:'assistant',seq,topic,post:{call:String(seq)},at:seq,revision:0,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Continue?'}]}));
+    const start=Date.now();
+    const items=['bbbbbbbb','aaaaaaaa','bbbbbbbb'].map((topic,seq)=>({kind:'assistant',seq,topic,post:{call:String(seq)},at:start+seq,revision:0,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Continue?'}]}));
     const annotations=items.slice(0,2).map(({seq})=>({kind:'annotations',seq:seq+3,at:seq+3,revision:0,final:true,reply:{seq,block:0},annotations:[{type:'question',range:[0,9],kind:'yes_no',options:[]}]}));
-    apply({type:'unread',epoch:'questions',topics:[{topic:'bbbbbbbb',first:0,at:-1,count:2}]});
+    apply({type:'unread',epoch:'questions',topics:[{topic:'bbbbbbbb',first:0,at:start-1,count:2}]});
     apply({type:'reset',epoch:'questions',items:[...items,...annotations],more:false});renderDirty();
   `);
   return { app, evaluate };
@@ -861,16 +862,49 @@ test('Inbox message times include the time on older dates', async () => {
   })()`), '17 Dec 14:32|14:32');
 });
 
-test('an Inbox day refresh updates a mounted message time', async () => {
-  let now = 0;
+for (const scope of ['Inbox', 'topic']) {
+  test(`the page clock advances a mounted ${scope} message time past midnight`, async () => {
+    let now = new Date(2026, 11, 20, 23, 59).getTime();
+    const { evaluate } = await allTopicsQuestions(() => now);
+    if (scope === 'topic') evaluate("showTopic('bbbbbbbb');renderDirty()");
+    const label = "transcript.rowEl('t0.0').querySelector('.message-time').firstElementChild.textContent";
+    const time = String(evaluate(label));
+    assert.match(time, /^\d{2}:\d{2}$/);
+    const date = scope === 'Inbox' ? 'Yesterday' : new Date(now).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const tomorrow = new Date(now);
+    now = tomorrow.setDate(tomorrow.getDate() + 1);
+    evaluate('clock(); transcript.frame()');
+    assert.equal(evaluate(label), `${date} ${time}`);
+  });
+}
+
+test('the page clock advances timestamps on cached steps in an expanded run', async () => {
+  let now = new Date(2026, 11, 20, 23, 59).getTime();
   const { evaluate } = await allTopicsQuestions(() => now);
-  const label = "transcript.rowEl('t0.0').querySelector('.message-time').firstElementChild.textContent";
-  const time = String(evaluate(label));
-  assert.match(time, /^\d{2}:\d{2}$/);
-  const tomorrow = new Date(now);
-  now = tomorrow.setDate(tomorrow.getDate() + 1);
-  evaluate('window.topicsShown.onDayChange(); transcript.frame()');
-  assert.equal(evaluate(label), 'Yesterday ' + time);
+  evaluate(`showTopic('bbbbbbbb');renderDirty();
+    put({seq:10,at:Date.now(),revision:0,final:true,kind:'agent',topic:'bbbbbbbb',direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
+    window.stepTime=openStep('10:item').querySelector('.ko-time');renderDirty()`);
+  assert.equal(evaluate('window.stepTime.textContent'), '23:59');
+  now = new Date(2026, 11, 21, 0, 1).getTime();
+  evaluate('clock(); transcript.frame()');
+  assert.equal(evaluate('window.stepTime.textContent'), 'Dec 20 23:59');
+});
+
+test('the page clock advances open session and failure labels past midnight', async () => {
+  let now = new Date(2026, 11, 20, 23, 59).getTime();
+  const { evaluate } = await allTopicsQuestions(() => now);
+  await evaluate(`callApi=async()=>({rows:['one','two'].map(id=>({id,path:'/'+id,cwd:'/work',firstMessage:id,modified:Date.now(),messageCount:1}))});openSessions()`);
+  evaluate('markSession(1)');
+  const session = '[window.sessionsShown.rows[1].time,window.sessionsShown.marked].join()';
+  assert.equal(evaluate(session), '23:59,1');
+  now = new Date(2026, 11, 21, 23, 59).getTime();
+  evaluate('clock()');
+  assert.equal(evaluate(session), 'Dec 20,1');
+  evaluate("closeSessions();apply({...state,type:'state',life:{type:'failed',at:Date.now(),message:'Failed'}});renderDirty()");
+  assert.equal(evaluate('window.exitShown.label'), '23:59');
+  now = new Date(2026, 11, 22, 0, 1).getTime();
+  evaluate('clock()');
+  assert.equal(evaluate('window.exitShown.label'), 'Dec 21 23:59');
 });
 
 test('Inbox drops an archived thread and keeps its draft for the topic chat', async () => {
@@ -1060,7 +1094,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -3203,7 +3237,7 @@ test('message time precedes the first line or stands next to the first scroll bo
       const message=node('div',undefined,'msg ko-prose');let block=message;
       for(const tag of tags){const child=node(tag);block.append(child);block=child}
       block.append(document.createTextNode('First line'));
-      messageTime(message,Date.now());messageTime(message,Date.now());
+      messageTime(message,Date.now(),today);messageTime(message,Date.now(),today);
       const times=message.querySelectorAll('.message-time'),time=times[0];
       result.push([times.length,time.parentNode.tagName,time.nextSibling?.tagName]);
     }
@@ -3236,7 +3270,7 @@ test('find ignores message times and export contains only prose', async () => {
   const result = app.run(`(()=>{
     const at=Date.now(),results=[];
     for(const text of ['one',timestamp(at)]){
-      const row=node('div'),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(paragraph);messageTime(row,at);
+      const row=node('div'),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(paragraph);messageTime(row,at,today);
       const found=locate(row,[{text,lowered:text,folds:[],fences:[]}],{seq:0,segment:0,start:0},text.length);
       results.push(found?.start.node===leaf&&found?.end.node===leaf);
     }
@@ -3251,7 +3285,7 @@ test('whole transcript selection starts at prose rather than an unselectable mes
   const result = app.run(`(()=>{
     const row=node('div'),first=document.createTextNode('First'),last=document.createTextNode('Last');
     accept({kind:'user',seq:0,revision:0,at:1,final:true,text:'First',images:[],attachments:[]});renderDirty();
-    row.append(first,last);messageTime(row,Date.now());element('items').replaceChildren(row);
+    row.append(first,last);messageTime(row,Date.now(),today);element('items').replaceChildren(row);
     getSelection=()=>({rangeCount:1,isCollapsed:false,getRangeAt:()=>({startContainer:first,startOffset:0,endContainer:last,endOffset:4}),containsNode:()=>false});
     return copier.whole();
   })()`);

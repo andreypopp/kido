@@ -64,6 +64,7 @@ export function disclosure(ctx: Ctx, line: HTMLElement, mark: HTMLElement, refs:
 }
 
 export type Host = {
+  today(): Date;
   state(): State;
   editor(key: string | undefined): { text(): string; setText(text: string): void; focus(): void } | undefined;
   epoch(): string;

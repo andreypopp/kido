@@ -206,10 +206,10 @@ function noticeDisclosure(ctx: Ctx, marks: StepMarks) {
   else { marks.child.classList.remove('ko-run-open'); ctx.folds.delete(marks.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
 }
 
-function stepTime(marks: StepMarks, step: Step) {
+function stepTime(marks: StepMarks, step: Step, today: Date) {
   const { time, failed, aborted } = step, result = aborted ? 'aborted' : '';
   setText(marks.result, result); marks.result.className = failed ? 'ko-run-error' : '';
-  setText(marks.time, time.type === 'at' ? timestamp(time.at) : (result ? ' ' : '') + duration(time.ms));
+  setText(marks.time, time.type === 'at' ? timestamp(time.at, today) : (result ? ' ' : '') + duration(time.ms));
   marks.time.title = time.type === 'span' ? '' : dateAttributes(time.at).title ?? '';
   marks.time.className = 'ko-time' + (time.type === 'span' && !step.agent && failed ? ' ko-run-error' : '');
 }
@@ -255,7 +255,7 @@ function patchStep(ctx: Ctx, marks: StepMarks, step: Step, links: string, slots:
       : [node('span', detail, tailClass)];
     marks.sum.append(...marks.tail);
   }
-  stepTime(marks, step);
+  stepTime(marks, step, ctx.host.today());
   if (detailsChanged) {
     if (!step.body && !post) stepDetail(ctx, marks, step, slots);
     marks.show = post ? () => stepDetail(ctx, marks, marks.current, slots) : step.body ? () => {
@@ -307,7 +307,7 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
     }
     const input = steps();
     const links = JSON.stringify(ctx.host.state().agents);
-    const signature = JSON.stringify([links, cwdOf(ctx), input.map(step => step.post?.type === 'topic'
+    const signature = JSON.stringify([links, cwdOf(ctx), ctx.host.today().getTime(), input.map(step => step.post?.type === 'topic'
       ? [ctx.host.topicName(step.post.topic), ctx.host.topicColour(step.post.topic)] : undefined)]);
     if (previous !== signature || relayout || marks.steps.length !== input.length || input.some((step, index) => marks.steps[index].current !== step)) {
       previous = signature;

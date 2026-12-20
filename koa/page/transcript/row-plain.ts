@@ -17,7 +17,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLEle
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
   if (result?.type === 'compaction' && result.state.type === 'running') {
     const { row: run, line, sum } = bareRun(); run.classList.remove('transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
-    line.append(timeNode(at, timestamp(at))); return bodyOnly ? sum : run;
+    line.append(timeNode(at, timestamp(at, ctx.host.today()))); return bodyOnly ? sum : run;
   }
   const row = node('div', undefined, 'nrow');
   if (content.type === 'summary') {
@@ -40,7 +40,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLEle
       mono ? 'ko-path' : '')); details.append(pair); }
   } else { shown.textContent = text; shown.classList.add('notice-plain'); }
   if (bodyOnly) { if (level === 'error') shown.classList.add('ko-run-error'); if (details) shown.append(details); return shown; }
-  line.append(shown, timeNode(at, timestamp(at))); row.append(line);
+  line.append(shown, timeNode(at, timestamp(at, ctx.host.today()))); row.append(line);
   if (details) row.append(details);
   else if (!result || result.type === 'compaction') {
     const lines = text.split(/\r\n?|\n/).length;
@@ -76,7 +76,7 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
     outcome.className = 'ex' + (failed && !result.cancelled ? ' ko-run-error' : '');
     outcome.hidden = !outcome.textContent;
     const at = 'phase' in value ? value.ended : value.at;
-    setText(time, timestamp(at)); Object.assign(time, dateAttributes(at));
+    setText(time, timestamp(at, ctx.host.today())); Object.assign(time, dateAttributes(at));
     if (text !== previous) {
       setText(pre, text);
       if (previous === undefined) { ctx.tails.add(pre); ctx.schedule(); }
@@ -118,9 +118,9 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
   }
   if (!first) { first = message; text.append(message); }
   if (preview) message.querySelector('.message-time')?.remove();
-  else messageTime(first, time);
+  else messageTime(first, time, ctx.host.today());
   band.replaceChildren(text);
-  if (preview) messageTime(band, time, true);
+  if (preview) messageTime(band, time, ctx.host.today(), true);
 }
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {
@@ -130,17 +130,17 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
   const fresh = (value: unknown, key = '') => { if (value === source && key === signature) return false; source = value; signature = key;
     return true; };
   const render = (): boolean => {
-    const state = ctx.host.state();
+    const state = ctx.host.state(), day = ctx.host.today().getTime();
     switch (row.kind) {
       case 'user': {
         const item = ctx.item(row.seq);
         if (item?.kind !== 'user' || !fresh(item, [ctx.host.topicColour(item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId,
-          row.preview && timestamp(item.at, undefined, 'thread')].join())) return false;
+          row.preview, day].join())) return false;
         userRow(ctx, el, item, slots, item.at, !!row.preview);
         return true;
       }
       case 'local-user': {
-        if (!fresh(row.prompt, ctx.host.topicColour(row.prompt.topic))) return false;
+        if (!fresh(row.prompt, ctx.host.topicColour(row.prompt.topic) + ':' + day)) return false;
         userRow(ctx, el, row.prompt, slots, row.at, false);
         return true;
       }
@@ -169,7 +169,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       }
       case 'notice': {
         const item = ctx.item(row.seq), warning = row.warning ? ctx.host.warning(row.seq) : undefined;
-        if (!fresh(item, warning)) return false;
+        if (!fresh(item, JSON.stringify([warning, day]))) return false;
         const data = row.warning ? warning === undefined || !item ? undefined : { key: 'path:' + row.seq, at: item.at, level: 'warning' as const,
           name: 'notify' as const, content: { type: 'text' as const, text: warning } } : item && noticeOf(item);
         el.replaceChildren(...(data ? [noticeRow(ctx, data)] : []));
@@ -178,7 +178,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       case 'bash': case 'card': {
         const value = row.kind === 'bash' ? ctx.item(row.seq) : ctx.host.card(row.id), item = value && 'kind' in value ? value.kind === 'bash' ? value
           : undefined : value;
-        if (!item || !fresh(item)) return false;
+        if (!item || !fresh(item, String(day))) return false;
         if (!card) { card = commandRun(ctx, item, row.kind === 'bash' ? 'bash:' + row.seq : 'live-bash:' + row.id); el.replaceChildren(card.view);
           } else card.update(item);
         return true;

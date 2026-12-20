@@ -3397,7 +3397,17 @@ during a Control-Tab walk until Control goes up. The list
 (`webview/ui/topics-list.tsx`) owns that hold. A new row that comes
 during a hold joins the end of its group, except for a provisional
 topic, which takes the first live slot. When the hold ends the list
-takes koa's order at once, with no animation. Control-Tab and
+takes koa's order at once, with no animation. A day change during
+a hold regroups at once: each topic goes to the group of its day,
+and the groups take the new day's titles and order, but the members
+of a group keep their held order.
+
+The page has one day clock (`checkDay` in `koa/page/page.ts`). It
+compares the local day on the page's one-second tick, on window focus
+and when the page becomes visible, because a timer can fire late
+after sleep. A new day re-renders the widget, the narrow popup, the
+Inbox and every time in the transcript that omits the date for
+today. Control-Tab and
 Control-Shift-Tab walk the Inbox and the live topics in the order
 that the list shows, from the bottom composer, a reply field or a
 mark; the focus goes to the bottom composer of the destination. A
