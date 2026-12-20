@@ -107,7 +107,7 @@ export type Ctx = {
   removals: Map<string, Promise<boolean>>;
   schedule(): void;
 };
-export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; dispose(): void };
+export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; fold?(): void; dispose(): void };
 
 export function inboxRow(ctx: Ctx, el: HTMLElement) {
   let content: { body: HTMLElement; lines: number; key: string } | undefined, more: HTMLButtonElement | undefined;

@@ -27,9 +27,9 @@ export type ScrollInput =
   | { type: 'arrival' }
   | { type: 'resize' }
   | { type: 'load-failed'; generation: number };
-type Frame = { top: number; max: number; anchor?: Anchor };
+type Frame = { top: number; max: number; anchor?: Anchor; policy?: 'hold-reader' };
 export type Geometry = {
-  top: number; viewport: number; lead: number; dock: number; slot: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
+  top: number; viewport: number; lead: number; bottomInset: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
   view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: Anchor;
   sent?: { at: number; exact: boolean }; reply?: { at: number; offset: number }; unloaded(seq: number): boolean;
 };
@@ -75,7 +75,7 @@ export function anchorAt(view: View, layout: Layout, y: number): Anchor | undefi
 
 export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: Frame): { scroll: Scroll; follow: boolean; moved: boolean } {
   let scroll = previous, follow = false, moved = false;
-  const elastic = frame.top < -1 || frame.top > frame.max + 1;
+  const elastic = frame.top < -1 || frame.top > frame.max + 1, holdReader = frame.policy === 'hold-reader';
   for (const input of inputs) {
     const mode = scroll.mode;
     switch (input.type) {
@@ -84,8 +84,10 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
         if (inbox(scroll.scope)) { if (mode.kind === 'landing') scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } }; break; }
         if (mode.kind === 'landing' && mode.target.at === 'sent' || input.direction === 'up' && frame.max > 1
           && mode.kind !== 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } };
-        else if (mode.kind === 'reader' && input.direction === 'down' && frame.max - frame.top <= 2) { scroll = { ...scroll, mode: { kind: 'following' } };
-          follow = true; }
+        else if (!holdReader && mode.kind === 'reader' && input.direction === 'down' && frame.max - frame.top <= 2) {
+          scroll = { ...scroll, mode: { kind: 'following' } };
+          follow = true;
+        }
         else if (mode.kind === 'landing') scroll = { ...scroll, mode: { kind: 'following' } };
         break;
       case 'latest': if (inbox(scroll.scope)) break; scroll = { ...scroll, room: undefined, mode: { kind: 'following' } }; follow = true; break;
@@ -158,13 +160,14 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
     const mode = scroll.mode;
     if (!follow && mode.kind === 'following' && frame.top < Math.min(seen.top,
       seen.max)) scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } };
-    else if (!inbox(scroll.scope) && mode.kind === 'reader' && frame.top > seen.top && frame.max - frame.top <= 2) {
+    else if (!holdReader && !inbox(scroll.scope) && mode.kind === 'reader' && frame.top > seen.top && frame.max - frame.top <= 2) {
       scroll = { ...scroll, mode: { kind: 'following' } }; follow = true;
     }
     else if (mode.kind === 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: inbox(scroll.scope) && frame.top <= 0 ? undefined : frame.anchor } };
     moved = scroll.mode.kind === 'reader';
     scroll = { ...scroll, seen: { top: frame.top, max: frame.max } };
   }
+  if (holdReader && scroll.mode.kind === 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } };
   return { scroll, follow, moved };
 }
 
@@ -228,7 +231,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
         ? 'unloaded' : locateAnchor(g, anchor, !!target));
       if (anchor && typeof at === 'number') {
         const align = target?.align ?? 'anchor';
-        const offset = align === 'lead' ? g.lead : align === 'end' ? g.viewport - g.dock - g.slot - g.layout.heights[at] : anchor.offset;
+        const offset = align === 'lead' ? g.lead : align === 'end' ? g.viewport - g.bottomInset - g.layout.heights[at] : anchor.offset;
         const position = Math.max(0, Math.min(max, rowTop(at) - offset));
         const key = g.view.rows[at].key, seq = g.view.rows[at].seq ?? anchor.seq;
         if (target || key === anchor.key && Math.abs(position - g.top) > .01) top = position;

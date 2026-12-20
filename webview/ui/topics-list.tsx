@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { scrollRow } from './scroll-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, archiveControl, initialTopicMark, nextTopicMark, type TopicStop, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
@@ -48,20 +49,20 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const gone = dragging.current !== undefined && !ids.includes(dragging.current);
   useEffect(() => { if (gone) endDrag(); }, [gone]);
   useEffect(() => () => { if (dragging.current !== undefined) onDrag.current(undefined); }, []);
-  const activeId = marked === undefined ? undefined : marked === props.all ? `${id}-0` : marked === archiveControl ? `${id}-${ids.length + 1}`
-    : ids.includes(marked) ? `${id}-${ids.indexOf(marked) + 1}` : undefined;
+  const all: TopicStop[] = [props.all, ...ids];
+  if (hidden.length) all.push(archiveControl);
+  const index = marked === undefined ? -1 : all.indexOf(marked);
+  const mark = index < 0 ? undefined : all[index], activeId = mark === undefined ? undefined : `${id}-${index}`;
   useLayoutEffect(() => {
     if (!activeId || !list.current) return;
     const node = list.current, row = node.ownerDocument.getElementById(activeId);
     if (!row) return;
     for (let box: HTMLElement | null = node; box; box = box.parentElement) {
       if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) continue;
-      const target = row.getBoundingClientRect(), top = box.getBoundingClientRect().top + box.clientTop, bottom = top + box.clientHeight;
-      if (target.top < top) box.scrollTop += target.top - top;
-      else if (target.bottom > bottom) box.scrollTop += target.bottom - bottom;
+      scrollRow(row, box);
       break;
     }
-  }, [activeId, marked]);
+  }, [activeId, mark]);
   const live = props.rows.filter(row => row.type === 'provisional' || !row.archived);
   if (props.form === 'narrow') {
     const isAll = !!child || props.current === props.all;
@@ -81,9 +82,6 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       aria-haspopup="dialog" aria-expanded={props.popupOpen ?? false} onClick={event => props.onOpen?.(event.currentTarget)}>{marks}</button>;
     return null;
   }
-  const all: TopicStop[] = [props.all, ...ids];
-  if (hidden.length) all.push(archiveControl);
-  const mark = marked !== undefined && all.includes(marked) ? marked : undefined;
   const toggleArchive = () => {
     setMarked(open ? archiveControl : hidden[0]?.row.id);
     order.setArchiveOpen(!open);
@@ -144,7 +142,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     </div>;
   });
   const displayed = new Map(ids.map((id, index) => [id, rendered[index]]));
-  return <div ref={list} className="ko-topics" role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={mark === undefined ? undefined : `${id}-${all.indexOf(mark)}`} onPointerEnter={() => setPointer(true)} onPointerLeave={event => { setPointer(false); if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) setMarked(undefined); }} onFocus={event => {
+  return <div ref={list} className="ko-topics" role="listbox" tabIndex={-1} aria-label="Topics" aria-activedescendant={activeId} onPointerEnter={() => setPointer(true)} onPointerLeave={event => { setPointer(false); if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) setMarked(undefined); }} onFocus={event => {
     if (event.target === event.currentTarget && !event.currentTarget.contains(event.relatedTarget) && event.currentTarget.matches(':focus-visible'))
       setMarked(initialTopicMark(props.current, all));
   }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMarked(undefined); }} onKeyDown={event => {

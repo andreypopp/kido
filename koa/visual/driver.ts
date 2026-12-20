@@ -1999,6 +1999,14 @@ if (context.fixture === 'KeyboardNav') {
   await web.keyboard.press('End'); await marked(67);
   await setScroll(0); await web.keyboard.press('Enter');
   equal(await js(web, "document.querySelector('#dock').dataset.selection"), 'all', 'Return does not show the topic when the mark is out of view');
+  const belowTitle = () => js<number>(web, `document.querySelector('${mark}').getBoundingClientRect().top-document.querySelector('#items .ko-topic-stuck .ko-topic-group').getBoundingClientRect().bottom`);
+  await web.keyboard.press('Home'); await marked(61); await ready(web);
+  require(await belowTitle() >= -.5, 'Home leaves the first marked message below its stuck title');
+  await web.keyboard.press('End'); await marked(67); await ready(web);
+  const above = await js<number>(web, `document.querySelector('#items>[data-seq="66"]').getBoundingClientRect().top`);
+  await setScroll(await scroll() + above - 5);
+  await web.keyboard.press('ArrowUp'); await marked(66); await ready(web);
+  require(await belowTitle() >= -.5, 'Up uncovers a short marked message beneath the stuck title');
   return;
 }
 if (context.fixture === 'TopicOrder') {
@@ -4230,6 +4238,9 @@ echo release
                 equal(await webviewJS(web, "!document.querySelector('#sessions').hidden&&document.querySelector('#picker').hidden"), true, 'Escape closes the foot picker before Sessions')
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').blur();document.body.focus();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'s',bubbles:true,cancelable:true}));return true})()")
                 equal(await webviewJS(web, "window.composer.text()==='s'&&document.activeElement===document.querySelector('.cm-content')"), true, 'Typing from the path row returns to the composer')
+                await webviewJS(web, "window.composer.setText('s',{anchor:0,head:0})");
+                await web.keyboard.press('Control+p'); await web.keyboard.press('Control+n');
+                equal(await webviewJS(web, "window.composer.text()"), 's', 'History keys keep the session search text');
                 await web.keyboard.press('Escape')
                 equal(await webviewJS(web, "JSON.stringify({top:document.querySelector('#scroll').scrollTop,memory:history.state?.scroll})===window.sessionScroll&&!window.sessionRequests.some(path=>path.includes('/prompt')||path.includes('/history'))"), true, 'Search keys neither send, recall history nor move the transcript')
                 await web.setViewportSize({width, height:260})

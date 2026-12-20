@@ -117,7 +117,7 @@ so no variable repeats it:
   its mark, as now.
 
 The only new state is the rows' mark. The engine owns it
-(`koa/page/transcript/engine.ts`), as data: a row key and a seq, the
+(`koa/page/transcript/engine.ts`), as data: a row key and an optional seq, the
 shape of the reader's anchor. It is not DOM focus on a row. Reasons:
 a row leaves the DOM when it leaves the window, and real focus would
 go to the body; the engine's rule is that the DOM gives back only
@@ -172,7 +172,8 @@ wheel show it. This is the cost of decision 2.
 
 **Moves.** Up and Down move the mark by one stop. A move writes the
 scroll position only when the new stop is not whole in the view
-(between the title's lead and the dock's top), and then by the
+(between the title's lead and the dock's top; in the Inbox the lead
+is the lower edge of the stuck thread title), and then by the
 smallest distance: the stop's top to the lead, or its bottom to the
 dock. A stop that is taller than the view scrolls first: Down shows
 its next part (the view's height less two lines) until its end is in
@@ -236,7 +237,9 @@ mark goes to the first stop at or after its seq, as an anchor does;
 with none, the focus returns to the composer. A waiting prompt and
 a local row have no seq: their mark takes the seq of the nearest
 numbered row before them, and its fallback is the first stop after
-that seq. A delivery keeps the row's key, so it keeps the mark. A switch of selection,
+that seq. With no numbered row before them the mark has no seq,
+as an anchor can have none, and its fallback is the first stop of
+the view; 0 is never a stand-in. A delivery keeps the row's key, so it keeps the mark. A switch of selection,
 view or session and a reset of another epoch clear the mark, and the
 destination's composer has the focus, as now.
 

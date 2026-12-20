@@ -22,7 +22,7 @@ function world(items: WireItem[], heights = new Map<string, Height>(), size: (ke
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {
-  return { top, viewport, lead, dock: 0, slot: 0, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
+  return { top, viewport, lead, bottomInset: 0, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
 }
 const frame = (scroll: Scroll, w: World, top: number, inputs: ScrollInput[] = []) => reduce(scroll, inputs, { top, max: Math.max(0, w.layout.total - viewport), anchor: anchorAt(w.view, w.layout, top) });
 const following = (w: World) => place(scrollInitial(agent), geometry(w, 0)).scroll;
@@ -81,10 +81,10 @@ test('a waiting mark keeps its key on delivery and advances from its borrowed se
 test('a dock-aligned landing uses the measured height', () => {
   const w = world(items(10)), key = 't5.0', anchor = { key, seq: 5, offset: 0 };
   const scroll = frame(following(w), w, 0, [{ type: 'navigate', anchor, align: 'end' }]).scroll;
-  const estimate = place(scroll, geometry(w, 0, { dock: 40, slot: 30, settled: false }));
+  const estimate = place(scroll, geometry(w, 0, { bottomInset: 70, settled: false }));
   assert.equal(estimate.top, 240);
   const measured = world(items(10), new Map([...w.heights, [key, { px: 150, exact: true }]]));
-  const landing = place(estimate.scroll, geometry(measured, estimate.top, { dock: 40, slot: 30 }));
+  const landing = place(estimate.scroll, geometry(measured, estimate.top, { bottomInset: 70 }));
   assert.equal(landing.top, 290);
   assert.equal(landing.scroll.mode.kind, 'reader');
 });
@@ -93,7 +93,7 @@ test('the last message lands at the following end above the work slot', () => {
   const w = world(items(10), new Map([['end', { px: 30, exact: true }]]));
   const scroll = frame(following(w), w, 0, [{ type: 'navigate', anchor: { key: 't9.0', seq: 9, offset: 0 }, align: 'end' }]).scroll;
   const max = w.layout.total + 40 - viewport;
-  assert.equal(place(scroll, geometry(w, 0, { dock: 40, slot: 30, end: max })).top, max);
+  assert.equal(place(scroll, geometry(w, 0, { bottomInset: 70, end: max })).top, max);
 });
 
 test('a visible mark holds its offset when a row above it grows', () => {
@@ -104,6 +104,18 @@ test('a visible mark holds its offset when a row above it grows', () => {
   const scroll = reduce(following(w), [{ type: 'input', direction: 'up' }], { top, max: w.layout.total - viewport, anchor }).scroll;
   const grown = world(items(10), new Map([...w.heights, ['u0', { px: 85, exact: true }]]));
   assert.equal(place(scroll, geometry(grown, top)).top, top + 45);
+});
+
+test('a held reader uses the frame anchor and follows only an explicit Latest', () => {
+  const w = world(items(10)), max = w.layout.total - viewport, top = max - 60;
+  const scroll = place(frame(following(w), w, top, [{ type: 'input', direction: 'up' }]).scroll, geometry(w, top)).scroll;
+  const anchor = { key: 't9.0', seq: 9, offset: 75 }, held = { top: max, max, anchor, policy: 'hold-reader' as const };
+  for (const events of [[], [{ type: 'input', direction: 'down' }]] satisfies ScrollInput[][]) {
+    const result = reduce(scroll, events, held);
+    assert.equal(result.follow, false);
+    assert.deepEqual(result.scroll.mode, { kind: 'reader', anchor });
+  }
+  assert.equal(reduce(scroll, [{ type: 'latest' }], held).scroll.mode.kind, 'following');
 });
 
 test('a reader keeps the screen position of its anchor through any change above or below it', () => {

@@ -40,6 +40,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   const visualEdge = (direction: -1 | 1) => view.moveToLineBoundary(EditorSelection.cursor(direction === -1 ? 0 : view.state.doc.length), direction === 1, true).head;
   let recalling = false;
   const navigate = (direction: -1 | 1): boolean => {
+    if (plain) return false;
     const selection = view.state.selection.main;
     if (!selection.empty) return false;
     const visual = view.moveToLineBoundary(selection, direction === 1, true);

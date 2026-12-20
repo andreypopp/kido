@@ -5,7 +5,7 @@ import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
 import { indexedProse, project, runFold, threadAt, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
-import { markAnchor, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
+import { isMarkStop, markAnchor, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
@@ -311,6 +311,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     if (!entry) {
       const rowView = row.kind === 'text' ? textRow(ctx, row) : row.kind === 'run' ? runRow(ctx, row) : plainRow(ctx, row);
       rowView.el.dataset.key = row.key;
+      if (isMarkStop(row)) rowView.el.id = 'transcript-row-' + row.key;
       rowView.el.classList.add('row');
       entry = { row, view: rowView };
       mounted.set(row.key, entry);
@@ -404,9 +405,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   }
 
   let mark: Mark | undefined;
-  const workSlot = () => inInbox() ? 0 : metrics.ending;
+  const bottomInset = () => env.dock() + (inInbox() ? 0 : metrics.ending);
+  const markLead = (lead: number) => inInbox() ? Math.max(lead, metrics.inset + metrics.title) : lead;
   const markFrame = (top: number, viewport: number, origin: number, lead: number): MarkFrame => ({
-    top: top - origin, lead: top - origin + lead, bottom: top - origin + viewport - env.dock() - workSlot(), line: metrics.lh,
+    top: top - origin, lead: top - origin + markLead(lead), bottom: top - origin + viewport - bottomInset(), line: metrics.lh,
   });
   const activeMark = () => document.activeElement === element('items') ? mark : undefined;
   function capture(top: number, viewport: number, origin: number, lead: number) {
@@ -424,7 +426,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     schedule();
   }
   function moveMark(direction: -1 | 1 | 'home' | 'end', from?: Mark, reply?: RowKey) {
-    if (!last || !view.rows.length) return false;
+    if (!last || !view.rows.length || scopeKey(scroll.scope) !== scopeKey(bound)) return false;
     const frame = markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead);
     const next = walkMark(view, layout, frame, from, direction, reply);
     if (!next) return false;
@@ -458,7 +460,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const { focused, visible: shownPage } = env.focused();
     const exact = (from: number, to: number) => { if (!view.rows.length) return true; const [first, end] = span(layout, from, to - from, 0);
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
-    return { top, viewport, lead, dock: env.dock(), slot: workSlot(), origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
+    return { top, viewport, lead, bottomInset: bottomInset(), origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
       view, prior, layout, priorRoom: roomHeight,
       focused: focused && shownPage, unread, sent, unloaded: env.history.unloaded,
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
@@ -485,11 +487,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       inputs.push({ type: 'resize' });
     }
     const acted = inputs.some(event => event.type !== 'arrival');
-    const anchor = capture(top, viewport, origin, last?.lead ?? 0), events = inputs.splice(0);
-    const reduced = reduce(scroll, events, { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor });
+    const anchor = capture(top, viewport, origin, last?.lead ?? 0);
+    const reduced = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor,
+      policy: activeMark() ? 'hold-reader' : undefined });
     scroll = reduced.scroll;
-    if (activeMark() && (scroll.mode.kind === 'reader' || reduced.follow && !events.some(event => event.type === 'latest')))
-      scroll = { ...scroll, mode: { kind: 'reader', anchor } };
     let docked = env.dock();
     const focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
     if (!attentiveBefore || slide && slide.type !== 'pending' && (reduced.moved || last && top !== last.top)) endSlide();
@@ -553,7 +554,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     }
     const at = holdReply && replyKey !== undefined ? view.index.get(replyKey) : undefined;
     const reply = at !== undefined && replyOffset !== undefined ? { at, offset: replyOffset } : undefined;
-    const position = () => place(scroll, { ...geometry(top, viewport, origin, extent, prior), reply });
+    const position = () => {
+      const g = geometry(top, viewport, origin, extent, prior);
+      return place(scroll, { ...g, lead: activeMark() ? markLead(g.lead) : g.lead, reply });
+    };
     const destination = scroll.mode.kind === 'landing' && scroll.mode.target.at === 'sent'
       ? scroll.pending?.get(scopeKey(scroll.scope))?.room.sendId : undefined;
     const sent = slide && sentRows(slide.id);
@@ -585,14 +589,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     store.changed.clear(); relayout = false; stale = false;
     scroll = placement.scroll;
     const list = element('items'), active = activeMark(), activeRow = active && mounted.get(active.key)?.view.el;
-    if (!activeRow) list.removeAttribute('aria-activedescendant');
+    const activeId = activeRow?.id ?? null;
+    if (activeId !== list.getAttribute('aria-activedescendant')) {
+      if (activeId === null) list.removeAttribute('aria-activedescendant');
+      else list.setAttribute('aria-activedescendant', activeId);
+    }
     const rowBottom = (at: number) => layout.tops[at] + layout.heights[at];
     for (const { row, view: { el } } of mounted.values()) {
       const at = view.index.get(row.key);
       if (at === undefined) continue;
       el.style.top = layout.tops[at] + 'px';
       el.classList.toggle('ko-transcript-marked', el === activeRow && attentiveBefore);
-      if (el === activeRow) { el.id = 'transcript-row-' + row.key; list.setAttribute('aria-activedescendant', el.id); }
       if (sent && (start?.type === 'tail' || slide?.type === 'tail')) el.classList.toggle('send-tail', at >= sent.at);
       if (row.kind === 'title') {
         const range = threadAt(view, at);
@@ -689,7 +696,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       live: jobRows.length, owners: new Map(), open: new Set() };
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
-    const placement = place(scroll, { top, viewport, lead: 0, dock: 0, slot: 0, origin: 0, end: max, hold: 0,
+    const placement = place(scroll, { top, viewport, lead: 0, bottomInset: 0, origin: 0, end: max, hold: 0,
       view: jobView, layout: jobLayout, focused: env.focused().focused
       && env.focused().visible, unloaded: seq => seq < env.job.start(), settled: env.settled() });
     scroll = placement.scroll;
@@ -982,9 +989,14 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       return !!head && !!last && head.top >= top + last.lead - .5 && head.top + head.height <= top + last.viewport + .5;
     },
     readMark() { return activeMark(); },
-    visibleMark() {
+    activateMark() {
       const mark = activeMark();
-      if (mark && last && markAnchor(view, layout, markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead), mark)) return mark;
+      if (!mark || !last || !markAnchor(view, layout, markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead), mark)) return;
+      if (inInbox()) {
+        const at = view.index.get(mark.key);
+        return at === undefined ? undefined : threadAt(view, at)?.topic;
+      }
+      mounted.get(mark.key)?.view.fold?.();
     },
     copyMarkedRow() {
       const active = activeMark(), at = active && view.index.get(active.key);

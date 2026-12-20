@@ -191,8 +191,14 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
   const el = node('div', undefined, 'assistant'), inbox = inboxRow(ctx, el);
   let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
   let reader: ReturnType<typeof disclosure> | undefined;
+  const fold = () => {
+    const target = shown?.mark;
+    if (!target || !row.trail) return;
+    if (row.trail.open) ctx.toggle(target, () => ctx.trailing(row.seq, false));
+    else if (reader?.start() === false) ctx.trailing(row.seq, false);
+  };
   return {
-    el,
+    el, fold,
     update(next) {
       if (next.kind !== 'text') return;
       row = next;
@@ -223,8 +229,7 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
         mark.setAttribute('aria-expanded', String(open));
         const target = mark;
         queueMicrotask(() => { if (target.isConnected) reader?.update(row.trail?.kept === true); });
-        mark.onclick = () => { if (open) ctx.toggle(target, () => ctx.trailing(row.seq, false));
-          else if (reader?.start() === false) ctx.trailing(row.seq, false); };
+        mark.onclick = fold;
         if (message.firstChild !== mark) message.prepend(mark);
       } else { reader?.cancel(); reader = undefined; mark?.remove(); }
       shown = { message, mark: row.trail ? mark : undefined };

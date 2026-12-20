@@ -980,6 +980,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     querySelectorAll(selector = ''): Node[] {
       if (this.tagName === '#fragment' && selector === 'code') return this.children.flatMap(child => child.querySelectorAll('code'));
       if (selector === '*') return this.children.flatMap(child => child instanceof Node ? [child, ...child.querySelectorAll('*')] : []);
+      const parts = selector.split(/,(?![^(]*\))/);
+      if (parts.length > 1) return [...new Set(parts.flatMap(part => this.querySelectorAll(part.trim())))];
       if (/^\.[\w-]+$/.test(selector)) return this.querySelectorAll('*').filter(node => node.classes.has(selector.slice(1)));
       return selector.split(/,(?![^(]*\))/).flatMap(part => part.replace(':scope>', '').split('>').reduce<Node[]>((nodes, step) => nodes.flatMap(node => node.children.filter((child): child is Node => child instanceof Node && (/^[a-z][\w-]*$/.test(step) ? child.tagName === step.toUpperCase() : [...step.matchAll(/\.([\w-]+)/g)].some(match => child.classes.has(match[1]))))), [this]));
     }
@@ -2453,6 +2455,33 @@ test('an open picker is anchored to its word after the dock resizes', async () =
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 20, top: 300, bottom: 318 }));
   evaluate("transcript.frame()");
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 30, top: 400, bottom: 418 }));
+});
+
+test('entry waits for the destination topic frame', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for (const record of records) apply(record); showTopic(A); renderDirty()');
+  evaluate('showTopic(B)');
+  assert.equal(app.handlers()?.leave?.(-1), false);
+  evaluate('renderDirty()');
+  assert.equal(app.handlers()?.leave?.(-1), true);
+});
+
+test('Inbox keyboard returns reveal a clipped composer', async () => {
+  for (const action of ['quote', 'show Inbox', 'lost mark']) {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords() });
+    evaluate(`for (const record of records) apply(record); showTopic('all');
+      element('scroll').clientHeight=400;renderDirty();bottomEditor.focus()`);
+    assert.equal(app.handlers()?.leave?.(1), true);
+    evaluate(`renderDirty();element('scroll').scrollTop=200;
+      globalThis.landed=false;const applyInput=transcript.input;transcript.input=event=>{if(event.type==='land-end')landed=true;applyInput(event)};`);
+    if (action === 'quote') evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
+    else if (action === 'show Inbox') evaluate("showTopic('all')");
+    else evaluate("apply({type:'reset',epoch:'mark-lost',more:false,items:[]})");
+    assert.equal(evaluate('bottomEditor.hasFocus()'), true, action);
+    assert.equal(evaluate('landed'), true, action);
+  }
 });
 
 test('Inbox arrows mark messages across threads, then Return shows their topic', async () => {

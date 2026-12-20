@@ -1961,8 +1961,10 @@ row in the view, as without a mark.
 page, a regroup and the delivery of a waiting prompt (its key
 `s<send id>` stays) keep the mark. When the key is gone, the mark
 goes to the first stop at or after its seq. A row with no seq
-borrows the seq of the nearest numbered row before it, and then the
-mark goes to the first stop after that point. With no stop, the
+borrows the seq of the nearest numbered row before it, or has none
+when no numbered row is before it, and then the mark goes to the
+first stop after that point, or after the view's start. With no
+stop, the
 focus returns to the composer. A switch of selection, view or
 session and a reset of another epoch clear the mark. A mark reads
 nothing: the read rule applies only to what the view shows.
@@ -2003,7 +2005,11 @@ a marked row that is in view shows its topic, where the composer
 has the focus; so the keyboard answer to a thread is Down, Return,
 type and Return. The Inbox has no following mode: End marks the
 last stop and moves the view by the smallest distance, to the
-viewport's bottom. Every keyboard return to the new-topic composer
+viewport's bottom; a last stop taller than the view lands with its
+top at the lead. The lead of the Inbox's rows is the lower edge of
+the stuck thread title, so a landing never puts a message under
+it, and Return acts only on a row that shows under that edge. Every
+keyboard return to the new-topic composer
 (Up on the first stop, Escape from a mark, Escape, Tab or Shift-Tab
 from the widget) focuses it and lands the view at the top only when
 the composer's row is not whole in the view, so the focus is never

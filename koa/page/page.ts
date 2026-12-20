@@ -42,7 +42,7 @@ import { createCopy } from './transcript/copy.ts';
 import { isUnread, postTopic, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
 import { sorted } from './transcript/store.ts';
-import { replyKey, userKey, lastWorkTopic, threadAt, type Done, type InboxTopic, type Row } from './transcript/rows.ts';
+import { replyKey, userKey, lastWorkTopic, type Done, type InboxTopic, type Row } from './transcript/rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
 const bottomTarget = (): DraftTarget => { const topic = activeTopic(); return state.view.type !== 'root' ? { type: 'agent', view: state.view.id } : topic ? { type: 'topic', topic } : { type: 'new' }; };
@@ -312,7 +312,7 @@ const transcript = createTranscript({
   presentationReady: () => !restoringChild,
   applyDockResize,
   rendered: afterFrame,
-  markLost() { bottomEditor.focus(); },
+  markLost: returnToComposer,
 }, memory?.scroll);
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
@@ -1119,11 +1119,12 @@ function showTopic(id: string, reason?: 'sent' | 'minted') {
   const selection = parseRootSelection(id);
   const root = widgetRoot;
   if (!selection || !root?.sessionId) return;
+  const alreadyInbox = selection.type === 'all' && allTopics();
   cancelNativePick();
   activateInput();
   returnToRoot(selection, reason === 'minted');
   if (!localTopicPaint) topicsView.closeMenu();
-  bottomEditor.focus();
+  if (alreadyInbox) returnToComposer(); else bottomEditor.focus();
 }
 function shownTopicRow() {
   const id = activeTopic();
@@ -2052,10 +2053,9 @@ function quoteSelection() {
   const selection = window.getSelection();
   if (state.view.type === 'job') return window.ko ? { record: state.view.record, ...(selection && jobSelected(selection) ? { quote: selection.toString() } : {}) } : undefined;
   if (selection && !selection.isCollapsed && (activeBinding().host.contains(selection.anchorNode) || activeBinding().host.contains(selection.focusNode))) return;
-  const selected = selection && transcriptSelected(selection) ? selection : undefined;
-  const content = selected ? copier.content(selected) : !selection || selection.isCollapsed ? copier.marked() : undefined;
+  const content = copier.content(selection);
   if (content) {
-    const { text } = content, binding = activeBinding(), scope = transcript.ctx.detailScope(), revision = binding.draft.revision;
+    const { text, selection: selected } = content, binding = activeBinding(), scope = transcript.ctx.detailScope(), revision = binding.draft.revision;
     const anchorNode = selected?.anchorNode, anchorOffset = selected?.anchorOffset, focusNode = selected?.focusNode, focusOffset = selected?.focusOffset;
     const insert = (text: string) => {
       const current = activeBinding();
@@ -2066,19 +2066,18 @@ function quoteSelection() {
       escaped = false;
       selected?.removeAllRanges();
       binding.editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
-      binding.editor.focus();
+      if (selected) binding.editor.focus(); else returnToComposer();
     };
     if (typeof text === 'string') insert(text);
-    else { void text.then(insert).catch(reportError); return; }
-  }
-  activeBinding().editor.focus();
+    else void text.then(insert).catch(reportError);
+  } else activeBinding().editor.focus();
 }
 if (window.ko) window.__koQuoteSelection = quoteSelection;
 document.addEventListener('beforecopy', event => { if (markedSelection(getSelection())) event.preventDefault(); });
 document.addEventListener('copy', event => {
   const selection = getSelection();
   if (state.view.type === 'job') return;
-  const content = selection && transcriptSelected(selection) ? copier.content(selection) : !selection || selection.isCollapsed ? copier.marked() : undefined;
+  const content = copier.content(selection);
   if (!content) return;
   event.preventDefault();
   if (typeof content.text === 'string') {
@@ -2136,11 +2135,8 @@ document.addEventListener('keydown', event => {
     }
     if (key === 'Enter') {
       event.preventDefault();
-      const mark = transcript.visibleMark();
-      if (mark && allTopics()) {
-        const at = transcript.view.index.get(mark.key), thread = at === undefined ? undefined : threadAt(transcript.view, at);
-        if (thread) showTopic(thread.topic);
-      } else if (mark) transcript.rowEl(mark.key)?.querySelector<HTMLButtonElement>('.ko-trailing-mark')?.click();
+      const topic = transcript.activateMark();
+      if (topic) showTopic(topic);
       return;
     }
     if (key.length === 1 && key !== ' ') { event.preventDefault(); return; }

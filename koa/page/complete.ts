@@ -132,7 +132,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
     } catch (error) { if (!controller.signal.aborted) console.error(error); return null; }
     finally { clearTimeout(timer); if (promptRequest === controller) { promptRequest = undefined; show('idle'); } }
   };
-  const move = (forward: boolean): Command => active(view => !view.compositionStarted && (moveCompletionSelection(forward)(view), true));
+  const move = (forward: boolean): Command => active(view => (moveCompletionSelection(forward)(view), true));
   const tab: Command = view => {
     if (view.state.field(mode)) { shellTab(view); return true; }
     if (completionStatus(view.state) === 'active') { acceptCompletion(view); return true; }

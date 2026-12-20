@@ -2,34 +2,34 @@ import { rowAt, type Layout } from './layout.ts';
 import type { Row, View } from './rows.ts';
 import type { Alignment, Anchor } from './scroll.ts';
 
-export type Mark = { key: Row['key']; seq: number };
+export type Mark = Pick<Anchor, 'key' | 'seq'>;
 export type MarkFrame = { top: number; lead: number; bottom: number; line: number };
-const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'text' || row.kind === 'waiting' || row.kind === 'local-user';
+export const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'text' || row.kind === 'waiting' || row.kind === 'local-user';
 function of(view: View, at: number): Mark {
   const row = view.rows[at];
   while (at > 0 && view.rows[at].seq === undefined) at--;
-  return { key: row.key, seq: view.rows[at].seq ?? 0 };
+  return { key: row.key, seq: view.rows[at].seq };
 }
 
 export function resolveMark(view: View, mark: Mark, prior: View): Mark | undefined {
   const at = view.index.get(mark.key);
   if (at !== undefined && isMarkStop(view.rows[at])) return of(view, at);
   const old = prior.index.get(mark.key);
-  const borrowed = old !== undefined && prior.rows[old].seq === undefined;
+  const borrowed = old !== undefined && prior.rows[old].seq === undefined, seq = mark.seq;
   let start = 0;
   if (borrowed) {
     let before = old - 1;
     while (before >= 0 && prior.rows[before].seq === undefined) before--;
     const point = before < 0 ? undefined : view.index.get(prior.rows[before].key);
     if (point !== undefined) start = point + 1;
-    else if (before >= 0) {
-      start = view.rows.findIndex(row => row.seq !== undefined && row.seq > mark.seq);
+    else if (seq !== undefined) {
+      start = view.rows.findIndex(row => row.seq !== undefined && row.seq > seq);
       if (start < 0) return;
     }
   }
   for (let next = start; next < view.rows.length; next++) {
     const row = view.rows[next];
-    if (isMarkStop(row) && (borrowed || row.seq !== undefined && row.seq >= mark.seq)) return of(view, next);
+    if (isMarkStop(row) && (seq === undefined || borrowed || row.seq !== undefined && row.seq >= seq)) return of(view, next);
   }
 }
 
@@ -59,9 +59,8 @@ export function walkMark(view: View, layout: Layout, frame: MarkFrame, mark: Mar
     const remaining = step === 1 ? edge(at) - bottom : lead - layout.tops[at];
     if (remaining > .5) return landing(at, 'anchor', visible.offset - step * Math.min(Math.max(line, height - 2 * line), remaining));
   }
-  const edgeRow = rowAt(layout, step === 1 ? lead : bottom);
   let next = jump ? step === 1 ? 0 : view.rows.length - 1
-    : entry ? step === 1 ? Math.max(0, edgeRow) : edgeRow : (fromRow ?? at ?? 0) + step;
+    : entry ? step === 1 ? Math.max(0, rowAt(layout, lead)) : rowAt(layout, bottom) : (fromRow ?? at ?? 0) + step;
   const arrive = (at: number) => {
     const y = layout.tops[at], end = edge(at), tall = layout.heights[at] > height;
     if (direction === 'home') return landing(at, 'lead');
