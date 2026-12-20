@@ -16,8 +16,8 @@ is a fill by its nature. A line is only for a mark or a cursor.
 - **One text edge.** Every text of the transcript and the composer
   starts at the same x: the side padding (24 px; 20 under 560).
 - **One mark column**, 12 px to the left of the text edge. In it:
-  the user's bar, the composer's bar, the bar of a queued message,
-  of a dialog and of an exit; a run's chevron; a command's "!".
+  the user's bar, the bar of a queued message, of a dialog and of
+  an exit; a run's chevron; a command's "!".
 - **Fills that stay**: the tints of a diff's added and deleted
   lines; an image; the marked row of a popup.
 - **One floating surface**: a popup (completion, the model's
@@ -141,7 +141,7 @@ from far. Known fault of the mockup: in C2 the queue's "steer"
 and "follow-up" labels go to the pane's right edge, not to the
 measure's.
 
-## The composer: the user's decisions (2026-12-10)
+## The composer: the user's first decisions (2026-12-10)
 
 - **C3, at a message's width** is the composer (the section
   above has the forms).
@@ -154,7 +154,10 @@ measure's.
   or "follow-up" at the right, and no mark of their own.
 
 The table's rows for the composer and the queue in "What changes"
-are from the first try; this section replaces them.
+are from the first try. In the approved visual trial, the topic and
+Inbox composers use the opaque page colour. They keep the same text
+edge and have no left accent bar. The dock keeps the scroll edge and
+its status bars for the picker, a question or confirm, and an exit.
 
 ## Completion stands at the caret (proposal; the user, 2026-12-10: not above the composer, closer to the cursor; "and no round border?")
 
@@ -871,9 +874,6 @@ The designer's proposal:
   waiting row shows only in its topic's chat and on all topics.
 - **Reload.** The rows are drawn from the session's queue, as the
   dock's rows are today, so a reload shows them again.
-- The waiting band and the composer's band have the same fill and
-  touch when the waiting row is the last row: they read as one
-  block above the composer. Intended; to judge in the demo.
 - Correction (2026-12-14, at the unit's first captures): waiting
   rows have the chat's normal gap between two user messages from
   the send, the first one too; the mockup's 2 px between waiting
@@ -1254,12 +1254,9 @@ more'/'Show less' to expand/collapse".
   is marked at a time, the one the drop would go to, and the mark
   moves in the same frame as the pointer's target.
 - **The mark on a reply row.** Nothing is inserted (a hover must not
-  move rows). The row takes its focused look (the topic's 9% band
-  and full bar) and shows "Drop to attach" at its right end, out of
-  flow: `--fs-ui`, `--secondary`, on the band's fill with `--s-4`
-  of fill to its left, ending at the text measure. The dock's "Drop
-  to attach" row and accent bar show only while the dock is the
-  target.
+  move rows). The row takes the focused text colour and shows
+  "Drop to attach" at its right end, out of flow, on the page colour.
+  The dock shows its "Drop to attach" row only while it is the target.
 - **Texts.** "a command takes no attachments" stands in the reply
   row's chips row, as in the dock: the user's own typing causes it.
   A transient ("Folders are not attached") shows in the dock's
@@ -1762,7 +1759,8 @@ Rules:
   the chat (the user's choice).
 - **The chips float.** The line has no surface: the chat shows
   between and around the chips, and only a chip takes the pointer.
-  Each chip has its own paper fill. The chat's end reserve has the
+  Each chip has the neutral band fill and a subtle shadow in both
+  themes, without a visible border at rest. The chat's end reserve has the
   line's height, so at the end of the chat the chips stand on empty
   paper and nothing shifts. (The user's choice, over a strip of
   paper.)

@@ -46,7 +46,7 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       {dock.chips && <><div className="koa-dock-edge ko-scroll-shadow" data-on={dock.chips.latest ? true : undefined} />
         <div className="koa-chips"><div className="koa-work-slot" ref={workSlot} />{dock.chips.latest && <LatestChip key={dock.view} unread={dock.chips.latest.unread} onClick={actions.latest} />}</div></>}
-      <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
+      <Band tint="none" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
         {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
         <div ref={questionSlot} />
         <div ref={exitSlot} />

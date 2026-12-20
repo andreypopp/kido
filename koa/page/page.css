@@ -108,15 +108,14 @@ body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group,.k
 body:has(#topics>.ko-topics-line) #transcript:has(> #dock){padding-top:calc(var(--h-title) + var(--ko-inset-top,0px))}
 #transcript{--reply-height:round(calc(var(--px) * 28),1px)}
 .ko-reply{min-height:calc(var(--lh-ui) + 2 * var(--s-3));margin-inline:calc(var(--side) * -1);padding:var(--s-3) calc(var(--side) + var(--thread-time) + var(--s-6)) var(--s-3) var(--side)}
-.ko-reply::before{inset-block:0}
+.ko-reply,.ko-reply:focus-within{background:var(--ko-bg)}
+.ko-reply::before{content:none}
 .ko-reply-drop{color:var(--ko-fg)}
-.ko-reply-drop::before{inset-block:0;background:var(--ko-topic)}
 .ko-reply-text{position:relative}
 .ko-reply-text.ko-draft-code .cm-content{line-height:var(--lh-ui)}
-.ko-reply-drop .ko-reply-text::after{content:'Drop to attach';position:absolute;inset:0 0 auto auto;padding-left:var(--s-4);font:var(--fs-ui)/var(--lh-ui) var(--prose);color:var(--secondary);background:color-mix(in srgb,var(--ko-topic,var(--accent)) 9%,var(--ko-bg));pointer-events:none}
+.ko-reply-drop .ko-reply-text::after{content:'Drop to attach';position:absolute;inset:0 0 auto auto;padding-left:var(--s-4);font:var(--fs-ui)/var(--lh-ui) var(--prose);color:var(--secondary);background:var(--ko-bg);pointer-events:none}
 .ko-reply-rest{font:var(--fs-ui)/var(--lh-ui) var(--prose);white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .ko-reply-rest.ko-reply-empty{color:var(--faint-text)}
-#dock[data-selection=all] .ko-band-bar-accent::before{background:var(--secondary)}
 .topic-over{box-shadow:inset 0 1px 0 var(--accent),inset 0 -1px 0 var(--accent)}
 #picker{position:fixed;inset:0;pointer-events:none;z-index:40}
 #picker>.ko-popup{pointer-events:auto}

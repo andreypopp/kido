@@ -1880,9 +1880,11 @@ right after the write (the scroll rule reads it). Only a change of
 the model's inputs renders it again; a job's tick updates only the
 job's foot. The editor stays the page's node in a slot, so it keeps
 its focus and its state. The band and the transcript have one text
-edge. The band's one bar says its state: error after pi exited,
-warning while a question waits, the accent while typing goes to the
-draft, else none; under a question or the exit the draft is at 45%.
+edge. The composer uses the opaque page colour so the transcript
+cannot show through it. The draft has no accent bar. Status bars
+remain for the session picker, a waiting question or switch confirm,
+and an error after pi exits. Under a question or the exit the draft
+is at 45%.
 
 An extension's question and the confirm of a session switch share one
 host (`koa/page/question.tsx`), and only one shows at a time. The
@@ -1896,10 +1898,9 @@ exit (`koa/page/exit.tsx`) with its main action first.
 The composer takes focus only when the document has focus and no
 page control owns it. A printable key with the focus on the body
 routes there; in row mode or with the focus in the widget it does
-nothing ("Keyboard navigation"). The band's accent bar indicates
-where typing goes, not simply which DOM element has focus, so it
-shows in composer mode, also with the focus on the body, and not in
-row mode or in the widget. While an editor (Ctrl-G) owns the draft, the
+nothing ("Keyboard navigation"). The editor shows its caret when it
+has focus; row mode keeps its separate mark. While an editor (Ctrl-G)
+owns the draft, the
 band's content is at 45% once, with no bar and no word; the editor's
 name is its tooltip, and a click goes to the editor's pane. The
 alert line shows three lines at most, with the whole text as its
@@ -2184,8 +2185,10 @@ the left and Latest at the right (`koa/page/work-chip.tsx`,
 `koa/page/work-view.tsx`; the look and the user's decisions are in
 "The working chip, Latest and the dock's edge" in
 `app/design/koa2/NOTES.md`). The line has no surface: the chat shows
-around the chips, and only a chip takes the pointer. Each chip is a
-`Pill` of the component library, no Tab stop, and a click on it
+around the chips, and only a chip takes the pointer. The chips use
+the neutral band fill and a light or dark shadow, with no visible
+border at rest. Each chip is a `Pill` of the component library, no
+Tab stop, and a click on it
 leaves the focus in the composer. The dock's model has the line
 (`Dock.chips`) only in a topic view and a subagent's view, so one
 rule says where it is: the Inbox (its composer is at the top) and a
@@ -3263,9 +3266,9 @@ the top; the room that this needs at the end goes only when its
 removal moves no row in view. A chat that archives its own topic
 stays and offers "restore".
 
-No head shows the band's bar: a topic's title line and a stuck thread
-title, in every view and state (user
-decision); the bars stay on the messages and the reply fields. While
+Neither a topic title nor a stuck thread title shows a bar. The
+bars stay on messages. The Inbox's new-topic composer and reply
+fields use the opaque page colour and have no left accent bar. While
 content is behind a head, its 1 px line shows with a shadow under
 it, a fixed gradient of the designer's whose opacity follows the
 line (user decision, option B in "Scroll edge" in

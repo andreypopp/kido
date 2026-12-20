@@ -1627,7 +1627,6 @@ const renderSessionPage = mountSessions(element('sessions'), {
 });
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
-const dockBar = (drop: boolean): Dock['bar'] => state.life.type === 'picking' ? 'neutral' : state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
   const context = state.context, percent = context?.percent;
   const path = displayPath(state.cwd, state.home).replace(/\/$/, ''), slash = path.lastIndexOf('/');
@@ -1637,7 +1636,7 @@ function dockModel(): Dock {
     draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
-    bar: dockBar(drop),
+    bar: state.life.type === 'picking' ? 'neutral' : state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : 'none',
     chips: dockChips() ? { latest: latestShown } : undefined,
     cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
     foot: state.life.type === 'picking' ? undefined : {

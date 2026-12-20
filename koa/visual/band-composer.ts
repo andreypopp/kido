@@ -12,14 +12,12 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
     await web.setViewportSize({ width, height: 557 });
     await js(web, `(()=>{bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:${editing ? "{pane:'editor',editor:'nvim'}" : 'undefined'}})}));return true})()`);
     await ready(web);
-    const geometry = await js<{ left: number; width: number; edge: number; opacity: string; bar: boolean; inert: boolean; status: boolean }>(web, "(()=>{const band=document.querySelector('.koa-dock .ko-band'),draft=document.querySelector('#field'),box=band.getBoundingClientRect();return {left:box.left,width:box.width,edge:draft.getBoundingClientRect().left,opacity:getComputedStyle(band.firstElementChild).opacity,bar:band.classList.contains('ko-band-bar-accent'),inert:draft.inert,status:!!document.querySelector('#status')}})()");
+    const geometry = await js<{ left: number; width: number; edge: number; opacity: string; stripe: string; inert: boolean; status: boolean }>(web, "(()=>{const band=document.querySelector('.koa-dock .ko-band'),draft=document.querySelector('#field'),box=band.getBoundingClientRect();return {left:box.left,width:box.width,edge:draft.getBoundingClientRect().left,opacity:getComputedStyle(band.firstElementChild).opacity,stripe:getComputedStyle(band,'::before').backgroundColor,inert:draft.inert,status:!!document.querySelector('#status')}})()");
     equal(geometry.left, 0, 'The band starts at the pane edge');
     equal(geometry.width, width, 'The narrow band fills the pane');
     equal(geometry.edge, 20, 'The draft shares the narrow text edge');
     equal(await js(web, "parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingLeft)"), geometry.edge, 'The transcript shares the draft edge');
-    equal(geometry.bar, !editing, 'The editor state has no bar');
-    equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band'),'::before').width"), '2px', 'The bar is two CSS pixels');
-    equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band')).borderLeftWidth"), '0px', 'No border adds to the bar');
+    equal(geometry.stripe, 'rgba(0, 0, 0, 0)', 'The composer does not paint a stripe');
     if (editing) equal(await js(web, "(()=>{const sample=document.createElement('span');sample.style.color='var(--ko-fg)';document.body.append(sample);const same=getComputedStyle(sample).color===getComputedStyle(document.querySelector('#field .cm-content')).color;sample.remove();return same})()"), true, 'Editing dims the text only through band opacity');
     equal(geometry.inert, editing, 'The external editor owns the draft');
     equal(geometry.status, false, 'There is no status cell');

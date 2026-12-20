@@ -1955,7 +1955,6 @@ if (context.fixture === 'KeyboardNav') {
   await prompt.press('Escape'); await web.keyboard.press('ArrowUp'); await marked(59);
   await web.keyboard.press('ArrowUp'); await marked(58);
   equal(await scroll(), end, 'A move between visible rows does not scroll');
-  equal(await web.locator('#dock .ko-band-bar-accent').count(), 0, 'No draft bar while a mark shows');
   const top = () => js<number>(web, `document.querySelector('${mark}').getBoundingClientRect().top`);
   const before = await top();
   await js(web, `(()=>{const row=document.querySelector('#items>[data-seq="57"]');row.style.minHeight=(row.offsetHeight+45)+'px'})()`);
@@ -4701,7 +4700,7 @@ echo release
                 equal(pasted, "Attach these to the review", "File paste does not insert text")
                 await capture(prefix + "chips")
                 await webviewJS(web, "(()=>{clearAttachments();const transfer=new DataTransfer();transfer.items.add(attachFiles.shot);document.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:transfer}));document.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer}));return true})()")
-                await webviewUntil(web, "document.querySelector('.koa-drop')?.textContent==='Drop to attach'&&document.querySelector('.ko-band-bar-accent')!==null")
+                await webviewUntil(web, "document.querySelector('#dock .koa-drop')?.textContent==='Drop to attach'")
                 await capture(prefix + "drop")
                 await webviewJS(web, `(()=>{
                   const transfer=new DataTransfer(),folder=transfer.items.add(new File([],'fixtures'));
