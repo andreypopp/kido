@@ -1,0 +1,10 @@
+app:
+  font:
+    family: PragmataPro Mono Liga
+    features:
+      - +ss13
+      - -ss17
+      - -ss18
+    size: 16
+server:
+  persist: false

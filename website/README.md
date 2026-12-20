@@ -51,6 +51,7 @@ The four pairs (`shot-hero`, `shot-ko`, `shot-app`, `shot-koa`) are
 captures of one Kido.app window of 1200 by 760 points, with its
 shadow, on an invented project. The agent's text in them is scripted;
 the float of `shot-app` is a second capture, pasted at its position.
+"Screenshots" below tells how to make them again.
 
 The documentation is the markdown pages in `src/pages/docs/`, in the
 layout `src/layouts/Docs.astro`: the sidebar at the left, the page in
@@ -83,3 +84,34 @@ other files of the repository at GitHub.
 macOS shape and full-bleed for iOS. The recordings in `public/media/`
 and the `demo/` directory belong to the
 recording workstream; the page does not use them.
+
+## Screenshots
+
+`shots/run.py` makes the four pairs again. It needs a build of
+KidoDev.app (`make -C app demo-build`) and of koa (`make -C koa
+build`) in this checkout, and `node`, `nvim`, `kitten`, `jq`, `git`,
+`swiftc` and `curl`. `shots/run.py check` checks these and opens no
+window. `shots/run.py` starts a private ko server with its home, its
+pi directory and the project `shots/project` in
+`/tmp/kido-shots-run`, and a fake model that answers from
+`shots/script.json`. It opens KidoDev windows on the screen, once in
+light and once in dark mode for each scene, so do not use the Mac
+while it runs, and do not lock the screen. It writes the captures to
+`/tmp/kido-shots/out/website` and a page that shows the old and the
+new pictures side by side to `/tmp/kido-shots-review/index.html`.
+`shots/run.py install` copies the captures to `src/assets`. A run
+writes its window frame and its session into KidoDev's defaults.
+
+The captures come from a helper app, KidoShots.app, because only an
+app that has the Screen Recording permission can capture a window.
+The helper is not in the repository: `shots/run.py` opens
+`/tmp/kido-shots/helper/KidoShots.app`, or `$KIDO_SHOTS_HELPER`;
+macOS can delete `/tmp` at a restart. The
+helper runs `screencapture` for each request file in
+`/tmp/kido-shots/req` and writes only to `/tmp/kido-shots/out`. To
+make it again, compile `shots/helper/main.swift` to
+`KidoShots.app/Contents/MacOS/KidoShots`, copy
+`shots/helper/Info.plist` to `KidoShots.app/Contents/`, sign the
+bundle with `codesign -s - KidoShots.app`, and give it Screen
+Recording in System Settings, Privacy & Security. A new build is a
+new identity for macOS, so it needs the permission again.

@@ -1,0 +1,10 @@
+{
+  "name": "tides",
+  "version": "0.4.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "test": "node scripts/test.js",
+    "build": "node scripts/build.js"
+  }
+}
