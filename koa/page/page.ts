@@ -363,7 +363,7 @@ function rescope() {
 }
 let dockHeight = 0;
 function activeCursor() { return state.view.type === 'job' ? job.cursor() : transcript.store; }
-let escaped = false, dialogId: string | undefined;
+let dialogId: string | undefined;
 const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string; editorTarget?: EditorTarget }>();
 function pendingSubmissions() {
   let owner = submissions.get(state.view.id);
@@ -444,7 +444,7 @@ function quit() { if (!draft.count && !draft.busy) void calls.quit(sessionOf(sta
 let switchingInput = false;
 const bottomEditor = composer(promptHost, {
   drop: event => refuseTopicDrop(event) || draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
-  input(user) { if (!switchingInput && !focusedReply) saveBottomDraft(); if (user) escaped = false; refreshSessions(); refreshComposer(); },
+  input() { if (!switchingInput && !focusedReply) saveBottomDraft(); refreshSessions(); refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   focus() { activateInput(); },
   tab: focusTopics,
@@ -459,7 +459,7 @@ const activeBinding = (): EditorBinding => {
 window.composer = bottomEditor;
 const inlineHost = node('div', undefined, 'ko-draft');
 const inline = composer(inlineHost, {
-  input(user) { if (switchingInput || !focusedReply) return; if (!sessionSearching) writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); if (user) escaped = false; refreshComposer(); },
+  input() { if (switchingInput || !focusedReply) return; if (!sessionSearching) writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   drop: event => draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
   tab: focusTopics,
@@ -469,7 +469,6 @@ const inline = composer(inlineHost, {
 inline.readonly(true);
 function leaveDraft(direction: -1 | 1, reply?: string) {
   if (composerBlocked() || pickerModel || sessionPicker !== 'closed' || !transcript.setMark(direction, reply)) return false;
-  escaped = false;
   element('items').focus({ preventScroll: true });
   if (reply !== undefined) activateInput();
   return true;
@@ -639,7 +638,6 @@ async function stop() {
   if (isSubmitting() || state.life.type !== 'ready' || state.dialogs.length) return;
   const command = bashHere().some(item => item.phase === 'running'), turn = !!state.turn;
   if (!command && !turn) return;
-  escaped = !command;
   owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId;
   try {
@@ -1074,7 +1072,7 @@ function leaveView() {
   if (replyFocused) bottomEditor.focus();
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
-  activeBinding().editor.resetCompletion(); transcriptHistory.cancel(); escaped = false;
+  activeBinding().editor.resetCompletion(); transcriptHistory.cancel();
   setAlert('');
   if (previous) {
     const editor = activeBinding().editor;
@@ -2064,7 +2062,6 @@ function quoteSelection() {
         || revision !== binding.draft.revision || selected?.anchorNode !== anchorNode || selected?.anchorOffset !== anchorOffset
         || selected?.focusNode !== focusNode || selected?.focusOffset !== focusOffset) return;
       const draft = binding.editor.text();
-      escaped = false;
       selected?.removeAllRanges();
       binding.editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
       if (selected) binding.editor.focus(); else returnToComposer();
@@ -2164,11 +2161,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); activeBinding().editor.focus(); activeBinding().editor.insert(event.key); return;
   }
   if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click();
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    if (editing()) return;
-    if (escaped) activeBinding().editor.setText(''); else escaped = true;
-  }
+  if (event.key === 'Escape') event.preventDefault();
 });
 element('scroll').onscroll = () => { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); schedule(); };
 element('scroll').addEventListener('wheel', event => {

@@ -140,8 +140,9 @@ An agent card splits a run as a text does.
 - Placeholder "Message koa…"; while koa works, "Steer koa…"; during a
   drag, "Drop to attach"; after pi exits, "pi has exited".
 - **While the agent works** the field stays editable and its border
-  rests; the foot's state dot breathes. Escape anywhere on the page
-  aborts; a second Escape clears the field.
+  rests; the foot's state dot breathes. Control-C anywhere on the
+  page stops it; Escape neither stops work nor clears the field
+  (user, 2026-12-20).
 - **While the C-g editor is open** the foot's state cell (15ch) reads
   "Editing…"; the editor's name goes to the cell's tooltip, "Editing in
   nvim". The cell has no wider form, so the name is never cut.

@@ -629,9 +629,8 @@ The page prevents every plain Control-C keydown, so in Kido.app the
 key never reaches koa as an interrupt (koa quits on SIGINT).
 Control-C is the one stop key: a running `!` command first, then
 the turn, each only in the chat that shows it ("Topics", "The
-page"). Escape never stops work, in any state (user decision). When
-nothing runs, Control-C does nothing; it does not clear a draft as
-a second Escape does.
+page"). Escape never stops work and never clears a draft, in any
+state (user decision). When nothing runs, Control-C does nothing.
 
 The page keeps drafts by target and scroll positions by view, and
 in the root view by selection ("Topics"), with session
@@ -1976,9 +1975,8 @@ nothing: the read rule applies only to what the view shows.
 - Return on a text row with trailing work toggles that fold; on any
   other stop, and on a row wholly out of the view, it does nothing
   (user decision). Return never sends.
-- Escape gives the focus to the composer and does nothing else: it
-  does not arm the clear of the draft (user decision). Control-C
-  stops work at once.
+- Escape gives the focus to the composer and does nothing else.
+  Control-C stops work at once.
 - A printable key does nothing, and a paste goes nowhere (user
   decision). Space keeps its native scroll.
 - Cmd-O (Control-O in a browser) with no selection quotes the
@@ -2041,9 +2039,8 @@ stops (user decision); the widget has their actions.
 the session picker or the rename field, each with its own Escape;
 an open completion; the topics popup or the path popup, which close;
 the rows or the topics region, which gives the focus to the
-composer; else the draft region's Escape, which arms the draft and
-clears it at a second press. Escape never stops work (user
-decision). Kido.app's find
+composer; else nothing. Escape never stops work and never clears
+the draft (user decision). Kido.app's find
 bar is native, so its Escape never reaches the page, and a find
 navigation does not set the mark.
 

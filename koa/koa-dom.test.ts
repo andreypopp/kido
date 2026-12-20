@@ -1009,7 +1009,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
   const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string) => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
-  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
+  type Handlers = { input(): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
   let handlers: Handlers | undefined;
   let text = () => '';
   let prompt: Node | undefined;
@@ -1029,8 +1029,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
       bash: () => plain ? undefined : bashCommand(content.value),
       plain(value: boolean) { plain = value; refresh(); },
       running(value: boolean) { running = value; refresh(); },
-      setText(text: string, selection = { anchor: text.length, head: text.length }) { content.value = text; content.selectionStart = selection.anchor; content.selectionEnd = selection.head; refresh(); callbacks.input(false); },
-      insert(text: string) { content.setRangeText(text); refresh(); callbacks.input(true); },
+      setText(text: string, selection = { anchor: text.length, head: text.length }) { content.value = text; content.selectionStart = selection.anchor; content.selectionEnd = selection.head; refresh(); callbacks.input(); },
+      insert(text: string) { content.setRangeText(text); refresh(); callbacks.input(); },
       readonly(value: boolean) { content.readOnly = value; },
       focus: () => { content.focus(); callbacks.focus?.(); },
       keepScroll() {},
@@ -2423,16 +2423,6 @@ test('quoteSelection restores composer focus from a collapsed composer caret', a
   assert.equal(app.text(), 'Keep the draft');
 });
 
-test('a quote edit resets the Escape sequence like typing', async () => {
-  const app = await page(), evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'}};editor.setText('Keep the draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','Keep this quote')}),removeAllRanges(){}})");
-  const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
-  escape();
-  evaluate('quoteSelection()');
-  escape();
-  assert.equal(app.text(), 'Keep the draft\n\n> Keep this quote\n\n');
-});
-
 test('browser quote shortcut prevents the default on each modifier platform', async () => {
   for (const platform of ['MacIntel', 'Linux x86_64']) {
     const app = await page();
@@ -2625,22 +2615,41 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
   assert.equal(Reflect.get(app.context.window, 'dockShown').alert ?? '', '');
 });
 
-test('Escape clears only the draft; Control-C stops a concurrent command before the turn', async () => {
+test('Control-C stops a concurrent command before the turn', async () => {
   const app = await page(), requests: string[] = [];
   app.context.rpc = async (path?: string, init?: { body?: string }) => {
     requests.push(path === '/abort' ? `${path}:${JSON.parse(init?.body ?? '{}').target}` : path ?? '');
     return { steering: [], followUp: [] };
   };
-  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};editor.setText('draft');(()=>{state.bash[0].phase='cancelling'})`);
-  const key = (key: string, ctrlKey = false) => app.listeners.get('keydown')?.({ key, ctrlKey, target: app.prompt(), preventDefault() {} });
-  key('Escape'); assert.equal(app.text(), 'draft'); assert.deepEqual(requests, []);
-  key('Escape'); assert.equal(app.text(), ''); assert.deepEqual(requests, []);
-  key('Escape'); assert.deepEqual(requests, []);
-  key('c', true); await new Promise<void>(resolve => setImmediate(resolve));
+  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
+  const stop = () => app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, target: app.prompt(), preventDefault() {} });
+  stop(); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/abort:command']);
-  cancelling(); key('Escape'); assert.deepEqual(requests, ['/abort:command']);
-  key('c', true); await new Promise<void>(resolve => setImmediate(resolve));
+  cancelling();
+  stop(); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/abort:command', '/abort:turn', '/queueClear']);
+});
+
+test('two Escapes keep the draft before and after Control-C stops a turn', async () => {
+  const app = await page(), evaluate = app.repl(), requests: string[] = [];
+  app.context.rpc = async (path?: string, init?: { body?: string }) => {
+    requests.push(path === '/abort' ? `${path}:${JSON.parse(init?.body ?? '{}').target}` : path ?? '');
+    if (path === '/abort') evaluate('state={...state,turn:undefined}');
+    return { steering: [], followUp: [] };
+  };
+  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};editor.setText('draft')");
+  const press = (key: string, ctrlKey = false) => {
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key, ctrlKey, target: app.prompt(), preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+  };
+  press('Escape'); press('Escape');
+  assert.equal(app.text(), 'draft');
+  assert.deepEqual(requests, []);
+  press('c', true); await new Promise<void>(resolve => setImmediate(resolve));
+  press('Escape'); press('Escape');
+  assert.equal(app.text(), 'draft');
+  assert.deepEqual(requests, ['/abort:turn', '/queueClear']);
 });
 
 test('prompt history restores the draft selection and exits after an edit', async () => {
@@ -3693,19 +3702,14 @@ test('a narrow picker keeps both values in use and passes its initial filter to 
 });
 
 
-test("editor acknowledgment keeps the second Escape clear action", async () => {
+test('Escape keeps the draft after an editor acknowledgment', async () => {
   const app = await page();
-  const control = app.run("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft');({ack:()=>apply({...state,type:'state',editor:{id:'one',text:'replacement'}}),escaped:()=>escaped})");
+  const ack = app.run("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft');(()=>apply({...state,type:'state',editor:{id:'one',text:'replacement'}}))");
   const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
   escape();
-  control.ack();
-  assert.equal(control.escaped(), true);
-  assert.equal(app.text(), 'replacement');
+  ack();
   escape();
-  assert.equal(app.text(), '');
-  assert.equal(control.escaped(), true);
-  app.handlers()?.input(true);
-  assert.equal(control.escaped(), false);
+  assert.equal(app.text(), 'replacement');
 });
 
 test("a held prompt response prevents duplicate draft submissions", async () => {

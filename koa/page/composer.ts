@@ -1,4 +1,4 @@
-import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField, StateEffect } from '@codemirror/state';
+import { Compartment, EditorState, EditorSelection, Prec, StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, Direction, RectangleMarker, drawSelection, keymap, layer, placeholder, type Command } from '@codemirror/view';
 import { history, historyKeymap, standardKeymap, cursorLineUp, cursorLineDown, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
 import { markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward } from '@codemirror/lang-markdown';
@@ -25,7 +25,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
+export function composer(host: HTMLElement, handlers: { input(): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -238,7 +238,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
       locked.of(EditorState.readOnly.of(false)),
       EditorView.updateListener.of(update => {
         if (update.docChanged) { refreshMode(); if (!recalling) prompts.reset(); }
-        if (update.docChanged || update.selectionSet) handlers.input(update.docChanged && update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) !== undefined));
+        if (update.docChanged || update.selectionSet) handlers.input();
       }),
     ],
   });
