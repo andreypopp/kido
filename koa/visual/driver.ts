@@ -2250,12 +2250,13 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "commands/commands-session":
     case "commands/commands-compact-failed":
     case "commands/commands-export-open":
+      return { selector: ".nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "controls/toast-info":
     case "controls/toast-warn":
     case "controls/toast-error":
     case "notices/notices-closed":
     case "notices/notices-open":
-      return { selector: ".nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
+      return { selector: "#items .transcript-run, #items .nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "controls/picker-model":
     case "controls/picker-thinking":
       return { selector: "#picker > .ko-popup", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
@@ -2520,7 +2521,12 @@ async function driveComposer(web: Page, phases: string[], stamp: number, capture
         else if (["working", "narrow", "toast-err"].includes(name)) {
             await webviewUntil(web, "!!document.querySelector('.koa-chip-work .ko-dots')")
         }
-        if (name == "toast" || name == "toast-err") { await webviewUntil(web, "document.querySelector('.nrow')!==null") }
+        if (name == "toast") {
+            await openWorkedRuns(web);
+            await webviewUntil(web, "document.querySelector('#items .step .notice')?.textContent.includes('Switched to claude-sonnet-5-5 · thinking medium')");
+        } else if (name == "toast-err") {
+            await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-error)')?.textContent.includes('extension release: tap checkout is dirty')");
+        }
         if (name == "editing") {
             await webviewJS(web, "(()=>{window.composer.setText('Make the sweep keep a start failure');footSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...footState,edit:{pane:'pane_2',editor:'nvim'}})}));return true})()")
             await webviewUntil(web, "document.querySelector('.koa-dock').title==='Editing in nvim'&&document.querySelector('.koa-dock > .ko-band').classList.contains('ko-band-off')&&document.querySelector('#field').inert")
@@ -2724,8 +2730,10 @@ async function testKoaWebviewTranscript() {
         await webviewUntil(web, "!document.querySelector('.step:not(.no-detail)>.ko-run-line[aria-expanded=false]')");
       }
       if (mode === 'odd') {
-        await webviewUntil(web,"document.querySelectorAll('.nrow').length===4");
-        await webviewJS(web, "(()=>{document.querySelector('.transcript-run>.ko-run-line').click();document.querySelector('.step>.ko-run-line').click();return true})()");
+        await webviewUntil(web, "document.querySelectorAll('.nrow').length===2&&document.querySelector('#items [data-key=r5] .transcript-run')");
+        await openWorkedRuns(web);
+        await webviewUntil(web, `Array.from(document.querySelectorAll('#items .step .notice'), node=>node.textContent).join('|')==='Reloaded|compacted · The transcript checks pass.'`);
+        await webviewJS(web, "document.querySelector('#items .transcript-run .step>.ko-run-line').click()");
         await webviewUntil(web, "(()=>{const more=document.querySelector('.ko-more').getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect();return more.top>=0&&more.bottom<=dock.top})()");
       }
       if (mode === 'ann') {
@@ -4220,9 +4228,12 @@ echo release
         }
         if (scenario == "notices") {
             const prefix = width < 600 ? "narrow-notices-" : "notices-"
-            await webviewUntil(web, "document.querySelectorAll('.nrow').length===4")
+            await webviewUntil(web, "document.querySelectorAll('.nrow:has(.ko-notice-error)').length===1&&document.querySelectorAll('#items .transcript-run>.ko-run-line[aria-expanded=false]').length===2")
             await capture(prefix + "closed")
-            await webviewJS(web, "(()=>{document.querySelectorAll('.nrow.ko-run>.ko-run-line').forEach(header=>header.click());return true})()")
+            await openWorkedRuns(web);
+            await webviewUntil(web, "document.querySelectorAll('#items .step .notice').length===3");
+            await webviewJS(web, "document.querySelectorAll('#items .step>.ko-run-line[aria-expanded=false]').forEach(line=>line.click())");
+            await webviewUntil(web, "document.querySelector('#items [data-key=r0] .step.ko-run-open .ko-run-body')?.textContent.includes('The session verified')&&Array.from(document.querySelectorAll('#items [data-key=r3] .step .notice')).some(node=>node.textContent.includes('The abandoned branch'))&&document.querySelector('#items [data-key=r3] .step.ko-run-open .ko-notice-text')?.textContent.includes('The tap is clean.')");
             await capture(prefix + "open")
             await webviewJS(web, '(()=>{' + followHelpers + "push({type:'reset',epoch:'notice-lines',more:false,items:[{seq:0,revision:0,at:1,final:true,kind:'notify',level:'warning',text:{text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0}}]});return true})()");
             await webviewUntil(web, "!!document.querySelector('.ko-notice-clamp')");
@@ -4421,7 +4432,9 @@ echo release
                 await webviewUntil(web, "document.querySelector('#scroll').inert")
                 equal(await webviewJS(web, "document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&document.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')"), true, 'A held session switch keeps the old session visible and uncommitted')
                 await release("session-switch")
-                await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
+                await webviewUntil(web, `${koaIdle}&&document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000002'&&document.querySelector('#items [data-key=r2] .transcript-run')`);
+                await openWorkedRuns(web);
+                await webviewUntil(web, "document.querySelector('#items [data-key=r2] .step .notice')?.textContent.includes('session: koa-md · 96 messages')");
                 await capture(prefix + "after")
                 await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.json())")
                 await checkWorkCommand('make verify STAGES=unit');
@@ -4439,7 +4452,9 @@ echo release
                 await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'turn'}).then(r=>r.json())})()")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('aborted')")
                 await webviewJS(web, "(()=>{window.composer.setText('/new');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
-                await webviewUntil(web, `${koaIdle}&&window.composer.text()===''&&document.querySelector('#items').textContent.includes('new session')&&!document.querySelector('#items').textContent.includes('Done:')`)
+                await webviewUntil(web, `${koaIdle}&&window.composer.text()===''&&document.querySelector('#items [data-key=r0] .transcript-run')&&!document.querySelector('#items').textContent.includes('Done:')`);
+                await openWorkedRuns(web);
+                await webviewUntil(web, "document.querySelector('#items [data-key=r0] .step .notice')?.textContent.includes('new session')");
                 await capture(prefix + "new")
 
             return
@@ -5131,8 +5146,10 @@ echo release
             await web.locator('#scroll').click({ position: { x: width - 2, y: width <= 750 ? 60 : height - 2 } });
             await webviewUntil(web, "document.querySelector('#picker').hidden&&document.activeElement===document.querySelector('.cm-content')");
             await advance()
-            await webviewUntil(web, "document.querySelector('.nrow')&&document.querySelectorAll('.ko-foot-cells .koa-extra').length===2")
+            await openWorkedRuns(web);
+            await webviewUntil(web, "document.querySelector('#items .step .notice')?.textContent.includes('Worktree ~/Workspace/kido-release created')&&document.querySelectorAll('.ko-foot-cells .koa-extra').length===2")
             await capture("toast-info")
+            await webviewJS(web, "document.querySelector('#items .transcript-run>.ko-run-line[aria-expanded=true]').click()");
             await advance()
             await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-warning)')")
             await capture("toast-warn")
