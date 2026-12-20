@@ -1920,7 +1920,8 @@ edits" (in the Inbox, "New topic, Return edits") only while it is
 the marked row, so the real focus makes a screen reader say it.
 WebKit gives the accessibility focus to the active descendant of a
 focused group, so VoiceOver reads a marked row with its own links
-and headings. A `pointerdown` in the chat clears the mark. A window
+and headings. This is read from WebKit's source; VoiceOver itself
+is checked by hand in Kido.app. A `pointerdown` in the chat clears the mark. A window
 blur keeps the mode, and a window that gets the focus again gives
 it back to the mark, else to the main composer. The mark shows only
 while the page has the focus. No focus call scrolls; the engine is

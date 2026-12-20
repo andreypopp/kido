@@ -2367,7 +2367,8 @@ in `koa/page/page.css`. Use `--send-slide-ease` only for this slide.
 
 ## The keyboard's mark (user, 2026-12-20)
 
-For plans/koa-keyboard-nav.md, "The look". The user's rule: the
+For koa's keyboard navigation (docs/design-koa.md, "Keyboard
+navigation"). The user's rule: the
 keyboard's place is marked with the accent line, everywhere. No fill
 marks it. The captures in `keynav/` are the real page (a replay in
 headless WebKit) with the rule below injected as CSS; each has
@@ -2416,8 +2417,7 @@ transform on the rows makes a fixed background scroll with its row.
 The slide ends in the landed state, and a mark and a send do not
 occur together.
 
-**A marked composer** (user, 2026-12-20, with the hint;
-plans/koa-keyboard-nav.md, "The look"). A composer is a
+**A marked composer** (user, 2026-12-20, with the hint). A composer is a
 stop of row mode, and its mark is the same two accent lines. The
 band's bar and the caret say composer mode; the lines say row mode.
 The two never show together.
