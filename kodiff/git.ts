@@ -101,7 +101,7 @@ export async function readGit(directory: string, range?: string, paths: string[]
     return { input: { type: "diff", source: { type: "git", label, directory, home: homedir(), entries, untrackedLeftOut } }, patch: Buffer.concat(patches).toString(), files };
   } catch (error) { return failed(error instanceof TooLarge ? { type: "too_large", bytes: error.bytes } : { type: "git", message: message(error) }); }
 }
-export async function contents(data: GitInput, index: number, env: NodeJS.ProcessEnv = process.env): Promise<Contents | undefined> {
+export async function contents(data: Pick<GitInput, "input" | "files">, index: number, env: NodeJS.ProcessEnv = process.env): Promise<Contents | undefined> {
   if (data.input.type !== "diff" || data.input.source.type !== "git" || data.input.source.entries[index]?.binary || !data.files[index]) return;
   const directory = data.input.source.directory;
   const result: Contents = {};

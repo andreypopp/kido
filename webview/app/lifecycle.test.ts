@@ -12,15 +12,22 @@ import { assemble, buildApp, checkApp, installApp, type AppOptions } from "./bui
 
 const exec = promisify(execFile);
 
-test("the runtime starts and stops an app", { timeout: 30000, concurrency: 2 }, async t => {
+async function lifecycle(t: TestContext) {
   const root = import.meta.dirname;
   const out = await scratch(t);
-  const options = { root, entry: "testdata/app/lifecycle-page.ts", external: [], runtime: "bundled" } satisfies AppOptions;
+  const options = { root, entry: "testdata/app/lifecycle-page.ts", external: [], plugins: [], runtime: "bundled" } satisfies AppOptions;
   const built = await buildApp(options);
   assert.deepEqual(await checkApp(options, built), []);
   const build = await installApp({ out, name: "lifecycle" }, await assemble(options, built));
   const command = join(out, "bin/lifecycle");
   const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: out, PATH: `${out}:${fakeBrowserPath(out)}` };
+  delete env.KO_PANE;
+  delete env.KO_PANE_TOKEN;
+  return { out, command, env, build };
+}
+
+test("the runtime starts and stops an app", { timeout: 30000, concurrency: 2 }, async t => {
+  const { out, command, env, build } = await lifecycle(t);
   await writeFile(join(out, "ko"), `#!/bin/sh
 case "$2" in
   serve) printf '%s\\n' "{\\"type\\":\\"surface\\",\\"surface\\":{\\"type\\":\\"$KO_TEST_SURFACE\\"}}" '{"type":"supported","supported":true}'; read -r line ;;
@@ -41,8 +48,6 @@ http.createServer = (...args) => {
 };
 syncBuiltinESMExports();
 `);
-  delete env.KO_PANE;
-  delete env.KO_PANE_TOKEN;
   function start(t: TestContext, args: string[], { surface, openLog }: { surface?: "page" | "terminal"; openLog?: string } = {}) {
     const child = spawn(command, args, { env: { ...env, KO_PANE: surface ? "test-pane" : undefined,
       X: "1", APP_FAULT_MARK: join(out, "fault"), KO_TEST_SURFACE: surface, APP_OPEN_LOG: openLog, NODE_OPTIONS: `--import=${hook}` }, stdio: ["pipe", "pipe", "pipe"] });
@@ -211,72 +216,74 @@ syncBuiltinESMExports();
     assert.deepEqual(await app.closed, [mode === "held-fail" ? 1 : 0, null]);
   });
   await deadline;
-  await t.test("attached trees clean up after the deadline and after a pending init", async t => {
-    const dir = await mkdtemp("/tmp/app-held-stop-");
-    const socket = join(dir, "host.sock"), marker = join(dir, "exit");
-    const host = spawn(command, [`--ko-host=${socket}`], { env: { ...env, TMPDIR: dir }, stdio: ["ignore", "ignore", "pipe"] });
-    const closed = once(host, "close");
-    let stderr = "";
-    host.stderr.setEncoding("utf8").on("data", part => { stderr += part; });
-    t.after(async () => { host.kill(); await closed; await rm(dir, { recursive: true, force: true }); });
-    const listen = Date.now() + 5000;
-    while (!(await stat(socket).catch(() => undefined))?.isSocket()) {
-      assert.ok(host.exitCode === null && Date.now() < listen, stderr);
-      await delay(10);
-    }
-    async function attach(pid: number, args: string[], env: Record<string, string>) {
-      const link = stub(t, socket, { pid, args, env, cwd: dir });
-      const opened = await link.read();
-      assert.ok(opened?.type === "socket");
-      link.send({ type: "surface", surface: { type: "page", page: { path: "/" }, serving: true } });
-      link.send({ type: "supported", supported: true });
-      return { ...link, path: opened.path };
-    }
-    const stopped = await attach(1001, ["--mode=attached-hang", "first"], { APP_EXIT_MARK: marker });
-    const held = await attach(1002, ["other"], {});
-    assert.deepEqual(await stopped.read(), { type: "output", data: "attached ready" });
-    stopped.close();
-    const end = Date.now() + 6500;
-    while (!(await stat(marker).catch(() => undefined))) {
-      assert.ok(Date.now() < end, `Exit hook did not run: ${stderr}`);
-      await delay(20);
-    }
-    assert.equal(await readFile(marker, "utf8"), "cleaned");
-    assert.equal(host.exitCode, null);
-    const gate = join(dir, "gate"), lateStop = join(dir, "late-stop"), lateExit = join(dir, "late-exit");
-    const late = await attach(1003, ["--mode=attached-init", "first"], { APP_INIT_GATE: gate, APP_STOP_MARK: lateStop, APP_EXIT_MARK: lateExit });
-    assert.deepEqual(await late.read(), { type: "output", data: "init pending" });
-    late.close();
-    await late.closed;
-    await writeFile(gate, "go");
-    const lateDeadline = Date.now() + 5000;
-    while (!(await stat(lateExit).catch(() => undefined))) {
-      assert.ok(Date.now() < lateDeadline, `Pending init cleanup did not run: ${stderr}`);
-      await delay(20);
-    }
-    assert.equal(await readFile(lateStop, "utf8"), "shutdown");
-    assert.equal(await readFile(lateExit, "utf8"), "cleaned");
-    const restartGate = join(dir, "restart-gate");
-    const restarting = await attach(1004, ["--mode=attached-init", "first"], { APP_INIT_GATE: restartGate, X: "pending-value" });
-    assert.deepEqual(await restarting.read(), { type: "output", data: "init pending" });
-    await new Promise<void>((resolve, reject) => {
-      const req = request({ socketPath: held.path, method: "POST", path: "/@rpc/testdata/app/lifecycle/restartReady",
-        headers: { "Content-Type": "application/json", "X-App-Build": build }, signal: AbortSignal.timeout(2000) }, response => {
-        response.resume().on("end", resolve).on("error", reject);
-      });
-      req.on("error", reject).end("[]");
+});
+
+test("attached trees clean up after the deadline and after a pending init", { timeout: 30000 }, async t => {
+  const { command, env, build } = await lifecycle(t);
+  const dir = await mkdtemp("/tmp/app-held-stop-");
+  const socket = join(dir, "host.sock"), marker = join(dir, "exit");
+  const host = spawn(command, [`--ko-host=${socket}`], { env: { ...env, TMPDIR: dir }, stdio: ["ignore", "ignore", "pipe"] });
+  const closed = once(host, "close");
+  let stderr = "";
+  host.stderr.setEncoding("utf8").on("data", part => { stderr += part; });
+  t.after(async () => { host.kill(); await closed; await rm(dir, { recursive: true, force: true }); });
+  const listen = Date.now() + 5000;
+  while (!(await stat(socket).catch(() => undefined))?.isSocket()) {
+    assert.ok(host.exitCode === null && Date.now() < listen, stderr);
+    await delay(10);
+  }
+  async function attach(pid: number, args: string[], env: Record<string, string>) {
+    const link = stub(t, socket, { pid, args, env, cwd: dir });
+    const opened = await link.read();
+    assert.ok(opened?.type === "socket");
+    link.send({ type: "surface", surface: { type: "page", page: { path: "/" }, serving: true } });
+    link.send({ type: "supported", supported: true });
+    return { ...link, path: opened.path };
+  }
+  const stopped = await attach(1001, ["--mode=attached-hang", "first"], { APP_EXIT_MARK: marker });
+  const held = await attach(1002, ["other"], {});
+  assert.deepEqual(await stopped.read(), { type: "output", data: "attached ready" });
+  stopped.close();
+  const end = Date.now() + 6500;
+  while (!(await stat(marker).catch(() => undefined))) {
+    assert.ok(Date.now() < end, `Exit hook did not run: ${stderr}`);
+    await delay(20);
+  }
+  assert.equal(await readFile(marker, "utf8"), "cleaned");
+  assert.equal(host.exitCode, null);
+  const gate = join(dir, "gate"), lateStop = join(dir, "late-stop"), lateExit = join(dir, "late-exit");
+  const late = await attach(1003, ["--mode=attached-init", "first"], { APP_INIT_GATE: gate, APP_STOP_MARK: lateStop, APP_EXIT_MARK: lateExit });
+  assert.deepEqual(await late.read(), { type: "output", data: "init pending" });
+  late.close();
+  await late.closed;
+  await writeFile(gate, "go");
+  const lateDeadline = Date.now() + 5000;
+  while (!(await stat(lateExit).catch(() => undefined))) {
+    assert.ok(Date.now() < lateDeadline, `Pending init cleanup did not run: ${stderr}`);
+    await delay(20);
+  }
+  assert.equal(await readFile(lateStop, "utf8"), "shutdown");
+  assert.equal(await readFile(lateExit, "utf8"), "cleaned");
+  const restartGate = join(dir, "restart-gate");
+  const restarting = await attach(1004, ["--mode=attached-init", "first"], { APP_INIT_GATE: restartGate, X: "pending-value" });
+  assert.deepEqual(await restarting.read(), { type: "output", data: "init pending" });
+  await new Promise<void>((resolve, reject) => {
+    const req = request({ socketPath: held.path, method: "POST", path: "/@rpc/testdata/app/lifecycle/restartReady",
+      headers: { "Content-Type": "application/json", "X-App-Build": build }, signal: AbortSignal.timeout(2000) }, response => {
+      response.resume().on("end", resolve).on("error", reject);
     });
-    const restartDeadline = Date.now() + 2000;
-    while (await stat(socket).then(() => true, () => false)) {
-      assert.ok(Date.now() < restartDeadline, stderr);
-      await delay(10);
-    }
-    await writeFile(restartGate, "go");
-    assert.equal((await held.read())?.type, "restart");
-    const replacement = await restarting.read();
-    assert.ok(replacement?.type === "restart");
-    assert.deepEqual(replacement.args, ["first"]);
-    assert.equal(replacement.env.X, "pending-value");
-    assert.deepEqual(await closed, [0, null], stderr);
+    req.on("error", reject).end("[]");
   });
+  const restartDeadline = Date.now() + 2000;
+  while (await stat(socket).then(() => true, () => false)) {
+    assert.ok(Date.now() < restartDeadline, stderr);
+    await delay(10);
+  }
+  await writeFile(restartGate, "go");
+  assert.equal((await held.read())?.type, "restart");
+  const replacement = await restarting.read();
+  assert.ok(replacement?.type === "restart");
+  assert.deepEqual(replacement.args, ["first"]);
+  assert.equal(replacement.env.X, "pending-value");
+  assert.deepEqual(await closed, [0, null], stderr);
 });

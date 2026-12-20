@@ -4,15 +4,14 @@ import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { draftFile, editorCommand } from "../webview/editor-float.ts";
-import type { agents } from "./agents.ts";
+import type { agentAccess } from "./agents.ts";
 import type { DraftEditorState, EditorOpen, EditorResult, FileOpen } from "./records.ts";
 
-function command(cwd: string) {
-  const { PI_CODING_AGENT_DIR, EDITOR, VISUAL } = process.env;
+function command(cwd: string, { PI_CODING_AGENT_DIR, EDITOR, VISUAL }: NodeJS.ProcessEnv) {
   return editorCommand({ project: join(cwd, ".pi", "settings.json"), agent: join(PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "settings.json") }, { EDITOR, VISUAL }, path => readFile(path, "utf8"));
 }
 
-export function fileEditor(agent: ReturnType<typeof agents>, now = Date.now) {
+export function fileEditor(agent: ReturnType<typeof agentAccess>, env: NodeJS.ProcessEnv, now = Date.now) {
   const previews = new Map<string, { path: string; name: string; until: number }>();
   return {
     async open(directory: string, entry: string, line?: number): Promise<FileOpen> {
@@ -33,19 +32,19 @@ export function fileEditor(agent: ReturnType<typeof agents>, now = Date.now) {
                 if (previews.size >= 8) { const first = previews.keys().next().value; if (first) previews.delete(first); }
                 const token = randomUUID();
                 previews.set(token, { path: target, name: basename(entry), until: time + 60_000 });
-                return { type: "preview", url: `/file/preview?token=${token}` };
+                return { type: "preview", token };
               }
             }
           } finally { await handle.close(); }
         }
-        const argv = await command(directory);
+        const argv = await command(directory, env);
         if (line !== undefined && ["vi", "vim", "nvim", "nano", "emacs", "micro"].includes(basename(argv[0]))) argv.push(`+${line}`);
         return await agent.openFile(directory, entry, [...argv, path]);
       } catch (error) {
         return { type: "refused", message: `${entry}: ${error instanceof Error && "code" in error && error.code === "ENOENT" ? "no such file" : "could not open the file"}` };
       }
     },
-    async preview(token: string): Promise<{ name: string; bytes: Buffer } | undefined> {
+    async preview(token: string): Promise<{ name: string; bytes: Buffer<ArrayBuffer> } | undefined> {
       const preview = previews.get(token);
       if (!preview || preview.until <= now()) return;
       const limit = 64 * 1024 * 1024;
@@ -69,7 +68,7 @@ export function fileEditor(agent: ReturnType<typeof agents>, now = Date.now) {
   };
 }
 
-export function draftEditor(agent: ReturnType<typeof agents>, from: string | undefined, cwd: string, changed: () => void) {
+export function draftEditor(agent: ReturnType<typeof agentAccess>, from: string | undefined, cwd: string, env: NodeJS.ProcessEnv, changed: () => void) {
   type Stage = { type: "editing"; opener: string; abort: AbortController; opened: Promise<EditorOpen>; done: Promise<void>; pane?: string }
     | { type: "finished"; opener: string; result: EditorResult };
   let stage: Stage | undefined;
@@ -93,7 +92,7 @@ export function draftEditor(agent: ReturnType<typeof agents>, from: string | und
           const { name, options } = draftFile("kodiff", pane);
           const path = join(dir, name);
           await writeFile(path, text, options);
-          const link = await agent.openDraft(cwd, [...await command(cwd), path], abort.signal);
+          const link = await agent.openDraft(cwd, [...await command(cwd, env), path], abort.signal);
           if (link.type === "refused") { opened.resolve(link); return; }
           current.pane = link.pane;
           opened.resolve({ type: "opened", pane: link.pane });

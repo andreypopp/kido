@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
@@ -18,12 +18,51 @@ test("koapp distinguishes usage errors, help and build errors", async () => {
   for (const args of [[], ["run"], ["build", "page.ts"], ["build", "page.ts", "--ko-unknown"]]) {
     await assert.rejects(cli(args), { code: 124, stderr: /Usage: koapp/, stdout: "" });
   }
+  for (const args of [["run", "page.ts", "--ko-plugin"], ["check", "page.ts", "--ko-plugin="]]) {
+    await assert.rejects(cli(args), { code: 124, stderr: /Usage: koapp/, stdout: "" });
+  }
   for (const flag of ["--help", "-h"]) {
     const { stdout, stderr } = await cli([flag]);
     assert.match(stdout, /^Usage: koapp/);
     assert.equal(stderr, "");
   }
   await assert.rejects(cli(["build", "missing-page.ts", "--out", "unused"]), { code: 1 });
+});
+
+test("koapp applies ordered plugins and minification only to the browser bundle", async t => {
+  const dir = await scratch(t);
+  const pkg = join(dir, "node_modules/label"), page = join(dir, "page.ts");
+  const replace = join(dir, "replace.ts"), minify = join(dir, "minify.mjs");
+  await mkdir(pkg, { recursive: true });
+  await Promise.all([
+    writeFile(join(dir, "package.json"), '{"type":"module"}'),
+    writeFile(join(pkg, "package.json"), '{"exports":"./index.ts"}'),
+    writeFile(join(pkg, "index.ts"), 'export { label } from "./value.ts";'),
+    writeFile(join(pkg, "value.ts"), 'export const label = "original package label";'),
+    writeFile(join(dir, "replacement.ts"), 'export const label = "replacement package label";'),
+    writeFile(page, 'import { label } from "label"; import { read } from "./rpc.ts"; document.title = label; document.onclick = () => void read();'),
+    writeFile(join(dir, "rpc.ts"), '"use server"; import { label } from "label"; export async function read() { return label; }'),
+    writeFile(replace, `import { fileURLToPath } from "node:url";
+export default { name: "replace", setup(build) {
+  build.onResolve({ filter: /^\\.\\/value\\.ts$/ }, () => ({ path: fileURLToPath(new URL("./replacement.ts", import.meta.url)) }));
+} };`),
+    writeFile(minify, `export default { name: "minify", setup(build) {
+  build.initialOptions.minify = true;
+  build.onResolve({ filter: /^\\.\\/value\\.ts$/ }, () => { throw new Error("replacement plugin did not run first"); });
+} };`),
+  ]);
+  const args = ["build", page, "--out", dir];
+  const html = join(dir, "share/page/index.html"), server = join(dir, "share/page/server.js");
+  await cli(args);
+  assert.match(await readFile(html, "utf8"), /document\.title = label;/);
+  const originalServer = await readFile(server, "utf8");
+  assert.match(originalServer, /original package label/);
+  await cli([...args, `--ko-plugin=${relative(root, replace)}`, `--ko-plugin=${minify}`]);
+  const document = await readFile(html, "utf8");
+  assert.match(document, /document\.title=\S/);
+  assert.match(document, /replacement package label/);
+  assert.doesNotMatch(document, /original package label/);
+  assert.equal(await readFile(server, "utf8"), originalServer);
 });
 
 test("shared builds check pane reads and key the launcher by the server", async t => {
@@ -142,7 +181,7 @@ test("koapp installs one build and serves its document and RPCs", async t => {
   const html = join(out, "page.html");
   await writeFile(html, '<!doctype html><title>Page update</title><!-- style --><div id="root"></div><!-- script -->');
   const options = { root, entry: "testdata/app/page.ts", html, out, name: "fixture",
-    external: [], runtime: "bundled" } satisfies AppOptions & { out: string; name: string };
+    external: [], plugins: [], runtime: "bundled" } satisfies AppOptions & { out: string; name: string };
   await t.test("an unchanged build stays current", async () => {
     assert.equal(await refresh(), "current");
   });
@@ -286,7 +325,7 @@ test("koapp checks with the app's own Node types", async t => {
     writeFile(join(dir, "rpc.ts"), '"use server";\nimport "./private.ts";\nexport async function read(signal: AbortSignal): Promise<string> { return String(signal.aborted); }\n'),
     writeFile(join(dir, "private.ts"), 'export function session(): { signal: AbortSignal } { return { signal: new AbortController().signal }; }\n'),
   ]);
-  const options = { root: dir, entry: "page.ts", external: [], runtime: "bundled" } as const satisfies AppOptions;
+  const options = { root: dir, entry: "page.ts", external: [], plugins: [], runtime: "bundled" } as const satisfies AppOptions;
   assert.deepEqual(await checkApp(options, await buildApp(options)), []);
   const check = checkDir(options);
   const { fileNames } = JSON.parse(await readFile(join(check, "server.tsbuildinfo"), "utf8")) as { fileNames: string[] };
@@ -342,7 +381,7 @@ test("koapp declares text imports on both sides and refuses text of a source typ
   await cli(["check", page]);
   await writeFile(join(dir, "label.json"), "{}");
   await writeFile(join(dir, "rpc.ts"), '"use server"; import label from "./label.json" with { type: "text" }; export async function read(): Promise<string> { return label; }');
-  const app = { root: dir, entry: page, external: [], runtime: "bundled" } satisfies AppOptions;
+  const app = { root: dir, entry: page, external: [], plugins: [], runtime: "bundled" } satisfies AppOptions;
   await assert.rejects(buildApp(app), /Cannot import .+\.json as text/);
 });
 

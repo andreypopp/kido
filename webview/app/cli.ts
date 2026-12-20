@@ -4,7 +4,7 @@ import { UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 
-const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]…";
+const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
 const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
 function parseArgs([command, page, ...options]: string[]) {
@@ -18,7 +18,7 @@ function parseArgs([command, page, ...options]: string[]) {
   }
   const external: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
-  const hostFiles: string[] = [];
+  const hostFiles: string[] = [], plugins: string[] = [];
   let vars: string[] | undefined;
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
@@ -46,6 +46,9 @@ function parseArgs([command, page, ...options]: string[]) {
     } else if (flag === "--ko-host-file") {
       if (!inline) throw new UsageError(usage);
       hostFiles.push(resolve(inline));
+    } else if (flag === "--ko-plugin") {
+      if (!inline) throw new UsageError(usage);
+      plugins.push(resolve(inline));
     } else if (command === "run") args.push(option);
     else if (command === "build" && (option === "--out" || option === "--name") && !values.has(option)) {
       const value = options[++i];
@@ -56,7 +59,7 @@ function parseArgs([command, page, ...options]: string[]) {
   const name = basename(entry, extname(entry));
   const html = join(pageDir, `${name}.html`);
   if (!vars && hostFiles.length) throw new UsageError(usage);
-  const app = { root, entry, html: existsSync(html) ? html : undefined, external, shared: vars && { vars, hostFiles } } satisfies AppInput;
+  const app = { root, entry, html: existsSync(html) ? html : undefined, external, plugins, shared: vars && { vars, hostFiles } } satisfies AppInput;
   if (command === "run") {
     if (prepared && !watch) throw new UsageError(usage);
     return { command, app: { ...app, candidateHtml: html }, args, watch, prepared } as const;

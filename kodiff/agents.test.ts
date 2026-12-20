@@ -6,12 +6,13 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fakeKo, readKoCalls } from "./testdata/ko.ts";
 import type { State, Agents, Sent } from "./records.ts";
+import { rpc } from "./testdata/rpc.ts";
 
 test("program agents and send use checked wire targets, revisions and one-shot delivery", async () => {
   const root = await mkdtemp("/tmp/kodiff-send-");
   await fakeKo(root);
   for (const name of ["open", "xdg-open"]) await writeFile(join(root, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const child = spawn(process.execPath, [resolve("../build/kodiff/share/kodiff/kodiff.js"), "--browser"], { env: { HOME: root, PATH: `${root}:${process.env.PATH}`, KO_PANE: "pane_9" }, stdio: "pipe" });
+  const child = spawn(resolve("../build/kodiff/bin/kodiff"), ["--ko-browser"], { env: { HOME: root, PATH: `${root}:${process.env.PATH}`, KO_PANE: "pane_9" }, stdio: "pipe" });
   const exited = once(child, "exit");
   child.stdin.end(await readFile(new URL("testdata/fixture.patch", import.meta.url), "utf8"));
   const url = await new Promise<string>((resolve, reject) => {
@@ -25,8 +26,7 @@ test("program agents and send use checked wire targets, revisions and one-shot d
   plan.layout.panes[4].status.kind = { type: "ssh", pane: { type: "agent", name: "pi", status: { state: { type: "waiting" } } } };
   await writeFile(planPath, JSON.stringify(plan));
   const calls = async () => (await readKoCalls(root));
-  const get = async <T>(path: string): Promise<T> => fetch(url + path).then(async response => JSON.parse(await response.text()));
-  const post = (path: string, value: unknown, method = "POST") => fetch(url + path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
+  const get = <T>(name: string): Promise<T> => rpc(url, name).then(async response => JSON.parse(await response.text()));
   try {
     let agents = await get<Agents>("agents"); assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents");
@@ -59,27 +59,28 @@ test("program agents and send use checked wire targets, revisions and one-shot d
     let state = await get<State>("state");
     const comment = { id: "one", file: 0, place: { type: "file" }, text: "original" };
     const put = async (text: string) => {
-      await post("review", { revision: state.revision, review: { ...state.review, comments: [{ ...comment, text }] } }, "PUT"); state = await get<State>("state");
+      assert.equal((await rpc(url, "review", [state.revision, { ...state.review, comments: [{ ...comment, text }] }]).then(async response => JSON.parse(await response.text()))).type, "saved");
+      state = await get<State>("state");
     };
     await put("original");
-    const body = () => ({ revision: state.revision, target: "pane_1/agents/child", text: "Markdown", comments: ["one"] });
-    assert.equal((await post("send", { ...body(), revision: 0 })).status, 409);
-    assert.equal((await post("send", { ...body(), comments: ["missing"] })).status, 400);
-    assert.deepEqual(await post("send", { ...body(), text: "x".repeat(1 << 20) }).then(async response => JSON.parse(await response.text())), { type: "too_large" });
+    const send = (at = state.revision, text = "Markdown", comments = ["one"]) => rpc(url, "send", [at, "pane_1/agents/child", text, comments]).then(async response => JSON.parse(await response.text()));
+    assert.deepEqual(await send(0), { type: "stale", revision: state.revision, review: state.review });
+    assert.deepEqual(await send(undefined, undefined, ["missing"]), { message: "Comments are not available to send" });
+    assert.deepEqual(await send(undefined, "x".repeat((1 << 20) - 64)), { type: "too_large" });
     plan.sends = [{ type: "sent", gate: "release" }, { type: "refused", message: "Not now" }, { type: "sent" }, { type: "timeout" }];
     await writeFile(planPath, JSON.stringify(plan));
-    const sending = post("send", body());
+    const sending = send();
     const deadline = Date.now() + 3000;
     while (!(await calls()).some(call => call.args.at(-1) === "/prompt")) { if (Date.now() > deadline) throw Error("send gate deadline"); await new Promise(resolve => setImmediate(resolve)); }
-    assert.equal((await post("send", body()).then(async response => JSON.parse(await response.text()))).type, "refused");
+    assert.equal((await send()).type, "refused");
     await put("edited while sending"); await writeFile(join(root, "release"), "");
-    assert.equal((await sending.then(async response => JSON.parse(await response.text()))).type, "sent");
+    assert.equal((await sending).type, "sent");
     state = await get<State>("state"); assert.equal(state.review.comments[0].sent, undefined);
-    assert.equal((await post("send", body()).then(async response => JSON.parse(await response.text()))).type, "refused");
-    assert.equal((await post("send", body()).then(async response => JSON.parse(await response.text()))).type, "sent");
+    assert.equal((await send()).type, "refused");
+    assert.equal((await send()).type, "sent");
     state = await get<State>("state"); assert.equal(state.review.comments[0].sent?.title, "child");
     await put("another round");
-    const uncertain: Sent = await post("send", body()).then(async response => JSON.parse(await response.text())); assert.equal(uncertain.type, "uncertain");
+    const uncertain: Sent = await send(); assert.equal(uncertain.type, "uncertain");
     const prompts = (await calls()).filter(call => call.args.at(-1) === "/prompt"); assert.equal(prompts.length, 4);
     const bodies = prompts.map(call => JSON.parse(call.input));
     assert.deepEqual(bodies[0].target, { pane: "pane_1", record: "agents/child" });

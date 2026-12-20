@@ -50,7 +50,7 @@ export async function run(o: RunInput, args: string[], watch?: {
     const temporary = await mkdtemp(join(dir, ".build-")), stage = join(temporary, "app");
     try {
       const started = BigInt(Date.now()) * 1_000_000n + 999_999n;
-      const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources]);
+      const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources, ...o.plugins]);
       const optional = new Set([o.candidateHtml, join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
       const tracked = new Set<string>();
       const source = { ...o, runtime: "source", dir: temporary, inputs: tracked } as const;

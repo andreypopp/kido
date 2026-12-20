@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { cp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
@@ -174,6 +174,65 @@ registerHooks({ resolve(specifier, context, next) {
   await writeFile(join(cwd, "outside.ts"), rpc);
   await writeFile(page, 'export { read } from "../../outside.ts";');
   await assert.rejects(run(), { code: 1, stderr: /Server module outside app root/ });
+});
+
+test("run keys slots by the ordered plugin list and invalidates a changed plugin", async t => {
+  const cwd = await scratch(t);
+  const cache = join(cwd, "cache"), slots = join(cache, "koapp");
+  const plugin = (label: string) => `export default { name: ${JSON.stringify(label)}, setup(build) {
+  build.initialOptions.define = { TITLE: ${JSON.stringify(JSON.stringify(label))} };
+} };`;
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), '{"type":"module"}'),
+    writeFile(join(cwd, "page.ts"), 'declare const TITLE: string; document.title = TITLE;'),
+    writeFile(join(cwd, "one.mjs"), plugin("first plugin")),
+    writeFile(join(cwd, "two.mjs"), plugin("second plugin")),
+    writeFile(join(cwd, "warm.mjs"), `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (/\\/(one|two)\\.mjs$/.test(specifier)) throw new Error("Warm run tried to load " + specifier);
+  return next(specifier, context);
+} });`),
+  ]);
+  const run = (plugins: string[], node: string[] = []) => promisify(execFile)(process.execPath,
+    [...node, cli, "run", "page.ts", ...plugins.map(path => `--ko-plugin=${path}`), "--help"],
+    { cwd, env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 8000 });
+  const plugins = ["one.mjs", "two.mjs"];
+  await run(plugins);
+  const [key] = await readdir(slots);
+  const dir = join(slots, key);
+  const current = async () => JSON.parse(await readFile(join(dir, "current"), "utf8")).tree as string;
+  const document = async () => readFile(join(dir, "trees", await current(), "index.html"), "utf8");
+  const initial = await current();
+  assert.match(await document(), /second plugin/);
+  await run(plugins, ["--import", join(cwd, "warm.mjs")]);
+  assert.equal(await current(), initial);
+  await writeFile(join(cwd, "two.mjs"), plugin("edited plugin"));
+  await run(plugins);
+  assert.notEqual(await current(), initial);
+  assert.match(await document(), /edited plugin/);
+  await run([...plugins].reverse());
+  assert.equal((await readdir(slots)).length, 2);
+});
+
+test("watch restarts in place after a plugin edit", async t => {
+  const cwd = await scratch(t);
+  const plugin = join(cwd, "plugin.cjs");
+  const source = (title: string) => `module.exports = { name: "title", setup(build) {
+  build.initialOptions.define = { TITLE: ${JSON.stringify(JSON.stringify(title))} };
+} };`;
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), '{}'),
+    writeFile(join(cwd, "page.ts"), 'declare const TITLE: string; document.title = TITLE;'),
+    writeFile(plugin, source("original page")),
+  ]);
+  const child = browserChild(t, process.execPath, [cli, "run", "page.ts", "--ko-watch", "--ko-plugin=plugin.cjs", "--ko-browser"],
+    { cwd, env: { XDG_CACHE_HOME: join(cwd, "cache") } });
+  const document = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+  assert.match(await document(await child.address()), /original page/);
+  const restarted = child.address();
+  await writeFile(`${plugin}.tmp`, source("new page"));
+  await rename(`${plugin}.tmp`, plugin);
+  assert.match(await document(await restarted), /new page/);
 });
 
 test("source restart builds again after an imported text edit", { timeout: 15000 }, async t => {

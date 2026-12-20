@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readKoCalls } from "../testdata/ko.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { harness, ready, mockup, source } from "./harness.ts";
-import type { State } from "../records.ts";
+import { routeRpc, harness, ready, mockup, source } from "./harness.ts";
+import { readState, rpcRoute } from "../testdata/rpc.ts";
 
 const run = await harness();
 const errors: string[] = [];
@@ -16,10 +17,8 @@ try {
     await writeFile(planPath, JSON.stringify(plan)); await writeFile(join(run.scratch, "ko-count"), "0");
     await page.goto(run.url); await ready(page);
     async function comment(text: string) {
-      await page.evaluate(async text => {
-        const state = await fetch('/state').then(async response => JSON.parse(await response.text()));
-        await fetch('/review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments: [...state.review.comments, { id: crypto.randomUUID(), file: 0, place: { type: 'file' }, text }] } }) });
-      }, text);
+      const state = await run.state();
+      await run.call("review", [state.revision, { ...state.review, comments: [...state.review.comments, { id: randomUUID(), file: 0, place: { type: "file" }, text }] }]);
       await page.getByText(text, { exact: true }).waitFor();
     }
     await comment("<b>literal</b> <script>literal</script>");
@@ -86,46 +85,54 @@ try {
     const calls = (await readKoCalls(run.scratch)).filter(call => call.args.at(-1) === '/prompt');
     const last = calls.slice(-4).map(call => JSON.parse(call.input)); assert.equal(new Set(last.map(body => body.id)).size, 4);
     assert.equal(await readFile(join(run.scratch, 'ko-count'), 'utf8'), '4');
-    await page.route('**/send', route => route.fulfill({ json: { type: 'too_large' } }));
+    let oversizedSends = 0;
+    await routeRpc(page, 'send', route => { oversizedSends++; return route.fulfill({ json: { type: 'refused', message: 'Unexpected send' } }); });
+    await routeRpc(page, 'state', async route => {
+      const state = await readState(route.fetch());
+      const comments = state.review.comments.map(comment => comment.sent ? comment : { ...comment, text: 'x'.repeat(1 << 20) });
+      return route.fulfill({ json: { ...state, review: { ...state.review, comments } } });
+    });
+    await page.reload(); await ready(page);
     await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.getByRole('status').filter({ hasText: 'The review exceeds 1 MiB; it was not sent.' }).waitFor();
+    assert.equal(oversizedSends, 0);
     assert.equal(await page.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Copy', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Copied' }).waitFor();
     assert.equal(await readFile(join(run.scratch, 'ko-count'), 'utf8'), '4');
     await page.clock.install();
     let quits = 0;
-    await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+    await routeRpc(page, 'quit', route => { quits++; return route.fulfill({ status: 204 }); });
     await page.locator('#diff').focus(); await page.keyboard.press('q');
     await page.getByRole('status').filter({ hasText: '1 comment is not sent' }).waitFor();
     await page.clock.fastForward(3001); await page.keyboard.press('q');
     assert.equal(quits, 0);
-    const quit = page.waitForResponse(response => response.url().endsWith('/quit'));
+    const quit = page.waitForResponse(rpcRoute("quit"));
     await page.keyboard.press('q'); await quit; assert.equal(quits, 1);
     process.stdout.write(`PASS review menu copy sent refused uncertain close ${colorScheme}\n`);
     await page.close();
-    const state: State = await fetch(run.url + 'state').then(async response => JSON.parse(await response.text()));
-    await fetch(run.url + 'review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments: [], agent: undefined } }) });
+    const state = await run.state();
+    await run.call("review", [state.revision, { ...state.review, comments: [], agent: undefined }]);
   }
   if (!process.argv.includes("--flows") && !process.argv.includes("--context")) {
-    const state: State = JSON.parse(await fetch(run.url + 'state').then(response => response.text()));
+    const state = await run.state();
     const comments = [
       { id: 'router-lines', file: 4, place: { type: 'lines', side: 'new', first: 115, last: 117 }, text: '`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide.' },
       { id: 'router-file', file: 4, place: { type: 'file' }, text: 'Keep the router free of stop logic: this arm should only call `stop::begin`.' },
       { id: 'stop', file: 5, place: { type: 'lines', side: 'new', first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
       { id: 'main', file: 3, place: { type: 'lines', side: 'new', first: 391, last: 392 }, text: 'Do not swallow other errors here. Print them and return 1.' },
     ];
-    await fetch(run.url + 'review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments } }) });
+    await run.call("review", [state.revision, { ...state.review, comments }]);
     const planPath = join(run.scratch, 'ko-plan.json');
     const plan = JSON.parse(await readFile(planPath, 'utf8')); plan.sends = [{ type: 'sent' }];
     await writeFile(planPath, JSON.stringify(plan)); await writeFile(join(run.scratch, 'ko-count'), '0');
     const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
     page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/state', async route => {
-      const response = await route.fetch(); const state = await response.json();
+    await routeRpc(page, 'state', async route => {
+      const state = await readState(route.fetch());
       await route.fulfill({ json: { ...state, input: { type: 'diff', source } } });
     });
-    await page.route('**/patch', route => route.fulfill({ contentType: 'text/plain', body: mockup }));
+    await routeRpc(page, 'patch', route => route.fulfill({ contentType: 'text/plain', body: mockup }));
     await page.goto(run.url); await ready(page);
     await page.waitForFunction("!document.querySelector('#send-button button').disabled");
     await page.getByRole('button', { name: 'Send to @kido-main' }).click();
@@ -139,8 +146,8 @@ try {
     await page.waitForFunction(visibleBand);
     process.stdout.write('PASS router file comment stays visible after Send, comments-only round trip and reload\n');
     await page.close();
-    const current: State = JSON.parse(await fetch(run.url + 'state').then(response => response.text()));
-    await fetch(run.url + 'review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: current.revision, review: { ...current.review, comments: [] } }) });
+    const current = await run.state();
+    await run.call("review", [current.revision, { ...current.review, comments: [] }]);
   }
   if (!process.argv.includes("--flows") && !process.argv.includes("--file-band")) {
   const context = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
@@ -170,7 +177,7 @@ try {
   process.stdout.write('PASS shown context survives reload in excerpt and Markdown\n');
   await context.close();
   const page = await run.browser.newPage({ viewport: { width: 440, height: 820 } });
-  await page.route('**/agents', route => route.fulfill({ json: { type: 'agents', rows: [] } }));
+  await routeRpc(page, 'agents', route => route.fulfill({ json: { type: 'agents', rows: [] } }));
   await page.goto(run.url); await ready(page);
   await page.getByRole("button", { name: "Open the tree" }).click();
   await page.getByRole('button', { name: 'Choose an agent' }).click();

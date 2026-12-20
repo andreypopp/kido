@@ -14,7 +14,15 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "react": ["../webview/ui/node_modules/@types/react", "../webview/ui/node_modules/react"],
+      "react/jsx-runtime": ["../webview/ui/node_modules/@types/react/jsx-runtime", "../webview/ui/node_modules/react/jsx-runtime"],
+      "react-dom": ["../webview/ui/node_modules/@types/react-dom", "../webview/ui/node_modules/react-dom"],
+      "react-dom/client": ["../webview/ui/node_modules/@types/react-dom/client", "../webview/ui/node_modules/react-dom/client"],
+      "ko:app": ["../webview/app/app.ts"],
+      "playwright": ["./node_modules/playwright/index.d.ts"]
+    }
   },
   "include": [
     "*.ts",

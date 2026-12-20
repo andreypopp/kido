@@ -1,9 +1,9 @@
 import { mkdir, rm } from "node:fs/promises";
-import { boxes, harness, source } from "./harness.ts";
+import { routeRpc, boxes, harness, source } from "./harness.ts";
 import { References } from "../../koa/visual/pixels.ts";
 import { snapshot, ready } from "../../koa/visual/capture.ts";
 import { deadline } from "../../koa/visual/deadline.ts";
-import type { State, Failure } from "../records.ts";
+import type { Failure } from "../records.ts";
 import { initial, type Review } from "../review.ts";
 
 const directory = "../build/kodiff-visual/output";
@@ -15,7 +15,7 @@ const captured = new Set<string>();
 let errors = 0;
 const run = await harness("mockup");
 try {
-  const actualState: State = await deadline("fixture state", 5, fetch(`${run.url}state`).then(async response => JSON.parse(await response.text())));
+  const actualState = await deadline("fixture state", 5, run.state());
   if (actualState.input.type !== "diff") throw Error("Fixture repository has no diff");
   const realSource = actualState.input.source;
   const failures: Record<string, Failure> = { empty: { type: "empty" }, badrange: { type: "bad_range", message: "fatal: ambiguous argument 'mian...feature': unknown revision or path not in the working tree." }, norepo: { type: "no_repository", directory: "/tmp/scratch", message: "fatal: not a git repository (or any of the parent directories): .git" }, badpatch: { type: "not_a_patch", message: 'line 1: expected "diff --git" or "---", found "commit 7798d0cda"' } };
@@ -36,10 +36,10 @@ try {
         { id: "main", file: 3, place: { type: "lines", side: "new", first: 391, last: 392 }, text: "Do not swallow other errors here. Print them and return 1." },
       ] : [] };
       if (state === "sent") review.comments = review.comments.map(comment => ({ ...comment, sent: { at: Date.UTC(2026, 11, 8, 14, 2), target: "pane_1", title: "kido-main" } }));
-      if (state === "noagent") await page.route("**/agents", route => route.fulfill({ json: { type: "agents", rows: [] } }));
+      if (state === "noagent") await routeRpc(page, "agents", route => route.fulfill({ json: { type: "agents", rows: [] } }));
       let revision = 0;
-      await page.route("**/state", route => route.fulfill({ json: { input: failures[state] ? { type: "failed", label: source.label, failure: failures[state] } : { type: "diff", source: state === "stdin" ? { type: "stdin" } : { ...realSource, label: source.label, directory: source.directory, home: source.home } }, review, revision } }));
-      await page.route("**/review", route => { revision++; return route.fulfill({ json: { revision } }); });
+      await routeRpc(page, "state", route => route.fulfill({ json: { input: failures[state] ? { type: "failed", label: source.label, failure: failures[state] } : { type: "diff", source: state === "stdin" ? { type: "stdin" } : { ...realSource, label: source.label, directory: source.directory, home: source.home } }, review, revision } }));
+      await routeRpc(page, "review", route => { revision++; return route.fulfill({ json: { type: "saved", revision } }); });
       page.setDefaultTimeout(5000);
       await page.goto(run.url); await page.waitForFunction("document.documentElement.dataset.ready === 'true'");
       await page.addStyleTag({ content: "* { caret-color: transparent !important; }" });
@@ -105,7 +105,14 @@ try {
         }
       }
       if (state === "deleted") { await page.getByRole("button", { name: "Delete", exact: true }).first().focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Undo", exact: true }).waitFor(); }
-      if (state === "thread") await page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true }).hover();
+      if (state === "thread") {
+        const button = page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true });
+        if (colorScheme === "light") {
+          await button.evaluate(node => node.scrollIntoView({ block: "center", inline: "nearest" }));
+          await ready(page);
+        }
+        await button.hover();
+      }
       if (!["hover", "thread"].includes(state)) await page.mouse.move(0, 0);
       await ready(page);
       pixels.verify(await deadline(name, 15, snapshot(page)), name, "kodiff", state);
