@@ -68,36 +68,77 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
 });
 
-test('each root can select a model registered during session_start', { timeout: 15000 }, async t => {
+test('each root can select a model from an extension that registers once per process', { timeout: 15000 }, async t => {
   const model = { provider: 'deferred', id: 'late-model' };
-  const fx = await sharedFixture(t, [], 4, async dir => {
+  const fx = await sharedFixture(t, [], 6, async dir => {
     const modelsPath = join(dir, 'agent', 'models.json');
     const models = JSON.parse(await readFile(modelsPath, 'utf8'));
     models.providers.fake.models[0].reasoning = false;
+    models.providers.deferred = { modelOverrides: { 'late-model': { name: 'Overridden name' } } };
     await writeFile(modelsPath, JSON.stringify(models));
     const extensions = join(dir, 'agent', 'extensions');
     await mkdir(extensions);
     await writeFile(join(extensions, 'deferred.ts'), `
-      export default pi => pi.on('session_start', () => pi.registerProvider('deferred', {
+      const active = Symbol.for('koa-test:deferred-provider');
+      const config = (id) => ({
         baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
-        models: [{ id: 'late-model', name: 'Late model', reasoning: true, input: ['text'],
+        models: [{ id, name: id, reasoning: true, input: ['text'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }],
-      }));
+      });
+      export default pi => {
+        const register = () => pi.registerProvider('deferred', config('late-model'));
+        if (!globalThis[active]) {
+          globalThis[active] = register;
+          register();
+        } else {
+          pi.on('session_start', (_event, ctx) => {
+            if (!ctx.modelRegistry.getProvider('deferred')) register();
+          });
+        }
+        pi.on('session_start', (_event, ctx) => {
+          const name = ctx.sessionManager.getSessionName();
+          if (/^agent-[3-6]$/.test(name)) pi.registerProvider('late', config(name));
+        });
+        pi.on('session_shutdown', () => {
+          if (globalThis[active] === register) delete globalThis[active];
+        });
+      };
     `);
     return {};
   });
+  const listModels = async (tree: Awaited<ReturnType<typeof fx.attach>>) => {
+    const listed = await tree.call('models');
+    assert.equal(listed.status, 200, listed.text);
+    const { models }: { models: (typeof model)[] } = JSON.parse(listed.text);
+    return models.filter(entry => entry.provider === model.provider);
+  };
+  const first = await fx.attach(1);
+  assert.deepEqual(await listModels(first), [model]);
+  await t.test('second root lists and selects the model', async () => {
+    const tree = await fx.attach(2);
+    assert.deepEqual(await listModels(tree), [model]);
+    first.close();
+    await first.closed;
+    await pollUntil(async () => (await first.api()).some(call => call.method === 'DELETE' && call.path === `/panes/${first.pane}/vars`), 5000, 'the first root to stop');
+    assert.deepEqual(await listModels(tree), [model]);
+    const cursor = tree.state.records.length;
+    const selected = await tree.call('model', { provider: model.provider, modelId: model.id });
+    assert.equal(selected.status, 200, selected.text);
+    await tree.until(ofType('state', record => record.model?.provider === model.provider && record.model.id === model.id), cursor);
+  });
   const cases = [
-    ['explicit model with a suffix', { model: 'deferred/late-model:high' }, 'high'],
-    ['saved model with a thinking level', { savedModel: { ...model, thinking: 'high' } }, 'high'],
-    ['explicit model without a suffix on resume', { model: 'deferred/late-model', savedModel: { ...model, thinking: 'low' } }, 'low'],
-    ['saved model without a thinking level', { savedModel: model }, 'medium'],
+    ['explicit model with a suffix', { model: 'late/agent-3:high' }, 'high'],
+    ['saved model with a thinking level', { savedModel: { provider: 'late', id: 'agent-4', thinking: 'high' } }, 'high'],
+    ['explicit model without a suffix on resume', { model: 'late/agent-5', savedModel: { provider: 'late', id: 'agent-5', thinking: 'low' } }, 'low'],
+    ['saved model without a thinking level', { savedModel: { provider: 'late', id: 'agent-6' } }, 'medium'],
   ] as const;
   for (const [index, [name, options, thinking]] of cases.entries()) {
     await t.test(name, async () => {
-      const tree = await fx.attach(index + 1, { ...options, start: false });
+      const pane = index + 3;
+      const tree = await fx.attach(pane, { ...options, start: false });
       const state = await tree.until(ofType('state', record => record.life.type === 'ready' || record.life.type === 'failed'));
       assert.equal(state.life.type, 'ready', state.life.type === 'failed' ? state.life.message : undefined);
-      assert.deepEqual([state.model?.provider, state.model?.id, state.thinking], [model.provider, model.id, thinking]);
+      assert.deepEqual([state.model?.provider, state.model?.id, state.thinking], ['late', `agent-${pane}`, thinking]);
     });
   }
 });

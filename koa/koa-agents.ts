@@ -283,8 +283,6 @@ export function createTree(options: TreeOptions): Tree {
   const { agentDir } = options;
   const dir = options.sessionDirectory;
   let records: ReturnType<typeof createPublisher>;
-  let modelRuntimeCache: Awaited<ReturnType<typeof pi.ModelRuntime.create>> | undefined;
-  const getModelRuntime = async () => modelRuntimeCache ??= await pi.ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), signal: AbortSignal.timeout(15_000) });
   const trustStore = new pi.ProjectTrustStore(agentDir);
   const trustByCwd = new Map<string, boolean>();
   const startupSettings: SettingsManager = pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false });
@@ -297,7 +295,7 @@ export function createTree(options: TreeOptions): Tree {
   const selected = setting.type === 'off' ? undefined : setting;
   const small: Small | undefined = selected === undefined ? undefined : { async complete(context, signal) {
     if (selected.type === 'invalid') throw Error(`invalid koa.topics.model: ${JSON.stringify(selected.value)}`);
-    const runtime = await getModelRuntime(), model = runtime.getModel(selected.provider, selected.id);
+    const runtime = await sdk.modelRuntime(), model = runtime.getModel(selected.provider, selected.id);
     if (!model) throw Error(`unknown topic model ${selected.provider}/${selected.id}`);
     const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
     signal.throwIfAborted();
@@ -357,7 +355,7 @@ export function createTree(options: TreeOptions): Tree {
   class ModelSelectionError extends Error {}
   const finishModelSelection = new WeakMap<AgentSession, () => Promise<void>>();
   const create = (agent: Agent, role: { kind: "root" } | { kind: "child"; plan: SpawnPlan }): Parameters<typeof pi.createAgentSessionRuntime>[0] => async ({ cwd, agentDir, sessionManager, sessionStartEvent, projectTrustContext }) => {
-    const modelRuntime = await getModelRuntime();
+    const modelRuntime = await sdk.modelRuntime();
     const diagnostics: { type: "info" | "warning" | "error"; message: string }[] = [];
     const cached = trustByCwd.get(cwd);
     const needsTrust = pi.hasTrustRequiringProjectResources(cwd);

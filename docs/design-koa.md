@@ -34,8 +34,9 @@ It imports the runtime by relative path, as koa's other modules do,
 because koa's tests run the sources outside the build.
 `koa/koa-agents.ts` owns the tree. Each agent has a pi
 `AgentSessionRuntime`, its own services and extension instance, and
-one view from `koa/koa-view.ts`. A tree has one `ModelRuntime`, so
-credentials and model discovery have one owner for each pane.
+one view from `koa/koa-view.ts`. Every tree of a host that uses one
+pi installation shares that installation's `ModelRuntime`
+("Binding and readiness").
 A subagent is not a pane or a child process. A background command is
 a job, not an agent. A top-level spawn is a separate koa pane.
 
@@ -46,8 +47,9 @@ host process, keyed by the build and by `PI_CODING_AGENT_DIR` and
 root, subagents, jobs, inbox, status publisher, feeds, identity,
 launch directory and environment, and it reads them from the init's
 context, never from `process`. The host shares only what Node
-shares: pi's modules and their npm dependencies, the compile cache,
-the served page and the loop. Module-level state of koa is host
+shares: pi's modules and their npm dependencies, pi's model runtime
+for each pi installation, the compile cache, the served page and the
+loop. Module-level state of koa is host
 state on purpose (the feeds' owners, so a page swap reaches every
 pane; the completion cap; the loop sampler). Two trees of one host
 are peers through ko only. Browser mode, the watch, a checkout's
@@ -143,9 +145,24 @@ start a turn or ask a dialog; both must reach the page. The runtime's
 rebind hook is the only binding path. A second bind would emit a
 second `session_start`.
 
-An extension can register its provider only in `session_start`:
-pi-claude-bridge does so in every instance after the first in one
-process, so in the shared host. A model that does not resolve before
+A host has one pi model runtime for each pi installation that it
+loads (`koa/koa-sdk.ts`), and every tree, root and subagent of that
+installation uses it, as all sessions of one pi process do. Auth and
+the providers that extensions register are therefore shared by these
+trees: a registration merges its defined fields over the earlier
+one, and an extension that unregisters a provider removes it for
+every session of that runtime. The selected model, the
+thinking level and the scoped models stay with each session. An
+extension can register its provider once for each process:
+pi-claude-bridge registers in its first instance only, and a later
+instance registers at `session_start` only when the session's
+registry does not have the provider. pi reports a provider that
+`models.json` names only for its overrides as present, with no
+models, so a model runtime for each tree would not get the bridge's
+models.
+
+An extension can also register its provider only in
+`session_start`. A model that does not resolve before
 the session starts (`--model`, a child's plan model, or the saved
 model of a resumed session that pi replaced with a fallback) is
 resolved again after the bind, with pi's thinking-level precedence.
