@@ -622,13 +622,16 @@ look decision. These change what the sections above say, and hold
 over them:
 
 - The Send menu, the floating tree, the tree button's surface and
-  the keys card are square, with the library's surface: a 1 px
-  edge at 18% and a soft shadow in light; no shadow and an edge at
-  30% in dark. ("Hiding the tree" and "The list of keys" gave them
-  radii 8 to 12 and one shadow in both themes.)
-- A menu's rows are 22 high, square, with no padding round them,
-  and the menu is as wide as its content. It closes on a press
-  outside it.
+  the keys card have the library's surface: an 8 px radius
+  (`--r-popup`), a 1 px edge at 18% and a soft shadow in light; no
+  shadow and an edge at 30% in dark. ("Hiding the tree" and "The
+  list of keys" gave them radii 8 to 12 and one shadow in both
+  themes. For some days the library's surface was square; Koa's
+  popup decision gave it the radius, and kodiff got it with no
+  change of its own.)
+- A menu's rows are 22 high and inset: the popup has 4 px of
+  padding round its rows, and the marked row is rounded. The menu
+  is as wide as its content. It closes on a press outside it.
 - A text control's focus mark is a 2 px accent underline, not an
   outline. The outline stays for the tree's and the diff's own
   controls.
@@ -648,3 +651,36 @@ over them:
 
 `mockup.html` is changed for each of these before the unit that
 builds it; until then it shows the look before this decision.
+
+## The sync with Koa's decisions: four questions for the user (2026-12-20)
+
+plans/kodiff-design-sync.md compares kodiff with Koa's page. Four
+of its questions are about the look, and the user decides them from
+pages that show the alternatives side by side, in light and dark,
+wide and narrow. The pages are in `sync/`, each with its capture as
+a PNG of the same name:
+
+| Question | Page | Recommendation |
+| --- | --- | --- |
+| The diff's top | `sync/top.html` | (b) a 40 px head with the current file |
+| The chevron | `sync/chevron.html` | (a+) Koa's glyph, the tree's folders too |
+| The long toast | `sync/toast.html` | (b) three lines at most, with the tooltip |
+| The comment band | `sync/band.html` | (a) no tint, the bar on the gutter |
+
+- Each tile is the built kodiff page in WebKit with a small
+  override, not a drawing. `sync/capture.ts` has every override and
+  makes the tiles (`sync/shots/`) and the PNGs again; its first
+  lines give the command.
+- In all three alternatives of the diff's top, the tree column has a
+  head of `--ko-header-height` with the source on its centre line,
+  and a stuck head has Koa's 1 px line and 16 px gradient. The
+  sidebar beside the wide tiles is Kido.app's own visual snapshot.
+- In (b) of the diff's top, the head carries the whole header of
+  the current file (fold, status, path, counts, Viewed, comment),
+  so the first file has no second header under it; the headers of
+  the other files stay one row and are not stuck.
+- A tooltip does not show in a capture, so (a) of the toast is
+  today's picture.
+- These are not decisions yet. When the user decides, the chosen
+  alternative goes into `mockup.html` and into the sections above,
+  and the other tiles can go.
