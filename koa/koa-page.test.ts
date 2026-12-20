@@ -50,7 +50,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
-const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false, ...extra });
 test('a seal replaces only its range and a sparse page cannot restore interior records', () => {
   const store = createStore();
   const item = (seq: number): WireItem => ({ kind: 'assistant', seq, at: seq, final: true, revision: 1, stop: 'toolUse', error: '',
@@ -204,28 +204,20 @@ test('a conditional post step and its error keep separate sources but one addres
   assert.deepEqual(exportParts(mixed, context(mixed)).map(part => part.text), ['Reply', 'Mixed failure']);
 });
 
-test('closed compact tails stay hidden until disclosed, except when the tail failed', () => {
+test('a compact tail keeps its run and detail address before the post', () => {
   const [user, post] = trailingRows('only');
   const tail: Work = { kind: 'work', seq: 2, through: 2, id: 0, revision: 1, at: 3, final: true, role: 'terminal',
     summary: { failed: false, aborted: false } };
-  const hidden = agentView([user, post, tail]);
-  assert.equal(hidden.rows.some(row => row.kind === 'run'), false);
-  assert.deepEqual(hidden.rows.find(row => row.kind === 'text')?.trail, { open: false, refs: [{ seq: 2, revision: 1 }] });
-  const open = agentView([user, post, tail], { open: () => true });
-  assert.equal(open.rows.find(row => row.kind === 'run')?.trailing, true);
-  const revised = agentView([user, post, { ...tail, revision: 2 }], { open: (_key, refs) => refs === undefined });
-  assert.equal(revised.rows.some(row => row.kind === 'run'), false);
-  assert.deepEqual(revised.rows.find(row => row.kind === 'text')?.trail, { open: false, kept: true, refs: [{ seq: 2, revision: 2 }] });
-  const failed = agentView([user, post, { ...tail, summary: { failed: true, aborted: false } }]);
-  assert.equal(failed.rows.find(row => row.kind === 'run')?.summary.failed, true);
-  assert.equal(failed.rows.find(row => row.kind === 'text')?.trail, undefined);
+  const view = agentView([user, post, tail]);
+  assert.deepEqual(view.rows.map(row => row.kind), ['user', 'run', 'text', 'ending']);
+  assert.deepEqual(view.rows.find(row => row.kind === 'run')?.refs, [{ seq: 2, revision: 1 }]);
 });
 
-test('a disclosed post tail keeps its row beside a report', () => {
+test('a tail-only run stays separate from a preceding report', () => {
   const [user, post, tail] = trailingRows('only');
   const report: Work = { ...timedWork(1, 1000, 1500), role: 'report', topic: trailingTopic };
-  const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }], { listed: new Set([trailingTopic]), open: () => true });
-  assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.trailing]] : []), [['r1', false], ['r2', true]]);
+  const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }], { listed: new Set([trailingTopic]) });
+  assert.deepEqual(view.rows.filter(row => row.kind === 'run').map(row => row.key), ['r1', 'r2']);
 });
 
 test('sealing stops the live suffix without dropping a tool that still runs', () => {
@@ -250,6 +242,19 @@ for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as 
     if (kind === 'two-posts') {
       assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
     }
+  }
+});
+test('tail-only work stands before the last closing post visible in each chat', () => {
+  const [user, first, tail] = trailingRows('only');
+  const items = [user, first, { ...first, seq: 2, topic: trailingOther }, { ...tail, seq: 3 }];
+  for (const [scope, expected] of [
+    [{ type: 'topic', topic: trailingTopic }, [['run', 1], ['text', 1]]],
+    [{ type: 'topic', topic: trailingOther }, [['run', 2], ['text', 2]]],
+    [{ type: 'agent' }, [['text', 1], ['run', 2], ['text', 2]]],
+  ] as const) {
+    const view = agentView(items, { scope, listed: new Set([trailingTopic, trailingOther]) });
+    assert.deepEqual(view.rows.filter(row => row.kind === 'run' || row.kind === 'text').map(row => [row.kind, row.seq]), expected, scope.type === 'topic' ? scope.topic : 'all');
+    assert.deepEqual(view.owners.get('3:0'), { kind: 'item', seq: scope.type === 'topic' && scope.topic === trailingTopic ? 1 : 2 });
   }
 });
 test('a late delivery in display order does not hide trailing work', () => {
@@ -1150,7 +1155,7 @@ test('a notice inside the open segment goes to the work line with its steps', ()
 test('the new-messages line has no height and sits in the middle of the gap', () => {
   const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
-  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, listed: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
+  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, listed: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), turn: undefined, job: false };
   const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
   const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
   assert.equal(layout.total, plain.total);

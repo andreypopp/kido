@@ -16,7 +16,7 @@ const reply = (seq: number, text = 'answer ' + seq): WireItem => ({ kind: 'assis
 const agent: Scope = { view: 'v', sessionId: 's', type: 'view' };
 type World = { view: View; layout: Layout; heights: Map<string, Height> };
 function world(items: WireItem[], heights = new Map<string, Height>(), size: (key: string) => number = key => key.startsWith('u') ? 40 : 100): World {
-  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false });
   for (const row of view.rows) if (!heights.has(row.key)) heights.set(row.key, { px: size(row.key), exact: true });
   return { view, layout: arrange(view, heights, () => 50, spacing, () => false), heights };
 }
@@ -31,7 +31,7 @@ const items = (count: number) => Array.from({ length: count }, (_, seq) => seq %
 test('the mark walks visible messages, skips work and steps through a tall message', () => {
   const w = world(items(4));
   const rows: View['rows'] = [w.view.rows[0],
-    { kind: 'run', key: 'run', seq: 0, owner: { kind: 'item', seq: 0 }, steps: [], summary: { failed: false, aborted: false }, refs: [], trailing: false },
+    { kind: 'run', key: 'run', seq: 0, owner: { kind: 'item', seq: 0 }, steps: [], summary: { failed: false, aborted: false }, refs: [] },
     { kind: 'bash', key: 'bash', seq: 0 }, { kind: 'notice', key: 'notice', seq: 0 }, { kind: 'title', key: 'title', topic: A, unread: 0 },
     { kind: 'reply', key: 'reply', topic: A }, { kind: 'unread', key: 'unread', seq: 0 }, { kind: 'ending', key: 'ending' }, ...w.view.rows.slice(1)];
   const view = { ...w.view, rows, index: new Map(rows.map((row, at) => [row.key, at])) };
@@ -355,7 +355,7 @@ test('switching away and back retains a pending send landing', () => {
 
 test('an anchor never names the unread line, live or saved', () => {
   const list = items(10).map(item => ({ ...item, topic: A }));
-  const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic: A }, listed: new Set([A]), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic: A }, listed: new Set([A]), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), turn: undefined, job: false });
   const heights = new Map<string, Height>(view.rows.map(row => [row.key, { px: 40, exact: true }])), layout = arrange(view, heights, () => 40, spacing, () => false);
   const line = view.index.get('new') ?? -1;
   assert.ok(line >= 0);

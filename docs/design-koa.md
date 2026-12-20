@@ -1064,9 +1064,8 @@ also not in its title or accessible label: the folded run does not
 have them.
 
 A sealed run's steps load when the reader opens it, through one
-detail reader (`koa/page/transcript/engine.ts`) for the three
-disclosures: a run, a standalone digest and a post that opens its
-trailing run. The design is in `app/design/koa2/NOTES.md`
+detail reader (`koa/page/transcript/engine.ts`) for the two
+disclosures: a run and a standalone digest. The design is in `app/design/koa2/NOTES.md`
 (2026-12-15). A click is a pending intent, not an open state: the
 row keeps its whole folded look and height, with no dots, body or
 spacer. After 200 ms the mark breathes (with reduced motion it holds
@@ -1972,9 +1971,8 @@ nothing: the read rule applies only to what the view shows.
 
 **Keys on a mark.**
 
-- Return on a text row with trailing work toggles that fold; on any
-  other stop, and on a row wholly out of the view, it does nothing
-  (user decision). Return never sends.
+- In a chat, Return on a stop does nothing (user decision). Return
+  never sends.
 - Escape gives the focus to the composer and does nothing else.
   Control-C stops work at once.
 - A printable key does nothing, and a paste goes nowhere (user
@@ -2492,10 +2490,11 @@ model").
   joins the last closed segment before that post as its last steps,
   in time order, and shows where that segment shows; the run's time
   runs from its first step to its last. Work between two posts keeps its own
-  segments. A turn whose only work is that tail has no run row: the
-  post opens it (`trailingRun`), and find and copy reach it only
-  while it is open; a tail with an error always shows its row. While
-  the turn runs, the tail is the open segment below the post.
+  segments. A turn whose only work is that tail gets its own run row
+  before the last post of the segment that the chat shows, where the
+  row of a turn with earlier work stands; the post stays a plain
+  message (user decision). While the turn
+  runs, the tail is the open segment below the post.
   `Segment.tailFrom` and `Filing.folded` record the join, and
   `Segment.span` is the whole work of a joined segment, which
   `segmentContext` gives whole to the host's window.
@@ -2529,8 +2528,10 @@ rows gives the host's answer. Such a row does not move the cursor of
 its own topic, is never appended and never unread, and does not count
 for the page's `more` or its next cursor. The Inbox does not page
 its history: one `items` call with `inbox` fills each thread ("The
-page" under "Topics"). A restore, a new live topic, a merge or a
-move opens the affected coverage again from the reset's boundary. The reset's window starts at
+page" under "Topics"). A page that holds a post also holds the
+work of the tail that joined that post's segment, so the run row
+before the post shows also when the post ends the page. A restore,
+a new live topic, a merge or a move opens the affected coverage again from the reset's boundary. The reset's window starts at
 the message that starts its lowest segment. A topic's page ends at its hundredth counted
 message and holds its messages and the work filed to it. When a
 message ends the open segment, its work leaves every other chat:

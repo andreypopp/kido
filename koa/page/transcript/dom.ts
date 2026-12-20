@@ -102,12 +102,11 @@ export type Ctx = {
   previewExpanded(key: string): boolean;
   expandPreview(key: string): void;
   toggle(line: HTMLElement, change: () => void): void;
-  trailing(post: number, open: boolean): void;
   tails: Set<HTMLElement>;
   removals: Map<string, Promise<boolean>>;
   schedule(): void;
 };
-export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; fold?(): void; dispose(): void };
+export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; measure?(): (() => void) | undefined; dispose(): void };
 
 export function inboxRow(ctx: Ctx, el: HTMLElement) {
   let content: { body: HTMLElement; lines: number; key: string } | undefined, more: HTMLButtonElement | undefined;

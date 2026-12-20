@@ -17,8 +17,8 @@ type Preview = { topic: TopicId; type: 'user' | 'read' | 'unread' };
 export type Row =
   | { kind: 'user'; key: RowKey; seq: number; preview?: Preview }
   | (LocalSend & { key: RowKey; seq?: undefined; preview?: Preview })
-  | { kind: 'text'; key: RowKey; seq: number; index: number; preview?: Preview; trail?: { open: boolean; kept?: true; refs: readonly Ref[] } }
-  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[]; trailing: boolean }
+  | { kind: 'text'; key: RowKey; seq: number; index: number; preview?: Preview }
+  | { kind: 'run'; key: RowKey; seq: number; owner: Source; steps: readonly Source[]; summary: RunSummary; refs: readonly Ref[] }
   | { kind: 'notice'; key: RowKey; seq: number; warning?: true }
   | { kind: 'bash'; key: RowKey; seq: number }
   | { kind: 'card'; key: RowKey; seq?: undefined; id: string }
@@ -53,7 +53,7 @@ export type Projection = {
   items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
   first: boolean; covered: number;
   cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
-  open(key: RowKey, refs?: readonly Ref[]): boolean; turn: number | undefined; job: boolean;
+  turn: number | undefined; job: boolean;
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
 export const runKey = (source: Source) => 'r' + source.seq + (source.kind === 'block' ? '.' + source.index : '');
@@ -266,7 +266,7 @@ export function project(input: Projection): View {
     adjacent = [];
   };
   const push = (row: Row) => { flushRuns(); rows.push(row); };
-  const runRow = (owner: Source, seq: number, trailingRun = false) => {
+  const runRow = (owner: Source, seq: number) => {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
     const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
@@ -291,9 +291,7 @@ export function project(input: Projection): View {
       }
     }
     const placed = normalize(owner);
-    const row = { kind: 'run' as const, key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(sources), summary, trailing: trailingRun };
-    if (trailingRun) push(row);
-    else adjacent.push(row);
+    adjacent.push({ kind: 'run', key: runKey(placed), seq, owner: placed, steps: sources, refs: refsOf(sources), summary });
   };
   for (const item of list) {
     while (cards.length && !('local' in item) && cards[0].ended <= item.at) {
@@ -304,14 +302,11 @@ export function project(input: Projection): View {
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, local = 'local' in item;
     if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
-    const trail = trailing.get(seq), alone = trail?.owner.kind === 'item' && trail.owner.seq === seq ? trail : undefined;
-    const refs = alone ? refsOf(steps.get(sourceKey(alone.owner)) ?? []) : [];
-    const open = alone && input.open(runFold(alone.owner), refs), kept = alone && !open && input.open(runFold(alone.owner));
-    if (alone && (alone.failed || open)) runRow(alone.owner, seq, true);
+    const tail = trailing.get(seq);
+    if (tail?.kind === 'item' && tail.seq === seq) { flushRuns(); runRow(tail, seq); }
     const text = (index: number) => {
       const key = textKey(seq, index);
-      push({ kind: 'text', key, seq, index, ...(alone && !alone.failed && !keys.length
-        ? { trail: { open: !!open, refs, ...(kept && { kept: true as const }) } } : {}) });
+      push({ kind: 'text', key, seq, index });
       keys.push(key);
     };
     const addRun = (source: Source) => {

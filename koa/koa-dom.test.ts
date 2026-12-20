@@ -43,49 +43,37 @@ import { dateAttributes } from '../webview/ui/date-label.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { trailingRows, trailingDemo } from './testdata/trailing.ts';
 
-test('trailing-only work opens from its post in the topic chat', async () => {
+test('tail-only work has its own folded row before a plain reply, live and on reload', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only') });
-  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});renderDirty()");
-  evaluate("showTopic('aaaaaaaa');renderDirty()");
-  assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 0);
-  assert.equal(evaluate("rowOf(1).querySelector('.ko-trailing-mark').tabIndex"), -1);
-  assert.equal(evaluate("finder.segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), false);
-  evaluate("rowOf(1).querySelector('.ko-trailing-mark').onclick();renderDirty()");
-  assert.equal(evaluate("rowOf(1).querySelector('.transcript-run')?.classList.contains('ko-run-open')"), true);
-  assert.equal(evaluate("finder.segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), true);
-  assert.equal(evaluate("!!rowOf(1).querySelector('.output-body')"), true);
-  evaluate("rowOf(1).querySelector('.transcript-run').children[0].onclick();renderDirty()");
-  assert.equal(evaluate("!!rowOf(1).querySelector('.transcript-run')"), false);
-  assert.equal(evaluate("finder.segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), false);
-  assert.equal(evaluate("rowOf(1).querySelector('.ko-trailing-mark').getAttribute('aria-expanded')"), 'false');
-  evaluate("rowOf(1).querySelector('.ko-trailing-mark').onclick();renderDirty();rowOf(1).querySelector('.ko-trailing-mark').onclick();renderDirty()");
-  assert.equal(evaluate("!!rowOf(1).querySelector('.transcript-run')"), false);
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'live',more:false,items:trailing.slice(0,2)});showTopic('aaaaaaaa');renderDirty()");
+  evaluate(`apply({...state,turn:{since:1000,from:0}});
+    apply({type:'item',item:{...trailing[2],final:false,stop:'',ended:undefined,blocks:[{...trailing[2].blocks[0],ended:undefined}]}});renderDirty()`);
+  assert.equal(evaluate("workHost.querySelector('.koa-work-name')?.textContent"), 'output');
+  assert.equal(evaluate("rows().some(entry=>entry.querySelector('.transcript-run'))"), false);
+  for (const update of ["apply({type:'item',item:{...trailing[2],revision:1}});apply({...state,turn:undefined})", "apply({type:'reset',epoch:'reload',more:false,items:trailing})"]) {
+    evaluate(update + ';renderDirty()');
+    assert.equal(evaluate("!!workHost.querySelector('.koa-work-name')"), false);
+    assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 1);
+    assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='run').steps.map(step=>step.seq).join()"), '2');
+    const run = "rows().find(entry=>entry.querySelector('.transcript-run'))";
+    const message = `${run}.nextElementSibling.querySelector('.msg')`;
+    assert.equal(evaluate(`${run}.nextElementSibling === rowsOf(1).at(-1) && !!${message}`), true);
+    assert.equal(evaluate(`${run}.querySelector('.ko-run-line').getAttribute('aria-expanded')`), 'false');
+    assert.equal(evaluate(`!!${message}.querySelector('.ko-run-mark')`), false);
+  }
 });
-for (const kind of ['agent', 'job'] as const) test(`hidden trailing ${kind} steps stay out of find and copy`, async () => {
-  const app = await page(undefined, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows(kind) });
-  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing-items',more:false,items:trailing});showTopic('aaaaaaaa');renderDirty()");
-  assert.equal(evaluate('finder.segmentsOf(2).length'), 0);
-  assert.equal(evaluate("exportText(transcript.ctx.item(2),finder.context())"), '');
-  evaluate("rowOf(1).querySelector('.ko-trailing-mark').onclick();renderDirty()");
-  assert.equal(evaluate('finder.segmentsOf(2).length>0'), true);
-  assert.equal(evaluate("exportText(transcript.ctx.item(2),finder.context()).length>0"), true);
-  evaluate("rowOf(1).querySelector('.transcript-run').children[0].onclick();renderDirty()");
-  assert.equal(evaluate('finder.segmentsOf(2).length'), 0);
-  assert.equal(evaluate("exportText(transcript.ctx.item(2),finder.context())"), '');
-});
-test('empty trailing output has neither a work row nor a post mark', async () => {
+test('empty trailing output has no work row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only').map(item => item.seq === 2 && item.kind === 'assistant' ? { ...item, blocks: [{ type: 'output', text: '' }] } : item) });
   evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'empty-trailing',more:false,items:trailing});showTopic('aaaaaaaa');renderDirty()");
-  assert.equal(evaluate("rows().some(entry=>entry.querySelector('.transcript-run')||entry.querySelector('.ko-trailing-mark'))"), false);
+  assert.equal(evaluate("rows().some(entry=>entry.querySelector('.transcript-run'))"), false);
 });
 test('demo-shaped trailing rows leave one visible work row per working turn', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingDemo });
   evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});showTopic('aaaaaaaa');renderDirty()");
-  assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 3);
+  assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 7);
 });
 test('a running trailing row joins above the post at completion, and a trailing error is never hidden', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -93,11 +81,10 @@ test('a running trailing row joins above the post at completion, and a trailing 
   evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});showTopic('aaaaaaaa');renderDirty()");
   assert.equal(evaluate("!!rowOf(3).querySelector('.transcript-run')"), true);
   evaluate("apply({type:'item',item:{...transcript.store.items.get(3),revision:1,final:true,stop:'stop',ended:5000,blocks:[{...transcript.store.items.get(3).blocks[0],ended:5000}]}});renderDirty()");
-  assert.equal(evaluate("!!rowOf(3).querySelector('.transcript-run')"), false);
+  assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 1);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='run'&&row.seq===1).steps.map(step=>transcript.store.items.get(step.seq).blocks[step.index].type).at(-1)"), 'output');
   evaluate("apply({type:'reset',epoch:'failure',more:false,items:trailingFailure});renderDirty()");
   assert.equal(evaluate("!!rowOf(1).querySelector('.ko-run-error')"), true);
-  assert.equal(evaluate("!!rowOf(1).querySelector('.ko-trailing-mark')"), false);
 });
 test('review C1 delayed sends clear another editor displaying the same revision', async () => {
   for(const origin of ['inline','bottom']){

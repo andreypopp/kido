@@ -125,10 +125,9 @@ export function runParts(item: WireItem | undefined): RunPart[] {
     default: return notice.length ? notice : [{ kind: 'boundary' }];
   }
 }
-export type Trailing = { owner: Source; failed: boolean };
-export type Runs = { owners: Map<string, Source>; trailing: Map<number, Trailing>; steps: Map<string, Source[]> };
+export type Runs = { owners: Map<string, Source>; trailing: Map<number, Source>; steps: Map<string, Source[]> };
 export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, filing?: Filing, open: ReadonlySet<string> = new Set()): Runs {
-  const owners = new Map<string, Source>(), trailing = new Map<number, Trailing>(), order: (Source | undefined)[] = [];
+  const owners = new Map<string, Source>(), trailing = new Map<number, Source>(), order: (Source | undefined)[] = [];
   let tail: Source | undefined;
   for (const item of list) {
     if (breaks.has(item.seq)) tail = undefined;
@@ -159,27 +158,24 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
   }
   return { owners, trailing, steps };
 }
-const failedPart = (item: WireItem, source: Source) => item.kind === 'assistant' && (source.kind === 'item' ? !!item.error : (block => block.type === 'tool'
-  && block.state.type === 'done' && !!block.state.error)(item.blocks[source.index]));
-function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, Source>, trailing: Map<number, Trailing>, open: ReadonlySet<string>) {
+function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, Source>, trailing: Map<number, Source>, open: ReadonlySet<string>) {
   const from = (seq: number) => { let low = 0, high = list.length; while (low < high) { const middle = (low + high) >> 1; if (list[middle].seq < seq) low = middle + 1; else high = middle; } return low; };
   const closed = (item: WireItem) => runParts(item).flatMap(part => part.kind === 'boundary' || open.has(sourceKey(part.source)) ? [] : [part.source]);
   for (const [post, segment] of filing.folded) {
     if (!segment.span || segment.tailFrom === undefined) continue;
-    let owner: Source | undefined, failed = false, hasTail = false;
+    let owner: Source | undefined, hasTail = false;
     for (let at = from(segment.span.first.seq); at < list.length && list[at].seq <= segment.span.last.seq; at++) {
       const item = list[at], sources = closed(item);
       if (item.seq < segment.tailFrom) { for (const source of sources) owner = owners.get(sourceKey(source)) ?? owner; continue; }
       hasTail ||= sources.length > 0;
-      if (sources.some(source => failedPart(item, source))) failed = true;
     }
-    if (hasTail) trailing.set(post, { owner: owner ?? { kind: 'item', seq: post }, failed });
+    if (hasTail) trailing.set(post, owner ?? { kind: 'item', seq: post });
   }
   for (const item of list) {
     const segment = filing.segments.get(item.seq);
     if (segment?.tailFrom === undefined || item.seq < segment.tailFrom || segment.end.type !== 'posts') continue;
     const run = trailing.get(segment.end.messages[segment.end.messages.length - 1].seq);
-    for (const source of closed(item)) { if (run) owners.set(sourceKey(source), run.owner); else owners.delete(sourceKey(source)); }
+    for (const source of closed(item)) { if (run) owners.set(sourceKey(source), run); else owners.delete(sourceKey(source)); }
   }
 }
 

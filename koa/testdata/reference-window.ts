@@ -33,6 +33,8 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
     const placed = (item: Item): Placed => listedPlace({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks, final: item.final } : item.kind === 'agent' ? { inbound: item.inbound } : {}) }, listed);
     const live = new Set(topicList(topics).filter(row => !row.archived).map(row => row.id));
     const filing = fileSegments(items, placed), primary = selection.type === 'topic' && firstTopic(topics) === selection.topic;
+    const joinedPosts = new Map([...new Set(filing.folded.values())].flatMap(segment =>
+      segment.end.type === 'posts' ? segment.end.messages.map(post => [post.seq, segment] as const) : []));
     const projected = projectRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, selection, live, primary ? 0 : undefined, filing);
     const selected = projected.rows, positions = new Map(selected.map((item, index) => [item.seq, index]));
     let start = selected.length, messages = 0;
@@ -41,7 +43,7 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
     if (part && part.kind !== 'boundary') { const owner = runs(selected, projected.breaks, filing).owners.get(sourceKey(part.source)); if (owner) start = positions.get(owner.seq) ?? start; }
     if (selection.type === 'all') {
       const tail = selected.slice(start), from = start > 0 ? tail[0]?.seq ?? 0 : 0, answer = new Map(tail.map(row => [row.seq, row]));
-      for (const row of tail) for (const seq of segmentContext(filing.segments.get(row.seq))) { const item = items[seq]; if (item) answer.set(item.seq, item); }
+      for (const row of tail) for (const seq of segmentContext(filing.segments.get(row.seq) ?? joinedPosts.get(row.seq))) { const item = items[seq]; if (item) answer.set(item.seq, item); }
       return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), from, more: start > 0 };
     }
     const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.segments.get(item.seq)) });
@@ -54,7 +56,7 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
     const tail = selected.slice(start);
     const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
     const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
-    for (const row of rows) if (isWork(placed(row))) for (const seq of segmentContext(filing.segments.get(row.seq))) { const item = items[seq]; if (item && !shown.has(seq)) edges.set(seq, item); }
+    for (const row of rows) for (const seq of segmentContext(isWork(placed(row)) ? filing.segments.get(row.seq) : joinedPosts.get(row.seq))) { const item = items[seq]; if (item && !shown.has(seq)) edges.set(seq, item); }
     const answer = [...rows, ...edges.values()].sort((a, b) => a.seq - b.seq);
     return { items: answer.map(row => wireItem(row)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
 }
