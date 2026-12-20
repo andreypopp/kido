@@ -189,7 +189,10 @@ refs and the parts. A post's name stays a topic id; the client
 resolves the name. Each styling fact of a step is a typed field (its
 kind, failed, aborted), not a class name, because the phone draws
 its own look; `labelClass` of today becomes that kind. The host
-fills an image's width and height when it knows them.
+fills an image's width and height when it knows them. Three facts
+stay the client's, because they follow the state and not the item:
+the cwd line of a bash step (a part with no text), the link of an
+agent's mention and a job's "open" link.
 
 The client's own rows (the local send, the line, a warning, a
 title, a reply field, the ending slot, a job's log) are not wire
@@ -481,9 +484,15 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    the generator's arguments.
    Tests: the walker's cases in `webview/app/`; the app's
    `KoSchemaTests` still passes. No behaviour changes.
-2. **Steps from the host.** `steps.ts` moves to the host. `details`
-   answers with steps; the chip's steps come as `work` records. The
-   page renders from `Step`. The item feed otherwise stays. Tests:
+2. **Steps from the host.** `steps.ts` moves to `koa/steps.ts`, a
+   shared module that makes a `Step` from an item. `details`
+   answers with steps, a digest's ref with one notice step, after
+   `shownInTopic` of the request's topic. The page renders from
+   `Step`; for work that is not sealed it makes the steps from its
+   own items with the same function, and the chip stays as it is
+   (the `work` record comes in unit 3). The page's find and copy
+   read segments of a `Step` through one function that the host's
+   `find` and `copy` also use. The item feed stays. Tests:
    the existing DOM and visual tests of runs, lazy runs and the
    chip pass with no new reference.
 3. **The stage, in shadow.** The store and `project` move to host
