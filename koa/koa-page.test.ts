@@ -150,7 +150,7 @@ test('adjacent work rows share a key, sources, lazy refs and the union of their 
   assert.deepEqual(agentView([first, hidden(2), second], { scope, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r3', 'end']);
   assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r5', 'end']);
   const start = agentView([first, { ...second, role: 'start' }, { ...third, seq: 4, through: 4 }], { scope });
-  assert.deepEqual(start.rows.flatMap(row => row.kind === 'run' ? [row.steps.map(sourceKey)] : []), [['1:item'], ['3:item', '4:item']]);
+  assert.deepEqual(start.rows.flatMap(row => row.kind === 'run' ? [row.steps.map(sourceKey)] : []), [['1:item', '3:item', '4:item']]);
 });
 
 test('eleven unfiled work records fold into one row before the final prose', () => {
@@ -214,11 +214,12 @@ test('a compact tail keeps its run and detail address before the post', () => {
   assert.deepEqual(view.rows.find(row => row.kind === 'run')?.refs, [{ seq: 2, revision: 1 }]);
 });
 
-test('a tail-only run stays separate from a preceding report', () => {
+test('tail-only work joins a preceding report before the plain post', () => {
   const [user, post, tail] = trailingRows('only');
   const report: Work = { ...timedWork(1, 1000, 1500), role: 'report', topic: trailingTopic };
   const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }]);
-  assert.deepEqual(view.rows.filter(row => row.kind === 'run').map(row => row.key), ['r1', 'r2']);
+  assert.deepEqual(view.rows.map(row => row.key), ['u0', 'r1', 't2.0', 'end']);
+  assert.deepEqual(view.rows.find(row => row.kind === 'run')?.steps.map(sourceKey), ['1:item', '3:0']);
 });
 
 test('sealing stops the live suffix without dropping a tool that still runs', () => {

@@ -1098,7 +1098,8 @@ between two shown rows. The projection then merges runs that are
 adjacent rows, with nothing shown between them (a message, a notice,
 a card, the unread line, an unloaded
 gap), into one row (the user's rule: one "Worked for" for work with
-nothing between it). The merged row keeps the key of its first run;
+nothing between it). Only a shown row or the unloaded gap splits: a
+turn start, a hidden notice and the items of another topic do not. The merged row keeps the key of its first run;
 the owners of the other runs resolve to it for find and reveal, its
 steps keep their order, and it opens with the refs of all its runs
 through the one detail reader. Filing, the history and the wire do
@@ -2659,10 +2660,11 @@ model").
   joins the last closed segment before that post as its last steps,
   in time order, and shows where that segment shows; the run's time
   runs from its first step to its last. Work between two posts keeps its own
-  segments. A turn whose only work is that tail gets its own run row
+  segments. A turn whose only work is that tail gets its run row
   before the last post of the segment that the chat shows, where the
   row of a turn with earlier work stands; the post stays a plain
-  message (user decision). While the turn
+  message (user decision). That run row merges with a work row
+  directly above it, like every run with nothing shown between. While the turn
   runs, the tail is the open segment below the post.
   `Segment.tailFrom` and `Filing.folded` record the join, and
   `Segment.span` is the whole work of a joined segment, which

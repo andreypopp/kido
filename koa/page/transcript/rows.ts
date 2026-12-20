@@ -218,21 +218,18 @@ export function project(input: Projection): View {
     if (!items.has(item.seq) && isInput(item)) hiddenInput = item.seq;
     sections.set(item.seq, { island, hiddenInput }); loaded = through(item);
   }
-  const separate = new Set<number>(), runBreaks = new Set<number>();
+  const unloaded = new Set<number>(), runBreaks = new Set<number>();
   let previous: Section | undefined, afterLocal = false;
   for (const item of list) {
     if ('local' in item) { afterLocal = true; continue; }
     if (afterLocal) { runBreaks.add(item.seq); afterLocal = false; }
     const current = sections.get(item.seq);
     if (current && previous) {
-      if (current.island !== previous.island) { separate.add(item.seq); runBreaks.add(item.seq); }
+      if (current.island !== previous.island) { unloaded.add(item.seq); runBreaks.add(item.seq); }
       if (current.hiddenInput !== previous.hiddenInput) runBreaks.add(item.seq);
     }
     previous = current ?? previous;
-    if (isInput(item)) {
-      runBreaks.add(item.seq);
-      if (item.kind === 'work' ? item.role === 'start' : 'starts' in item && item.starts) separate.add(item.seq);
-    }
+    if (isInput(item)) runBreaks.add(item.seq);
   }
   const { owners: filedOwners, trailing, steps } = runs(wire, runBreaks, filing, open);
   const normalized = new Map<string, Source>();
@@ -307,12 +304,12 @@ export function project(input: Projection): View {
       const card = cards.shift();
       if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
     }
-    if (separate.has(item.seq)) flushRuns();
+    if (unloaded.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, local = 'local' in item;
     if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     const tail = trailing.get(seq);
-    if (tail?.kind === 'item' && tail.seq === seq) { flushRuns(); runRow(tail, seq); }
+    if (tail?.kind === 'item' && tail.seq === seq) runRow(tail, seq);
     const text = (index: number) => {
       const key = textKey(seq, index);
       push({ kind: 'text', key, seq, index });
