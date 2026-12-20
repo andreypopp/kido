@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -10,6 +10,11 @@ import { share } from './koa-build-fixture.ts';
 test('koa installs only the launcher and bundle', async () => {
   assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'server.js', 'server.js.map']);
   assert.notEqual((await stat(join(share, '../../bin/koa'))).mode & 0o111, 0);
+});
+test('the installed launcher attaches with both host variables', async () => {
+  const { server } = JSON.parse(await readFile(join(share, 'build.json'), 'utf8'));
+  const launcher = await readFile(join(share, '../../bin/koa'), 'utf8');
+  assert.ok(launcher.includes(`exec ko webview attach --key "${server}:PI_CODING_AGENT_DIR=\${PI_CODING_AGENT_DIR-}:PI_OFFLINE=\${PI_OFFLINE-}" --host-env PI_CODING_AGENT_DIR --host-env PI_OFFLINE --program koa -- "$@"`));
 });
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');

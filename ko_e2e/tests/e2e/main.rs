@@ -32,5 +32,6 @@ mod uploads;
 mod vars;
 mod views;
 mod webview;
+mod webview_attach;
 mod webview_cli;
 mod webview_proxy;

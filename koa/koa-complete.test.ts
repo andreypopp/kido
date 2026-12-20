@@ -10,13 +10,13 @@ test("oversized completion output is discarded", { timeout: 5000 }, async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'koa-output-')); t.after(() => rm(cwd, { recursive: true, force: true }));
   const fd = join(cwd, 'fd');
   await writeFile(fd, `#!${process.execPath}\nprocess.stdout.write('file.txt\\n'.repeat(140000));\n`, { mode: 0o700 });
-  assert.deepEqual((await complete('@', 1, { cwd, fd, signal: AbortSignal.timeout(3000), commands: async () => [] })).options, []);
+  assert.deepEqual((await complete('@', 1, { cwd, fd, env: process.env, signal: AbortSignal.timeout(3000), commands: async () => [] })).options, []);
 });
 
 test("command completion follows pi fuzzy order, skill names and command apply", async () => {
   let calls = 0;
   const commands: CompletionCommand[] = [{ name: "release", description: "Ship", source: "prompt" }, { name: "review", source: "extension" }, { name: "skill:review", source: "skill" }, { name: "skill:ko", source: "skill" }];
-  const options = { cwd: "/tmp", fd: undefined, signal: new AbortController().signal, commands: async () => { calls++; return commands; } };
+  const options = { cwd: "/tmp", env: process.env, fd: undefined, signal: new AbortController().signal, commands: async () => { calls++; return commands; } };
   const filtered = await complete("  /re", 5, options);
   assert.deepEqual(filtered.options.map(item => item.insert), ["/release ", "/review ", "/skill:review "]);
   assert.deepEqual(filtered.options.map(item => "matched" in item ? item.matched : []), [[1, 2], [1, 2], [7, 8]]);
@@ -42,7 +42,7 @@ if(rest[0]==='--full-path')rest.shift();if(rest.length&&rest.shift()!=='--')proc
 let paths=args[1].endsWith('/a b')?['inner.txt','child/']:['a/','a.txt','a b/','a b.txt','a/nested.txt','nested/missing/a.txt','.git/config','--help.txt',"a'$(touch x);*.txt",...Array.from({length:25},(_,i)=>'z'+String(i).padStart(2,'0')+'.txt')];
 console.log(paths.filter(p=>(!shallow||p.replace(/\\/$/,'').split('/').length===1)&&query.test(p)).join('\\n'));
 `, { mode: 0o700 });
-  const options = { cwd, fd, signal: new AbortController().signal, commands: async () => [] };
+  const options = { cwd, fd, env: process.env, signal: new AbortController().signal, commands: async () => [] };
   const all = await complete("@", 1, options);
   assert.equal(all.options.length, 20);
   assert.deepEqual(all.options.slice(0, 4).map(item => item.label), ["a/", "a b/", "a.txt", "a b.txt"]);
@@ -56,8 +56,8 @@ console.log(paths.filter(p=>(!shallow||p.replace(/\\/$/,'').split('/').length===
   assert.deepEqual((await complete('@missing/a', 10, options)).options.map(item => item.insert), ['@nested/missing/a.txt ']);
   assert.equal(scoped.to, 7);
   assert.deepEqual(scoped.options.map(item => item.insert), ['@"a b/child/"', '@"a b/inner.txt" ']);
-  assert.equal(findFd(fd, cwd, ""), fd);
-  assert.equal(findFd("", cwd, ""), undefined);
+  assert.equal(findFd(fd, cwd, "", cwd), fd);
+  assert.equal(findFd("", cwd, "", cwd), undefined);
   const aborted = new AbortController(); aborted.abort();
   assert.deepEqual((await complete("@", 1, { ...options, signal: aborted.signal })).options, []);
 });

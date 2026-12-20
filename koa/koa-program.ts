@@ -3,8 +3,8 @@ import type { Subscriber } from './koa-feed.ts';
 import type { FeedCursor, Refusal, Session } from './koa-records.ts';
 
 export type Api = typeof import('./koa-api.ts');
-type PickerRpc = Pick<Api, 'sessionsList' | 'sessionsSwitch' | 'sessionsNew'>;
-type Rpc = Omit<Api, keyof PickerRpc | 'agentStart'> & typeof import('./koa-files.ts');
+export type PickerRpc = Pick<Api, 'sessionsList' | 'sessionsSwitch' | 'sessionsNew'>;
+export type Rpc = Omit<Api, keyof PickerRpc | 'agentStart'> & typeof import('./koa-files.ts');
 export type Access = 'ready' | 'session' | 'alive' | 'dialog' | 'failed' | 'any';
 export type Scope = { scope: 'root' } | { scope: 'agent' | 'job'; access: Access };
 export type PickerScope = { scope: 'picker'; access: 'ready' | 'session' };
@@ -19,11 +19,13 @@ export type Program<Req, Picker> = {
   events(subscriber: Subscriber, view: string | null, cursor: FeedCursor | null): void;
 };
 
-type Bound = Pick<Program<never, never>, 'agentStart' | 'closeDialog' | 'events'> & { run: typeof run; runPicker: typeof runPicker };
-let bound: Bound | undefined;
+type Bound = Pick<Program<never, never>, 'agentStart' | 'closeDialog' | 'events'> & {
+  run<K extends keyof Rpc>(name: K, scope: Scope, ...args: Parameters<Rpc[K]>): ReturnType<Rpc[K]>;
+  runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope, ...args: Parameters<PickerRpc[K]>): ReturnType<PickerRpc[K]>;
+};
 
-export function bind<Req, Picker>(p: Program<Req, Picker>): void {
-  bound = {
+export function bind<Req, Picker>(p: Program<Req, Picker>): Bound {
+  return {
     agentStart: p.agentStart, closeDialog: p.closeDialog, events: p.events,
     run(name, scope, ...args) {
       const request = args[0];
@@ -34,19 +36,6 @@ export function bind<Req, Picker>(p: Program<Req, Picker>): void {
       return p.picker[name](p.enter(args[0], scope), ...args);
     },
   };
-}
-
-export function program(): Bound {
-  if (!bound) throw new Error('koa program is not bound');
-  return bound;
-}
-
-export function run<K extends keyof Rpc>(name: K, scope: Scope, ...args: Parameters<Rpc[K]>): ReturnType<Rpc[K]> {
-  return program().run(name, scope, ...args);
-}
-
-export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope, ...args: Parameters<PickerRpc[K]>): ReturnType<PickerRpc[K]> {
-  return program().runPicker(name, scope, ...args);
 }
 
 export function refuse(message: string, refusal: Refusal): RpcError { return new RpcError(message, refusal); }

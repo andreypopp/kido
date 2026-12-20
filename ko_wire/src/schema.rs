@@ -276,6 +276,8 @@ pub fn components() -> Map<String, Value> {
 
 fn document() -> Value {
     let mut generator = generator();
+    generator.subschema_for::<protocol::webview::AttachStub>();
+    generator.subschema_for::<protocol::webview::AttachHost>();
     generator.subschema_for::<protocol::ExecClient>();
     generator.subschema_for::<protocol::ExecServer>();
     let mut paths = Map::new();

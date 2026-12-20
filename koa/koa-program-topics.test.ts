@@ -177,29 +177,29 @@ test('archive notices enter context without a turn or a page row', async t => {
 });
 
 test('root posts go to new and saved UUID topics and copy excludes plain model output', async t => {
-  const legacy = '11111111-1111-4111-8111-111111111111';
+  const existing = '11111111-1111-4111-8111-111111111111';
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, setup: async ({ cwd, sessions }) => {
     const file = await writeSession(cwd, sessions, 1, 'Saved session');
     const manager = SessionManager.open(file);
-    manager.appendCustomEntry(TOPIC, { topic: legacy, change: { type: 'made' } });
-    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: legacy, at: 1, index: 0 });
+    manager.appendCustomEntry(TOPIC, { topic: existing, change: { type: 'made' } });
+    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: existing, at: 1, index: 0 });
     return ['--session', file];
   }, replies: [
-    { text: 'Private work', tools: [{ name: 'post_message', args: { topic: legacy, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },
+    { text: 'Private work', tools: [{ name: 'post_message', args: { topic: existing, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },
     { gate: 'list', tools: [{ name: 'list_topics', args: {} }] },
     { text: 'More work, not an answer' },
   ] });
   const cursor = app.count();
   const resumed = state(app); assert.ok('topics' in resumed);
-  assert.ok(resumed.topics.some(topic => topic.id === legacy));
-  assert.equal((await send(app, 'Question A', legacy)).status, 200);
+  assert.ok(resumed.topics.some(topic => topic.id === existing));
+  assert.equal((await send(app, 'Question A', existing)).status, 200);
   const s = await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.name === 'Another subject')), cursor); assert.ok('topics' in s);
   const other = s.topics.find(topic => topic.name === 'Another subject'); assert.ok(other);
   await app.call('topicsArchive', { topic: other.id, archived: true });
   app.provider.release('list');
   await app.until(ofType('state', record => !record.turn), cursor);
   assert.match(other.id, /^[0-9a-f]{8}$/);
-  for (const [topic, text] of [[legacy, 'Answer A'], [other.id, 'Answer B']]) {
+  for (const [topic, text] of [[existing, 'Answer A'], [other.id, 'Answer B']]) {
     const response = await send(app, '/copy', topic);
     assert.deepEqual(await response.json(), { disposition: 'handled', action: { type: 'copy', text }, row: false });
     const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: topic, before: 999 })).json();
@@ -218,7 +218,7 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
   const context = JSON.stringify(app.provider.requests.at(-1)?.body.messages);
   const listing = entries.find(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === 'list_topics');
   assert.ok(listing);
-  assert.ok(JSON.stringify(listing).includes(`topic ${legacy}`));
+  assert.ok(JSON.stringify(listing).includes(`topic ${existing}`));
   assert.ok(context.includes(`topic ${other.id}: Another subject (archived)`));
 });
 

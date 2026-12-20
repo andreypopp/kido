@@ -22,6 +22,7 @@ export function checkPiVersion(version: string, root: string): void {
 
 // The installed koa has no node_modules.
 export async function loadSdk(root: string): Promise<Sdk> {
+  if (process.env.PI_OFFLINE) process.env.PI_SKIP_VERSION_CHECK = "1";
   checkPiVersion(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, root);
   const dist = (file: string) => pathToFileURL(join(root, 'dist', file)).href;
   const [index, extensions, trust, cliTrust, theme] = await Promise.all(['index.js', 'extensions/index.js', 'core/project-trust.js', 'cli/project-trust.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));

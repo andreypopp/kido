@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +23,28 @@ enum WebviewCommand {
     },
     /// Show the terminal content of this pane.
     Leave,
+    /// Serve this pane's page from a program that the panes of its session share.
+    Attach {
+        /// The app's part of the shared program's key.
+        #[arg(long, value_name = "KEY")]
+        key: String,
+        /// A variable of the stub's environment that the shared program also gets.
+        #[arg(long = "host-env", value_name = "NAME", value_parser = |name: &str| {
+            match name {
+                "PATH" | "KO_PANE" | "KO_PANE_TOKEN" | "KO_SOCKET" => {
+                    Err(format!("{name} cannot be passed to the shared program"))
+                }
+                _ => Ok(name.to_owned()),
+            }
+        })]
+        host_env: Vec<String>,
+        /// The app's launcher: a name on PATH or an absolute path.
+        #[arg(long, value_name = "NAME")]
+        program: String,
+        /// The app's arguments, after --.
+        #[arg(last = true, value_name = "ARG")]
+        args: Vec<String>,
+    },
     /// Forward the pane's HTTP requests and WebSockets to a unix socket.
     Serve {
         /// The program's HTTP unix socket.
@@ -43,6 +65,51 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
                 .write_all(&encode(&Command::Enter(checked)))
         }
         WebviewCommand::Leave => io::stdout().lock().write_all(&encode(&Command::Leave)),
+        WebviewCommand::Attach {
+            key,
+            host_env,
+            program,
+            args,
+        } => {
+            let target = crate::target(server);
+            let Some(caller) = target.caller else {
+                let _ = crate::fail("webview attach", "requires a pane identity");
+                return ExitCode::from(6);
+            };
+            let cwd = match std::env::current_dir() {
+                Ok(cwd) => cwd,
+                Err(error) => return crate::fail("webview attach", error),
+            };
+            let attach = ko_shell::attach::Attach {
+                dir: target.dir,
+                caller,
+                key,
+                host_env,
+                program,
+                args,
+                cwd,
+                exe: crate::invoked(),
+                xdg_runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
+                home: ko_wire::local::home(),
+                env: std::env::vars_os()
+                    .filter_map(|(name, value)| {
+                        Some((name.into_string().ok()?, value.into_string().ok()?))
+                    })
+                    .collect(),
+                terminal: io::stdout().is_terminal(),
+            };
+            return match ko_shell::attach::run(&attach) {
+                Ok(exit) => {
+                    if !exit.message.is_empty()
+                        && let Err(error) = writeln!(io::stderr().lock(), "{}", exit.message)
+                    {
+                        return crate::fail("webview attach", error);
+                    }
+                    ExitCode::from(exit.code)
+                }
+                Err(error) => crate::fail("webview attach", error),
+            };
+        }
         WebviewCommand::Serve { socket } => {
             let target = crate::target(server);
             let Some(caller) = target.caller else {
@@ -61,5 +128,30 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => crate::fail("webview", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Parser, error::ErrorKind};
+
+    #[test]
+    fn attach_rejects_reserved_host_env_names() {
+        for name in ["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"] {
+            let error = crate::Cli::try_parse_from([
+                "ko",
+                "webview",
+                "attach",
+                "--key",
+                "test",
+                "--host-env",
+                name,
+                "--program",
+                "example",
+            ])
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ValueValidation);
+            assert!(error.to_string().contains(name));
+        }
     }
 }

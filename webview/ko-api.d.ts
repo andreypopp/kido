@@ -580,6 +580,45 @@ export interface components {
         };
         /** @description an argv that starts with an absolute program path */
         Argv: string[];
+        AttachHost: {
+            path: string;
+            /** @constant */
+            type: "socket";
+        } | {
+            path: components["schemas"]["WebviewPath"];
+            /** @constant */
+            type: "show";
+        } | {
+            /** @constant */
+            type: "hide";
+        } | {
+            data: string;
+            /** @constant */
+            type: "output";
+        } | {
+            code: number;
+            message: string;
+            /** @constant */
+            type: "exit";
+        } | {
+            args: string[];
+            /** @description The whole environment of the new process. */
+            env: {
+                [key: string]: string;
+            };
+            /** @constant */
+            type: "restart";
+        };
+        AttachStub: {
+            args: string[];
+            cwd: string;
+            env: {
+                [key: string]: string;
+            };
+            pid: number;
+            /** @constant */
+            type: "attach";
+        } | components["schemas"]["ServeStatus"];
         /** @enum {string} */
         Axis: "h" | "v";
         Base64: string;
@@ -1779,6 +1818,15 @@ export interface components {
             req: number;
             /** @constant */
             type: "close";
+        };
+        ServeStatus: {
+            surface: components["schemas"]["Surface"];
+            /** @constant */
+            type: "surface";
+        } | {
+            supported: boolean;
+            /** @constant */
+            type: "supported";
         };
         /** @description The reply of a running server: its version, and the instance that changes at each start. */
         ServerVersion: {

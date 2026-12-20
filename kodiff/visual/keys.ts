@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { readKoCalls } from "../testdata/ko.ts";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { boxes, harness, ready, routeInput, source } from "./harness.ts";
 import { js } from "../../koa/visual/capture.ts";
 import type { Page } from "playwright";
@@ -31,11 +33,221 @@ async function selection(page: Page) {
     return {line:Number(line.dataset.line),type:line.dataset.lineType,text:line.textContent,offset:prefix.toString().length};
   })()`);
 }
+async function controlC(page: Page, mode: string, extra = {}) {
+  assert.equal(await js(page, `(()=>{
+    const event=new KeyboardEvent('keydown',{key:'c',code:'KeyC',ctrlKey:true,bubbles:true,composed:true,cancelable:true,...${JSON.stringify(extra)}});
+    document.activeElement.dispatchEvent(event);return event.defaultPrevented;
+  })()`), true, `${mode}: Control-C keydown is prevented`);
+}
+const distantDraftPatch = 'diff --git a/distant.ts b/distant.ts\nnew file mode 100644\n--- /dev/null\n+++ b/distant.ts\n@@ -0,0 +1,300 @@\n'+Array.from({length:300},(_,i)=>'+line '+(i+1)+'\n').join('');
 const run = await harness();
 const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
-  const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+  const regressions: { name: string; review?: Review; patch?: string; bridge?: string; run(page: Page): Promise<void> }[] = [
+    { name: "file paths open the native editor and preview", bridge: "window.ko={focus:pane=>window.openedPane=pane,preview:(url,rect)=>window.openedPreview={url,width:rect.width}}", async run(page) {
+      const requests: { entry: number; line?: number }[] = [];
+      const binary = source.entries.findIndex((entry: { binary?: unknown }) => entry.binary);
+      await page.route('**/file/open', route => {
+        const body = route.request().postDataJSON(); requests.push(body);
+        return route.fulfill({ json: body.entry === binary ? { type: 'preview', url: '/file/preview?token=test' } : { type: 'opened', pane: 'pane_12' } });
+      });
+      await routerLine(page);
+      const current = page.locator('.fh[data-file="4"] .path');
+      assert.match(await current.textContent() ?? '', /router\.rs/);
+      const style = () => js<string[]>(page, `(()=>{const style=getComputedStyle(document.querySelector('.fh[data-file="4"] .path'));return [style.cursor,style.textDecorationLine]})()`);
+      assert.equal((await style())[1], 'none');
+      await current.hover();
+      assert.deepEqual(await style(), ['pointer', 'underline']);
+      const description = await page.locator('#cursor-description').textContent() ?? '';
+      const line = Number(description.match(/^(?:new|old), (\d+)/)?.[1]);
+      assert.ok(line > 0);
+      await current.click();
+      await page.waitForFunction("window.openedPane==='pane_12'");
+      assert.deepEqual(requests[0], { entry: source.entries.findIndex((entry: { path: string }) => entry.path === 'ko_server/src/router.rs'), line });
+      await page.locator('file-tree-container').locator('[data-item-path="app/design/kodiff/main.png"]').click();
+      await page.locator('.fh .path').filter({ hasText: 'main.png' }).click();
+      await page.waitForFunction("window.openedPreview?.url.endsWith('/file/preview?token=test') && window.openedPreview.width>0");
+      assert.deepEqual(requests[1], { entry: binary });
+    } },
+    { name: "marks follow diff and composer key ownership", async run(page) {
+      await page.locator('#diff').focus();
+      const colors = await js<{ accent: string; secondary: string }>(page, `(()=>{const probe=document.createElement('span');document.body.append(probe);const color=name=>{probe.style.color='var(--'+name+')';return getComputedStyle(probe).color};const result={accent:color('accent'),secondary:color('secondary')};probe.remove();return result})()`);
+      const mark = () => js<string>(page, `(()=>{const row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line][data-kodiff-cursor]')])[0];return getComputedStyle(row).backgroundImage})()`);
+      assert.ok((await mark()).includes(colors.accent), 'focused diff uses the accent');
+      await js(page, "(document.hasFocus=()=>false,window.dispatchEvent(new Event('blur')))");
+      assert.ok((await mark()).includes(colors.secondary), 'blurred window dims the diff cursor');
+      await js(page, "(delete document.hasFocus,window.dispatchEvent(new Event('focus')))");
+      assert.ok((await mark()).includes(colors.accent), 'window focus restores the accent');
+      await page.keyboard.press('t');
+      assert.ok((await mark()).includes(colors.secondary), 'tree keys dim the diff cursor');
+      await page.keyboard.press('/');
+      assert.ok((await mark()).includes(colors.secondary), 'filter keys dim the diff cursor');
+      await page.keyboard.press('Escape');
+      assert.ok((await mark()).includes(colors.accent), 'returning to the diff restores the accent');
+      await page.keyboard.press('c');
+      await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
+      assert.ok((await mark()).includes(colors.accent), 'the active composer keeps its line cursor accented');
+      await page.getByRole('textbox', { name: 'Filter files' }).focus();
+      assert.ok((await mark()).includes(colors.secondary), 'focus outside the composer dims its line cursor');
+    } },
+    { name: "native Cmd-O opens a draft and appends the diff selection", async run(page) {
+      assert.equal(await js(page, 'typeof window.__koQuoteSelection'), 'function', 'the native composer hook is available');
+      await js(page, "(window.__koComposer=state=>window.composerState=state.type,window.__koQuoteSelection())");
+      const editor = page.getByRole('textbox', { name: 'Comment for the agent' });
+      await editor.waitFor();
+      await editor.fill('Please check');
+      await page.locator('#diff').focus();
+      const quote = await js<string>(page, `(()=>{const row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-additions] [data-line]')])[0];const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT),first=walker.nextNode();let last=first;for(let next=walker.nextNode();next;next=walker.nextNode())last=next;getSelection().setBaseAndExtent(first,0,last,last.length);return row.textContent})()`);
+      assert.ok(quote.length > 0);
+      await page.waitForFunction("window.composerState==='quote'");
+      await js(page, 'window.__koQuoteSelection()');
+      assert.equal(await editor.inputValue(), `Please check\n\n> ${quote}\n\n`);
+      assert.equal(await js(page, "document.activeElement===document.querySelector('.composer textarea')"), true);
+      await page.waitForFunction("window.composerState==='focus'");
+    } },
+    { name: "Control-G restores a finished distant draft in a new web view", patch: distantDraftPatch, bridge: "window.ko={focus:pane=>(window.editorFocus??=[]).push(pane)}", async run(page) {
+      await page.locator('#diff').focus();
+      await page.keyboard.press('G');
+      await page.keyboard.press('c');
+      const draft = page.getByRole('textbox', { name: 'Comment for the agent' });
+      await draft.fill('Draft before');
+      let sends = 0;
+      page.on('request', request => { if (request.url().endsWith('/send')) sends++; });
+      await draft.press('Control+g');
+      await page.waitForFunction("window.editorFocus?.length===1 && document.querySelector('.composer textarea').readOnly");
+      await draft.press('Control+g');
+      assert.deepEqual(await js(page, 'window.editorFocus'), ['pane_12', 'pane_12']);
+      await draft.press('Meta+Enter');
+      await draft.press('Escape');
+      assert.equal(await draft.inputValue(), 'Draft before');
+      const calls = (await readKoCalls(run.scratch));
+      const layout = calls.find(call => call.args.at(-1) === '/layout' && call.args.includes('PUT'));
+      assert.ok(layout);
+      const command = JSON.parse(layout.input).layout.sessions[0].floats.at(-1).pane.new.command;
+      const opener = await js<string>(page, "JSON.parse(localStorage.getItem('kodiff-editor:pane_9')).draft.editor.opener");
+      const restored = await page.context().newPage();
+      await page.close();
+      try {
+        await writeFile(command.argv.at(-1), 'Draft after\n');
+        await writeFile(join(run.scratch, 'editor-exit'), '0');
+        const deadline = Date.now() + 3000;
+        for (;;) {
+          const result = await (await restored.request.get(run.url + 'editor?opener=' + opener)).json();
+          if (result.type === 'finished') break;
+          if (Date.now() >= deadline) assert.fail(JSON.stringify(result));
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        await restored.addInitScript("window.ko={focus(){}}");
+        await routeInput(restored, { type: 'diff', source }, distantDraftPatch);
+        await restored.goto(run.url); await ready(restored);
+        await restored.waitForFunction("document.querySelector('.composer textarea')?.value==='Draft after'&&!document.querySelector('.composer textarea').readOnly");
+        assert.ok(await js<number>(restored, "document.querySelector('#diff').scrollTop") > 3000);
+        assert.equal(await js(restored, "document.activeElement===document.querySelector('.composer textarea')"), true);
+        assert.equal(await restored.locator('.comment-band').count(), 0);
+        assert.equal(await js(restored, "localStorage.getItem('kodiff-editor:pane_9')"), null);
+      } finally { await restored.close(); }
+      assert.equal(await sends, 0);
+    } },
+    { name: "unit 1 Control-C stays on the page in every mode", review: { ...initial, comments: [
+      { id: 'note', file: 0, place: { type: 'file' }, text: 'Unsent comment' },
+    ] }, async run(page) {
+      let quits = 0;
+      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      const diff = page.locator('#diff');
+      const editor = page.getByRole('textbox', { name: 'Comment for the agent' });
+      const keys = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+      const menu = page.getByRole('menu');
+      const filter = page.getByRole('textbox', { name: 'Filter files' });
+      await diff.focus();
+      await controlC(page, 'diff');
+      await controlC(page, 'diff again with an unsent comment');
+      await page.keyboard.press('c');
+      await editor.fill('Keep until discard is confirmed');
+      const warning = page.locator('.discard-warning');
+      await controlC(page, 'composer, no IME action', { isComposing: true });
+      assert.equal(await editor.inputValue(), 'Keep until discard is confirmed');
+      assert.equal(await warning.textContent(), '');
+      await page.keyboard.press('Control+c');
+      assert.equal(await warning.textContent(), 'Escape again discards');
+      await controlC(page, 'composer repeat', { repeat: true });
+      assert.equal(await editor.inputValue(), 'Keep until discard is confirmed');
+      await page.keyboard.press('Control+c');
+      await editor.waitFor({ state: 'detached' });
+      await page.keyboard.press('/');
+      await filter.fill('router.rs');
+      await controlC(page, 'filter');
+      await page.waitForFunction("document.activeElement.id==='diff'");
+      await page.keyboard.press('/');
+      await page.keyboard.press('ArrowDown');
+      await page.waitForFunction("document.getElementById('tree').contains(document.activeElement)");
+      await controlC(page, 'tree');
+      await page.waitForFunction("document.activeElement.id==='diff'");
+      await page.keyboard.press('S');
+      await menu.waitFor();
+      await controlC(page, 'send_menu');
+      await menu.waitFor({ state: 'hidden' });
+      await page.keyboard.press('?');
+      await keys.waitFor();
+      await controlC(page, 'keys');
+      await keys.waitFor({ state: 'hidden' });
+      assert.equal(await page.getByText('Unsent comment', { exact: true }).count(), 1);
+      assert.equal(quits, 0);
+    } },
+    { name: "unit 1 Control-C before state and on a scrollable failure", async run(page) {
+      let quits = 0;
+      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      await page.setViewportSize({ width: 440, height: 240 });
+      const state = Promise.withResolvers<void>();
+      await page.route('**/state', async route => {
+        await state.promise;
+        await route.fulfill({ json: { input: { type: 'failed', label: 'HEAD', failure: {
+          type: 'git', message: Array.from({ length: 60 }, (_, i) => `Git error line ${i + 1}`).join('\n'),
+        } }, review: initial, revision: 0 } });
+      });
+      const requested = page.waitForRequest(request => request.url().endsWith('/state'));
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await requested;
+        await controlC(page, 'before state');
+      } finally { state.resolve(); }
+      await ready(page);
+      await controlC(page, 'input failure');
+      await controlC(page, 'input failure again');
+      await js(page, "document.documentElement.style.setProperty('--ko-inset-top','30px')");
+      const failure = page.locator('#failure');
+      const close = page.getByRole('button', { name: 'Close' });
+      assert.equal((await failure.boundingBox())?.y, 30);
+      const box = await close.boundingBox();
+      assert.ok(box && box.y >= 240, 'Close starts below the viewport');
+      await page.mouse.move(220, 150);
+      await page.mouse.wheel(0, 2000);
+      await page.waitForFunction("document.querySelector('#failure button').getBoundingClientRect().bottom <= innerHeight");
+      assert.ok(await failure.evaluate(element => element.scrollTop) > 0);
+      assert.equal(quits, 0);
+      const closed = page.waitForResponse(response => response.url().endsWith('/quit'));
+      await close.click();
+      assert.equal((await closed).status(), 204);
+      assert.equal(quits, 1);
+    } },
+    { name: "unit 1 inset and scroll containment", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      const diff = page.locator('#diff');
+      const header = page.locator('.fh').first();
+      await js(page, "document.documentElement.style.setProperty('--ko-inset-top','30px')");
+      assert.equal((await page.locator('#head').boundingBox())?.y, 30, 'tree head starts below the inset');
+      assert.equal((await header.boundingBox())?.y, 30, 'first file header starts below the inset');
+      await diff.evaluate(element => { element.scrollTop = 300; });
+      await page.waitForFunction('window.kodiff.view.getScrollTop() === 300');
+      assert.equal((await header.boundingBox())?.y, 30, 'fixed head stays below the inset');
+      await diff.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await page.waitForFunction("(()=>{const d=document.getElementById('diff');return Math.abs(d.scrollTop+d.clientHeight-d.scrollHeight)<1 && d.scrollTop>300})()");
+      await diff.hover();
+      const before = await js(page, 'document.scrollingElement.scrollTop');
+      await page.mouse.wheel(0, 1000);
+      await js(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      assert.equal(await js(page, 'document.scrollingElement.scrollTop'), before, 'wheel at diff end does not scroll the page');
+      assert.deepEqual(await js(page, "[document.documentElement,document.body,document.getElementById('diff'),document.getElementById('tree')].map(element=>getComputedStyle(element).overscrollBehavior)"), ['none', 'none', 'contain', 'contain']);
+    } },
     { name: "Space activates without scrolling", async run(page) {
       await routerLine(page);
       const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
@@ -82,7 +294,8 @@ try {
     } },
     ...(['.fold', 'input[type=checkbox]', '.comment'] as const).map(selector => ({
       name: `replaced header keeps focus on ${selector}`, async run(page: Page) {
-        const control = page.locator('.fh').first().locator(selector);
+        const header = page.locator('#diff .fh').first();
+        const control = header.locator(selector);
         for (const key of selector.startsWith('input') ? ['Space'] : ['Space', 'Enter']) {
           await control.focus();
           const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
@@ -99,8 +312,8 @@ try {
           assert.equal(await js(page, `document.activeElement===document.querySelector('.fh[data-file="'+window.headerFile+'"] ${selector}')`), true, `${selector} replacement retains focus`);
           assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), top, 'focus restoration does not scroll');
           await page.keyboard.press(key);
-          if (selector === '.fold') await page.waitForFunction(`document.querySelector('.fh .fold').getAttribute('aria-expanded')!==${JSON.stringify(before)}`);
-          else if (selector.startsWith('input')) await page.waitForFunction(`document.querySelector('.fh input').checked===${!checked}`);
+          if (selector === '.fold') await page.waitForFunction(`document.querySelector('#diff .fh .fold').getAttribute('aria-expanded')!==${JSON.stringify(before)}`);
+          else if (selector.startsWith('input')) await page.waitForFunction(`document.querySelector('#diff .fh input').checked===${!checked}`);
           else {
             await page.getByRole('textbox', {name:'Comment for the agent'}).waitFor();
             await page.keyboard.press('Escape');
@@ -110,11 +323,11 @@ try {
       },
     })),
     { name: "replaced header respects deliberate blur", async run(page) {
-      await page.locator('.fh .fold').first().focus();
+      await page.locator('#diff .fh .fold').first().focus();
       await js(page, 'document.activeElement.blur()');
       assert.equal(await js(page, 'document.activeElement===document.body'), true);
       await js(page, `(()=>{
-        window.oldHeader=document.querySelector('.fh');
+        window.oldHeader=document.querySelector('#diff .fh');
         const k=window.kodiff;k.view.setOptions({...k.options,disableLineNumbers:true});k.view.render(true);
       })()`);
       await page.waitForFunction('!window.oldHeader.isConnected');
@@ -364,7 +577,7 @@ try {
         await page.locator('#diff').focus();
         await page.keyboard.press('g');
         for (let index=0;index<70;index++) await page.keyboard.press('j');
-        const geometry = () => js<{top:number;bottom:number;margin:number;scroll:number;maximum:number}>(page, `(()=>{const host=document.querySelector('#diff'),viewport=host.getBoundingClientRect(),root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot,row=root.querySelector('[data-line][data-kodiff-cursor]'),box=row.getBoundingClientRect(),header=document.querySelector('.fh').getBoundingClientRect();return {top:box.top-viewport.top-header.height,bottom:viewport.bottom-box.bottom,margin:4*box.height,scroll:host.scrollTop,maximum:host.scrollHeight-host.clientHeight}})()`);
+        const geometry = () => js<{top:number;bottom:number;margin:number;scroll:number;maximum:number}>(page, `(()=>{const host=document.querySelector('#diff'),viewport=host.getBoundingClientRect(),root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot,row=root.querySelector('[data-line][data-kodiff-cursor]'),box=row.getBoundingClientRect(),head=document.querySelector('#diff-head').getBoundingClientRect();return {top:box.top-head.bottom,bottom:viewport.bottom-box.bottom,margin:4*box.height,scroll:host.scrollTop,maximum:host.scrollHeight-host.clientHeight}})()`);
         await js(page,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         const down=await geometry();
         if (down.bottom+1<down.margin) failures.push(`${size}px j bottom gap ${down.bottom}, required ${down.margin}`);
@@ -388,6 +601,8 @@ try {
     } },
     { name: "theme metrics keep tree state", review:{...initial,viewed:[4],comments:[{id:'tree-review',file:4,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
       await page.setViewportSize({ width: 1700, height: 820 });
+      await page.locator('[data-item-path="ko_wire/src/"]').click();
+      assert.deepEqual(await js(page, 'window.kodiff.tree.getSelectedPaths()'), ['app/App/PaletteMode.swift'], 'folding a tree folder does not change the current file');
       await js(page,"(()=>{const tree=window.kodiff.tree;tree.getItem('app/')?.collapse();window.treeBeforeMetrics=tree})()");
       await page.getByRole('textbox',{name:'Filter files'}).fill('router');
       const before=await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})");
@@ -426,7 +641,7 @@ try {
       id:'tall-'+index,file:4,place:{type:'lines' as const,side:'new' as const,first:115,last:115},
       text:Array(8).fill('Tall comment '+index).join('\n'),
     })) }, async run(page) {
-      const [header]=await boxes(page, ['.fh[data-file="4"]']);assert.ok(header);
+      const [head]=await boxes(page, ['#diff-head']);assert.ok(head);
       await page.locator('#diff').focus();
       for(let index=0;index<5;index++)await page.keyboard.press(']');
       const band=page.locator('.comment-band').filter({hasText:'Tall comment 4'});
@@ -434,7 +649,7 @@ try {
       await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
       const bounds=await band.boundingBox();const viewport=await page.locator('#diff').boundingBox();
       assert.ok(bounds&&viewport);
-      assert.ok(bounds.y>=viewport.y+header.height && bounds.y+bounds.height<=viewport.y+viewport.height,'selected band is fully visible below its header');
+      assert.ok(bounds.y>=head.y+head.height && bounds.y+bounds.height<=viewport.y+viewport.height,'selected band is fully visible below its header');
     } },
     { name: "Ctrl-d reaches the last line near the scroll boundary", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
       await js(page, "(()=>{const host=document.getElementById('diff');host.scrollTop=host.scrollHeight-host.clientHeight-300})()");
@@ -442,7 +657,7 @@ try {
       await page.locator('#diff').focus();await page.keyboard.press('Control+d');
       await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
       const bottom=await js<{remaining:number;line:number}>(page,"(()=>{const host=document.getElementById('diff'),line=window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line]');return {remaining:host.scrollHeight-host.clientHeight-host.scrollTop,line:line.getBoundingClientRect().height}})()");
-      assert.ok(bottom.remaining<bottom.line,'a near-bottom page does not lose a sticky-header height');
+      assert.ok(bottom.remaining<bottom.line,'a near-bottom page reaches the scroll boundary');
     } },
 
     { name: "last file header stays inside the viewport after G", async run(page) {
@@ -752,17 +967,18 @@ try {
   for (const regression of process.argv.includes("--captures") ? [] : regressions) {
     const only = process.argv.filter(argument => argument.startsWith("--case=")).map(argument => argument.slice(7));
     if (only.length && !only.some(name => regression.name.includes(name))) continue;
-    const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 }, colorScheme: "light" });
-    await page.addInitScript("window.ko={}"); await routeInput(page, { type: "diff", source }, regression.patch, regression.review);
+    const context = await run.browser.newContext({ viewport: { width: 1100, height: 820 }, colorScheme: "light" });
+    const page = await context.newPage();
+    await page.addInitScript(regression.bridge ?? "window.ko={}"); await routeInput(page, { type: "diff", source }, regression.patch, regression.review);
     await page.route("**/quit", route => route.fulfill({ status: 204 }));
     await page.goto(run.url); await ready(page);
     try { await regression.run(page); process.stdout.write(`PASS ${regression.name}\n`); }
     catch (error) {
       failures.push(`${regression.name}: ${error instanceof Error ? error.stack : String(error)}; ${await js(page, `JSON.stringify({
         cursor:document.getElementById('cursor-description').textContent,toast:document.getElementById('toast').textContent,
-        items:window.kodiff.view.getRenderedItems().map(item=>item.id)})`)}`);
+        items:window.kodiff?.view.getRenderedItems().map(item=>item.id)})`)}`);
     }
-    finally { await page.close(); }
+    finally { await context.close(); }
   }
   if (failures.length) process.stderr.write(failures.join('\n')+'\n');
   assert.deepEqual(failures, []);

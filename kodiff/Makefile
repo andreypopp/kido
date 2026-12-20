@@ -19,7 +19,7 @@ visual: build
 	ONLY="$(ONLY)" RECORD="$(RECORD)" ./scripts/test.sh visual
 build: $(OUT)/.built
 
-$(OUT)/.built: $(wildcard page/* *.ts scripts/* testdata/*) bin/kodiff ../webview/index.ts ../webview/theme.css node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json $(wildcard ../webview/ui/*) Makefile
+$(OUT)/.built: $(wildcard page/* *.ts scripts/* testdata/*) bin/kodiff ../webview/index.ts ../webview/theme.css ../webview/editor-float.ts ../webview/app/path.ts node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json $(wildcard ../webview/ui/*) Makefile
 	node scripts/build.ts "$(OUT)"
 	touch $@
 install: build

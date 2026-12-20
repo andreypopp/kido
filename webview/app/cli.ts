@@ -4,7 +4,7 @@ import { UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 
-const flags = "[--ko-external PKG]…";
+const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]…";
 const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
 function parseArgs([command, page, ...options]: string[]) {
@@ -18,6 +18,8 @@ function parseArgs([command, page, ...options]: string[]) {
   }
   const external: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
+  const hostFiles: string[] = [];
+  let vars: string[] | undefined;
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
     const option = options[i];
@@ -37,6 +39,13 @@ function parseArgs([command, page, ...options]: string[]) {
       const value = inline ?? options[++i];
       if (!value || inline === undefined && value.startsWith("-")) throw new UsageError(usage);
       external.push(value);
+    } else if (flag === "--ko-shared") {
+      if (vars) throw new UsageError(usage);
+      vars = inline === undefined ? [] : inline.split(",");
+      if (!vars.every(value => /^[A-Z_][A-Z0-9_]*$/.test(value) && !["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"].includes(value))) throw new UsageError(usage);
+    } else if (flag === "--ko-host-file") {
+      if (!inline) throw new UsageError(usage);
+      hostFiles.push(resolve(inline));
     } else if (command === "run") args.push(option);
     else if (command === "build" && (option === "--out" || option === "--name") && !values.has(option)) {
       const value = options[++i];
@@ -46,7 +55,8 @@ function parseArgs([command, page, ...options]: string[]) {
   }
   const name = basename(entry, extname(entry));
   const html = join(pageDir, `${name}.html`);
-  const app = { root, entry, html: existsSync(html) ? html : undefined, external } satisfies AppInput;
+  if (!vars && hostFiles.length) throw new UsageError(usage);
+  const app = { root, entry, html: existsSync(html) ? html : undefined, external, shared: vars && { vars, hostFiles } } satisfies AppInput;
   if (command === "run") {
     if (prepared && !watch) throw new UsageError(usage);
     return { command, app: { ...app, candidateHtml: html }, args, watch, prepared } as const;
@@ -80,7 +90,7 @@ try {
       const result = await buildApp(options.app);
       const diagnostics = await checkApp(options.app, result);
       if (diagnostics.length) throw new Error(formatCheck(diagnostics));
-      if (options.command === "build") await installApp(options, await assemble(options.app, result));
+      if (options.command === "build") await installApp({ ...options, shared: options.app.shared }, await assemble(options.app, result));
     }
   }
 } catch (error) {

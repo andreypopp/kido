@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { webview, type Webview } from "../index.ts";
+import { webview, type Remote, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
@@ -72,13 +72,15 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, admission?: RpcAdmission["wait"]) {
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void };
+
+function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
   return {
     handle(request: IncomingMessage, response: ServerResponse): boolean {
       const target = request.url;
       if (!target?.startsWith("/@rpc/")) return false;
-      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, admission).catch((error: unknown) => {
+      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, tree).catch((error: unknown) => {
         if (response.destroyed) return;
         if (response.headersSent) response.destroy();
         else json(response, 500, errorBody(error));
@@ -96,7 +98,7 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
   return routing(modules, build, idleMs).handle;
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, admission?: RpcAdmission["wait"]) {
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -108,7 +110,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     response.once("close", () => streams.delete(response));
     return;
   }
-  if (admission && !await admission(response)) {
+  if (tree && !await tree.admission.wait(response)) {
     if (!response.destroyed) response.writeHead(503).end();
     return;
   }
@@ -125,15 +127,16 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   const bytes = exports && Object.hasOwn(exports.bytes, name) ? exports.bytes[name] : undefined;
   if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
   const abort = new AbortController();
+  tree?.bindCall(abort.signal);
   response.once("close", () => abort.abort());
-  if (request.method === "POST" && call) return runCall(request, response, url, call, build, abort.signal, uploads, idleMs, lifetime);
+  if (request.method === "POST" && call) return runCall(request, response, url, call, build, abort.signal, uploads, idleMs, lifetime, tree);
   if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
   if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
   if (bytes) return runBytes(request, response, url, bytes, build, abort.signal);
   return runStream(response, url, stream!, build, abort.signal);
 }
 
-async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal) {
+async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
   if (!checkBuild(request, response, build)) return;
   let body = "";
   let bytes = 0;
@@ -148,7 +151,7 @@ async function runCall(request: IncomingMessage, response: ServerResponse, url: 
   if (signal.aborted) return;
   if (!Array.isArray(input)) {
     if (lifetime.aborted) { json(response, 409, { reload: true }); return; }
-    return runUploadOpen(response, input, url, call, uploads, idleMs);
+    return runUploadOpen(response, input, url, call, uploads, idleMs, tree);
   }
   const list = parameters(input, url, call.values, signal);
   if (!list) { response.writeHead(400).end(); return; }
@@ -182,7 +185,7 @@ type UploadCall = {
   result(response: ServerResponse): Promise<void>;
 };
 
-function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number) {
+function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number, tree?: RpcTree) {
   if (!body || typeof body !== "object" || !("call" in body) || !("args" in body) || !("uploads" in body)
     || typeof body.call !== "string" || !/^[\da-f-]{36}$/i.test(body.call) || uploads.has(body.call)
     || !Array.isArray(body.args) || !Array.isArray(body.uploads) || !body.uploads.length) {
@@ -191,6 +194,7 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
   const id = body.call;
   const count = body.args.length;
   const controller = new AbortController();
+  tree?.bindCall(controller.signal);
   const list = parameters(body.args, url, values, controller.signal);
   if (!list) { response.writeHead(400).end(); return; }
   const parts: (UploadPart | undefined)[] = new Array(count);
@@ -491,15 +495,20 @@ export function stopWatching() {
   return install.watching.remove;
 }
 
-let serving: { build: string; document: string; route: ReturnType<typeof routing>; admission?: RpcAdmission["wait"] } | undefined;
+let page: { build: string; document: string } | undefined;
+let loadingPage: Promise<NonNullable<typeof page>> | undefined;
+const routes = new Set<{ route: ReturnType<typeof routing>; tree: RpcTree }>();
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
 
-function replacePage(state: NonNullable<typeof serving>, modules: Record<string, Module>, build: string, document: string): boolean {
+function replacePage(state: NonNullable<typeof page>, modules: Record<string, Module>, build: string, document: string): boolean {
   if (state.build === build) return false;
-  state.route.retire();
-  Object.assign(state, { build, document, route: routing(modules, build, undefined, state.admission) });
+  for (const entry of routes) {
+    entry.route.retire();
+    entry.route = routing(modules, build, undefined, entry.tree);
+  }
+  Object.assign(state, { build, document });
   return true;
 }
 
@@ -521,8 +530,8 @@ export function devRuntime() {
       for (const stream of streams) stream.write(message);
     },
     replace(build: string, document: string) {
-      if (!app || !serving) throw new Error("App is not serving");
-      replacePage(serving, app.modules, build, document);
+      if (!app || !page) throw new Error("App is not serving");
+      replacePage(page, app.modules, build, document);
       for (const stream of streams) stream.end(reload);
       streams.clear();
     },
@@ -534,10 +543,10 @@ export function devRuntime() {
 }
 
 export async function refresh(): Promise<"current" | "page" | "server"> {
-  if (!app || !serving) throw new Error("App is not serving");
+  if (!app || !page) throw new Error("App is not serving");
   const { modules, install, document: path } = app;
   if (install.type === "placeholder") throw new Error("App has no installed bundle");
-  const state = serving;
+  const state = page;
   let selected = path;
   if (install.type === "source") {
     const slot = treeSlot(fileURLToPath(new URL("./", path)));
@@ -583,43 +592,43 @@ export function rpcAdmission() {
   };
 }
 
-export async function serve(options?: { target?: "pane" | "browser"; admission?: RpcAdmission["wait"] }): Promise<Webview> {
+export async function serve({ target, tree, env, cwd }: {
+  target: "pane" | "browser" | Remote; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
+}): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
-  let build: string, document: string;
-  if (install.type === "placeholder") {
-    build = install.build;
-    document = await readFile(path, "utf8");
-  } else {
+  const state = page ?? await (loadingPage ??= (async () => {
+    if (install.type === "placeholder") return page = { build: install.build, document: await readFile(path, "utf8") };
     const manifest = new URL("./build.json", path);
     const before = await readFile(manifest, "utf8");
     const installed = JSON.parse(before) as Build;
     if (installed.server !== install.server) throw new Error("Installed app server changed before startup");
-    build = installed.build;
-    document = await publishedDocument(install, path, manifest, before);
-  }
-  const { admission } = options ?? {};
-  const state: NonNullable<typeof serving> = { build, route: routing(modules, build, undefined, admission), document, admission };
-  serving = state;
+    const document = await publishedDocument(install, path, manifest, before);
+    return page = { build: installed.build, document };
+  })().finally(() => { loadingPage = undefined; }));
+  const entry = { route: routing(modules, state.build, undefined, tree), tree };
+  routes.add(entry);
+  const retire = () => { if (routes.delete(entry)) entry.route.retire(); };
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];
-    if (state.route.handle(request, response)) return;
+    if (entry.route.handle(request, response)) return;
     if (request.method === "GET" && path === "/") {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(state.document);
     } else response.writeHead(404).end();
   });
-  const view = await webview(server, { target: options?.target ?? (process.env.KO_PANE ? "pane" : "browser") });
-  if (!view) throw new Error("Webview is not available");
-  if (install.type === "source") {
-    const tree = fileURLToPath(new URL("./", path));
-    keepUsed(tree);
-  }
-  if (view.surface?.type === "terminal") {
-    view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
-    if (view.supported) {
-      try { await view.show(); }
-      catch (error) { await view.close(false); throw error; }
+  try {
+    const view = await webview(server, { target, env, cwd });
+    if (!view) throw new Error("Webview is not available");
+    const close = view.close;
+    view.close = leave => { retire(); return close(leave); };
+    if (install.type === "source") keepUsed(fileURLToPath(new URL("./", path)));
+    if (view.surface?.type === "terminal") {
+      view.on("supported", supported => { if (supported && !view.shown) void view.show(); });
+      if (view.supported) {
+        try { await view.show(); }
+        catch (error) { await view.close(false); throw error; }
+      }
     }
-  }
-  return view;
+    return view;
+  } catch (error) { retire(); throw error; }
 }

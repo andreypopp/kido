@@ -37,7 +37,10 @@ export async function harness(fixture: Parameters<typeof repository>[2] = "stand
 }
 export async function routeInput(page: Page, input: Input, patch = mockup, review: Review = initial) {
   let revision = 0;
-  await page.route("**/state", route => route.fulfill({ json: { input, review, revision } }));
+  await page.route("**/state", async route => {
+    const { editor } = await (await route.fetch()).json();
+    return route.fulfill({ json: { input, review, revision, editor } });
+  });
   await page.route("**/review", route => {
     const body = route.request().postDataJSON();
     review = body.review; revision += 1;

@@ -3342,6 +3342,19 @@ mod tests {
         same::<Message>(
             r#"{"seq":2,"id":"abcdefgh","from":{"type":"user"},"kind":"user","text":"x","record":"agents/kid"}"#,
         );
+        same::<webview::AttachStub>(
+            r#"{"type":"attach","args":["x"],"cwd":"/tmp","env":{"MARK":"y"},"pid":42}"#,
+        );
+        same::<webview::AttachStub>(
+            r#"{"type":"surface","surface":{"type":"page","serving":true,"page":{"path":"/p"}}}"#,
+        );
+        same::<webview::AttachStub>(r#"{"type":"supported","supported":true}"#);
+        same::<webview::AttachHost>(r#"{"type":"socket","path":"/tmp/tree.sock"}"#);
+        same::<webview::AttachHost>(r#"{"type":"show","path":"/p"}"#);
+        same::<webview::AttachHost>(r#"{"type":"hide"}"#);
+        same::<webview::AttachHost>(r#"{"type":"output","data":"hi"}"#);
+        same::<webview::AttachHost>(r#"{"type":"exit","code":3,"message":"bye"}"#);
+        same::<webview::AttachHost>(r#"{"type":"restart","args":["x"],"env":{"MARK":"y"}}"#);
         same::<StreamRequest>(r#"{"type":"ack","id":"abcdefgh"}"#);
         same::<StreamRequest>(r#"{"type":"refuse","id":"abcdefgh"}"#);
         same::<ClientEvent>(r#"{"type":"inbox","pane":"pane_3","inbox":true}"#);

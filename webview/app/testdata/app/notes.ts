@@ -1,11 +1,11 @@
 "use server";
 
-import { onInit, refresh, stop, type Upload } from "ko:app";
+import { onInit, refresh, type Upload } from "ko:app";
 
 onInit({ options: {
   fail: { type: "flag", help: "Test a mapped stack" },
   "refresh-test": { type: "flag", help: "Read refresh requests on stdin" },
-} }, async args => {
+} }, async (args, { stop }) => {
   if (args.fail) setImmediate(() => { throw new Error("installed stack check"); });
   if (!args["refresh-test"]) return;
   process.stdin.on("data", async () => {

@@ -1,0 +1,29 @@
+/* The frame of the comparison pages. The tiles are captures of the built kodiff page (capture.ts). */
+:root{color-scheme:light;--ink:#222;--soft:#666;--rule:#d8d8d8;--pick:#014ca6}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 32px 60px;width:1464px;background:#f3f3f1;color:var(--ink);font:14px/20px -apple-system,BlinkMacSystemFont,sans-serif}
+h1{font-size:22px;line-height:28px;margin:0 0 6px}
+h2{font-size:15px;line-height:22px;margin:34px 0 10px;padding-top:12px;border-top:1px solid var(--rule)}
+p{margin:0 0 8px;max-width:980px}
+.soft,figcaption small{color:var(--soft)}
+code{font:12px/18px "SF Mono",Menlo,monospace}
+.alts{display:grid;gap:8px 20px;margin:14px 0 4px;max-width:1400px}
+.alts>div{background:#fff;border:1px solid var(--rule);border-radius:8px;padding:10px 12px}
+.alts b{display:block}
+.alts .pick{border-color:var(--pick);box-shadow:inset 3px 0 var(--pick)}
+.pick b::after{content:"  recommended";color:var(--pick);font-weight:600;font-size:12px}
+.row{display:flex;gap:20px;align-items:flex-start;margin-bottom:16px}
+figure{margin:0;flex:none}
+figcaption{font-size:13px;line-height:18px;margin-bottom:4px}
+figcaption b{display:inline-block;min-width:22px}
+.tile{position:relative;display:flex;outline:1px solid #0002}
+.tile img{display:block}
+.dark-bg{background:#171717}
+/* Kido.app's docked sidebar, from the app's own visual snapshot; its first item starts at 40 pt. */
+.kido{flex:none;width:292px;overflow:hidden;background-size:300px auto;background-repeat:no-repeat}
+.kido.light{background-image:url(../../../VisualTests/__Snapshots__/FlatSidebarTests/testFocusedHierarchyTint.docked-pane-light.png)}
+.kido.dark{background-image:url(../../../VisualTests/__Snapshots__/FlatSidebarTests/testFocusedHierarchyTint.docked-pane-dark.png)}
+.guide{position:absolute;left:0;right:0;top:40px;border-top:1px dashed #e0218a;pointer-events:none}
+.guide::after{content:"40 px";position:absolute;right:4px;top:1px;font:10px/12px -apple-system,sans-serif;color:#e0218a}
+.shot{position:relative}
+.toolbar{position:absolute;top:4px;right:8px;height:32px;border:1px dashed #e0218a;border-radius:12px;pointer-events:none}

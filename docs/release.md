@@ -6,6 +6,11 @@ is the whole sequence for an agent: Kido.app first when the schemas
 or the Ghostty pin changed, then ko, koa and kodiff when they
 changed, and kow last.
 
+Every product ships from `main`, each with its own formula in
+`andreypopp/homebrew-tap` and its own tags: `ko/<version>`,
+`koa/N.N.N`, `kodiff/N.N.N`, `kow/N.N.N` and `kido-app/N.N.N`. ko,
+ko-bin and Kido.app ship neither koa nor kodiff.
+
 ## ko
 
 ko and Kido.app ship from `main`. ko has two formulas in

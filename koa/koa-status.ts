@@ -86,7 +86,10 @@ function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number
   return Buffer.byteLength(JSON.stringify(value)) + (record.id ? Buffer.byteLength(',"started":18446744073709551615') : 0);
 }
 
-export function deriveRecords(root: Agent, budget: number, byteBudget = Infinity): Replacement {
+const replacement = (records: Replacement["records"]): Replacement => ({ type: "replace_subtrees", roots: ["topic", "z"], records });
+
+export function deriveRecords(root: Agent | undefined, budget: number, byteBudget = Infinity): Replacement {
+  if (!root) return replacement([]);
   const { topics, children } = liveRecords(root), records = new Map<string, Entry>();
   let bytes = 0;
   const admit = (group: Entry[]) => {
@@ -111,7 +114,7 @@ export function deriveRecords(root: Agent, budget: number, byteBudget = Infinity
   for (const [id, topic] of topics) if (!occupied.has(id)) admit([topic]);
   const ranks = new Map([...topics.keys()].map((topic, index) => [topic, index]));
   const rank = (entry: Entry) => (entry.topic ? ranks.get(entry.topic) : undefined) ?? ranks.size;
-  return { type: "replace_subtrees", roots: ["topic", "z"], records: [...records.values()].sort((a, b) => rank(a) - rank(b) || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)).map(entry => entry.record) };
+  return replacement([...records.values()].sort((a, b) => rank(a) - rank(b) || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)).map(entry => entry.record));
 }
 
 type Publication =
@@ -122,6 +125,8 @@ type Publication =
   | { type: "closed" };
 
 export function createPublisher(options: {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
   active: boolean;
   pane: string;
   derive(budget: number, bytes: number): Replacement;
@@ -129,7 +134,7 @@ export function createPublisher(options: {
   retry?(ms: number): Promise<void>;
   log?(message: string): void;
 }) {
-  const transport = options.transport ?? apiCall;
+  const transport = options.transport ?? ((method, path, body, timeoutMs) => apiCall(options, method, path, body, timeoutMs));
   const log = options.log ?? (message => { process.stderr.write(`koa: ${message}\n`); });
   let state: Publication = { type: "idle" };
   let revision = 0, acknowledged = 0;
@@ -234,8 +239,8 @@ export function createPublisher(options: {
       if (closed()) return;
       close();
       if (!options.active) return;
-      const body: Replacement = { type: "replace_subtrees", roots: ["topic", "z"], records: [] };
-      const result = spawnSync(ko, apiArgs("POST", `/panes/${options.pane}/status`, body), { timeout: 1000, input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+      const body = replacement([]);
+      const result = spawnSync(ko, apiArgs("POST", `/panes/${options.pane}/status`, body), { env: options.env, cwd: options.cwd, timeout: 1000, input: JSON.stringify(body), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
       if (result.error || result.status !== 0) log(`status exit cleanup failed: ${result.error ? errorText(result.error) : result.stderr.trim()}`);
     },
   };

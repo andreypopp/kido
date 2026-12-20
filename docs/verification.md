@@ -50,6 +50,56 @@ name selects every check. It sets `KO_FAIL_FAST=1`, so it stops at
 the first failing stage. `KO_CHECKS_VISUAL` (test names as
 `VISUAL_ONLY` takes them) replaces the computed visual selection.
 
+## Lint
+
+`make lint` runs `cargo fmt --check` with `rustfmt.toml`, `cargo
+clippy --all-targets -- -D warnings` and `scripts/lint.sh`.
+`[workspace.lints]` in `Cargo.toml` holds the denied lints;
+`clippy.toml` permits `unwrap`, `expect`, `panic!`, indexing and the
+print macros in tests. A reader of untrusted bytes (the frame, ring,
+webview and OSC 7577 parsers of `ko_pane_wire`, the HTTP, WebSocket,
+binary message and exec readers of `ko_wire`, `ko_server`'s
+`pane_proc.rs` and `ws.rs`, `ko_pane`'s `io.rs`) also denies
+`clippy::indexing_slicing` and `clippy::arithmetic_side_effects`.
+`print_stdout` and `print_stderr` are denied: the CLI writes through
+`writeln!` on a locked stream; only `ko_bench` and the fake ko allow
+the macros.
+
+`scripts/lint.sh` holds the repository's own checks. Those that
+enforce a rule of AGENTS.md:
+
+- `scripts/crates.txt` lists every package of `Cargo.lock`, and lint
+  compares the two.
+- The signal calls: `libc::kill`, `killpg`, `nix::sys::signal` and a
+  `kill` command outside `ko_sys/src/pid/desktop.rs`, the signal
+  calls of `bench/` outside `signal_child`, and `process.kill(` in
+  `koa/`, `kodiff/` and `webview/` outside their signal functions
+  (design-ko.md, "Signals").
+- Any `Ordering` but `SeqCst` in `ko_pane`, `ko_pane_wire` and
+  `ko_server`, except in the loom model `ring/model.rs` ("loom").
+- `thread::sleep` and `thread::park_timeout` in `ko_e2e/` ("The e2e
+  suite", "Waits"), and `KO_FUZZ_*` outside `fuzz/` ("Fuzzing").
+- The hash of the headers in the first line of
+  `ko_vt_sys/src/bindings.rs`, the zig pin, the `quiche` patch and
+  `make check-ko-tls` (build.md, "The toolchain").
+- The generated schemas and `webview/ko-api.d.ts`: lint fails when a
+  generated file differs (`make schemas` regenerates them).
+- The doc references and the removed names (`scripts/lint-docs.py`,
+  `scripts/lint-names.py`).
+
+## Test speed
+
+AGENTS.md, "Test speed", holds the rules. `make verify` prints the
+time of each stage on its PASS/FAIL line. A product timer is
+shortened through the server's environment (design.md, "Knobs") or,
+for the linger and the runtime idle, through the `server:` key of
+the configuration file. The e2e suite runs all its tests at once, so
+each server start costs the whole suite: cases that need the same
+setup go in one test, on one server. An absence check waits for the
+harness's quiet window, so it costs that window each time; a
+positive assertion that shows the same fact costs nothing.
+design-app.md, "Test speed", gives the app's visual targets.
+
 ## CI
 
 CI (`.github/workflows/ci.yml`) runs on Ubuntu and macOS on every
@@ -314,7 +364,12 @@ runs `ko version` with fuzz variables set to junk.
 
 `ko_pane_wire::ring::model` checks the ring's records and the wakeup
 handshake on the real `Reader` and `Writer` under `--cfg loom`
-(AGENTS.md, "Proved modules"). `make test` runs them in
+(AGENTS.md, "Proved modules"). The handshake between `head` and
+`read` is a store-buffering pattern: each side stores its index, then
+loads the other's. Under acquire/release, both loads can read the
+stale values, and a wakeup is lost. The proof assumes one
+interleaving, which only `seq_cst` gives, so the ring header's loads
+and stores are `SeqCst`. `make test` runs the models in
 `target/loom`. loom does not model a `SeqCst` access as sequentially
 consistent, so the model puts a `fence(SeqCst)` beside each one (its
 comment has the issue). The acquire/release twin of the wakeup model

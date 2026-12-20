@@ -75,10 +75,6 @@ test('bash pairs occupy topics but an unpaired command does not', () => {
   stepTopics(topics, entry(BASH, { topic: A }));
   assert.deepEqual(topicList(topics).map(row => row.id), [A]);
 });
-test('legacy user messages make only the first topic and old turn markers are ignored', () => {
-  const branch: SessionEntry[] = [{ type: 'message', id: '12345678', parentId: null, timestamp: new Date(1).toISOString(), message: { role: 'user', content: 'Legacy', timestamp: 1 } }, { type: 'custom_message', id: '22222222', parentId: null, timestamp: new Date(2).toISOString(), customType: 'koa.turn', content: 'old line', display: false, details: { turn: '33333333', origin: { type: 'topic', topic: A } } }];
-  assert.deepEqual(topicList(foldTopics(branch)).map(row => [row.id, row.name]), [['12345678', 'Legacy']]);
-});
 test('the naming model has a deadline and returns a normalized name', async () => {
   assert.equal(parseTopicAnswer('"Short subject."'), 'Short subject');
   assert.equal(await nameTopic({ complete: async () => 'A useful subject' }, 'input', new AbortController().signal, 1000), 'A useful subject');
@@ -133,10 +129,11 @@ test('merge chains reject cycles and unknown targets and retain the target archi
   assert.equal(allTopics(topics).find(row => row.id === C)?.archived, true);
   assert.deepEqual(topicSnapshot(topics).merged, [[A, C], [B, C]]);
 });
-test('legacy first topic names follow session info idempotently and otherwise the first user line', () => {
+test('the first topic uses the first entry id and first user line unless the session has a name', () => {
   const message = user('  **First** line\nSecond line');
-  const topics = foldTopics([message]);
-  assert.equal(topicList(topics)[0].name, '**First** line');
+  const first: SessionEntry = { type: 'session_info', id: '00000001', parentId: null, timestamp: new Date(0).toISOString(), name: 'koa' };
+  const topics = foldTopics([first, { ...message, parentId: first.id }]);
+  assert.deepEqual(topicList(topics).map(row => [row.id, row.name]), [[first.id, '**First** line']]);
   const info: SessionEntry = { type: 'session_info', id: '22222222', parentId: null, timestamp: new Date(8).toISOString(), name: 'Session title' };
   stepTopics(topics, info); const before = topicSnapshot(topics); stepTopics(topics, info);
   assert.deepEqual(topicSnapshot(topics), before);
@@ -172,7 +169,7 @@ test('a command pair protects its topic before and after the execution message',
   }
   assert.equal(pairedBashTopic(foldTopics([execution]), 0), undefined);
 });
-test('a made edit for the first entry id does not duplicate its legacy topic', () => {
+test('a made edit for the first entry id does not duplicate the first topic', () => {
   const topics = foldTopics([user('First'), made('12345678')]);
   assert.equal(allTopics(topics).length, 1); assert.equal(topicList(topics)[0].id, '12345678');
 });

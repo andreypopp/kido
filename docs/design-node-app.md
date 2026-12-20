@@ -44,8 +44,10 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
 - `server.ts`: the Node runtime: the dispatcher, the served page,
   `encoded`, and the registration and dev hooks of the
   runner.
-- `lifecycle.ts`: `onInit`, `stop`, `restart`, and the runtime's
-  start and stop.
+- `lifecycle.ts`: `onInit`, `restart`, and the runtime's start and
+  stop of the process and of each tree ("The shared host").
+- `host.ts`: the host's side of `ko webview attach`: the listener
+  and one link for each stub.
 - `args.ts`: the argument spec, its types and the runtime's parser.
 - `app.ts`: the server side of `ko:app`, with only the names that
   an app uses. The runner's hooks are not in it, so `ko:app`
@@ -145,6 +147,17 @@ host, or inside a runtime when the command names one
 image needs Node and the app. The browser half runs in the client
 that shows the page.
 
+**Trees.** A tree is what one pane has: its arguments, environment,
+launch directory, admission, teardowns and the values of its inits.
+The process is the host: the signals, the served page and the set of
+trees. A tree's binding is `own` (the process's own facts, its
+lifetime is the view's end, its end is the process's exit, its
+restart is `execve`) or `attached` (the facts of a stub's record,
+its end is the stub's connection, its exit and restart are records,
+"The shared host"). Every step that differs dispatches on the
+binding in `lifecycle.ts`. A plain app is a host with one `own`
+tree.
+
 **The start.** The generated server entry imports every server
 module statically and registers each under its id, so no request
 runs before every module is evaluated. A module of the server graph
@@ -173,6 +186,16 @@ the same arguments.
 
 **Init.** The runtime serves and shows the page first, then runs
 the inits one after the other in the bundle's evaluation order.
+An init takes the pane's facts from its context (`Init` in
+`lifecycle.ts`), never from `process`: the arguments, the
+environment, the launch directory, the pid of the pane's program,
+whether the pane is a terminal, a writer to the pane's stdout, and
+its tree's `stop`. A spec's `take` names environment variables that
+the runtime removes from the tree's environment before it serves
+and gives only to that init, so no child sees them. An init's
+result gives its `value`, which the accessor that `onInit` returns
+reads for the tree whose listener took a call; the call's signal is
+the key, so a server function passes its signal.
 Calls and streams wait until the last init resolves, so a function
 never sees a half-started app; once a stop starts, they get 503 and
 the held ones are released, so no function runs against resources
@@ -183,9 +206,13 @@ teardowns of the inits before it run with the reason `failed`, and
 the exit is 1, or 124 for `UsageError`, the rule between options
 that a spec cannot say.
 
-**Stop.** The runtime owns `SIGTERM`, `SIGINT`, `SIGHUP` and the
-view's end, so an app installs no handler of its own; an app stops
-itself with `stop`. The teardowns run in reverse order under one
+**Stop.** The runtime owns `SIGTERM`, `SIGINT`, `SIGHUP`, the
+view's end, uncaught exceptions and the error events of stdout and
+stderr, so an app installs no handler of its own; an app stops its
+tree with the context's `stop`. An init's `exit` hook runs
+synchronously at the exit of the process, for each live tree, and
+its `fault` hook runs after an uncaught exception only in an `own`
+process: in a host, a fault ends every tree with no teardown. The teardowns run in reverse order under one
 deadline of 5 s for all, so a hung teardown cannot keep a pane's
 program alive. The reason is the teardown's argument and not state
 of the app, because it exists only at the stop. The close keeps
@@ -216,7 +243,41 @@ them. An unreadable manifest, or one that changes during the
 read, is an error and changes nothing. An app gets no way to pass a
 document: the runtime alone decides which page it serves. The watch's
 page swap goes through the same swap, so `refresh()` after it
-answers `current`.
+answers `current`. The page is the host's, so a swap reloads the
+page of every tree.
+
+**The shared host.** A build with `--ko-shared` ("The build") is one
+process for the panes of one ko session (the plan's decisions are
+in the design of koa, docs/design-koa.md, "One document, one
+process"). Its launcher has three paths. With `--ko-browser`, or
+outside a pane, or when no `ko` is on `PATH`, it runs Node as a
+plain app. With `--ko-host=SOCKET` it runs the host, with
+`--max-old-space-size` at half of the physical memory, because one
+heap holds every tree. Otherwise it replaces itself with `ko webview
+attach` (docs/protocol.md, section 16), which starts no Node. The key
+that it gives is the server hash and the value of each variable that
+`--ko-shared` names, so a new server bundle gets a new host, and a
+page-only build keeps the host. Those variables also reach the
+host's own environment; the rest of it is the login environment.
+The host listens on the socket (`0600`), grows an `attached` tree
+for each stub's `attach` record, and ends when its last tree ends,
+or 10 s after its start without a tree. It closes its listener
+before the teardowns, so a later stub starts a new host. A usage
+error and `--help` reach the stub as `exit` and `output` records.
+`restart()` replaces the host: it closes the listener, asks each
+tree's `restart` answer, and sends each stub its own `restart`
+record with the tree's whole environment, so all stubs meet in one
+new host. A restart answer that throws, and any uncaught exception,
+is a host fault: the stack goes to the log, the process exits 1, and
+each stub ends with the log's tail. The SDK's `Remote` target lets
+the stub, not the SDK, run the serve bridge (docs/design-koa.md,
+"The webview SDK").
+
+A shared app keeps its state for a pane in its init's value, because
+a module-level variable is state of the host, shared by every pane.
+Its teardown releases everything of its tree, because the host
+continues. Code of a dependency that reads `process.env` or
+`process.cwd()` gets the host's values.
 
 ## The build
 
@@ -270,6 +331,14 @@ pin of esbuild, the same version as koa's.
 
 A module that both graphs import is in both bundles. A module with
 state that both import is a fault that the build cannot see.
+
+`--ko-shared[=VAR,...]` makes the launcher of the shared host ("The
+shared host") and turns on its check ("The static checks"). It must
+be a build fact, because the launcher decides before Node starts. A
+VAR is in the host's key and in its environment; `PATH` and ko's
+pane identity variables are refused. `--ko-host-file=PATH` names a
+server module that may read the process's facts on purpose, for the
+whole host. Both flags are in the slot's key.
 
 ## Run and the cache
 
@@ -355,6 +424,10 @@ and replaces the process. A package that
 `--ko-external` names resolves
 from the app's root, because a cache tree is outside the app.
 
+`koapp run` never attaches, also with `--ko-shared`: a source tree
+and the watch are their own process, and there the flag only turns
+on the check.
+
 The measured start of koa through `koapp run`, to its first URL:
 639 ms cold, 186 ms warm.
 
@@ -363,7 +436,16 @@ The measured start of koa through `koapp run`, to its first URL:
 The syntactic checks run in every build ("The build"). The type
 check runs in `koapp check` and `koapp build`, with incremental
 state in the page's cache slot ("Run and the cache"); `koapp build` installs nothing
-when it fails, so no installed app skips it. It has three parts.
+when it fails, so no installed app skips it. It has three parts,
+and a fourth for a shared build.
+
+**The process check** of a `--ko-shared` build refuses, in each
+server module of the app (not in `node_modules`, not in the runtime,
+not a `--ko-host-file`), a read of the global `process` for a fact of
+the pane: `env`, `cwd`, `argv`, `stdin`, `stdout`, `exit`,
+`exitCode`, `on`, `once`, `chdir` and `execve`. Each is a diagnostic
+with its file and line. It cannot see module-level mutable state:
+that stays the app's duty.
 
 **The server project** judges the signatures. It is composite, has
 Node's types and emits declarations. Its roots are the server

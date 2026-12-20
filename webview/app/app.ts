@@ -1,3 +1,3 @@
 export { encoded, refresh } from "./server.ts";
 export { RpcError, type Upload } from "./types.ts";
-export { onInit, restart, stop, UsageError, type ArgSpec, type Args, type Init, type Lifecycle, type StopReason, type Teardown } from "./lifecycle.ts";
+export { onInit, restart, UsageError, type ArgSpec, type Args, type Init, type Lifecycle, type StopReason, type Teardown } from "./lifecycle.ts";

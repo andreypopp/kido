@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Band } from './band.tsx';
 import { Chip } from './chip.tsx';
+import { messageTime } from './date-label.ts';
 import { FilledButton } from './filled-button.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { KeysCard } from './keys-card.tsx';
@@ -13,6 +14,13 @@ import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
+
+test('message time gives the local day and year only when needed', () => {
+  const today = new Date(2026, 11, 24);
+  assert.equal(messageTime(new Date(2026, 11, 24, 0, 5).getTime(), today), '00:05');
+  assert.equal(messageTime(new Date(2026, 11, 23, 14, 2).getTime(), today), 'Dec 23 14:02');
+  assert.equal(messageTime(new Date(2025, 11, 24, 14, 2).getTime(), today), '2025 Dec 24 14:02');
+});
 
 test('Band off wraps direct text in its dimmed content', () => {
   const markup = renderToStaticMarkup(<Band tint="neutral" bar="none" width="pane" off>Direct text</Band>);

@@ -1,27 +1,119 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { components } from "../webview/ko-api.d.ts";
+import { editorFloat } from "../webview/editor-float.ts";
+import { findOnPath } from "../webview/app/path.ts";
+import { createInterface } from "node:readline";
 import type { Agents, AgentRow, Sent } from "./records.ts";
 
 type Schema = components["schemas"];
-function call(args: string[], input?: string): Promise<{ ok: boolean; output: string }> {
+function call(args: string[], input?: string): Promise<{ ok: boolean; output: string; status?: number }> {
   return new Promise(resolve => {
-    const child = spawn("ko", ["api", ...args], { stdio: ["pipe", "pipe", "ignore"] });
-    let output = "", finished = false;
+    const child = spawn("ko", ["api", ...args], { stdio: ["pipe", "pipe", "pipe"] });
+    let output = "", errors = "", finished = false;
     const finish = (ok: boolean) => {
       if (finished) return;
       finished = true; clearTimeout(timer);
-      resolve({ ok, output });
+      const status = ok ? 200 : Number(/ko api: HTTP (\d+)/.exec(errors)?.[1]) || undefined;
+      resolve({ ok, output, status });
     };
     const timer = setTimeout(() => { child.kill(); finish(false); }, 5000);
     child.stdout.on("data", chunk => { output += chunk; if (Buffer.byteLength(output) > 4 * 1024 * 1024) { child.kill(); finish(false); } });
+    child.stderr.on("data", chunk => { if (errors.length < 4096) errors += chunk; });
     child.on("error", () => finish(false)); child.on("close", code => finish(code === 0));
     child.stdin.on("error", () => {}); child.stdin.end(input);
   });
 }
-export function agents(from: string | undefined) {
+function leaves(node: Schema["LeafNode"]): string[] {
+  return "pane" in node ? [node.pane] : node.children.flatMap(leaves);
+}
+export function agents(from: string | undefined, editorPane?: string) {
   let candidates: Schema["Candidate"][] = [];
+  async function openEditor(cwd: string, title: string, argv: string[], kind: "file" | "draft") {
+    if (!editorPane) return { type: "refused" as const, message: "Open the editor from a host ko pane." };
+    const ko = findOnPath("ko");
+    if (!ko) return { type: "refused" as const, message: "ko is not on PATH." };
+    const exec = kind === "draft" ? argv : ["sh", "-c", 'k=$1; shift; "$@"; s=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"', "sh", ko, ...argv];
+    const pane: Schema["CreatePane"] = { command: { type: "argv", argv: [ko, "shell", "--", ...exec] }, cwd, parent: editorPane,
+      close: kind === "draft" ? "on_exit" : "exit", fixed_title: title, close_confirm: "never" };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const read = await call(["/layout"]);
+      if (!read.ok) break;
+      try {
+        const snapshot: Schema["LayoutPanes"] = JSON.parse(read.output);
+        const placement = editorFloat(snapshot.layout, editorPane);
+        if (!placement) return { type: "refused" as const, message: "The pane is not in the layout." };
+        const { session: target, ...geometry } = placement;
+        const sessions = snapshot.layout.sessions.filter(session => session.state === "open");
+        const float: Schema["DraftFloat"] = { pane: { new: pane }, border: true, ...geometry };
+        const layout: Schema["DraftLayout"] = { sessions: sessions.map(current => ({ id: current.id, name: current.name, vars: current.vars,
+          windows: current.windows.map(({ focus: _focus, ...window }) => window),
+          floats: current.id === target ? [...current.floats, float] : current.floats })) };
+        const put = await call(["-X", "PUT", "--input", "-", "/layout"], JSON.stringify({ revision: snapshot.revision, layout } satisfies Schema["PutLayout"]));
+        if (put.status === 409) continue;
+        if (!put.ok) return { type: "refused" as const, message: "ko could not place the editor float." };
+        const placed: Schema["Snapshot"] = JSON.parse(put.output);
+        const known = new Set(sessions.find(session => session.id === target)?.floats.map(existing => existing.pane));
+        const after = placed.layout.sessions.find(entry => entry.state === "open" && entry.id === target);
+        const created = after?.state === "open" && after.floats.find(placed => !known.has(placed.pane));
+        if (created) return { type: "opened" as const, pane: created.pane };
+        return { type: "refused" as const, message: "The layout returned no editor float." };
+      } catch { break; }
+    }
+    return { type: "refused" as const, message: "ko could not read or update the layout." };
+  }
   return {
+    openFile(cwd: string, title: string, argv: string[]) { return openEditor(cwd, title, argv, "file"); },
+    async openDraft(cwd: string, argv: string[], signal: AbortSignal) {
+      if (signal.aborted) return { type: "refused" as const, message: "Open the editor from a host ko pane." };
+      const child = spawn("ko", ["api", "--stream", "/client"], { stdio: ["pipe", "pipe", "ignore"] });
+      const lines = createInterface({ input: child.stdout });
+      type End = { type: "dead"; cause: Schema["Cause"] } | { type: "removed" | "lost" | "cancelled" };
+      const ended = Promise.withResolvers<End>();
+      const welcome = Promise.withResolvers<boolean>();
+      const deaths = new Map<string, Schema["Cause"]>(), seen = new Set<string>();
+      let latest = new Set<string>(), pane: string | undefined, finished = false;
+      const timer = setTimeout(() => { welcome.resolve(false); child.kill(); }, 5000);
+      function finish(end: End) {
+        if (finished) return;
+        finished = true; clearTimeout(timer); welcome.resolve(false); ended.resolve(end);
+      }
+      const abort = () => { finish({ type: "cancelled" }); child.kill(); };
+      signal.addEventListener("abort", abort, { once: true });
+      child.once("error", () => finish({ type: "lost" }));
+      child.once("close", () => finish({ type: "lost" }));
+      child.stdin.on("error", () => finish({ type: "lost" }));
+      lines.on("line", line => {
+        let event: Schema["ClientEvent"];
+        try { event = JSON.parse(line); } catch { return; }
+        if (event.type === "welcome") { clearTimeout(timer); welcome.resolve(true); }
+        else if (event.type === "dead") {
+          if (event.pane === pane) finish({ type: "dead", cause: event.dead.cause });
+          else if (!pane) deaths.set(event.pane, event.dead.cause);
+        } else if (event.type === "layout") {
+          latest = new Set(event.layout.sessions.flatMap(session => session.state === "open" ? [...session.windows.flatMap(window => leaves(window.tree)), ...session.floats.map(float => float.pane)] : []));
+          if (pane && !latest.has(pane)) finish({ type: "removed" });
+          else if (!pane) for (const id of latest) seen.add(id);
+        }
+      });
+      child.stdin.write(JSON.stringify({ type: "hello", name: "kodiff-editor", focused: false, webview: false, sizing: { type: "disabled" } } satisfies Schema["ClientRequest"]) + "\n");
+      const close = async () => {
+        clearTimeout(timer); signal.removeEventListener("abort", abort);
+        lines.close(); child.stdin.end(); child.kill();
+        if (pane) await call(["-X", "DELETE", `/panes/${pane}`]);
+      };
+      if (!await welcome.promise || finished) {
+        await close();
+        return { type: "refused" as const, message: "ko did not start the editor observation link." };
+      }
+      const placed = await openEditor(cwd, "Draft for kodiff", argv, "draft");
+      if (placed.type === "refused") { await close(); return placed; }
+      pane = placed.pane;
+      const cause = deaths.get(pane);
+      if (cause) finish({ type: "dead", cause });
+      else if (seen.has(pane) && !latest.has(pane)) finish({ type: "removed" });
+      return { ...placed, ended: ended.promise, close };
+    },
     async list(): Promise<Agents> {
       candidates = [];
       if (!from) return { type: "unavailable", message: "Run kodiff in a ko pane to send to an agent." };

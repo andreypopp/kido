@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bytes, call, onProgress, RpcError as ClientError, TransportError, stream, upload, url } from "./client.ts";
-import { dispatcher, encoded, refresh, register, serve, type Module } from "./server.ts";
+import { dispatcher, encoded, refresh, register, rpcAdmission, serve, type Module } from "./server.ts";
 import { RpcError, type Upload } from "./types.ts";
 
 const build = "test";
@@ -28,7 +28,9 @@ test("a served build swap aborts an upload before refusing its next chunk", asyn
     const reader = source.stream().getReader();
     try { await reader.read(); } finally { reader.releaseLock(); }
   } } }, streams: {}, bytes: {} } }, { type: "bundle", name: "fixture", server }, pathToFileURL(path));
-  const view = await serve({ target: "browser" });
+  const admission = rpcAdmission();
+  admission.ready();
+  const view = await serve({ target: "browser", env: process.env, tree: { admission, bindCall() {} } });
   t.after(() => view.close());
   const id = "39d64382-e6e2-44e1-9a4f-377291313b76";
   const send = (target: string, type: string, body: string) => fetch(new URL(target, view.url), {

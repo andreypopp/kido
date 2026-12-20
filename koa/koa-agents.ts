@@ -11,7 +11,7 @@ import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
 import { createPublisher, deriveRecords, jobRecord, liveRecords } from "./koa-status.ts";
-import { findOnPath } from "./runtime-exec.ts";
+import { which } from "./koa-child.ts";
 import { type Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
@@ -37,12 +37,12 @@ function uiContext(sdk: Sdk, dialogs: Dialogs): ExtensionUIContext {
   };
 }
 
-type HostFacts = { pane: string | null; ko: string | null; insideKo: boolean; runtime: string | undefined; place: JobPlace };
+export type HostFacts = { env: NodeJS.ProcessEnv; cwd: string; pane: string | null; ko: string | null; insideKo: boolean; runtime: string | undefined; place: JobPlace };
 
-export function hostFacts(env: NodeJS.ProcessEnv): HostFacts {
-  const ko = findOnPath("ko", env.PATH);
+export function hostFacts(env: NodeJS.ProcessEnv, cwd: string): HostFacts {
+  const ko = which("ko", env.PATH ?? "", cwd) ?? null;
   const name = env.SSH_CONNECTION ? hostname() : "";
-  return { pane: env.KO_PANE || null, ko, insideKo: !!env.KO_SOCKET && ko !== null, runtime: env.KO_RUNTIME || undefined, place: name ? { type: "remote", host: name } : process.platform === "darwin" ? { type: "mac" } : { type: "machine" } };
+  return { env, cwd, pane: env.KO_PANE || null, ko, insideKo: !!env.KO_SOCKET && ko !== null, runtime: env.KO_RUNTIME || undefined, place: name ? { type: "remote", host: name } : process.platform === "darwin" ? { type: "mac" } : { type: "machine" } };
 }
 
 const MAX_DEPTH = 2;
@@ -110,6 +110,7 @@ export type AgentHost = {
   readonly jobs: Jobs;
   deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
   extension: Extension | undefined;
+  exit: (() => void) | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
   scope(): Scoped[];
@@ -130,6 +131,7 @@ export type Tree = {
   retry(agent: Agent): Promise<void>;
   stop(agent: Agent, cause: AgentEnd): Promise<void>;
   dispose(): Promise<void>;
+  exit(): void;
   openInbox(): void;
   freeze(): () => void;
   start(selection: RootStart): Promise<void>;
@@ -146,7 +148,6 @@ type TreeOptions = {
   name: string | undefined;
   model: string | undefined;
   runtime: string | undefined;
-  cwd: string;
   agentDir: string;
   browser: boolean;
   pathEditor: boolean;
@@ -233,10 +234,10 @@ export function clearPrompts(session: AgentSession, taken: ReadonlySet<PiMessage
   }
 }
 
-let queuePatched = false;
+const patched = new WeakSet<object>();
 function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent").AgentSession) {
-  if (queuePatched) return;
   const prototype = AgentSession.prototype;
+  if (patched.has(prototype)) return;
   // pi's public steer and followUp methods can queue without calling _queuePrompt.
   for (const [mode, key] of [['steer', '_queueSteer'], ['followUp', '_queueFollowUp']] as const) {
     const enqueue: unknown = Object.getOwnPropertyDescriptor(prototype, key)?.value;
@@ -261,7 +262,7 @@ function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent
     }
     return result;
   } });
-  queuePatched = true;
+  patched.add(prototype);
 }
 
 function childSessionDir(agentDir: string, cwd: string): string {
@@ -278,7 +279,6 @@ export function createTree(options: TreeOptions): Tree {
   const { sdk, facts } = options;
   const { pi } = sdk;
   patchQueue(pi.AgentSession);
-  if (process.env.PI_OFFLINE) process.env.PI_SKIP_VERSION_CHECK = "1";
   const { agentDir } = options;
   const dir = options.sessionDirectory;
   let records: ReturnType<typeof createPublisher>;
@@ -286,7 +286,7 @@ export function createTree(options: TreeOptions): Tree {
   const getModelRuntime = async () => modelRuntimeCache ??= await pi.ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), signal: AbortSignal.timeout(15_000) });
   const trustStore = new pi.ProjectTrustStore(agentDir);
   const trustByCwd = new Map<string, boolean>();
-  const startupSettings: SettingsManager = pi.SettingsManager.create(options.cwd, agentDir, { projectTrusted: false });
+  const startupSettings: SettingsManager = pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false });
   const global: unknown = startupSettings.getGlobalSettings();
   const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
   const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
@@ -443,10 +443,10 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { env: facts.env, changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
-      } }), extension: undefined,
+      } }), extension: undefined, exit: undefined,
       deliver(delivery, sent, outcome) {
         const target = agent();
         if (!target.runtime) { outcome?.("refused"); return; }
@@ -621,8 +621,8 @@ export function createTree(options: TreeOptions): Tree {
     for (const child of [...agent.children]) await stop(child, "stopped");
   };
 
-  const root: Agent = makeAgent(undefined, undefined, "", options.cwd, undefined);
-  records = createPublisher({ active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(root, budget, bytes) });
+  const root: Agent = makeAgent(undefined, undefined, "", facts.cwd, undefined);
+  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
@@ -634,7 +634,7 @@ export function createTree(options: TreeOptions): Tree {
         await agent.extension.receive(message);
         return "ack";
       };
-      inbox = openInbox(facts.ko, facts.pane, {
+      inbox = openInbox(facts.ko, facts.pane, facts.env, {
         user: async (record, text) => {
           const agent = record === '' ? root : byRecord(record);
           if (!agent) return 'refuse';
@@ -674,6 +674,11 @@ export function createTree(options: TreeOptions): Tree {
     },
     newSession: () => replace(root, "new", () => root.runtime?.newSession() ?? Promise.reject(new Error("the agent is not started"))),
     switchSession: file => replace(root, "resume", () => root.runtime?.switchSession(file) ?? Promise.reject(new Error("the agent is not started"))),
+    exit() {
+      for (const agent of all()) agent.host.jobs.registry.exit();
+      if (facts.ko) records.exit(facts.ko);
+      root.host.exit?.();
+    },
     async dispose() {
       ended = true;
       inbox?.close();
@@ -688,7 +693,7 @@ export function createTree(options: TreeOptions): Tree {
     },
   };
   const instantiateRoot = async (selection: RootStart) => {
-    const sessionManager = await sessionManagerFor(sdk, selection, options.cwd, dir);
+    const sessionManager = await sessionManagerFor(sdk, selection, facts.cwd, dir);
     if (options.name !== undefined) {
       const name = options.name.trim();
       if (!name) throw Error("--name requires a non-empty value");
@@ -696,10 +701,6 @@ export function createTree(options: TreeOptions): Tree {
     }
     await instantiate(root, sessionManager, { kind: "root" });
   };
-  process.on("exit", () => {
-    for (const agent of all()) agent.host.jobs.registry.exit();
-    if (facts.ko) records.exit(facts.ko);
-  });
   return tree;
 }
 

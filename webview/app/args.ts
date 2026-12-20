@@ -1,7 +1,7 @@
 type Item = { help: string };
 type Option = Item & { short?: string } & ({ type: "flag" } | { type: "value" | "values"; value: string });
 type Positional = Item & { name: string; type: "one" | "optional" | "rest" };
-export type ArgSpec = { options?: Record<string, Option>; positionals?: readonly Positional[] };
+export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[] };
 export type Args<S extends ArgSpec> = {
   [K in keyof S["options"]]: S["options"][K] extends { type: "flag" } ? boolean
     : S["options"][K] extends { type: "values" } ? string[] : string | undefined;
@@ -60,7 +60,7 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
     return values;
   });
   const argv: string[] = [], positional: string[] = [];
-  let browser = false, showHelp = false;
+  let showHelp = false;
   for (let i = 0; i < raw.length; i++) {
     const word = raw[i]!;
     if (word === "--") { argv.push(...raw.slice(i)); positional.push(...raw.slice(i + 1)); break; }
@@ -73,7 +73,6 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
     if (item.type === "flag" && equals !== -1) throw new UsageError(`Option ${key} does not take a value`);
     if (entry.scope === "runtime") {
       if (entry.name === "help") showHelp = true;
-      else browser = true;
       continue;
     }
     argv.push(word);
@@ -112,5 +111,5 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
     }
   }
   if (i < positional.length) throw new UsageError(`Extra positional argument: ${positional[i]}`);
-  return { type: "run" as const, args, argv, browser };
+  return { type: "run" as const, args, argv };
 }

@@ -1,0 +1,8 @@
+.ko-thread-reply { min-height: calc(var(--lh-ui) + 2 * var(--s-3)); padding: var(--s-3) calc(var(--side) + var(--thread-time) + var(--s-6)) var(--s-3) var(--side); }
+.ko-thread-reply::before { inset-block: 0; }
+.ko-reply-content { flex: 1; min-width: 0; }
+.ko-reply-text { font: var(--fs-ui)/var(--lh-ui) var(--prose); white-space: pre-wrap; }
+.ko-reply-empty { color: var(--faint-text); }
+.ko-reply-chips { display: flex; flex-wrap: wrap; gap: var(--s-3); padding-bottom: var(--s-3); align-items: center; }
+.ko-reply-focused { color: var(--ko-fg); background: color-mix(in srgb, var(--ko-topic, var(--accent)) 9%, var(--ko-bg)); }
+.ko-reply-focused::before { background: var(--ko-topic); }

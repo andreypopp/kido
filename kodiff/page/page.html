@@ -8,10 +8,13 @@
   <main id="body">
     <aside id="sidebar">
       <div id="head"></div>
-      <div id="tree"></div>
+      <div id="tree" class="ko-scroll-shadow"></div>
       <footer></footer>
     </aside>
-    <div id="diff" role="listbox" tabindex="0" aria-label="Diff" aria-activedescendant="cursor-description"><span id="cursor-description" class="sr-only" role="option" aria-selected="true"></span></div>
+    <div id="diff-column">
+      <div id="diff-head" class="ko-scroll-shadow"></div>
+      <div id="diff" role="listbox" tabindex="0" aria-label="Diff" aria-activedescendant="cursor-description"><span id="cursor-description" class="sr-only" role="option" aria-selected="true"></span></div>
+    </div>
   </main>
   <dialog id="tree-dialog" class="ko-surface" aria-label="Files"></dialog>
   <div id="tree-surface" class="ko-surface" hidden><div id="tree-control"></div><div id="surface-toast"></div></div>

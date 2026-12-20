@@ -173,6 +173,81 @@ test("browser close does not wait for an opener", { timeout: 15000 }, async () =
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("webview SDK uses the supplied pane environment", { timeout: 5000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "webview-pane-"));
+  const ko = join(dir, "ko");
+  const log = join(dir, "calls");
+  writeFileSync(ko, `#!/bin/sh
+printf '%s %s\\n' "$KO_PANE" "$*" >> "$KO_TEST_LOG"
+if [ "$1" = webview ]; then
+  printf '%s\\n' '{"type":"surface","surface":{"type":"page","page":{"path":"/"},"serving":true}}' '{"type":"supported","supported":true}'
+fi
+exec /bin/cat >/dev/null
+`, { mode: 0o700 });
+  const script = `
+    import assert from "node:assert/strict";
+    import { readFileSync } from "node:fs";
+    import { createServer } from "node:http";
+    import { webview } from ${JSON.stringify(new URL("../webview/index.ts", import.meta.url).href)};
+    const server = createServer();
+    const view = await webview(server, { ko: process.env.KO_TEST_BIN, env: { ...process.env, KO_PANE: "pane_9" } });
+    try {
+      assert.ok(view);
+      assert.equal(view.surface.type, "page");
+      view.on("close", () => {});
+      const log = () => readFileSync(process.env.KO_TEST_LOG, "utf8").trim().split("\\n");
+      const deadline = Date.now() + 2000;
+      while (log().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.deepEqual(log(), ["pane_9 webview serve --socket " + server.address(), "pane_9 api --stream /panes/pane_9/messages"]);
+    } finally { await view?.close(); }
+  `;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        env: { ...process.env, KO_PANE: "pane_1", KO_TEST_BIN: ko, KO_TEST_LOG: log },
+        stdio: ["pipe", "ignore", "pipe"], timeout: 4000,
+      });
+      let error = "";
+      child.stderr.on("data", bytes => { error += bytes; });
+      child.once("error", reject);
+      child.once("close", (code, signal) => code === 0 ? resolve() : reject(new Error(error || `child exited with ${code ?? signal}`)));
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("webview SDK serves a remote pane and uses its lifetime", { timeout: 5000 }, async () => {
+  const app = createServer();
+  const surface = { type: "terminal" } as const;
+  const actions: (string | undefined)[] = [];
+  let status: (line: { type: "surface"; surface: typeof surface } | { type: "supported"; supported: boolean }) => void;
+  const lifetime = Promise.withResolvers<() => void>();
+  const view = await webview(app, { ko: join(tmpdir(), "missing-remote-ko", "ko"), target: {
+    serve(socket: string) {
+      assert.equal(app.address(), socket);
+      status({ type: "surface", surface });
+      status({ type: "supported", supported: true });
+    },
+    onStatus(listener: typeof status) { status = listener; },
+    onEnd(listener: () => void) { lifetime.resolve(listener); },
+    show(path: string) { actions.push(path); },
+    hide() { actions.push(undefined); },
+  } });
+  try {
+    assert.ok(view);
+    assert.deepEqual(view.surface, surface);
+    assert.equal(view.supported, true);
+    await view.show("/remote");
+    await view.hide();
+    await view.show();
+    assert.deepEqual(actions, ["/remote", undefined, "/"]);
+    assert.equal(view.ended, false);
+    const ended = new Promise<void>(resolve => view.on("end", resolve));
+    (await lifetime.promise)();
+    await ended;
+    assert.equal(view.ended, true);
+  } finally { await view?.close(); }
+});
+
 test("webview SDK support events, TTY, arguments, restart and close", async () => {
   const fx = makeFixture();
   const tty = process.stdout.isTTY;

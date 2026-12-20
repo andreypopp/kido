@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readKoCalls } from "../testdata/ko.ts";
 import { prepareFileTreeInput } from "@pierre/trees";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -35,8 +36,10 @@ try {
   await writeFile(planPath, JSON.stringify(plan));
   await page.getByRole('button', { name: 'Send to @kido-main' }).click(); release();
   await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @kido-main' }).waitFor();
-  const calls = (await readFile(join(run.scratch, 'ko-calls.jsonl'), 'utf8')).trim().split('\n').map(text => JSON.parse(text));
-  assert.equal(JSON.parse(calls.find(call => call.args.at(-1) === '/prompt').input).text, expected);
+  const calls = (await readKoCalls(run.scratch));
+  const prompt = calls.find(call => call.args.at(-1) === '/prompt');
+  assert.ok(prompt);
+  assert.equal(JSON.parse(prompt.input).text, expected);
   const sent: State = JSON.parse(await fetch(run.url + 'state').then(response => response.text()));
   assert.equal(sent.review.comments[0].text, 'After queued edit'); assert.ok(sent.review.comments[0].sent);
   process.stdout.write('PASS queued edit and Send use one review snapshot and exact Markdown\n');

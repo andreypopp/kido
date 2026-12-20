@@ -454,6 +454,20 @@ test('Inbox holds live topic order until the next visit', () => {
   assert.deepEqual(topics.inbox([row(A, 5), row(B, 2)]), [A, B]);
 });
 
+test('Inbox inserts restored topics by time and new topics at the end of their day', () => {
+  const topics = createTopics({ changed() {} }), now = new Date(2026, 11, 11, 15);
+  const row = (id: string, day: number, hour: number, archived = false) => ({
+    id: topicId(id), at: new Date(2026, 11, day, hour).getTime(), archived, colour: 0 as const,
+  });
+  const today = row('aaaaaaaa', 11, 9), late = row('bbbbbbbb', 10, 15), early = row('cccccccc', 10, 8);
+  const restored = row('dddddddd', 10, 12, true), added = row('eeeeeeee', 10, 16), older = row('ffffffff', 8, 12);
+  assert.deepEqual(topics.inbox([early, restored, today, late, older], now), [today.id, late.id, early.id, older.id]);
+  const update = [early, { ...restored, archived: false }, added, today, late, older];
+  const expected = [today.id, late.id, restored.id, early.id, added.id, older.id];
+  assert.deepEqual(topics.inbox(update, now), expected);
+  assert.deepEqual(topics.inbox(update, now), expected);
+});
+
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });

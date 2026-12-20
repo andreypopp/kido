@@ -34,10 +34,25 @@ It imports the runtime by relative path, as koa's other modules do,
 because koa's tests run the sources outside the build.
 `koa/koa-agents.ts` owns the tree. Each agent has a pi
 `AgentSessionRuntime`, its own services and extension instance, and
-one view from `koa/koa-view.ts`. The process shares one
-`ModelRuntime`, so credentials and model discovery have one owner.
+one view from `koa/koa-view.ts`. A tree has one `ModelRuntime`, so
+credentials and model discovery have one owner for each pane.
 A subagent is not a pane or a child process. A background command is
 a job, not an agent. A top-level spawn is a separate koa pane.
+
+An installed koa is a shared app of `ko:app` (design-node-app.md,
+"The shared host"): the koa panes of one ko session are trees of one
+host process, keyed by the build and by `PI_CODING_AGENT_DIR` and
+`PI_OFFLINE`, which pi reads from the process. A tree is one pane's
+root, subagents, jobs, inbox, status publisher, feeds, identity,
+launch directory and environment, and it reads them from the init's
+context, never from `process`. The host shares only what Node
+shares: pi's modules and their npm dependencies, the compile cache,
+the served page and the loop. Module-level state of koa is host
+state on purpose (the feeds' owners, so a page swap reaches every
+pane; the completion cap; the loop sampler). Two trees of one host
+are peers through ko only. Browser mode, the watch, a checkout's
+`koa/koa` and a koa outside a pane are their own process, a host
+with one tree.
 
 The host mediates inside the process. ko mediates between panes.
 Neither the extension nor the host reads ko's state directory or
@@ -47,7 +62,13 @@ with types from `webview/ko-api.d.ts`; the webview SDK uses
 
 This shared process gives one extension-loading path and one event
 path. The accepted cost is a shared failure domain: an uncaught
-exception can end every agent in the pane. koa has no terminal UI.
+exception, memory exhaustion or a loop that does not return ends or
+stops every agent of the ko session, and their panes go. No watchdog
+exists. Each tree has its own instances of the extensions, so an
+extension that keeps state outside its instance (a fixed file, a
+port, a global) meets itself, and pi's own helpers and every
+extension that read `process.env` or `process.cwd()` get the host's
+values. koa has no terminal UI.
 A client without webviews gets a notice on stdout while koa continues
 to serve. Outside a ko pane, use browser mode. A plain `pi` is not
 this harness; its classification belongs to the status model.
@@ -238,9 +259,13 @@ is held by closures that new code cannot adopt. A hand-over of that
 state as data would be a migration path from an older program.
 
 `/restart` is the only process replacement. It does not check
-identity or idleness. It ends running work and replaces koa on the
-root session file when one exists, or on the original startup
-arguments otherwise.
+identity or idleness and asks for no confirmation. It replaces the
+host: it ends the running work of every tree of the ko session, and
+each pane starts again on its root session file when one exists, or
+on its original startup arguments otherwise. All of them meet in one
+new host with the new build and a fresh heap. `/reload` acts only on
+the caller's tree; its page step is the host's, so a page swap
+reloads every pane's page.
 
 The new process comes from the runtime's `restart()`
 (design-node-app.md, "Run and the cache"). An installed koa runs the
@@ -249,8 +274,9 @@ bundle, so a `brew upgrade` or a `make install` takes effect. A koa
 from a checkout (`koa/koa`) runs `koapp run` again with the page and
 the flags of its cache stamp, which builds on a miss, so a program
 edit takes effect. koa does not ask a login shell: the new process
-inherits koa's environment, so a lookup on that same `PATH` finds
-the program that a later `koa` in it would run. A host pane got
+inherits the tree's environment, so a lookup on that same `PATH`
+finds the program that a later `koa` in it would run; for an attached
+tree the stub runs it. A host pane got
 that `PATH` from the login shell at its start (design.md, "Starting
 a koa agent"), and a koa in a runtime has the runtime's `PATH`,
 where the host's login files do not apply. koa calls `restart()` in
@@ -273,11 +299,12 @@ edit under `--ko-watch` keeps the root's session.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its restart arguments; a child retries from its
-spawn plan. An uncaught exception writes to stderr, tries to set the
-pane's close policy to keep, and exits with status 1. The close
-policy is set only when stdout is a terminal: a page pane has no
-close choice, and its client shows the stack from the exit's output
-notice. Reported provider or extension errors do not take that crash
+spawn plan. An uncaught exception is the runtime's: it writes the
+stack and exits with status 1. In its own process koa's `fault` hook
+first tries to set the pane's close policy to keep, only when stdout
+is a terminal: a page pane has no close choice, and its client shows
+the stack from the exit's output notice. In a host every stub ends
+with the tail of the host's log, so each pane shows the stack. Reported provider or extension errors do not take that crash
 path.
 
 Shutdown cancels dialogs and disposes runtimes deepest first before
@@ -295,7 +322,10 @@ Signals to koa's own helper groups go through `signalChild` in
 `koa/koa-child.ts`; job signals have their separate owner below.
 In a page pane the end of stdin (the SDK's `end`) runs the same
 `quit`, so a removed pane or a crashed server ends koa and its jobs'
-groups.
+groups. For an attached tree the end of its stub's connection is that
+end; the tree's teardown removes the pane's variables and replaces
+its record subtrees with empty ones, and the host continues. The
+synchronous cleanup at a process exit is the init's `exit` hook.
 Temporary image and upload stores are removed on normal shutdown.
 An uncatchable termination can leave them for host temporary-file
 cleanup.
@@ -311,6 +341,14 @@ published to npm. A page program gives `webview(server)` an ordinary
 closing. It listens on a private Unix socket before it starts the
 bridge, so the app cannot load a document before its server is ready.
 HTTP stacks and WebSocket upgrades can use this same server.
+
+The option `env` gives the environment of the SDK's `ko` commands,
+with the process's as default. A third target, `Remote`,
+lets another process run the bridge: the SDK gives it the private
+socket after it listens, takes the status lines from it, and its
+`onEnd` is the lifetime; show and hide go to it, with no TTY check.
+`ko:app`'s host uses it for an attached tree (design-node-app.md,
+"The shared host").
 
 For the pane target, ko determines pane identity. The SDK does not
 infer it from environment variables. A missing ko executable or the
@@ -506,6 +544,22 @@ one process: a later `hello` with another id, after a `/restart`,
 reloads the page. The build identity of the runtime ties a page to
 one build: a call or stream of another build gets `reload`. Both
 are reload boundaries, not support for old record formats.
+
+**One host for each ko session.** A koa process has a fixed cost of
+about 175 MiB before its own data (pi's SDK, the extensions and V8's
+young generation), and a further idle agent in the same process
+costs less than 1 MiB. So the koa panes of a ko session share one
+host, and a pane's program is a stub of about 2.4 MiB. Measured
+with 7 idle panes in one session (physical footprint): 197 MiB
+shared against 2358 MiB with one process for each pane. The heap of
+a busy tree and the `claude` children of pi-claude-bridge stay. The
+host's scope is the ko session, not the server, so a fault ends the
+agents of one session only. A typed `koa` attaches too. A loop
+delay budget for 7 working trees is in dev-koa.md, "Measurement".
+Rejected: `--max-semi-space-size` (66 MiB for each process, more
+scavenges); a startup snapshot (the restored heap is private to
+each process); worker threads (each isolate evaluates pi again,
+about 5%); a containment of each tree.
 
 `koa/koa` runs koa from a checkout through `koapp run`; under
 `--ko-watch` a page edit reaches the running koa at once, and
@@ -1065,10 +1119,10 @@ have them.
 
 A sealed run's steps load when the reader opens it, through one
 detail reader (`koa/page/transcript/engine.ts`) for the two
-disclosures: a run and a standalone digest. The design is in `app/design/koa2/NOTES.md`
-(2026-12-15). A click is a pending intent, not an open state: the
-row keeps its whole folded look and height, with no dots, body or
-spacer. After 200 ms the mark breathes (with reduced motion it holds
+disclosures: a run and a standalone digest. See "Lazy folded runs"
+in `app/design/koa2/NOTES.md`. A click is a pending intent, not an
+open state: the row keeps its whole folded look and height, with no
+dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
 at 35% opacity). A second click cancels the open and keeps a
 successful answer. On success the mark turns, and the steps mount,
 are measured, anchored and placed in one engine frame, from the
@@ -1076,9 +1130,8 @@ reader's position at that frame, not at the click; a follower holds
 the clicked row, not the new bottom. On failure the row stays
 folded, the mark is in the error ink, and the run line gets
 " · did not load" (only the words in the error ink); a digest's
-first line reads "did not load" until a load succeeds, and a post
-shows only the red mark, labelled "Did not load. Click to try
-again." The next click retries. The reader coalesces refs that are
+first line reads "did not load" until a load succeeds. The next
+click retries. The reader coalesces refs that are
 missing or in flight, keeps answers by their immutable address
 (epoch, seq, revision, part) through a collapse and a remount, drops
 them at an epoch or view change and for a revised ref, and checks
@@ -1179,8 +1232,8 @@ No dots stand in the chat.
 A steer or a follow-up that the user sends while the session works
 is a row of the chat at once, a `waiting` row of the projection
 (`koa/page/transcript/rows.ts`), not a row of the dock. The design is
-the last section of `app/design/koa2/NOTES.md` (approved by the
-user), with the order that the user set after the demo: the chat
+in `app/design/koa2/NOTES.md`, "A waiting message in the chat", with
+the order that the user set after the demo: the chat
 works like a messenger. A send stands at once directly after the
 content that the page knew at the submit, and all later work and
 output of the agent come under it, in the order they arrive. Several
@@ -2074,9 +2127,9 @@ a glance from a composer that has the focus.
 
 Running work shows in one line above the dock, out of flow, so it
 moves no row when it shows, changes or goes (`koa/page/work.ts`;
-the design is the work line in `app/design/koa2/NOTES.md` of the
-design repository). Its source is the state that runs now: the turn
-(`state.turn`, with its start time and the feed length at its
+see "The work line, redesign" in `app/design/koa2/NOTES.md`). Its
+source is the state that runs now: the turn (`state.turn`, with its
+start time and the feed length at its
 `agent_start`, kept through a compaction and cleared at settle), a
 running `!` command, a compaction. Its headline says "Working" for a
 turn, "Running" for a `!` command alone and "Compacting" for a
@@ -2350,7 +2403,8 @@ A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. `koa/records.ts` defines the
 short random ids that koa mints for new topics. A saved UUID stays
 valid and continues to identify the same topic. The Inbox's
-composer mints one id for each prompt or `!` command that it submits. A built-in or registered extension
+composer mints one id for each prompt or `!` command that it
+submits. A built-in or registered extension
 slash command does not need a topic. Any other slash input is a
 prompt, including one that expands a prompt template or skill.
 The composer sends slash input without an id first. If the server
@@ -2379,9 +2433,6 @@ them at any time, also inside a run. What the types do not say:
 - A message with no chat (`ko prompt`, the command line, a message of
   another agent) gets no entry and has no topic. Its row is
   session-wide, and it is never unread.
-- An older session's markers of turns are not read: its messages
-  have no entry, so they are session-wide and show in its first
-  topic. Its other topics are empty and hidden.
 
 The fold (`foldTopics`, and `stepTopics` for one entry) derives the
 rest from the branch: each topic's name, archived state, newest
@@ -2392,9 +2443,9 @@ else stores a topic. The rules that a change can break:
   chat. The fold claims it at a user's, an assistant's or a `!`
   command's message when no topic holds a message yet, and its id is
   the id of the branch's first entry. So a session whose first input
-  is a `ko prompt` has one chat, an older session has its first
-  topic, and a session that starts with a composer send has none,
-  because that send's entry stands before its message. A topic-less
+  is a `ko prompt` has one chat, and a session that starts with a
+  composer send has none, because that send's entry stands before
+  its message. A topic-less
   message that comes later claims nothing. The first topic's name,
   with no name edit, is the session's name, else the first line of
   its first user message; koa's default session name "koa" is no
@@ -2468,7 +2519,7 @@ branch's order, as the live path does. The kinds:
   later, in the order of completion, with no place for koa's data;
   so koa appends the command's topic at its completion, and the fold
   pairs the n-th such entry with the n-th command message. A command
-  with no pair (an older session) is session-wide. From the Inbox's
+  with no pair is session-wide. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
 - A row that a typed built-in command writes (`/model`, `/session`,
@@ -2637,16 +2688,14 @@ the row is a step. The topic only gives the model's context its line.
 - A topic that only a child or a job names holds no message, so it is
   hidden as empty; the line of its deliveries still names it.
   `spawn_agent` and `async_bash` never restore an archived topic.
-- A job that the `bash` tool moved to the background has no topic,
-  and neither has a child of an older session.
+- A job that the `bash` tool moved to the background has no topic.
 
 ### The agent's posts
 
 In a root session the agent talks to the user only through the tool
 `post_message(topic, message)`. Its plain text stays visible, but only
 as an `output` step of a run: in a transcript that has topics, each
-text block of the model's message is a block of type `output`, also
-the replies of an older session. So each dispatch on a `text` block
+text block of the model's message is a block of type `output`. So each dispatch on a `text` block
 reads prose only, and an `output` block is a step wherever a step is
 made. A subagent's transcript has no topics: its text is prose, also
 the text that a fork copied from a root, and a copied `post_message`
@@ -2753,9 +2802,7 @@ the cost of one prompt-cache break each. A compaction needs no case:
 the handler writes lines for the messages that the context holds.
 Because a compaction keeps the newest messages, when the context
 holds m of the n user messages of one timestamp, they get the last m
-topics of that timestamp. The handler also drops the turn markers
-(`koa.turn`) of an older session, so their text does not reach the
-model. A child's handler does nothing. One guideline tells the root
+topics of that timestamp. A child's handler does nothing. One guideline tells the root
 that it works in a chat with topics, what the line means and how to
 post.
 
@@ -2862,8 +2909,8 @@ the Inbox. An archived topic can still be selected and read, from
 its row; only the Inbox and Control-Tab leave it out.
 
 The Inbox shows one thread for each live topic; the mockup
-`app/design/koa2/inbox.html` draws its states, and the last section
-of `app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
+`app/design/koa2/inbox.html` draws its states, and
+`app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
 its rounds) gives the rules. The thread projection
 (`koa/page/transcript/rows.ts`) makes, for each topic, a title row
 (the name, its unread count and the time of its last activity), the
@@ -3044,8 +3091,8 @@ title, in every view and state (user
 decision); the bars stay on the messages and the reply fields. While
 content is behind a head, its 1 px line shows with a shadow under
 it, a fixed gradient of the designer's whose opacity follows the
-line (user decision, option B in `app/design/koa2/NOTES.md`); it
-changes no layout and no read area.
+line (user decision, option B in "Scroll edge" in
+`app/design/koa2/NOTES.md`); it changes no layout and no read area.
 
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new
@@ -3848,7 +3895,11 @@ fallback for a mismatched API.
 New Agent needs a matching pair: ko starts koa as a page pane and
 reads its route root and its serve stream's surface line, so ko,
 Kido.app and koa release together when that boundary changes, and
-users upgrade both before New Agent.
+users upgrade both before New Agent. The launcher of an installed koa
+runs `ko webview attach`, and koa has no fallback for a ko without
+it, so ko, Kido.app, koa and kow's pins release together with this
+feature. After an install, a new pane gets a new host; an old host
+serves its trees until they end or until `/restart`.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place with `/reload`; a changed koa

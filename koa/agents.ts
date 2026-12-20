@@ -9,7 +9,7 @@ export const VAR_ACTIVITY = "koa.activity";
 export const VAR_TASK = "koa.task";
 export const VAR_RUNTIME = "koa.runtime";
 
-export const reconnectBackoff = (previous: number): number => Math.min(previous ? previous * 2 : Number(process.env.KO_RECEIVER_BACKOFF_MS) || 200, 5000);
+export const reconnectBackoff = (previous: number, env: NodeJS.ProcessEnv): number => Math.min(previous ? previous * 2 : Number(env.KO_RECEIVER_BACKOFF_MS) || 200, 5000);
 
 export const MIN_ID_PREFIX = 8;
 const MAX_AGENT_COMPLETIONS = 10;

@@ -126,6 +126,161 @@
         },
         "type": "array"
       },
+      "AttachHost": {
+        "oneOf": [
+          {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "type": {
+                "const": "socket",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "path": {
+                "$ref": "#/components/schemas/WebviewPath"
+              },
+              "type": {
+                "const": "show",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "hide",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "type": {
+                "const": "output",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "const": "exit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "code",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The whole environment of the new process.",
+                "type": "object"
+              },
+              "type": {
+                "const": "restart",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "args",
+              "env"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AttachStub": {
+        "anyOf": [
+          {
+            "properties": {
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "pid": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "attach",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "args",
+              "cwd",
+              "env",
+              "pid"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/ServeStatus"
+          }
+        ]
+      },
       "Axis": {
         "enum": [
           "h",
@@ -4524,6 +4679,42 @@
               "req",
               "code",
               "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ServeStatus": {
+        "oneOf": [
+          {
+            "properties": {
+              "surface": {
+                "$ref": "#/components/schemas/Surface"
+              },
+              "type": {
+                "const": "surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "surface"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "supported": {
+                "type": "boolean"
+              },
+              "type": {
+                "const": "supported",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "supported"
             ],
             "type": "object"
           }

@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa topics: subagents and jobs under their topic (proposal 2026-12-13)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+.t0{--t:var(--accent)}.t1{--t:oklch(from var(--accent) l c calc(h + 300))}.t2{--t:oklch(from var(--accent) l c calc(h + 50))}.t3{--t:oklch(from var(--accent) l c calc(h + 215))}.t4{--t:oklch(from var(--accent) l c calc(h + 90))}
+.t0,.t1,.t2,.t3,.t4{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col{width:300px}.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.4;min-height:92px}
+.w{background:var(--bg);color:var(--fg);padding:7px 0 10px;font:11px/18px var(--prose);box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.row{position:relative;height:22px;display:flex;align-items:center;padding:0 8px 0 12px;white-space:nowrap;cursor:pointer}
+.row::before{content:"";position:absolute;inset:4px auto 4px 0;width:2px;background:var(--t)}
+.row.new::before{content:none}.row.new .n{color:var(--sec)}
+.row.cur{background:color-mix(in srgb,var(--t) 12%,var(--bg))}.row.cur::before{inset-block:0;width:3px}.row.cur .n{color:var(--fg)}
+.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:color-mix(in srgb,var(--ink) 85%,var(--bg))}
+.m{flex:none;width:44px;display:inline-flex;justify-content:flex-end;align-items:center;color:var(--faint);font:10px/18px var(--code)}
+.m b{font-weight:400;color:var(--ink)}
+/* children */
+.kid{position:relative;height:20px;display:flex;align-items:center;gap:6px;padding:0 8px 0 24px;white-space:nowrap;cursor:pointer;color:var(--sec)}
+.kid::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.cur+.kids .kid,.kids.cur .kid{background:color-mix(in srgb,var(--t) 5%,var(--bg))}
+.kid .n{color:var(--sec)}.kid.fail .n{color:var(--c1)}.kid.done .n{color:var(--faint)}
+.kid .k{font:10px/18px var(--code);color:var(--faint);flex:none}
+.row .k{font:10px/18px var(--code);color:var(--faint);flex:none}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}.dot.run{background:var(--c2)}.dot.wait{background:var(--c3)}.dot.err{background:var(--c1)}
+.ck{color:var(--c2);font:10px var(--code);flex:none;width:6px}
+.sum{position:relative;height:18px;display:flex;align-items:center;gap:6px;padding:0 8px 0 24px;color:var(--faint);font:10px/18px var(--prose);cursor:pointer}
+.sum::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.sum i{font:10px var(--code);font-style:normal}
+.cl{display:inline-flex;gap:4px;margin-left:8px;flex:none;align-items:center}.cl span{font:10px var(--code);color:var(--faint)}
+.lab{height:22px;padding:4px 12px 0;box-sizing:border-box;color:var(--faint);font:10px/18px var(--code)}
+.n .o{opacity:.45}
+</style>
+<div class="controls"><b>Koa topics: subagents and jobs under their topic</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-13. The user chose A for the selected topic and C for the others (2026-12-13). The wide widget; the narrow popup has the same rows.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const head=`<div class="row new"><span class="n">+ new topic</span></div>`;
+const T=(c,name,mark,cur,extra='')=>`<div class="row t${c}${cur?' cur':''}"><span class="n">${name}</span>${extra}<span class="m">${mark}</span></div>`;
+const K=(c,d,cls,name,right,mark)=>`<div class="kid t${c} ${cls}" style="padding-left:${24+d*12}px"><span class="n">${name}</span><span class="k">${right}</span>${mark}</div>`;
+const run='<i class="dot run"></i>',idle='<i class="dot"></i>',wait='<i class="dot wait"></i>',err='<i class="dot err"></i>',ck='<span class="ck">✓</span>';
+const cl=(...d)=>`<span class="cl">${d.join('')}</span>`;
+const kids0=`<div class="kids cur">`+K(0,0,'','@planner','4m12s',run)+K(0,1,'','@explore-router','2m03s',run)+K(0,2,'','rg ServerStop','8s',run)+K(0,1,'done','@explore-tests','1m40s',ck)+K(0,0,'','@reviewer','',wait)+K(0,0,'','make e2e','1m05s',run)+`</div>`;
+const kids1=`<div class="kids cur">`+K(1,0,'done','@docs','2m40s',ck)+K(1,0,'fail','make lint','12s',err)+`</div>`;
+const arch=`<div class="lab">archived</div>`+T(4,'<span class="o">Old investigation</span>','Dec 7');
+const S1=head+T(0,'Stop the server only without clients','14:32',true)+kids0+T(1,'Protocol docs, section 4','14:20',false,cl(err))+T(2,'Release 0.32','<b>3</b>',false,cl(run,run))+T(3,'Sidebar polish','14:13')+arch;
+const S2=head+T(0,'Stop the server only without clients','14:32',false,cl(wait,run,run,run))+T(1,'Protocol docs, section 4','14:20',true)+kids1+T(2,'Release 0.32','<b>3</b>',false,cl(run,run))+T(3,'Sidebar polish','14:13')+arch;
+const many=`<div class="kids cur">`+K(2,0,'','@release-notes','6m10s',run)+K(2,1,'','@changelog','5m02s',run)+K(2,2,'','@changelog-ko','3m11s',run)+K(2,3,'','git log v0.31..','4s',run)+K(2,1,'fail','@links','40s',err)+K(2,0,'','make verify','2m30s',run)+`<div class="sum t2" style="padding-left:24px">+ 4 more</div></div>`;
+const S3=head+T(0,'Stop the server only without clients, a long name','14:32',false,cl(wait,run,run,run))+T(1,'Protocol docs, section 4','14:20',false,cl(err))+T(2,'Release 0.32','<b>3</b>',true)+many+T(3,'Sidebar polish','14:13',false,cl(err,wait,run,run,run,run)+'<span class="k" style="margin-left:4px">+3</span>')+arch;
+const cols=[
+ ['1. The topic on the screen has rows','The selected topic shows its subagents and jobs as rows under it (form A). A subagent\'s own subagents and jobs stand under it, 12 px further in for each level. Every other topic shows only dots after its name (form C), one for each child that still runs or needs you.',S1],
+ ['2. Another topic selected','The rows go with the selection: the first topic folds to its dots, and this topic opens. Its dots are gone because its rows show the same. An ended child (the check) and a failed one (red) stay as rows until you have seen them.',S2],
+ ['3. Deep and many','Four levels deep here. After six rows the rest is one line "+ N more"; a click shows all. A long name gives way to the dots. More than six dots: the six most urgent, then "+N" (failed, waits for you, works).',S3],
+];
+function render(){document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p><div class="w th${document.getElementById('dk').checked?' dark':''}">${c[2]}</div></div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

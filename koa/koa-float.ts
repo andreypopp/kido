@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { NotifyLevel } from "./koa-records.ts";
-import { apiCall, KO_TIMEOUT_MS, lineReader, openStream } from "./runtime-exec.ts";
+import { apiCall, KO_TIMEOUT_MS, lineReader, openStream, type CommandEnv } from "./runtime-exec.ts";
 import { errorText } from "./text.ts";
 import { later } from "./koa-timer.ts";
 
@@ -68,9 +68,9 @@ export function floatRect(spot: Spot, self: string): Rect {
 }
 
 
-export async function placeFloat(pane: Api["CreatePane"], self: string, valid: () => boolean = () => true): Promise<{ pane: string } | { error: string }> {
+export async function placeFloat(pane: Api["CreatePane"], self: string, host: CommandEnv, valid: () => boolean = () => true): Promise<{ pane: string } | { error: string }> {
   for (let attempt = 0; ; attempt++) {
-    const read = await apiCall("GET", "/layout");
+    const read = await apiCall(host, "GET", "/layout");
     if ("error" in read || read.status !== 200) return { error: "could not read the layout" };
     if (!valid()) return { error: "the session changed" };
     const snapshot: Api["LayoutPanes"] = JSON.parse(read.body);
@@ -96,7 +96,7 @@ export async function placeFloat(pane: Api["CreatePane"], self: string, valid: (
     const known = new Set(target.floats.map(float => float.pane));
     const float: Api["DraftFloat"] = { pane: { new: pane }, border: true, ...floatRect(spot, self), ...(cell_px ? { cell_px } : {}) };
     const draft: Api["DraftLayout"] = { sessions: sessions.map(session => ({ id: session.id, name: session.name, vars: session.vars, windows: session.windows.map(draftWindow), floats: [...session.floats, ...(session.id === target.id ? [float] : [])] })) };
-    const put = await apiCall("PUT", "/layout", { revision: snapshot.revision, layout: draft } satisfies Api["PutLayout"]);
+    const put = await apiCall(host, "PUT", "/layout", { revision: snapshot.revision, layout: draft } satisfies Api["PutLayout"]);
     if ("error" in put) return put;
     if (put.status === 200) {
       const placed: Api["Snapshot"] = JSON.parse(put.body);
@@ -107,10 +107,10 @@ export async function placeFloat(pane: Api["CreatePane"], self: string, valid: (
   }
 }
 
-export function createFloat(options: { label: string; changed(): void; notify(text: string, level: NotifyLevel): void }) {
+export function createFloat(options: { host: CommandEnv; label: string; changed(): void; notify(text: string, level: NotifyLevel): void }) {
   let stage: Stage = { type: "idle" };
   const observe = (run: Run): Promise<{ child: ChildProcess; deaths: Map<string, Api["Cause"]>; seen: Set<string>; latest: Set<string> }> => new Promise((resolve, reject) => {
-    const watch = { child: openStream("ko", "/client", "pipe"), deaths: new Map<string, Api["Cause"]>(), seen: new Set<string>(), latest: new Set<string>() };
+    const watch = { child: openStream("ko", "/client", options.host.env, "pipe", options.host.cwd), deaths: new Map<string, Api["Cause"]>(), seen: new Set<string>(), latest: new Set<string>() };
     let welcomed = false;
     const timer = later(() => { watch.child.kill(); reject(new Error("ko did not answer the observer")); }, KO_TIMEOUT_MS);
     watch.child.stdin?.write(JSON.stringify({ type: "hello", name: `koa-${options.label.toLowerCase().replace(/ /g, "-")}`, focused: false, webview: false, sizing: { type: "disabled" } } satisfies Api["ClientRequest"]) + "\n");
@@ -138,7 +138,7 @@ export function createFloat(options: { label: string; changed(): void; notify(te
   const release = async (held: { observer?: ChildProcess; pane?: string }) => {
     held.observer?.stdin?.end(); held.observer?.kill();
     if (!held.pane) return;
-    const reply = await apiCall("DELETE", `/panes/${held.pane}`);
+    const reply = await apiCall(options.host, "DELETE", `/panes/${held.pane}`);
     if ("error" in reply) options.notify(`${options.label} pane not closed: ${reply.error}`, "warning");
     else if (![200, 404, 410].includes(reply.status)) {
       let message = `HTTP ${reply.status}`;
@@ -163,7 +163,7 @@ export function createFloat(options: { label: string; changed(): void; notify(te
       const watch = await observe(run);
       observer = watch.child;
       proceed();
-      const placed = await placeFloat(create, self);
+      const placed = await placeFloat(create, self, options.host);
       if ("error" in placed) throw new Error(placed.error);
       pane = placed.pane;
       proceed();

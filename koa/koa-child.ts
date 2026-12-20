@@ -4,17 +4,17 @@ import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { errorText } from './text.ts';
 
-function candidates(name: string, dirs: string[]): string[] {
-  return (name.includes('/') ? [name] : dirs.map(dir => join(dir, name))).map(candidate => resolve(candidate));
+function candidates(name: string, dirs: string[], cwd: string): string[] {
+  return (name.includes('/') ? [name] : dirs.map(dir => join(dir, name))).map(candidate => resolve(cwd, candidate));
 }
 
-export function which(name: string, path: string): string | undefined {
-  return candidates(name, path.split(delimiter)).find(candidate => { try { accessSync(candidate, constants.X_OK); return statSync(candidate).isFile(); } catch { return false; } });
+export function which(name: string, path: string, cwd: string): string | undefined {
+  return candidates(name, path.split(delimiter), cwd).find(candidate => { try { accessSync(candidate, constants.X_OK); return statSync(candidate).isFile(); } catch { return false; } });
 }
 
-export async function piPackage(override: string | undefined, path: string): Promise<string> {
+export async function piPackage(override: string | undefined, path: string, cwd: string): Promise<string> {
   let executable: string | undefined;
-  for (const candidate of candidates(override ?? 'pi', path.split(delimiter).filter(Boolean))) {
+  for (const candidate of candidates(override ?? 'pi', path.split(delimiter).filter(Boolean), cwd)) {
     try {
       await access(candidate, constants.X_OK);
       if ((await stat(candidate)).isFile()) { executable = candidate; break; }

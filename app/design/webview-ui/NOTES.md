@@ -149,6 +149,9 @@ Each entry: what it is; its states; who uses it.
   pickers), kodiff (the Send menu, the floating tree's surface),
   konfigure (a long variant's list).
   Square on every page (the user, 2026-12-10).
+  In a light theme, the Popup has a shadow. In a dark theme it has
+  no shadow and uses the strong line (30%) for its edge (the user,
+  2026-12-11).
 - **Overlay**: a view over the whole pane on the page's colour at
   94%. koa (an open image), kodiff (the keys card's back).
 - **KeysCard**: the list of keys in columns. kodiff.
@@ -201,3 +204,11 @@ tokens.
 No mockup page for the catalogue yet. The entries are from the
 three notes as the designer remembers and read them today; the
 konfigure notes were not read again for this file.
+
+## Styles, not components (agreed with the build, 2026-12-10)
+
+Prose, CodeBlock, Option, Dots, RunLine, NoticeLine, DiffLines and
+Image are CSS of the library that a page's own DOM wears: koa's
+transcript writes its DOM itself. The entries for the parts that
+the build's inventory added are in `../koa2/NOTES.md`, "Rulings on
+the build's inventory", until this catalogue takes them in.

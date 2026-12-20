@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa: the work line, redesign (proposal 2026-12-15)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 5%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace;--side:24px}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;position:sticky;top:0;z-index:9}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;width:720px;min-height:80px}
+.col.n p{width:400px}
+.pane{position:relative;width:720px;height:430px;background:var(--bg);color:var(--fg);font:13px/18px var(--prose);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.pane.n{width:400px}
+.tr{position:absolute;left:0;right:0;bottom:var(--dock,66px)}
+.tr.up{bottom:-40px}
+.user{position:relative;margin-top:14px;padding:6px var(--side);background:color-mix(in srgb,var(--accent) 9%,var(--bg));display:flex;gap:12px;align-items:baseline}
+.user::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.x{flex:1;min-width:0}.time{font:10px/18px var(--code);color:var(--faint);flex:none}
+.run{position:relative;margin-top:14px;padding:0 var(--side);height:22px;display:flex;align-items:center;gap:12px;color:var(--sec);font-size:12px}
+.run::before{content:"›";position:absolute;left:9px;color:var(--faint)}
+.run.err{color:var(--c1)}
+.reply{padding:0 var(--side);margin-top:6px;display:flex;gap:12px;align-items:baseline}
+.slot{height:30px}
+.slot.mark{}
+.cur{display:inline-block;width:2px;height:13px;background:var(--fg);vertical-align:-2px}
+/* dock */
+.dock{position:absolute;left:0;right:0;bottom:0;background:var(--band);padding:6px var(--side) 6px}
+.dock::before,.strip::before,.latest::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.draft{padding:6px 0;color:var(--faint)}
+.foot{display:flex;gap:14px;font:10px/18px var(--code);color:var(--faint);margin-top:2px}
+.q{display:flex;gap:10px;height:22px;align-items:center;color:var(--sec)}.q .x{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.q span:last-child{font:10px var(--code);color:var(--faint)}
+/* the strip and Latest: out of flow, above the band */
+.over{position:absolute;left:0;right:0;bottom:100%;display:flex;flex-direction:column}
+.strip,.latest{position:relative;background:var(--band);padding:0 var(--side)}
+.latest{height:30px;box-sizing:border-box;padding-top:12px;color:var(--sec)}.latest b{font-weight:400;color:var(--accent)}
+.sl{height:30px;box-sizing:border-box;padding-top:12px;display:flex;gap:8px;align-items:baseline;white-space:nowrap;cursor:pointer}
+.sl .w{color:var(--sec)}.sl .e{font:11px/18px var(--code);color:var(--sec);font-variant-numeric:tabular-nums}
+.sl .n{font:11px/18px var(--code);color:var(--fg)}.sl .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint);font:11px/18px var(--code)}
+.sl .m{color:var(--faint);font:10px/18px var(--code);flex:none}
+.sl::after{content:"›";position:absolute;left:9px;color:var(--faint)}.strip.open .sl::after{content:"⌄";top:8px}
+.dots{display:inline-flex;gap:3px;align-self:center}.dots i{width:4px;height:4px;border-radius:50%;background:var(--faint)}
+.steps{max-height:176px;overflow:hidden;padding:6px 0 0;box-shadow:inset 0 -1px 0 var(--line);margin:0 calc(-1*var(--side));padding-inline:var(--side)}
+.st{height:22px;display:flex;gap:8px;align-items:center;white-space:nowrap;font:11px/18px var(--code);color:var(--sec)}
+.st .n{color:var(--fg)}.st .a{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint)}.st .t{color:var(--faint);font-size:10px}
+.st.fail .n,.st.fail .a{color:var(--c1)}.st.more{color:var(--faint)}
+
+/* variants */
+.A .strip,.A .latest{background:var(--bg)}
+.A .strip::before,.A .latest::before{display:none}
+.A .sl{padding-top:1.5px;align-items:center;height:22px}
+.A .sl .w{font-size:12px}
+.A .strip.sc{box-shadow:inset 0 1px 0 var(--line)}
+.A .steps{box-shadow:inset 0 1px 0 var(--line),inset 0 -1px 0 var(--line)}
+.A .slot{height:22px}
+.A .sl{position:relative}.A .sl::after,.A .strip.open .sl::after{content:"›";left:-15px;top:2.25px;width:9px;text-align:center;font:10px/18px var(--code);transform-origin:calc(50% + .02em) calc(50% + .06em)}
+.A .strip.open .sl::after{transform:rotate(90deg)}
+.A .run::before{left:9px;width:9px;text-align:center;font:10px/18px var(--code);top:2px}
+.A .steps{padding-top:0}
+.A .latest{height:22px;padding-top:0;font-size:12px;line-height:22px}
+.B .sl{height:22px;padding-top:0;align-items:center;box-shadow:inset 0 -1px 0 var(--line)}
+.B .sl .w{font:10px/18px var(--code)}.B .sl .e,.B .sl .n,.B .sl .a{font-size:10px}
+.B .sl::after{font-size:11px}
+.col p{min-height:64px}
+</style>
+<div class="controls"><b>Koa: the work line, redesign</b><label><input type="checkbox" id="dk"> Dark</label><span>A at 22 px: approved by the user, 2026-12-15. B is not built.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const dots='<span class="dots"><i></i><i></i><i></i></span>';
+const U=(x,t)=>`<div class="user"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const RUN=(x,c='')=>`<div class="run ${c}"><span class="x">${x}</span></div>`;
+const A=(x,t='')=>`<div class="reply"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const foot=()=>`<div class="foot"><span>fable-5.2 · high</span><span>42%</span><span style="margin-left:auto">~/Workspace/kido</span></div>`;
+const SL=(e,n,a,m='')=>`<div class="sl">${dots}<span class="w">Working</span><span class="e">${e}</span><span class="n">${n}</span><span class="a">${a}</span><span class="m">${m}</span></div>`;
+const ST=(n,a,t,c='')=>`<div class="st ${c}"><span class="n">${n}</span><span class="a">${a}</span>${t===null?dots:`<span class="t">${t}</span>`}</div>`;
+const strip=(line,steps,c='')=>`<div class="strip${steps?' open':''} ${c}">${steps?`<div class="steps">${steps}</div>`:''}${line}</div>`;
+const dock=(over,ph='Steer koa…')=>`<div class="dock"><div class="over">${over}</div><div class="draft">${ph}</div>${foot()}</div>`;
+const old=U('Make ko kill-server refuse while clients are attached.','14:01')+RUN('Worked for 58s')+A('The stop now waits for the clients. <code>stop::begin</code> refuses while a client is attached, unless the request has <code>force</code>.','14:02');
+const ask=U('Run the e2e suite and fix what fails.','14:09');
+const steps=ST('thinking','The suite needs a build first','3s')+ST('bash','make build','41s')+ST('bash','make e2e E2E=stop_','12s','fail')+ST('spawn_agent','reviewer: check the refusal path',null);
+const line=SL('29s','spawn_agent','reviewer: check the refusal path');
+const P=(v,body)=>`<div class="pane th ${v}" style="height:300px">${body}</div>`;
+const end=`<div class="tr">${old}${ask}<div class="slot"></div></div>`;
+const up=`<div class="tr up">${old}${ask}${RUN('Worked for 1m 14s')}${A('Two tests failed because the stop did not wait for the last client. The fix is in stop::begin, which now counts the visits as clients.')}${A('The suite passes now.')}</div>`;
+const cols=[
+ ['Now (main)','The line is a row of the composer\'s band: the same fill and the same bar, 30 px, and the draft directly under it. It reads as a part of the composer and makes the band 30 px higher.',P('',end+dock(strip(line)))],
+ ['A (recommended). The line stands on the chat\'s paper','The band is the composer only, as when idle. The line is the last row of the chat: paper fill, no bar, 22 px high (as B), in the slot that the chat always keeps free at its end, which is 22 px too, so it adds no height and moves nothing. It looks as a "Worked for" row does: fold mark in the gutter, 12 px text.',P('A',end+dock(strip(line)))],
+ ['A, opened','The list opens upward over the chat, on the paper, with a line above it and a line between it and the work line.',P('A',end+dock(strip(line,steps)))],
+ ['A, the reader is not at the end','The line covers chat text, so it gets a 1 px line at its top. "↓ Latest" stands above it, on the paper too.',P('A',up+dock(`<div class="latest" style="box-shadow:inset 0 1px 0 var(--line)">↓ <b>1</b> new</div>`+strip(line,'','')))],
+ ['A, idle','The line is gone; nothing moved. The band has the same height as while the turn worked.',P('A',end+`<div class="dock"><div class="draft">Message koa…</div>${foot()}</div>`)],
+ ['B. A thin row of the band','The line stays in the band, but 22 px high, in the small code font, with a 1 px line between it and the draft. Less height; it is still a part of the composer.',P('B',end+dock(strip(line)))],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replace('pane th','pane th dark'):c[2]}</div>`).join('');
+ document.querySelectorAll('.pane').forEach(p=>{const k=p.querySelector('.dock'),t=p.querySelector('.tr');if(!t.classList.contains('up'))t.style.bottom=k.offsetHeight+'px'})}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

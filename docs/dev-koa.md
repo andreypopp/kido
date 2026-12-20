@@ -75,7 +75,12 @@ make -C koa install PREFIX=/path/to/prefix
 koapp's launcher and a share tree with the server bundle
 `server.js` and its map, the document and the manifest
 `build.json`; the shell script, the skill and `package.json` are
-text and JSON imports inside the bundle. The release
+text and JSON imports inside the bundle. The build passes
+`--ko-shared` and `--ko-host-file` (`SHARED` in `koa/Makefile`), so
+the installed launcher attaches a pane to its session's host
+(design-koa.md, "Ownership"); `make -C koa koapp-check` runs the
+process check of that flag. A host's log is `HEX.log` in the
+`ko-app` directory (protocol.md, section 16). The release
 ships this tree prebuilt, so an installed host runs no npm. The
 bundle is unminified for WebKit inspection and is not committed.
 `make -C koa install` copies the tree under `PREFIX`, default
@@ -86,7 +91,12 @@ three `node_modules` directories up to date through make, then runs
 `koapp run page/page.ts` with the arguments of its call
 (design-node-app.md, "Run and the cache"). koa's tests and scripts run
 the sources outside the build, so they pass
-`--experimental-import-text` and need Node 24.19 or 26.5 or newer;
+`--experimental-import-text`. A checkout's koa is never shared: each
+pane is its own process. The tests of the shared host,
+`koa/koa-shared.test.ts`, start the built `server.js` with
+`--ko-host` and act as the stubs themselves (`stub` of
+`webview/app/app-fixture.ts`), so they need no ko. The tests need
+Node 24.19 or 26.5 or newer;
 an installed koa needs only Node 24. A warm start reuses the
 cached build; an edit rebuilds at the next start. The server bundle
 runs with source maps, so a stack names koa's sources. Run it in a
@@ -305,6 +315,11 @@ The layers for a topic rule:
 selects the measure.
 `make -C koa measure` measures the feed in headless WebKit and
 writes its report to `build/koa-measure/`; `KOA_MEASURE_CASE=E`
-runs only the burst (design-node-app.md, "koa's measured slice"). It takes about ten
+runs only the burst (design-node-app.md, "koa's measured slice").
+Under `--metrics` each tree also writes a `loop` record each second
+with the delay of the host's loop (`koa/koa-loop.ts`).
+`KOA_MEASURE_CASE=S` measures that delay in a fresh shared host with
+1 and with 7 trees that stream at once; its budget is a p99 of at
+most 16 ms or twice the p99 of 1 tree, and a max of at most 100 ms. It takes about ten
 minutes; run it through `async_bash`, and only for a change of the
 feed's transport.

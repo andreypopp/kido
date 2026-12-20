@@ -37,6 +37,10 @@
   --warning: var(--ko-color-3);
   --action: var(--accent);
   --on-accent: #fff;
+  --chevron-size: round(calc(var(--px) * 15), 1px);
+  --chevron-x: calc(var(--chevron-size) * .214);
+  --chevron-y: calc(var(--chevron-size) * .817);
+  --chevron-font: 400 var(--chevron-size)/round(calc(var(--px) * 22), 1px) var(--prose);
   --prose: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --code: var(--ko-font-family);
   --secondary: color-mix(in srgb, var(--ko-fg) var(--muted), var(--ko-bg));
@@ -54,4 +58,21 @@
 }
 @container (width < calc(560em / 13)) {
   .ko-ui > * { --side: round(calc(var(--px) * 20), 1px); }
+}
+:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group,.ko-scroll-shadow) {
+  --edge-depth: round(calc(var(--px) * 16), 1px);
+  --edge-ink: var(--ko-fg);
+  --edge-strength: 1;
+}
+@container style(--ko-appearance: dark) {
+  :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group,.ko-scroll-shadow) { --edge-ink: var(--ko-shadow-ink); --edge-strength: 4; }
+}
+:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group,.ko-scroll-shadow)::after {
+  height: calc(1px + var(--edge-depth));
+  background: linear-gradient(to bottom,
+    var(--edge-line,var(--line-color)) 1px,
+    color-mix(in srgb, var(--edge-ink) calc(9% * var(--edge-strength)), transparent) 1px,
+    color-mix(in srgb, var(--edge-ink) calc(4.5% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) / 4),
+    color-mix(in srgb, var(--edge-ink) calc(1.8% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) * .55),
+    transparent);
 }

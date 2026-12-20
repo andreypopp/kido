@@ -5,14 +5,17 @@ import { webkit, type Browser } from 'playwright';
 import { ofType, pollUntil, selfPane } from '../koa-agent-fixture.ts';
 import { buildId, share } from '../koa-build-fixture.ts';
 import { postTool, realFixture, writeSession, type Real } from '../koa-program-fixture.ts';
+import type { LoopSample } from '../koa-loop.ts';
 import type { MetricsSample, Observation } from '../koa-records.ts';
+import { sharedFixture } from '../koa-shared-fixture.ts';
+import { newTopicId } from '../records.ts';
 
 const cases = ['A', 'B', 'C', 'D'] as const;
 const modes = ['applied', 'frame'] as const;
 type Case = typeof cases[number];
 type Mode = typeof modes[number];
 type Counters = Record<'bytes' | 'highWater' | 'resets' | 'cursors' | 'caps', number>;
-type Line = { samples: MetricsSample[]; observations: Observation[]; view?: string; flushes: number; subscribers: number } & Counters;
+type Line = { type: 'metrics'; samples: MetricsSample[]; observations: Observation[]; view?: string; flushes: number; subscribers: number } & Counters;
 type Run = Line[];
 const streaming: Real['replies'] = [{ chunks: Array.from({ length: 400 }, (_, i) => ` Part${String(i).padStart(3, '0')}`), delayMs: 10 }];
 const child: Real['replies'] = [
@@ -21,7 +24,8 @@ const child: Real['replies'] = [
 ];
 const repeats = 20, trials = 6;
 const ready = "!document.querySelector('#field').inert && !document.querySelector('#scroll').inert";
-const read = async (path: string): Promise<Run> => (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+const readSamples = async (path: string): Promise<(Line | LoopSample)[]> => (await readFile(path, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line));
+const read = async (path: string): Promise<Run> => (await readSamples(path)).filter(sample => sample.type === 'metrics');
 
 async function run(browser: Browser, file: string, scenario: Case, mode: Mode) {
   const hooks: (() => unknown)[] = [];
@@ -288,7 +292,52 @@ assert.ok(path);
 const out = resolve(path);
 await mkdir(out, { recursive: true });
 if (process.env.KOA_MEASURE_CASE === 'E') await burst(out);
-else await measure(out);
+else if (process.env.KOA_MEASURE_CASE === 'S') {
+  const one = await sharedLoop(out, 1), seven = await sharedLoop(out, 7);
+  const ceiling = Math.max(16, 2 * one.p99);
+  const pass = seven.p99 <= ceiling && seven.max <= 100;
+  const report = [
+    `1 tree: p50=${one.p50.toFixed(2)} ms p99=${one.p99.toFixed(2)} ms max=${one.max.toFixed(2)} ms`,
+    `7 trees: p50=${seven.p50.toFixed(2)} ms p99=${seven.p99.toFixed(2)} ms max=${seven.max.toFixed(2)} ms`,
+    `Budget: p99 <= ${ceiling.toFixed(2)} ms, max <= 100 ms: ${pass ? 'PASS' : 'FAIL'}`,
+  ].join('\n') + '\n';
+  await writeFile(join(out, 'shared-loop.txt'), report);
+  process.stdout.write(report);
+  if (!pass) process.exitCode = 1;
+} else await measure(out);
+
+async function sharedLoop(out: string, count: number) {
+  console.log(`RUN S-${count}`);
+  const hooks: (() => unknown)[] = [];
+  try {
+    const topic = newTopicId();
+    const work = Array.from({ length: count }, () => ({ ...streaming[0], gate: 'work', tools: [postTool(topic, 'Measured')] }));
+    const done = Array.from({ length: count }, () => ({ text: '' }));
+    const fx = await sharedFixture({ after: hook => { hooks.push(hook); } }, [...work, ...done], count);
+    const files = Array.from({ length: count }, (_, i) => join(out, `S-${count}-${i + 1}.jsonl`));
+    const roots = await Promise.all(files.map((metrics, i) => fx.attach(i + 1, { metrics, topic })));
+    const cursors = roots.map(root => root.state.records.length);
+    const sent = await Promise.all(roots.map(root => root.call('prompt', { text: 'Stream the reply', mode: 'prompt', attachments: [] })));
+    for (const result of sent) assert.equal(result.status, 200, result.text);
+    await pollUntil(() => fx.provider.requests.length === count, 5000, 'all shared turns to reach the provider');
+    const started = await Promise.all(roots.map((root, i) => root.until(ofType('state', record => record.turn !== undefined), cursors[i])));
+    const readLoop = async () => (await readSamples(files[0])).filter(sample => sample.type === 'loop');
+    const before = (await readLoop()).length;
+    await pollUntil(async () => (await readLoop()).length > before, 3000, 'the start of the measurement interval');
+    const start = (await readLoop()).length;
+    fx.provider.release('work');
+    await Promise.all(roots.map((root, i) => root.until(ofType('state', record => record.turn === undefined), root.state.records.indexOf(started[i]) + 1)));
+    const samples = (await readLoop()).slice(start);
+    assert.ok(samples.length > 0, 'the shared host sent no loop samples');
+    await pollUntil(() => fx.provider.requests.length === 2 * count, 5000, 'all shared turns to finish their posts');
+    assert.deepEqual(fx.provider.violations, []);
+    return {
+      p50: stats(samples.map(sample => sample.p50))!.median,
+      p99: Math.max(...samples.map(sample => sample.p99)),
+      max: Math.max(...samples.map(sample => sample.max)),
+    };
+  } finally { for (const close of hooks.reverse()) await close(); }
+}
 
 async function measure(out: string) {
 const started = performance.now();

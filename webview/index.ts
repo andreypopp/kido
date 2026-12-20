@@ -11,8 +11,15 @@ import type { components } from "./ko-api.d.ts";
 export type Surface = components["schemas"]["Surface"];
 type RootSet = Extract<components["schemas"]["StatusReport"], { type: "set" }>;
 export type RootStatus = RootSet extends infer T ? T extends RootSet ? Omit<T, "id" | "type"> : never : never;
-type StatusLine = Extract<components["schemas"]["ServeOut"], { type: "surface" | "supported" }>;
-type Options = { ko?: string; target?: "pane" | "browser"; timeoutMs?: number };
+type StatusLine = components["schemas"]["ServeStatus"];
+export type Remote = {
+  serve(socket: string): void;
+  onStatus(listener: (line: StatusLine) => void): void;
+  onEnd(listener: () => void): void;
+  show(path: string): void;
+  hide(): void;
+};
+type Options = { ko?: string; target?: "pane" | "browser" | Remote; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string };
 
 export type Webview = {
   readonly url?: string;
@@ -38,13 +45,23 @@ function stderrTail(child: ChildProcess): () => string {
   return () => text;
 }
 
+let privateDirs: Set<string> | undefined;
+
 export function webview(server: Server, options: Options & { target: "browser" }): Promise<Webview>;
 export function webview(server: Server, options?: Options): Promise<Webview | null>;
 export async function webview(server: Server, options: Options = {}): Promise<Webview | null> {
+  const env = options.env ?? process.env;
+  const { cwd } = options;
   const timeoutMs = options.timeoutMs === undefined ? 5000 : options.timeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw new Error("timeoutMs must be a positive timer duration");
   const dir = mkdtempSync(join(tmpdir(), "kido-webview-"));
   chmodSync(dir, 0o700);
+  if (!privateDirs) {
+    const live = privateDirs = new Set<string>();
+    process.on("exit", () => { for (const dir of live) try { rmSync(dir, { recursive: true, force: true }); } catch {} });
+  }
+  const live = privateDirs;
+  live.add(dir);
   const socketPath = join(dir, "webview.sock");
   const sockets = new Set<Socket>();
   const track = (socket: Socket) => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); };
@@ -80,6 +97,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   };
   const transport = options.target === "browser"
     ? { kind: "browser" as const, listener: Object.assign(createServer(), { httpAllowHalfOpen: true }), sockets: new Set<Socket>(), responses: new Set<ServerResponse>(), url: "" }
+    : typeof options.target === "object" ? { kind: "remote" as const, remote: options.target }
     : { kind: "pane" as const, restart: undefined as ReturnType<typeof setTimeout> | undefined };
   const ko = options.ko ?? "ko";
   let supported = transport.kind === "browser";
@@ -101,12 +119,24 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     supported = value;
     if (!closed) events.emit("supported", value);
   };
+  const acceptStatus = (value: StatusLine): boolean => {
+    if (value?.type === "surface") {
+      if (value.surface?.type !== "terminal" && value.surface?.type !== "page") return false;
+      const first = surface === undefined;
+      surface = value.surface;
+      if (transport.kind === "pane" && first && surface.type === "page") watchLifetime();
+      return false;
+    }
+    if (!surface || value?.type !== "supported" || typeof value.supported !== "boolean") return false;
+    setSupported(value.supported);
+    return true;
+  };
   const deadline = (ms: number, fail: () => void) => {
     const timer = setTimeout(fail, Math.max(0, ms));
     return () => clearTimeout(timer);
   };
   const command = (executable: string, args: string[], stdio: "ignore" | ["ignore", "inherit", "pipe"] | ["pipe", "ignore", "pipe"], budget = timeoutMs, input?: string) => new Promise<void>((resolve, reject) => {
-    const child = spawn(executable, args, { stdio });
+    const child = spawn(executable, args, { stdio, env, cwd });
     const stderr = stderrTail(child);
     child.stdin?.on("error", () => {});
     if (input !== undefined) child.stdin?.end(input);
@@ -128,14 +158,14 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   let inboxBackoff = 0;
   const answered = new Map<string, components["schemas"]["StreamRequest"]["type"]>();
   const panePath = () => {
-    const pane = process.env.KO_PANE;
+    const pane = env.KO_PANE;
     if (!pane) throw new Error("webview pane API requires KO_PANE");
     return `/panes/${pane}`;
   };
   const openInbox = () => {
     if (closed) throw new Error("webview is closed");
     if (transport.kind === "browser" || inbox || inboxRestart) return;
-    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"], env, cwd });
     inbox = child;
     own(child, "bridge", () => { void stop(child); });
     child.stdin.on("error", () => {});
@@ -170,17 +200,19 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     if (transport.kind === "browser") {
       transport.listener.close();
       for (const socket of transport.sockets) socket.destroy();
-    } else if (transport.restart) clearTimeout(transport.restart);
+    } else if (transport.kind === "pane" && transport.restart) clearTimeout(transport.restart);
     for (const record of children.values()) record.cancel();
     server.close();
     for (const socket of sockets) socket.destroy();
     server.off("connection", track);
     rmSync(dir, { recursive: true, force: true });
-    process.stdin.off("data", consume); process.stdin.off("end", end);
-    if (surface?.type === "page") process.stdin.pause();
-    events.removeAllListeners(); process.off("exit", cleanup);
+    live.delete(dir);
+    if (transport.kind === "pane") {
+      process.stdin.off("data", consume); process.stdin.off("end", end);
+      if (surface?.type === "page") process.stdin.pause();
+    }
+    events.removeAllListeners();
   };
-  process.once("exit", cleanup);
   try {
     await new Promise<void>((resolve, reject) => {
       const fail = (error: Error) => { cancelDeadline(); server.off("error", fail); reject(error); };
@@ -259,11 +291,27 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       if (!address || typeof address === "string") throw new Error("missing browser listener address");
       port = address.port; transport.url = `http://127.0.0.1:${port}/`;
     } catch (error) { await closeServer(); cleanup(); throw error; }
+  } else if (transport.kind === "remote") {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const cancel = deadline(timeoutMs, () => reject(new Error("webview readiness timed out")));
+        transport.remote.onStatus(line => {
+          if (!closed && acceptStatus(line)) { cancel(); resolve(); }
+        });
+        transport.remote.onEnd(() => {
+          cancel();
+          end();
+          reject(new Error("webview link ended before supported"));
+        });
+        try { transport.remote.serve(socketPath); }
+        catch (error) { cancel(); reject(error); }
+      });
+    } catch (error) { await closeServer(); cleanup(); throw error; }
   } else {
     const pane = transport;
     const start = (initial: boolean) => new Promise<boolean>((resolve, reject) => {
       if (closed) { resolve(false); return; }
-      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe" });
+      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe", env, cwd });
       let ready = false, ended = false;
       let failure: Error | undefined;
       const stderr = stderrTail(bridge);
@@ -288,15 +336,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       lines.on("line", line => {
         let value: StatusLine;
         try { value = JSON.parse(line); } catch { return; }
-        if (value?.type === "surface") {
-          if (value.surface?.type !== "terminal" && value.surface?.type !== "page") return;
-          const first = surface === undefined;
-          surface = value.surface;
-          if (first && surface.type === "page") watchLifetime();
-          return;
-        }
-        if (!surface || !value || value.type !== "supported" || typeof value.supported !== "boolean") return;
-        setSupported(value.supported); ready = true; cancelDeadline(); resolve(true);
+        if (acceptStatus(value)) { ready = true; cancelDeadline(); resolve(true); }
       });
       bridge.once("error", error => end(null, error)); bridge.once("close", code => end(code));
     });
@@ -331,6 +371,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
         if (closed) throw new Error("webview is closed");
         if (shown && shown.path === path) return;
         if (transport.kind === "browser") await command(process.platform === "darwin" ? "open" : "xdg-open", [`${transport.url.slice(0, -1)}${path}`], "ignore");
+        else if (transport.kind === "remote") transport.remote.show(path ?? "/");
         else {
           if (!process.stdout.isTTY) throw new Error("webview.show requires a TTY on stdout");
           await command(ko, ["webview", "enter", ...(path === undefined ? [] : ["--path", path])], ["ignore", "inherit", "pipe"]);
@@ -345,7 +386,9 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       action = action.catch(() => {}).then(async () => {
         if (closed) throw new Error("webview is closed");
         if (!shown) return;
-        await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"]); shown = undefined;
+        if (transport.kind === "remote") transport.remote.hide();
+        else await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"]);
+        shown = undefined;
       });
       return action;
     },
@@ -367,7 +410,10 @@ export async function webview(server: Server, options: Options = {}): Promise<We
           } else {
             if (inbox) await stop(inbox);
             await action.catch(() => {});
-            if (surface?.type !== "page" && leave && shown && Date.now() < until) await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"], until - Date.now()).catch(() => {});
+            if (surface?.type !== "page" && leave && shown && Date.now() < until) {
+              if (transport.kind === "remote") transport.remote.hide();
+              else await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"], until - Date.now()).catch(() => {});
+            }
             await Promise.all([...children.keys()].map(child => new Promise<void>(resolve => {
               const cancelDeadline = deadline(until - Date.now(), () => { void stop(child).then(resolve); });
               child.once("close", () => { cancelDeadline(); resolve(); }); child.stdin?.end();

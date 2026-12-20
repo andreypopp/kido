@@ -33,7 +33,7 @@ export async function watchRun(o: RunInput, args: string[],
   let builtGeneration = 0;
   const entry = resolve(o.root, o.entry);
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
-  const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs, ...config.declarations];
+  const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs.map(({ path }) => path), ...config.declarations];
   const { candidateHtml } = o;
   const updateInputs = [candidateHtml, join(o.root, "tsconfig.json")];
   async function build() {

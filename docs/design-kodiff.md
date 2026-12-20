@@ -29,6 +29,12 @@ comment text only as text nodes.
 
 - `kodiff/git.ts` is the one module that runs git.
 - `kodiff/agents.ts` is the one module that runs `ko`.
+- `kodiff/editor.ts` owns the editor floats' state, the draft file
+  and the preview files; it reads files but runs no process.
+  `webview/editor-float.ts` holds the editor rules that koa has too
+  (the editor setting order, the float's place and size, the draft
+  file's name and mode), as pure functions, so koa can import them
+  later; koa does not use it yet.
 - `kodiff/records.ts` and `kodiff/review.ts` use no Node and no DOM
   global; the program and the page import them. `review.ts` owns
   every operation on the review, so the program and the page apply
@@ -134,7 +140,8 @@ current review, which the page takes. After each `PUT /review` the
 program sends a `review` event on `/events`, and each other page
 loads `/state`. Thus a page that loads again and a second client of
 the same pane show the same review. The composer's text is page state
-and is lost with its page.
+and is lost with its page, except a draft that an editor float holds
+("The composer's habits").
 
 **`/file` serves only the entries of the diff**, by index: a side
 from its blob, or, for the new side of a working-tree diff, from the
@@ -197,7 +204,10 @@ routes; `ko` itself adds the pane's identity headers. kodiff uses
 existing routes only, through `ko api`, each with a deadline of 5 s:
 `GET /prompt/resolve` for the candidates, `GET /layout` for the
 pane's window and each agent's state, `GET /panes/{id}` for the
-pane's parent, and `POST /prompt` to send. The shapes come from
+pane's parent, and `POST /prompt` to send. The editor floats use
+`GET` and `PUT /layout` to place a float, `GET /client` as a stream
+to follow it, and `DELETE /panes/{id}` only on the float that it
+created. An editor opens only from a host pane, not in a runtime. The shapes come from
 `webview/ko-api.d.ts`. A runtime pane can use them: the runtime gate
 of `ko_server/src/state/runtime_ops.rs` names them. Outside a pane the
 list is unavailable and the menu has Copy only.
@@ -261,8 +271,9 @@ breaks it. The design's answers to the libraries' gaps:
   top of the viewport, and kodiff can only ask for a target. A row
   that must keep its place is asked for as a `line` target with an
   offset, never a `position`: the library resolves a line target from
-  its own layout until it settles, and subtracts the sticky header
-  from a `position` only when it is not clamped. A target asked for
+  its own layout until it settles. The library's sticky headers are
+  off: kodiff draws the current file's header in its own head
+  ("The heads"). A target asked for
   while the layout is dirty (after `setOptions` or `setItems`) cannot
   resolve and is dropped, so a layout change renders once before its
   target. `onPostRender` runs inside the library's frame, which still
@@ -380,7 +391,8 @@ require of a copy.
 
 ## The page
 
-- **Sizes follow the terminal font** (user). The code is at
+- **Sizes follow the terminal font** (user). The fonts are the
+  library's `--prose` and `--code`. The code is at
   `--ko-font-size`, and every other size derives from it: the
   component library's `webview/ui/tokens.css` defines one design px
   as a 13th of the code size, and the token block at the top of
@@ -436,9 +448,9 @@ require of a copy.
   the stacked layout (the layout that applies, after the 700 rule);
   `page/page.ts` holds these widths in one table. So the layout
   and the column change at the same number of characters at each
-  font size. A file's header keeps `--toolbar` free from 560 design
-  px; under it the header has no room for both, and its controls
-  stay whole.
+  font size. The diff's head keeps `--toolbar` free from 560 design
+  px; under it the head has no room for both, and its controls stay
+  whole. The one-row headers under the head take the full width.
 - **The tree's column** (user). The page derives one presentation
   from the width, the layout, `review.tree` and whether the floating
   tree is open: a column, hidden, or hidden and open. "Hidden because
@@ -472,6 +484,30 @@ require of a copy.
   from it; it restores again when the library's measurements of the
   new width arrive, then takes a new stable anchor. The bounds of
   the scroll can clamp it.
+- **The heads** (user and the designer; NOTES.md, "The sync with
+  Koa's decisions"). The tree's column and the diff each have a head
+  of Kido's `--ko-header-height` (40 px at every font size), so
+  their content shares the centre line of the pane's strip, as Koa's.
+  The tree's head has the source as a title in the prose font; the
+  error pages have the same head. The diff's head (`#diff-head`,
+  outside the scroller) shows the whole header of the current file:
+  the last file whose header row has gone fully under the head. So a
+  name never shows twice and the title changes in one frame, with no
+  push. The first file's header row is behind the head, and its first
+  code line starts at the head's bottom. The other files' headers are
+  one-row rows that scroll; one renderer makes the head and the rows,
+  and the current file's row slot is empty. The tree's current row
+  is the head's file at every scroll position. A head with content
+  behind it has Koa's line and gradient (`topics-list.css`): the
+  diff's when the diff is not at its top, the tree's under the filter
+  when the list is not at its top. The cursor on the current file's
+  header is drawn on the head. The floating tree keeps a compact
+  head: it has no strip to align with. The room for the toolbar is
+  one value in every pane, because the page cannot know its pane's
+  kind.
+- **One chevron.** Koa's glyph "‹" turned about its ink's centre is
+  the fold, the tree's folders, the Send arrow and the column arrow;
+  no control draws its own (NOTES.md, "One chevron").
 - **The file header** (the designer): from the left, the fold
   chevron and the status letter in fixed slots, the path, `+n −n`,
   Viewed, the comment button with room for a two-digit count, and,
@@ -485,7 +521,7 @@ require of a copy.
   button keeps it as its label. Nothing is right-aligned, and
   `--toolbar` stays free of controls.
 - **Nothing moves under the reader.** Opening a file composer that is
-  fully visible below its sticky header does not scroll. Otherwise it
+  fully visible below the head does not scroll. Otherwise it
   scrolls only far enough to show the composer. A key that only asks a
   question (Escape with text in the composer) keeps the composer's
   height. A save keeps the composer until the saved review's comment
@@ -493,10 +529,10 @@ require of a copy.
   the cursor back without a scroll; where the composer's removal
   shrinks content above the viewport, the library's anchor keeps the
   top row at its screen y. Keyboard movement keeps four code
-  rows above the cursor, below the sticky header, and four below it.
+  rows above the cursor, below the head, and four below it.
   Movement inside this band does not scroll. Movement into its margin
   scrolls the least distance that restores the band, bounded by the
-  diff's ends. A row taller than the band aligns below the header.
+  diff's ends. A row taller than the band aligns below the head.
   Pointer selection does not use this margin. `r`, `s` and an expanded
   gap keep a row at its
   viewport y where the scroll range permits: the cursor's row for `r`
@@ -570,6 +606,29 @@ require of a copy.
   row not measured; the cursor goes to the first row of any kind
   (header, comment, gap, line) in the band. They are diff keys only,
   so in the composer they keep their text meaning.
+- **Control-C is Escape** (user). The page prevents every plain
+  Control-C keydown from its first script, also on an error page,
+  so Kido.app never sends it to the terminal (design-app.md,
+  "Webview panes"): kodiff quits on `SIGINT`, and the comments that
+  are not sent would go without the question of `q`. `binding` gives
+  it the action of the mode's Escape, with koa's test of the key
+  (design-koa.md, "Views"), and the `?` card has no row for it. A held
+  Control-C does not discard a composer's text, as a held Escape does
+  not. `q` stays the one way out.
+- **The page does not move.** The document does not scroll and does
+  not rubber-band (`overflow:hidden`, `overscroll-behavior:none` on
+  the root, as koa's page). Each scroller contains its overscroll:
+  the diff (`#diff`, which the diff library scrolls itself), the
+  tree library's virtual list in its shadow root (in the column and
+  in the floating tree), the `?` card, the composer, the popups and
+  the horizontal scroll bar. An error page scrolls in itself.
+- **The top inset.** Kido.app's `--ko-inset-top` (0 today) moves the
+  page's frame: `#body` starts below it, so the tree's head, the
+  diff's scrollport and its sticky headers move together, and the
+  library's sticky offsets, which are relative to `#diff`, do not add
+  it again. A fixed strip of the page fill covers the inset. The
+  fixed surfaces that do not live in `#body` (the `?` card, the
+  floating tree, the error pages) add the inset themselves.
 - **Ranges.** A range keeps its side in both layouts: in Stacked an
   old-side range whose end is a context line stays on the old side,
   and `s` keeps it. Only a cursor with no range moves to the new side
@@ -582,7 +641,9 @@ require of a copy.
   result, Copy, the close warning) uses one page function, and every
   toast has a lifetime, because it covers content. The page holds
   one message, and the presentation decides the one island that
-  shows it. In the column it is one line drawn over the bottom of
+  shows it. It shows at most three lines, with the whole text as
+  its tooltip, and grows up; its action stays on its first line. In
+  the column it is drawn over the bottom of
   the tree's list, directly above the foot's controls, so it moves
   nothing; in the DOM it follows the foot's controls, so Tab reaches
   its action after the Send arrow. While the tree is hidden and
@@ -591,6 +652,51 @@ require of a copy.
   and, in the accent colour, the count of comments that are not
   sent); the action is a sibling of the button, never in it. Only
   its message is cut; its action stays whole.
+- **Times** use the library's rule (`messageTime` in
+  `webview/ui/date-label.ts`): the time of today, else the date and
+  the time. Each is a `<time>` with the exact local date and time as
+  its tooltip.
+- **The accent says where keys go** (NOTES.md, "The marks when keys
+  go elsewhere"). `body[data-keys]` is `diff` or `composer` only while
+  the document has the focus and the mode sends keys there; the
+  page derives it from `document.hasFocus()` and the mode, not from
+  the DOM focus alone, on each mode change and window focus or blur.
+  Without it the cursor's lines and the composer's bar are the
+  secondary colour. Nothing moves. A saved comment's bar stays in
+  the accent: it marks the comment.
+- **The composer's habits** are Koa's (design-koa.md), only in
+  Kido.app, where the bridge exists:
+  - Cmd-O follows Kido's `koComposer` contract (design-app.md,
+    "Webview panes"). With a selection in the diff it quotes it
+    into the composer, at the end of the text, as Markdown `>` lines;
+    with no composer it opens one at the cursor first. A locked draft
+    does not change.
+  - Control-G opens the composer's text in an editor float, with
+    Koa's rules: a child float of the pane, centred over it, the
+    editor setting order, the draft locked while the editor runs, the
+    same float for a repeated press, and only a changed text of an
+    editor that exits 0 replaces the draft; it never saves or sends.
+    The page names itself with an `opener` token, which it keeps with
+    the draft and its target in `localStorage` under the pane, with the
+    program's run id from `/state`. A new web view of the same pane
+    and run (a reload, or Kido releasing the page) restores the draft,
+    shows and focuses it, and only then takes the result; a record of
+    another run is dropped. A request with an uncertain end keeps the
+    opener and is retried within a bound. The program holds the
+    editor's state (idle, editing, finished) until that opener
+    acknowledges the result; another opener gets 409. The program
+    follows the float through `ko api --stream /client` and removes
+    its float and its private draft directory; `q` waits for that.
+  - A file header's path is a link, shown only on hover. It opens
+    the file of the working tree in an editor float, at the cursor's
+    line when the cursor is in that file. The float stays open when
+    the editor fails. A binary file opens Quick Look through
+    `window.ko.preview`, from a token that the program gives for
+    that file only, for 60 s. A patch from stdin has no links.
+- **The Send menu** shows an agent's state as the library's dot:
+  green for working, the warning colour for waiting, none for idle;
+  the word is its label. A pending send has no mark of its own: the
+  disabled button is the mark.
 - **Close.** `q` with comments that are not sent arms a 3 s deadline;
   a second `q` that is not a key repeat closes. The Send button does
   nothing while the composer is open.
@@ -693,7 +799,8 @@ Playwright's WebKit) downloads.
   kodiff and runs the installed `kodiff --help`.
 
 kodiff signals only its own children: a `ko api` call at its
-deadline through `ChildProcess.kill`, and a git call through
+deadline and its stream of `/client` at the end of an edit through
+`ChildProcess.kill`, and a git call through
 `execFile`'s timeout of 10 s. Lint refuses `process.kill(` in
 `kodiff/`.
 

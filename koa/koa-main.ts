@@ -1,8 +1,7 @@
 
 import { enableCompileCache } from "node:module";
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, stat, writeFile } from "node:fs/promises";
+import { appendFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
@@ -17,8 +16,8 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 
-import { bind, refuse, type Access, type Api, type PickerScope, type Program, type Scope } from "./koa-program.ts";
-import { onInit, refresh, restart, stop, UsageError, type StopReason } from "../webview/app/app.ts";
+import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
+import { onInit, refresh, restart, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -37,8 +36,9 @@ import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
-import { apiArgs } from "./runtime-exec.ts";
+import { apiCallSync } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
+import { watchLoop } from "./koa-loop.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import { alive, clearPrompts, commandList, createTree, hostFacts, listSessions, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
@@ -64,10 +64,22 @@ void [thinkingLevelsMatch, commandSourcesMatch, statsMatch];
 
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
-const resumeToken = process.env.OSC7577_TOKEN;
-delete process.env.OSC7577_TOKEN;
 
-onInit({ options: {
+function signalOf(args: readonly unknown[]): AbortSignal {
+  const signal = args.at(-1);
+  if (!(signal instanceof AbortSignal)) throw new Error('RPC has no signal');
+  return signal;
+}
+
+export function run<K extends keyof Rpc>(name: K, scope: Scope, ...args: Parameters<Rpc[K]>): ReturnType<Rpc[K]> {
+  return program(signalOf(args)).run(name, scope, ...args);
+}
+
+export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope, ...args: Parameters<PickerRpc[K]>): ReturnType<PickerRpc[K]> {
+  return program(signalOf(args)).runPicker(name, scope, ...args);
+}
+
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -78,28 +90,19 @@ onInit({ options: {
   "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
-} }, async (args, { view, argv }) => {
+} }, async (args, { view, argv, env, cwd, pid, tty, write, taken, stop }) => {
+
+  const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
   const reportResume = (body: string) => {
     if (!resumeToken || !terminalReporter) return;
-    const payload = `pid=${process.pid}:time=${Math.floor(Date.now() / 1000)}:${body}`;
+    const payload = `pid=${pid}:time=${Math.floor(Date.now() / 1000)}:${body}`;
     if (Buffer.byteLength(payload) + 69 > 4096) return;
-    process.stdout.write(`\x1b]7577;${payload}:mac=${createHash('sha256').update(payload + ':' + resumeToken).digest('hex')}\x1b\\`);
+    write(`\x1b]7577;${payload}:mac=${createHash('sha256').update(payload + ':' + resumeToken).digest('hex')}\x1b\\`);
   };
-  process.stderr.on("error", () => {});
-  process.stdout.on("error", () => {});
-  const facts = hostFacts(process.env);
-  let crashed = false;
-  process.on("uncaughtException", error => {
-    if (crashed) return;
-    crashed = true;
-    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-    if (process.stdout.isTTY && facts.pane && facts.ko) { try { spawnSync(facts.ko, apiArgs("PATCH", `/panes/${facts.pane}`, { close: "keep" }), { input: JSON.stringify({ close: "keep" }), timeout: 2000, stdio: ["pipe", "ignore", "ignore"] }); } catch {} }
-    process.exit(1);
-  });
-  const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
-  delete process.env.KOA_RELOAD;
+  const facts = hostFacts(env, cwd);
+  const reloaded = taken.KOA_RELOAD === undefined ? undefined : Number(taken.KOA_RELOAD);
   if (args.session !== undefined && args.fork !== undefined) throw new UsageError("--session and --fork conflict");
   const browser = view.url !== undefined;
   const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
@@ -110,13 +113,14 @@ onInit({ options: {
     : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
     : args.resume && id === undefined ? undefined
     : args.continue ? { type: 'continue' } : { type: 'new', id };
-  const metricsMode = process.env.KOA_METRICS_MODE;
-  const metricsFile = args.metrics;
+  const metricsMode = env.KOA_METRICS_MODE;
+  const metricsFile = args.metrics && resolve(cwd, args.metrics);
   if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new UsageError("KOA_METRICS_MODE requires applied, frame or probe");
   if (metricsMode && !metricsFile) throw new UsageError("KOA_METRICS_MODE requires --metrics");
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
+  if (metricsFile) await writeFile(metricsFile, "");
   const uploadLifetime = randomUUID();
-  if (process.stdout.isTTY) process.stdout.write('\x1b]0;koa\x1b\\');
+  if (tty) write('\x1b]0;koa\x1b\\');
   const restartArgs = (file: string | undefined) => {
     if (file === undefined) return [...argv];
     const kept: string[] = [];
@@ -150,8 +154,8 @@ onInit({ options: {
     lifetime.signal.throwIfAborted();
     const sdk = await loadSdk(packageRoot);
     lifetime.signal.throwIfAborted();
-    const agentDir = sdk.pi.getAgentDir(), configured = process.env.PI_CODING_AGENT_SESSION_DIR;
-    const sessionDirectory = configured ? resolve(configured.replace(/^~(?=\/|$)/, homedir())) : sdk.pi.SettingsManager.create(process.cwd(), agentDir).getSessionDir();
+    const agentDir = sdk.pi.getAgentDir(), configured = env.PI_CODING_AGENT_SESSION_DIR;
+    const sessionDirectory = configured ? resolve(cwd, configured.replace(/^~(?=\/|$)/, homedir())) : sdk.pi.SettingsManager.create(cwd, agentDir).getSessionDir();
     return { sdk, packageRoot, agentDir, sessionDirectory };
   };
   let pendingPi: { packageRoot: Promise<string>; settings: ReturnType<typeof loadPi> } | undefined;
@@ -163,8 +167,7 @@ onInit({ options: {
   const root = () => active().tree.root;
   const dir = mkdtempSync(join(tmpdir(), `koa-${process.pid}-`));
   const removeDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } };
-  process.once("exit", removeDir);
-  teardown.push(() => { removeDir(); process.off("exit", removeDir); });
+  teardown.push(() => rm(dir, { recursive: true, force: true }));
   const skillPath = join(dir, "skills");
   mkdirSync(join(skillPath, "ko"), { recursive: true });
   writeFileSync(join(skillPath, "ko/SKILL.md"), koSkill);
@@ -181,9 +184,16 @@ onInit({ options: {
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
   const attached = attachments(join(dir, "attachments"));
-  const previews = pathPreviews();
+  const previews = pathPreviews(facts);
   teardown.push(() => attached.close());
   let metricsWrites: Promise<void> | undefined;
+  const appendMetric = (file: string, value: object) => {
+    const line = JSON.stringify(value) + "\n";
+    const write = (metricsWrites ?? Promise.resolve()).then(() => appendFile(file, line));
+    metricsWrites = write.catch(() => {});
+    return write;
+  };
+  if (metricsFile) teardown.push(watchLoop(sample => background(appendMetric(metricsFile, sample))));
     let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
@@ -214,7 +224,7 @@ onInit({ options: {
         })());
       } else if (mode === "status") {
         const encoded = Buffer.from(cleanLine(question ?? rootReport.message, 2048)).toString("base64");
-        process.stdout.write(`\x1b]7501;state=${question ? "blocked" : rootReport.state}:app=koa${question ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}\x1b\\`);
+        write(`\x1b]7501;state=${question ? "blocked" : rootReport.state}:app=koa${question ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}\x1b\\`);
       }
     };
     const publishDialogs = () => { for (const agent of active().tree.all()) agent.view.publish(true); publishRoot(); };
@@ -250,7 +260,7 @@ onInit({ options: {
             if (agent.extension !== extension || scopeGeneration !== generation) { delay = 0; continue; }
             if (agent.stopping || stopping()) return;
             if (!result.ok) {
-              delay = reconnectBackoff(delay);
+              delay = reconnectBackoff(delay, env);
               await setTimeout(delay, undefined, { ref: false, signal: lifetime.signal });
               continue;
             }
@@ -302,7 +312,7 @@ onInit({ options: {
       return createView({
         root: first ? () => loaded?.tree.topicModels : undefined,
         sessionEntryToContextMessages: entry => active().sdk.pi.sessionEntryToContextMessages(entry),
-        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? args.name : place.name, cwd: first ? process.cwd() : place.cwd, home: homedir(),
+        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? args.name : place.name, cwd: first ? cwd : place.cwd, home: homedir(),
         agent: () => { const agent = agentRef(); if (!agent?.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime, extension: agent.extension }; },
         compose: (own) => {
           const agent = agentRef();
@@ -318,7 +328,7 @@ onInit({ options: {
         status: (value, message, dialog) => {
           if (first) {
             if (value === "clear") {
-              if (view.surface?.type !== "page") process.stdout.write("\x1b]7501;state=clear\x1b\\");
+              if (view.surface?.type !== "page") write("\x1b]7501;state=clear\x1b\\");
             } else { rootReport = { ...rootReport, state: value, message, question: dialog }; publishRoot(); }
           }
         },
@@ -329,14 +339,14 @@ onInit({ options: {
             rosterRoot = { id: own.sessionId, name: own.name, extension }; invalidateRows();
           }
           if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
-            const argv = ['koa', ...restartArgs(own.sessionFile)], cwd = process.cwd();
+            const argv = ['koa', ...restartArgs(own.sessionFile)];
             if (argv.length <= 64 && [...argv, cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
               reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(cwd).toString('base64')}`);
               reportedSession = own.sessionFile;
             }
           }
           rootReport.title = `koa - ${own.name} - ${basename(own.cwd)}`;
-          if (view.surface?.type !== "page") process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
+          if (view.surface?.type !== "page") write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
           if (view.surface?.type === "page") publishRoot();
         },
         closed: stopping,
@@ -366,7 +376,7 @@ onInit({ options: {
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = (pi: Awaited<ReturnType<typeof loadPi>>) => createTree({
-      ...pi, name: args.name, model: args.model, runtime: args.runtime, cwd: process.cwd(), facts, browser, pathEditor, skillPath, rootView,
+      ...pi, name: args.name, model: args.model, runtime: args.runtime, facts, browser, pathEditor, skillPath, rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -439,7 +449,7 @@ onInit({ options: {
       const start = file === undefined ? selection : { type: 'session', file } as const;
       v.life = { type: start ? 'starting' : 'picking' }; v.resetSession(); v.newSessionScope(); v.publish(true);
       if (!start) {
-        const packageRoot = piPackage(args.pi, process.env.PATH ?? '');
+        const packageRoot = piPackage(args.pi, env.PATH ?? '', cwd);
         const settings = packageRoot.then(loadPi);
         pendingPi = { packageRoot, settings };
         try { await settings; }
@@ -450,11 +460,10 @@ onInit({ options: {
       }
       try {
         if (!loaded) {
-          const packageRoot = pendingPi?.packageRoot ?? piPackage(args.pi, process.env.PATH ?? '');
+          const packageRoot = pendingPi?.packageRoot ?? piPackage(args.pi, env.PATH ?? '', cwd);
           const [pi, commands] = await Promise.all([pendingPi?.settings ?? packageRoot.then(loadPi), packageRoot.then(commandCatalog)]);
-          const fd = findFd(process.env.KOA_FD, pi.agentDir, process.env.PATH ?? "");
+          const fd = findFd(env.KOA_FD, pi.agentDir, env.PATH ?? "", cwd);
           if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
-          if (metricsFile) await writeFile(metricsFile, "");
           lifetime.signal.throwIfAborted();
           loaded = { ...pi, tree: buildTree(pi), fd, ...commands };
         }
@@ -711,7 +720,7 @@ onInit({ options: {
         const bang = bashCommand(query.text), owner = agent.session, ownerSession = v.state.sessionId;
         const signal = AbortSignal.any([requestSignal, lifetime.signal, v.sessionStop, ...(bang ? [AbortSignal.timeout(2000)] : [])]);
         const { fd, catalog, completion } = active();
-        const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), 'ko', signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, signal, agents: async token => {
+        const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), facts.ko ?? 'ko', env, signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, env, signal, agents: async token => {
           const rows = (await agent.extension?.scope(0))?.rows ?? [];
           return agentCompletionItems(rows, rows, token);
         }, commands: async () => {
@@ -849,17 +858,18 @@ onInit({ options: {
           input = wholePath(path);
         } else input = value.text;
         const text = typeof input === "string" ? input : input.path;
-        const self = process.env.KO_PANE;
+        const self = facts.pane;
         if (!pathEditor || !self) return { type: "warning", text: `${text}: cannot open an editor here` };
         const context = await agent.extension?.completionContext(AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(5000)])) ?? { type: 'unavailable' as const };
         if (signal.aborted || !valid()) throw refuse("the session changed", { kind: 'stale' });
-        return openPathEditor(input, context, active().agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
+        return openPathEditor(input, context, active().agentDir, self, facts, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
       },
       async editorOpen({ agent }, { opener, text }) {
         if (!opener) throw new Error('An opener is required');
         if (edit?.editor.busy() && (edit.agent !== agent || edit.opener !== opener)) throw new Error('The editor is busy');
         if (!edit?.editor.busy()) {
           const editor = koaEditor({
+            facts,
             agentDir: active().agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
             replace: text => { agent.view.state.editor = { id: randomUUID(), text, opener }; agent.view.publish(); },
             notify: (text, level) => agent.view.feed.notify(text, level),
@@ -887,10 +897,7 @@ onInit({ options: {
         const { view, samples, observations } = value;
         if (samples.length > 50 || observations.length > 200) throw new Error('Invalid metrics');
         const agent = view === undefined ? root() : active().tree.resolveView(view)?.agent;
-        const line = JSON.stringify({ type: 'metrics', at: Date.now(), samples, observations, view, ...agent?.view.feed.metrics }) + '\n';
-        const write = (metricsWrites ?? Promise.resolve()).then(() => appendFile(file, line));
-        metricsWrites = write.catch(() => {});
-        await write;
+        await appendMetric(file, { type: 'metrics', at: Date.now(), samples, observations, view, ...agent?.view.feed.metrics });
         return {};
       },
     };
@@ -931,15 +938,15 @@ onInit({ options: {
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
     }
-    bind<Req, PickerReq>({
+    const instance = bind<Req, PickerReq>({
       enter,
       picker: {
         async sessionsList(target, request, signal) {
           const scan = AbortSignal.any([signal, lifetime.signal]);
           const { sdk, sessionDirectory } = target.type === 'picking' ? await target.pi.settings : active();
           scan.throwIfAborted();
-          const cwd = target.type === 'picking' ? process.cwd() : target.agent.session.sessionManager.getCwd();
-          return { rows: await listSessions(sdk, cwd, sessionDirectory, request.scope, scan) };
+          const targetCwd = target.type === 'picking' ? cwd : target.agent.session.sessionManager.getCwd();
+          return { rows: await listSessions(sdk, targetCwd, sessionDirectory, request.scope, scan) };
         },
         sessionsSwitch(target, { path }, signal) {
           if (typeof path !== 'string' || !path) throw new Error('A session path is required');
@@ -983,12 +990,14 @@ onInit({ options: {
         feed.open(subscriber, id, cursor ?? undefined);
       },
     });
-    const show = (supported: boolean) => { if (!stopping() && !supported) process.stdout.write("koa: this client does not show webviews; the page is still served\n"); };
+    const show = (supported: boolean) => { if (!stopping() && !supported) write("koa: this client does not show webviews; the page is still served\n"); };
     view.on("supported", show);
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return { stop: shutdown, restart: () => ({
+    return { value: instance, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
+      if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
+    }, restart: () => ({
       args: restartArgs(rootView.state.sessionFile),
       env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },

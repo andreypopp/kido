@@ -115,11 +115,51 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.deepEqual([selected.height, both.height, focused.height], [plain.height, plain.height, plain.height], 'selection and focus do not change row height');
     return { plain, selected, both, focused };
   });
+  await pin("fixed head and scroll shadow", "production", async page => {
+    const head = page.locator('#diff-head .fh');
+    const scroll = async (top: number) => {
+      await js(page, `(()=>{const view=window.kodiff.view;view.scrollTo({type:'position',position:${top}});view.render(true)})()`);
+      await page.waitForFunction(`window.kodiff.view.getScrollTop()===${top}`);
+      await js(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    };
+    await scroll(0);
+    assert.equal(await head.count(), 1, 'the diff has one fixed file head');
+    assert.equal(await head.getAttribute('data-file'), '0');
+    assert.equal(await page.locator('#diff .fh[data-file="0"]').count(), 0);
+    assert.equal(await page.locator('#diff-head').getAttribute('data-scrolled'), null);
+    const edge = await js<number>(page, 'window.kodiff.view.getScrollTargetRect({type:"item",id:"1"}).top');
+    await scroll(edge - 1);
+    assert.equal(await head.getAttribute('data-file'), '0', 'the old title stays until the next row passes');
+    const remaining = await js<number>(page, "document.querySelector('#diff .fh[data-file=\"1\"]').getBoundingClientRect().bottom-document.querySelector('#diff-head').getBoundingClientRect().bottom");
+    assert.equal(remaining, 1, 'one pixel of the next row remains below the head');
+    assert.equal(await page.locator('#diff-head').getAttribute('data-scrolled'), '');
+    assert.match(await js<string>(page, "getComputedStyle(document.querySelector('#diff-head'),'::after').backgroundImage"), /^linear-gradient/);
+    await scroll(edge);
+    assert.equal(await head.getAttribute('data-file'), '1', 'the new title takes over at the boundary');
+    assert.equal(await page.locator('#diff .fh[data-file="1"]').count(), 0, 'the current header appears only in the head');
+    await scroll(0);
+    assert.equal(await page.locator('#diff-head').getAttribute('data-scrolled'), null);
+    const scroller = page.locator('[data-file-tree-virtualized-scroll]');
+    await scroller.evaluate(node => { node.scrollTop = 0; });
+    await until(page, "!document.querySelector('#tree').hasAttribute('data-scrolled')");
+    await scroller.evaluate(node => { node.scrollTop = 24; });
+    await until(page, "document.querySelector('#tree').hasAttribute('data-scrolled')");
+    await scroller.evaluate(node => { node.scrollTop = 0; });
+    await until(page, "!document.querySelector('#tree').hasAttribute('data-scrolled')");
+    return { edge };
+  });
+  await pin("one chevron glyph", "production", async page => {
+    const glyphs = await js<string[]>(page, `(()=>[...document.querySelectorAll('.fh .fold,.ko-filled-arrow,#column-toggle button'),document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-type="folder"] [data-item-section="icon"]')].map(node=>getComputedStyle(node,node.matches('.ko-filled-arrow')?'::after':'::before').content))()`);
+    assert.ok(glyphs.length >= 4 && glyphs.every(glyph => glyph === '"‹"'), 'all arrows use the ‹ glyph');
+    return glyphs;
+  });
   for (const size of [11, 13, 19.5]) await pin(`scaled layout stability ${size}`, "production", async page => {
     if (size === 19.5) await page.setViewportSize({ width: 1600, height: 800 });
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
     const measure = () => js<{gutters:{side:string;width:number}[];rows:{y:number;height:number;font:number;line:number}[]}>(page, `(()=>{const root=${root};return {gutters:[...root.querySelectorAll('[data-column-number],[data-gutter-buffer]')].map(n=>({side:n.closest('[data-code]')?.getAttribute('data-code'),width:n.getBoundingClientRect().width})),rows:[...root.querySelectorAll('[data-line]')].map(n=>({y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height,font:parseFloat(getComputedStyle(n).fontSize),line:parseFloat(getComputedStyle(n).lineHeight)}))}})()`);
+    const heads = await js<number[]>(page, `(()=>{const probe=document.createElement('div');probe.style.height='var(--ko-header-height)';document.body.append(probe);const height=probe.getBoundingClientRect().height;probe.remove();return [height,...['#diff-head','.source-line'].map(selector=>document.querySelector(selector)?.getBoundingClientRect().height ?? 0)]})()`);
+    assert.deepEqual(heads, [40, 40, 40], 'both heads use the 40 px header token');
     const controlHeights = await js<number[]>(page, `(()=>{const probe=document.createElement('div');probe.style.width='var(--h-control)';document.body.append(probe);const height=probe.getBoundingClientRect().width;probe.remove();return [height,...[...document.querySelectorAll('#review-controls .ko-toggle-word,#send-button button')].map(n=>n.getBoundingClientRect().height)]})()`);
     assert.ok(controlHeights.every(height=>height===controlHeights[0]), 'all controls use the control token');
     await until(page, `!!window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="src/block.ts"]')`, "window.kodiff.tree.getItem('src/block.ts').select();window.kodiff.tree.scrollToPath('src/block.ts',{focus:false})");
@@ -169,30 +209,41 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     return geometry;
   });
   await pin("toast keeps its action visible without moving the page", "production", async page => {
-    await page.route('**/send', route => route.fulfill({ json: { type: 'refused', message: 'Delivery refused: '.repeat(60) } }));
+    const message = 'Delivery refused: '.repeat(60).trimEnd();
+    await page.route('**/send', route => route.fulfill({ json: { type: 'refused', message } }));
     await page.locator('.fh').filter({ hasText: 'src/block.ts' }).getByRole('button', { name: 'Comment on file' }).click();
     await page.getByRole('textbox', { name: 'Comment for the agent' }).fill('Toast layout');
     await page.keyboard.press('Meta+Enter');
     await page.locator('.comment-band').filter({ hasText: 'Toast layout' }).waitFor();
+    const boxes = (selectors: string[]) => js(page, `${JSON.stringify(selectors)}.map(selector=>document.querySelector(selector).getBoundingClientRect().toJSON())`);
+    const column = ['#diff', '#tree', 'footer'];
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await until(page, "!document.body.classList.contains('compact')");
+    const wide = await boxes(column);
     await page.setViewportSize({ width: 440, height: 800 });
     await until(page, "document.body.classList.contains('compact')");
-    const boxes = () => js(page, "['diff'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())");
-    const before = await boxes();
+    const surface = ['#diff', '#tree-button'];
+    const narrow = await boxes(surface);
     await page.getByRole("button", { name: "Open the tree" }).click();
     await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.locator('#toast button').waitFor();
-    assert.deepEqual(await boxes(), before, 'toast does not move the bar or diff');
+    assert.equal(await page.locator('#toast').getAttribute('title'), message, 'toast title exposes the full text');
+    await page.keyboard.press('Escape');
+    await page.locator('#tree-surface #toast').waitFor();
+    assert.deepEqual(await boxes(surface), narrow, 'toast does not move the tree button or diff');
     for (const width of [440, 1200]) {
       await page.setViewportSize({ width, height: 800 });
       await until(page, `document.body.classList.contains('compact')===${width===440}`);
       assert.equal(await page.locator('#toast>span').isVisible(), true);
       assert.equal(await page.locator('#toast button').isVisible(), true);
-      const geometry = await js<{ message: number[]; action: number[]; clipped: boolean }>(page, "(()=>{const m=document.querySelector('#toast>span'),b=document.querySelector('#toast button'),rect=n=>{const r=n.getBoundingClientRect();return [r.left,r.right,r.top,r.bottom]};return {message:rect(m),action:rect(b),clipped:m.scrollWidth>m.clientWidth}})()");
+      const geometry = await js<{ message: number[]; action: number[]; lineHeight: number }>(page, "(()=>{const m=document.querySelector('#toast>span'),b=document.querySelector('#toast button'),rect=n=>{const r=n.getBoundingClientRect();return [r.left,r.right,r.top,r.bottom]};return {message:rect(m),action:rect(b),lineHeight:parseFloat(getComputedStyle(m).lineHeight)}})()");
       for (const rect of [geometry.message, geometry.action]) {
         assert.ok(rect[0] >= 0 && rect[1] <= width && rect[2] >= 0 && rect[3] <= 800, JSON.stringify(geometry));
       }
       assert.ok(geometry.message[1] <= geometry.action[0], 'only the message is truncated');
-      assert.equal(geometry.clipped, true);
+      assert.equal(geometry.message[3] - geometry.message[2], 3 * geometry.lineHeight, 'long toast shows three lines');
+      assert.ok(Math.abs(geometry.action[2] - geometry.message[2]) < geometry.lineHeight, 'action stays on the first line');
+      if (width === 1200) assert.deepEqual(await boxes(column), wide, 'toast does not move the tree, foot or diff');
     }
     return { widths: [440, 1200] };
   });

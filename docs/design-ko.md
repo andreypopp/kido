@@ -217,6 +217,20 @@ declaration does not name does not compile. It holds no proof:
 the verified modules of `ko_server` see its ids and `Dead` only as the
 opaque types of their existing external type specifications.
 
+**The JSON shapes.** serde derives every codec of the wire types. An
+enum with a payload variant has `#[serde(tag = "type", rename_all =
+"snake_case")]`; a primitive, list, id or enum payload is a struct
+variant with one named field. The error body flattens its kind with
+the tag `kind`. A unit enum uses `rename_all = "snake_case"`. An
+option field has `#[serde(default, skip_serializing_if =
+"Option::is_none")]`. A value with its own rules validates in its
+`TryFrom`, through `#[serde(try_from = ...)]`. Every untrusted body
+and WebSocket message decodes through `protocol::decode`, which
+refuses a JSON array for a record at every level. Every wire type
+derives `JsonSchema`; a `try_from` type writes its `JsonSchema` by
+hand with the pattern or range that its `TryFrom` checks, and a range
+in a `///` is also a `#[schemars(range(...))]`.
+
 `ko_vt` is the safe binding of libghostty-vt for both processes: the
 terminal, the snapshot encoder and decoder, the render state, the
 search and the frame API. `ko_pane_wire` is the frame codec and the
@@ -633,8 +647,8 @@ event that can end a pane. design.md, "Window lifecycle", gives its
 rules.
 
 **The loop rule.** Coordinator state changes only on the loop thread.
-A long poll or a deadline is a stored waiter in the state plus a loop
-timer, never a thread. The loop reads a waiting connection for its
+A long poll or a deadline is a connection in `Phase::Handling` with a
+stored waiter in the state plus a loop timer, never a thread. The loop reads a waiting connection for its
 hangup, and a waiter whose connection closes is forgotten (a pane
 stop then removes its pane at once). A thread is permitted only for blocking work
 that touches no coordinator state. An endpoint that does not fit this
@@ -1335,6 +1349,50 @@ the target, it reads the target again: a target that changed since the
 edit started is a conflict, and nothing is written. An edit between
 that read and the rename is lost; the window is one read long. The header `ko_client/include/ko_client.h` gives the
 codes and the JSON.
+
+### 4.15 Signals
+
+AGENTS.md, "Signals", holds the rule: a signal goes only through the
+one signal module of its language, whose types refuse a pid from
+untrusted input. The modules:
+
+- **Rust.** `libc::kill` occurs only in `ko_sys/src/pid/desktop.rs`;
+  `scripts/lint.sh` refuses it, `killpg`, `nix::sys::signal` and a
+  `kill` command elsewhere. `Pid::new` refuses 1 or less, values over
+  `i32::MAX`, the own pid and the own process group. A `Group` exists
+  only after `Group::verify` read from the OS that the pid is a child
+  of the given parent and leads its own group and session
+  (protocol.md, section 14); `Group::signal` checks the start time
+  and the group again. `ESRCH` is not an error, and neither is
+  `EPERM` on a group signal.
+- **`ko-pane`** signals its program's group only through the
+  `ko_sys::pid::Program` that `pty::spawn` returned after `exec`, and
+  `ko enter --exec` and `ko enter --page` only through the `Program`
+  that `spawn::grouped` returned: it owns the child, is not `Copy`,
+  and its reap consumes it, so no group signal follows the reap.
+- **The server** signals only an exec helper or a step that it
+  spawned, and a page pane's program only through the `Program` that
+  its spawn returned (design-runtimes.md, "The exec session";
+  design-webview.md, "Page panes").
+- **The e2e suite.** `ko_e2e` signals a process that it spawned
+  through its `Pid`, and any other only through
+  `ko_sys::pid::signal_descendant`, which refuses a pid that does not
+  descend from the given root within 64 hops.
+- **The benchmarks.** `bench/client.py` signals only through
+  `signal_child`; lint refuses the other signal calls in `bench/`.
+- **TypeScript.** `koa/koa-agent.ts` signals only the groups of the
+  jobs it spawned, through `signalJob`, which takes a record of its
+  registry; koa only the children it spawned, through `signalChild`
+  in `koa/koa-child.ts`; lint refuses `process.kill(` elsewhere in
+  `koa/`, `kodiff/` and `webview/` (design-koa.md, "Status records
+  and signals"). kodiff signals only its own `ko api` and git
+  children, through `ChildProcess.kill` and `execFile`'s timeout.
+  Elsewhere a child gets a signal only through its own
+  `ChildProcess.kill`.
+
+A signal handler only sets its pending flag and writes its pipe;
+signals reach a loop only through the self-pipe of `ko_sys::signal`,
+one `Signals` for each process.
 
 ## 5. Remote
 

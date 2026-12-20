@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
 import { initial, markSent } from "./review.ts";
-import { reviewPut, sendRequest } from "./records.ts";
+import { editorOpener, editorRequest, fileOpenRequest, reviewPut, sendRequest } from "./records.ts";
 import { agents } from "./agents.ts";
+import { draftEditor, fileEditor } from "./editor.ts";
 import { readFile } from "node:fs/promises";
 import { webview } from "../webview/index.ts";
 import { readGit, contents, type GitInput } from "./git.ts";
@@ -41,10 +43,17 @@ const script = assets ? assets.outputFiles.find((file: { path: string }) => file
 const style = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.css")).text : await readFile(new URL("page.css", root), "utf8");
 const worker = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("worker.js")).text : await readFile(new URL("worker.js", root), "utf8");
 const document = `${html}<style>${style}</style><script type="module">${script.replaceAll("</script", "<\\/script")}</script>`;
-const agent = agents(process.env.KO_PANE);
+const pane = process.env.KO_PANE;
+const editorAccess = pane && /^pane_[a-z0-9]+$/i.test(pane) && !process.env.KO_RUNTIME ? { pane, run: randomUUID() } : undefined;
+const agent = agents(pane, editorAccess?.pane);
+const files = fileEditor(agent);
 let sending = false;
 let review = initial, revision = 0;
 const subscribers = new Set<ServerResponse>();
+const editorEvent = "event: editor\ndata: {}\n\n";
+const editor = draftEditor(agent, editorAccess?.pane, process.cwd(), () => {
+  for (const response of subscribers) response.write(editorEvent);
+});
 function broadcast() { for (const response of subscribers) response.write(`event: review\ndata: ${revision}\n\n`); }
 async function json(request: IncomingMessage, limit: number): Promise<unknown> {
   try {
@@ -63,12 +72,12 @@ const server = createServer(async (request, response) => {
     response.end(worker);
   } else if (request.method === "GET" && url.pathname === "/state") {
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ input: data.input, review, revision }));
+    response.end(JSON.stringify({ input: data.input, review, revision, editor: editorAccess }));
   } else if (request.method === "GET" && url.pathname === "/events") {
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     response.flushHeaders();
     subscribers.add(response);
-    response.write(`event: review\ndata: ${revision}\n\n`);
+    response.write(`event: review\ndata: ${revision}\n\n` + editorEvent);
     response.on("close", () => subscribers.delete(response));
   } else if (request.method === "PUT" && url.pathname === "/review") {
     const body = reviewPut(await json(request, 1024 * 1024));
@@ -78,6 +87,25 @@ const server = createServer(async (request, response) => {
     response.writeHead(stale ? 409 : 200, { "content-type": "application/json" });
     response.end(JSON.stringify(stale ? { revision, review } : { revision }));
     broadcast();
+  } else if (url.pathname === "/editor" && editorAccess) {
+    if (request.method === "POST") {
+      const body = editorRequest(await json(request, 1024 * 1024));
+      if (!body) { response.writeHead(400); response.end(); return; }
+      const result = await editor.open(body.opener, body.text);
+      response.writeHead(result.type === "busy" ? 409 : 200, { "content-type": "application/json" });
+      response.end(JSON.stringify(result));
+    } else {
+      const opener = url.searchParams.get("opener");
+      if (!editorOpener(opener)) { response.writeHead(400); response.end(); return; }
+      if (request.method === "GET") {
+        const result = editor.status(opener);
+        response.writeHead(result.type === "busy" ? 409 : 200, { "content-type": "application/json" });
+        response.end(JSON.stringify(result));
+      } else {
+        response.writeHead(request.method === "DELETE" ? editor.acknowledge(opener) ? 204 : 409 : 405);
+        response.end();
+      }
+    }
   } else if (request.method === "GET" && url.pathname === "/agents") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify(await agent.list()));
@@ -102,6 +130,21 @@ const server = createServer(async (request, response) => {
     if (data.input.type === "failed") { response.writeHead(404); response.end(); return; }
     response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
     response.end(data.patch);
+  } else if (request.method === "POST" && url.pathname === "/file/open") {
+    const body = fileOpenRequest(await json(request, 1024));
+    if (!body) { response.writeHead(400); response.end(); return; }
+    const source = data.input.type === "diff" && data.input.source.type === "git" ? data.input.source : undefined;
+    const entry = source?.entries[body.entry];
+    if (!source || !entry || !editorAccess) { response.writeHead(404); response.end(); return; }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(await files.open(source.directory, entry.path, body.line)));
+  } else if (request.method === "GET" && url.pathname === "/file/preview") {
+    const token = url.searchParams.get("token");
+    const file = token ? await files.preview(token) : undefined;
+    if (!file) { response.writeHead(404); response.end(); return; }
+    const name = encodeURIComponent(file.name).replace(/[!'()*]/g, char => "%" + char.charCodeAt(0).toString(16));
+    response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `inline; filename*=UTF-8''${name}` });
+    response.end(file.bytes);
   } else if (request.method === "GET" && url.pathname === "/file") {
     const entry = url.searchParams.get("entry");
     const file = entry !== null && /^\d+$/.test(entry) && Number.isSafeInteger(Number(entry)) ? await contents(data, Number(entry)) : undefined;
@@ -118,7 +161,7 @@ if (!view) {
   process.exit(1);
 }
 let closing = false;
-async function quit(): Promise<void> { closing = true; for (const response of subscribers) response.end(); subscribers.clear(); await view?.close(); process.exit(0); }
+async function quit(): Promise<void> { closing = true; for (const response of subscribers) response.end(); subscribers.clear(); await editor.cancel(); await view?.close(); process.exit(0); }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void quit(); });
 if (view.url) process.stdout.write(`${view.url}\n`);
 if (view.supported) await view.show().catch(error => { if (!closing) throw error; });

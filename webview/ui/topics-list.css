@@ -64,15 +64,14 @@
 .ko-topics-line-open:has(>.ko-topic-chevron) { gap: 0; cursor: pointer; }
 .ko-topic-chevron {
   display: inline-block; flex: none; color: var(--faint-text);
-  font: 400 round(calc(var(--px) * 15), 1px)/round(calc(var(--px) * 22), 1px) var(--prose);
+  font: var(--chevron-font);
 }
-.ko-topic-chevron::before { content: '‹'; display: block; transform-origin: .214em .817em; }
+.ko-topic-chevron::before { content: '‹'; display: block; transform-origin: var(--chevron-x) var(--chevron-y); }
 .ko-topics-line-open>.ko-topic-chevron { margin-inline-start: calc(var(--s-3) + var(--px) / 2); }
 .ko-topics-line-open>.ko-topic-chevron::before,
 .ko-inbox-chevron>button[aria-expanded=true] .ko-topic-chevron::before { rotate: -90deg; }
 .ko-inbox-chevron>button[aria-expanded=false] .ko-topic-chevron::before { rotate: 180deg; }
 :is(.ko-topics-line-open,.ko-topic-inbox,.ko-inbox-chevron>button):is(:hover,:focus-visible,[aria-expanded=true]) .ko-topic-chevron { color: var(--ko-fg); }
-.ko-dot-waiting { background: var(--warning); }
 .ko-topic-act {
   display: none;
   height: var(--h-row);
@@ -144,23 +143,9 @@
   position: relative;
 }
 .ko-topics-line-child { width: auto; height: var(--h-path); }
-:is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group) {
-  --edge-ink: var(--ko-fg);
-  --edge-strength: 1;
-}
-@container style(--ko-appearance: dark) {
-  :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group) { --edge-ink: var(--ko-shadow-ink); --edge-strength: 4; }
-}
 :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group)::after {
-  --edge-depth: round(calc(var(--px) * 16), 1px);
   content: ""; position: absolute; pointer-events: none; opacity: 0; transition: opacity 120ms ease-out;
-  inset: calc(100% - 1px) 0 auto; height: calc(1px + var(--edge-depth));
-  background: linear-gradient(to bottom,
-    var(--line-color) 1px,
-    color-mix(in srgb, var(--edge-ink) calc(9% * var(--edge-strength)), transparent) 1px,
-    color-mix(in srgb, var(--edge-ink) calc(4.5% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) / 4),
-    color-mix(in srgb, var(--edge-ink) calc(1.8% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) * .55),
-    transparent);
+  inset: calc(100% - 1px) 0 auto;
 }
 :is(.ko-topics-scrolled .ko-topics-line:not(.ko-topics-line-child),.ko-topic-stuck .ko-topic-group)::after { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {

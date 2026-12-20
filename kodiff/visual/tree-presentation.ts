@@ -27,10 +27,14 @@ try {
     requestAnimationFrame(frame);
   })`);
   const treeRow = (index: number) => navigation.locator(`file-tree-container [data-item-path="file-${index}.txt"]`);
+  await settleNavigation();
+  assert.equal(await treeRow(0).getAttribute('data-item-selected'), 'true', 'the first file is current on load');
   const alignment = () => js<{ offset: number; top: number; maximum: number }>(navigation, `(()=>{
     const host=document.getElementById('diff'), name=document.getElementById('cursor-description').textContent.split(',')[0],
-      index=Number(name.match(/file-(\\d+)/)?.[1]), item=window.kodiff.view.getScrollTargetRect({type:'item',id:String(index)});
-    return {offset:item.top-host.scrollTop,top:host.scrollTop,maximum:host.scrollHeight-host.clientHeight};
+      index=Number(name.match(/file-(\\d+)/)?.[1]);
+    const row=window.kodiff.view.getRenderedItems().find(item=>item.id===String(index)).element.querySelector('.file-header-row'),
+      edge=document.getElementById('diff-head').getBoundingClientRect().bottom;
+    return {offset:row.getBoundingClientRect().bottom-edge,top:host.scrollTop,maximum:host.scrollHeight-host.clientHeight};
   })()`);
   for (const [index, action] of [[1, "click"], [6, "return"], [3, "space"], [0, "filter"], [9, "floating"]] as const) {
     if (action === "click") {
@@ -55,7 +59,15 @@ try {
     if (index === 9) {
       assert.equal(result.top, result.maximum, "last file clamps at the maximum scroll");
       assert.ok(result.offset > 0, "the short last file cannot reach the top");
-    } else assert.equal(result.offset, 0, `${action}: the item's natural header top, not its sticky painted top, equals the diff's top edge`);
+    } else {
+      assert.equal(result.offset, 0, `${action}: the file's row ends at the head's bottom`);
+      assert.equal(await navigation.locator('#diff-head .fh').getAttribute('data-file'), String(index));
+    }
+    if (action === 'click') {
+      await navigation.locator('#diff').evaluate(node => { node.scrollTop = 0; });
+      await settleNavigation();
+      assert.equal(await treeRow(0).getAttribute('data-item-selected'), 'true', 'the first file is current after scrolling to the top');
+    }
   }
   await navigation.locator("#diff").focus(); await navigation.keyboard.press("T");
   await navigation.waitForFunction("document.body.dataset.tree==='column'");
@@ -70,7 +82,7 @@ try {
   assert.match(await navigation.locator("#cursor-description").textContent() ?? "", /^new, 1,/);
   const lineMotion = await js<{ offset: number; top: number; height: number }>(navigation, `(()=>{
     const host=document.getElementById('diff'), row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line][data-kodiff-cursor]')])[0],box=row.getBoundingClientRect();
-    return {offset:box.top-host.getBoundingClientRect().top,top:host.scrollTop,height:box.height};
+    return {offset:box.top-document.getElementById('diff-head').getBoundingClientRect().bottom,top:host.scrollTop,height:box.height};
   })()`);
   assert.ok(lineMotion.offset > 4 * lineMotion.height, "j does not top-align a visible row");
   assert.ok(lineMotion.top >= beforeLine && lineMotion.top - beforeLine <= 2 * lineMotion.height, "j scrolls only far enough to restore its margin");

@@ -1,3 +1,4 @@
+pub mod attach;
 pub mod bin_dir;
 pub mod drops;
 pub mod enter;

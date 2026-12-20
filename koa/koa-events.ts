@@ -1,6 +1,6 @@
 "use server";
 
-import { program } from "./koa-program.ts";
+import { program } from "./koa-main.ts";
 import { queueFeed } from "./koa-feed.ts";
 import { encoded } from "../webview/app/server.ts";
 import type { FeedCursor, PageRecord } from "./koa-records.ts";
@@ -9,7 +9,7 @@ export async function* events(view: string | null, cursor: FeedCursor | null, si
   if (signal.aborted) return;
   const queue = queueFeed(signal);
   try {
-    program().events(queue.subscriber, view, cursor);
+    program(signal).events(queue.subscriber, view, cursor);
     for await (const record of queue) yield encoded<PageRecord>(record);
   } finally { queue.close(); }
 }

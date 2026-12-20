@@ -1,5 +1,5 @@
 import type { Topic, TopicChild } from '../koa-records.ts';
-import { topicActivityOrder, type TopicKid } from '../../webview/ui/topic-row.ts';
+import { joinTopicDays, localDay, topicActivityOrder, type TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 const all: RootSelection = { type: 'all' };
@@ -18,7 +18,7 @@ export function createTopics(deps: { changed(): void }) {
   const sessions = new Map<string | undefined, { shown: Selection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
   const shownIn = (id: string | undefined) => rootSelection(sessions.get(id)?.shown ?? all);
   const shown = () => shownIn(session);
-  let inboxOrder: TopicId[] = [];
+  let visit: { now: Date; live: { id: TopicId; day: number; at?: number }[]; archived: Set<TopicId> } | undefined;
   return {
     shown, shownIn,
     state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][]): Change {
@@ -27,26 +27,34 @@ export function createTopics(deps: { changed(): void }) {
       const target = selection.type === 'provisional' && !known.has(selection.topic) && !aliases.has(selection.topic) ? selection : resolveSelection(rootSelection(selection), topics, merged);
       const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
       if (selection.type === 'provisional' && !known.has(selection.topic) && aliases.has(selection.topic)) moves.push({ from: selection.topic, to: aliases.get(selection.topic) });
-      if (session !== id || target.type !== 'all') inboxOrder = [];
+      if (session !== id || target.type !== 'all') visit = undefined;
       session = id; sessions.set(id, { shown: target, known, aliases });
       const to = shown(), changed = !sameRootSelection(from, to);
       if (changed) deps.changed();
       return { ...(sameSession && changed ? { selection: { from, to } } : {}), moves };
     },
-    inbox(rows: readonly Topic[]): TopicId[] {
-      const live = new Set(rows.filter(row => !row.archived).map(row => row.id));
-      const previous = new Set(inboxOrder);
-      const added = rows.filter(row => live.has(row.id) && !previous.has(row.id));
-      inboxOrder = [...inboxOrder.filter(id => live.has(id)), ...topicActivityOrder(added, row => row.at).map(row => row.id)];
-      return inboxOrder;
+    inbox(rows: readonly Topic[], now = new Date()): TopicId[] {
+      const previous = visit, dateNow = previous?.now ?? now;
+      const remaining = new Map(rows.filter(row => !row.archived).map(row => [row.id, row]));
+      const held = (previous?.live ?? []).flatMap(entry => {
+        const row = remaining.get(entry.id);
+        if (!row) return [];
+        remaining.delete(entry.id);
+        return [localDay(row.at ?? dateNow.getTime()) === entry.day ? { ...entry, at: row.at } : entry];
+      });
+      const added = topicActivityOrder([...remaining.values()], row => row.at, dateNow)
+        .map(row => ({ id: row.id, day: localDay(row.at ?? dateNow.getTime()), at: row.at }));
+      const live = previous ? joinTopicDays(held, added, entry => previous.archived.has(entry.id), dateNow) : added;
+      visit = { now: dateNow, live, archived: new Set(rows.filter(row => row.archived).map(row => row.id)) };
+      return live.map(entry => entry.id);
     },
-    leaveInbox() { inboxOrder = []; },
+    leaveInbox() { visit = undefined; },
     provisional(topic: TopicId) { const current = sessions.get(session)?.shown; return current?.type === 'provisional' && current.topic === topic; },
     show(selection: Selection): Change {
       const current = sessions.get(session), from = shown(), to = rootSelection(selection);
       if (!current || sameRootSelection(from, to) || selection.type === 'topic' && !current.known.has(selection.topic)) return { moves: [] };
       const moves = current.shown.type === 'provisional' ? [{ from: current.shown.topic, to: undefined }] : [];
-      if (to.type !== 'all') inboxOrder = [];
+      if (to.type !== 'all') visit = undefined;
       current.shown = selection; deps.changed();
       return { selection: { from, to }, moves };
     },

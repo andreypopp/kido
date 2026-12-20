@@ -78,6 +78,9 @@ test('the removed feed route returns 404', async t => {
   assert.equal(response.status, 404);
 });
 
+const lastMetrics = async (file: string) => (await readFile(file, 'utf8')).split('\n').slice(0, -1)
+  .map(line => JSON.parse(line)).findLast(record => record.type === 'metrics');
+
 test("metrics are opt-in and record frame samples with stream counters", async t => {
   const off = await realFixture(t, { replies: [] });
   assert.equal((await off.call("metrics", { samples: [], observations: [] })).status, 500);
@@ -95,7 +98,7 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   assert.equal(hello.metrics, 'frame');
   const samples = [{ t: flush.t, frame: flush.t + 12, bytes: 100, clockError: 0 }];
   assert.equal((await on.call("metrics", { samples, observations: [] })).status, 200);
-  const record = JSON.parse((await readFile(file, "utf8")).trim());
+  const record = await lastMetrics(file);
   assert.deepEqual(record.samples, samples);
   assert.equal(record.type, "metrics");
   assert.equal(record.opens, 1); assert.equal(record.resets, 1); assert.equal(record.cursors, 0);
@@ -113,7 +116,7 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   assert.equal((await on.call("metrics", { samples, observations: [] })).status, 500);
   await rm(file, { recursive: true }); await writeFile(file, "");
   assert.equal((await on.call("metrics", { samples, observations: [] })).status, 200);
-  assert.deepEqual(JSON.parse((await readFile(file, "utf8")).trim()).samples, samples);
+  assert.deepEqual((await lastMetrics(file)).samples, samples);
 });
 
 test('excess RPC stream arguments do not open a feed', async t => {
@@ -126,7 +129,7 @@ test('excess RPC stream arguments do not open a feed', async t => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'event: fail\ndata: {"message":"Invalid RPC stream arguments"}\n\n');
   assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
-  const counters = JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1) ?? '{}');
+  const counters = await lastMetrics(file);
   assert.equal(counters.opens, 1);
   assert.equal(counters.subscribers, 1);
 });

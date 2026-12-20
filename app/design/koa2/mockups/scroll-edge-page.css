@@ -1,0 +1,53 @@
+@import "@ui/tokens.css";
+@import "@ui/popup.css";
+@import "@ui/band.css";
+@import "@ui/toggle-words.css";
+@import "@ui/foot-cells.css";
+@import "@ui/meter.css";
+@import "@ui/chip.css";
+@import "@ui/count.css";
+@import "@ui/time.css";
+@import "@ui/dots.css";
+@import "@ui/dot.css";
+@import "@ui/prose.css";
+@import "@ui/list.css";
+@import "@ui/cursor-row.css";
+@import "@ui/topic-colour.css";
+@import "@ui/topics-list.css";
+@import "@ui/unread.css";
+@import "./inbox-thread.css";
+@import "./message-preview.css";
+@import "./reply-field.css";
+@import "./scroll-edge.css";
+/* The page: what koa/page/page.css does around the components. */
+html { background: color-mix(in srgb, var(--ko-fg) 30%, var(--ko-bg)); }
+body { margin: 0; padding: 16px; }
+.mock-caption { margin: 16px 0 8px; color: var(--ko-bg); font: 600 12px/18px -apple-system, sans-serif; }
+.mock-theme { display: inline-block; padding: 2px 8px; background: var(--ko-bg); }
+.mock-pane { --h-title: 40px; position: relative; height: 780px; background: var(--ko-bg); overflow: hidden; }
+.mock-wide { width: 1080px; }
+.mock-narrow { width: 420px; height: 560px; }
+.mock-scroll { position: absolute; inset: 0; overflow: auto; padding-bottom: var(--s-6); }
+.mock-narrow > .mock-scroll { top: var(--h-title); }
+.mock-line { position: absolute; inset: 0 0 auto; z-index: 2; background: var(--ko-bg); }
+.mock-widget { position: absolute; top: calc((var(--h-title) - var(--h-path)) / 2); left: calc(var(--measure) + var(--s-6)); right: var(--s-4); max-width: round(calc(var(--px) * 300), 1px); }
+.mock-faint { color: var(--faint-text); }
+.mock-title { position: sticky; top: 0; max-width: var(--measure); background: var(--ko-bg); z-index: 1; }
+.mock-topic > .ko-band { margin-top: round(calc(var(--px) * 14), 1px); }
+.mock-text { max-width: var(--measure); box-sizing: border-box; padding: round(calc(var(--px) * 14), 1px) var(--side) 0; }
+.mock-message { display: flex; align-items: baseline; gap: var(--s-5); }
+.mock-message > .ko-prose { flex: 1; }
+/* The new-topic composer at the top of the Inbox: a Band with a neutral bar, first line on the head's centreline. */
+.ko-inbox-composer > .ko-band { padding-top: calc((var(--h-title) - var(--lh-ui)) / 2); }
+.ko-inbox-composer > .ko-band-bar-accent::before { background: var(--secondary); }
+.ko-inbox-composer-text { padding-bottom: var(--s-3); color: var(--faint-text); font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.mock-narrow .ko-inbox-composer > .ko-band { padding-top: var(--s-3); }
+.mock-grid { display: grid; grid-template-columns: 190px repeat(3, 360px); gap: 14px 16px; margin-top: 12px; color: var(--ko-bg); font: 12px/18px -apple-system, sans-serif; }
+.mock-option { display: contents; }
+.mock-label { display: flex; flex-direction: column; gap: 4px; }
+.mock-label span { opacity: .8; }
+.mock-cell { --h-title: 40px; position: relative; height: 220px; overflow-y: auto; overscroll-behavior: contain; background: var(--ko-bg); }
+.mock-cell > .ko-scroll-edge, .mock-cell .ko-thread-title.ko-scroll-edge { position: sticky; top: 0; }
+.mock-under > div:first-child > .ko-band { margin-top: round(calc(var(--px) * 14), 1px); }
+.mock-under > div + div { margin-top: var(--s-5); }
+.mock-end { height: 160px; }

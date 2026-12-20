@@ -4,14 +4,14 @@ import type { Motion } from "./rows.ts";
 type Draft = { type: "new"; file: number; place: Place } | { type: "edit"; id: string; saved: { file: number; place: Place } };
 export type Mode =
   | { type: "diff" }
-  | { type: "composer"; target: Draft; discard: "idle" | "asked"; text: string; caret: [number, number] }
+  | { type: "composer"; target: Draft; discard: "idle" | "asked"; text: string; caret: [number, number]; editor: { type: "local" } | { type: "opening"; opener: string } | { type: "editing"; opener: string; pane: string } }
   | { type: "filter" }
   | { type: "tree" }
   | { type: "keys" }
   | { type: "send_menu"; marked: number };
 export type Action = { type: "move"; motion: Motion } | {
   type: "range" | "escape" | "comment" | "file_comment" | "activate" | "edit" | "delete" | "undo" | "viewed"
-    | "tree_toggle" | "column_toggle" | "wrap" | "scroll_left" | "scroll_right" | "first_column" | "comments" | "send_menu" | "copy" | "menu_next" | "menu_previous" | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "tab" | "backtab";
+    | "tree_toggle" | "column_toggle" | "wrap" | "scroll_left" | "scroll_right" | "first_column" | "comments" | "send_menu" | "copy" | "menu_next" | "menu_previous" | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "external_editor" | "tab" | "backtab";
 };
 type Group = "Move" | "Comment" | "In the composer" | "Review" | "View" | "In the filter" | "In the tree" | "Everywhere";
 type Binding = { keys: string[]; action: Action; label: string } & (
@@ -51,6 +51,7 @@ export const bindings: Binding[] = [
   { modes: ["diff"], keys: ["Backspace", "Delete"], group: "Comment", action: { type: "delete" }, label: "Delete the comment" },
   { modes: ["diff"], keys: ["u"], group: "Comment", action: { type: "undo" }, label: "Undo the delete" },
   { modes: ["composer"], keys: ["Meta+Enter"], group: "In the composer", action: { type: "submit" }, label: "Add or save the comment" },
+  { modes: ["composer"], keys: ["Control+g"], group: "In the composer", action: { type: "external_editor" }, label: "Open the draft in an editor" },
   { modes: ["composer"], keys: ["Escape"], group: "In the composer", action: { type: "escape" }, label: "Cancel; twice discards text" },
   { modes: ["diff"], keys: ["v"], group: "Review", action: { type: "viewed" }, label: "Mark the file viewed" },
   { modes: ["diff", "tree"], keys: ["r"], group: "Review", action: { type: "comments" }, label: "Comments only, or all" },
@@ -95,12 +96,16 @@ export function keyGroups(entries: readonly Binding[]): { name: string; rows: { 
   }
   return groups;
 }
-export function binding(mode: Mode["type"], event: {
-  key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean; keyCode: number;
-}): Action | undefined {
+type KeyEvent = { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
+export function isControlC(event: KeyEvent): boolean {
+  return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    && (event.key.toLowerCase() === "c" || /[^\x00-\x7f]/.test(event.key) && event.code === "KeyC");
+}
+export function binding(mode: Mode["type"], event: KeyEvent & { isComposing: boolean; keyCode: number }, available = bindings): Action | undefined {
   if (event.isComposing || event.keyCode === 229) return;
   const modifiers = `${event.metaKey ? "Meta+" : ""}${event.ctrlKey ? "Control+" : ""}${event.altKey ? "Alt+" : ""}`;
   const shift = event.shiftKey && (event.key.length !== 1 || event.key === " ") ? "Shift+" : "";
-  return bindings.find(binding => binding.modes.some(candidate => candidate === mode || candidate === "everywhere")
-    && binding.keys.includes(`${modifiers}${shift}${event.key}`))?.action;
+  const key = isControlC(event) ? "Escape" : `${modifiers}${shift}${event.key}`;
+  return available.find(binding => binding.modes.some(candidate => candidate === mode || candidate === "everywhere")
+    && binding.keys.includes(key))?.action;
 }

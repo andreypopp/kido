@@ -258,7 +258,7 @@ export const buildSources = [import.meta.filename, join(runtime, "slot.ts"), joi
 
 export type AppInput = BuildFlags & { root: string; entry: string; html?: string };
 export type AppOptions = AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | { runtime: "source"; dir: string; inputs: Set<string> });
-type AppGraph = { modules: ServerModule[]; browserInputs: string[]; serverInputs: string[]; config: ReturnType<typeof appConfig>; text: string[] };
+type AppGraph = { modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
 
 async function updateFile(path: string, text: string) {
@@ -318,8 +318,19 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
         tracked?.add(path);
         return !path.includes("/node_modules/");
       }).sort();
-    const serverInputs = inputs(node);
-    if (serverInputs.includes(entry)) throw new Error(`Server graph imports the browser entry: ${entry}`);
+    const graph = new Map(Object.entries(node.metafile?.inputs ?? {}).map(([path, input]) => [resolve(root, path), input]));
+    const sources = new Set<string>();
+    const pending = modules.map(module => module.path);
+    const boundary = new Set([app, server, lifecycle, types]);
+    for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+      if (sources.has(path) || boundary.has(path)) continue;
+      const input = graph.get(path);
+      if (!input) continue;
+      sources.add(path);
+      for (const edge of input.imports) if (!edge.external) pending.push(resolve(root, edge.path));
+    }
+    const serverInputs: AppGraph["serverInputs"] = inputs(node).map(path => ({ path, kind: sources.has(path) ? "app" : "runtime" }));
+    if (serverInputs.some(({ path }) => path === entry)) throw new Error(`Server graph imports the browser entry: ${entry}`);
     return { modules, browserInputs: inputs(browser), serverInputs, config, text: [...text].sort(), dir, script: browser.outputFiles.find(file => file.path.endsWith(".js"))!.text,
       style: browser.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? "",
       code: node.outputFiles.find(file => file.path.endsWith(".js"))!.text,
@@ -377,19 +388,39 @@ export async function writeApp(dir: string, { build, server, document, code, ser
   return { document: documentHash([document]), map: mapHash };
 }
 
-export async function installApp({ out, name }: { out: string; name: string }, assembled: Awaited<ReturnType<typeof assemble>>) {
+export async function installApp({ out, name, shared }: { out: string; name: string; shared?: BuildFlags["shared"] }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
-  const launcher = `#!/bin/sh
-if ! command -v node >/dev/null 2>&1; then
+  const nodeOnPath = `if ! command -v node >/dev/null 2>&1; then
   echo '${name}: node 24 or later is required on this host; none found on PATH' >&2
   exit 127
-fi
+fi`;
+  const nodeChecks = `${nodeOnPath}
 if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'; then
   echo "${name}: node 24 or later is required on this host; found $(node --version)" >&2
   exit 127
-fi
-exec node --enable-source-maps "\${0%/*}/../share/${name}/server.js" "$@"
+fi`;
+  const launcher = `#!/bin/sh
+share="\${0%/*}/../share/${name}"
+${shared ? `check_node() {
+${nodeChecks}
+}
+own() { check_node; exec node --enable-source-maps "$share/server.js" "$@"; }
+case "\${1-}" in
+  --ko-host=?*)
+    ${nodeOnPath}
+    heap="$(node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("${name}: node 24 or later is required on this host; found " + process.version); process.exit(127); } console.log(Math.floor(require("os").totalmem()/2097152))')" || exit "$?"
+    exec node --max-old-space-size="$heap" --enable-source-maps "$share/server.js" "$@" ;;
+esac
+for a do
+  case $a in
+    --) break ;;
+    --ko-browser) own "$@" ;;
+  esac
+done
+[ -n "\${KO_PANE-}" ] && command -v ko >/dev/null 2>&1 || own "$@"
+exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `${nodeChecks}
+exec node --enable-source-maps "$share/server.js" "$@"`}
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);
   await writeApp(share, { ...assembled, preamble: assembled.preamble + `const __APP_NAME__ = ${quote(name)};\n` },
@@ -412,7 +443,7 @@ async function withProject<T>(root: string, config: string, use: (project: Sync.
   } finally { compiler.close(); }
 }
 
-export async function checkApp(o: AppOptions, { modules, browserInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
+export async function checkApp(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
   signal?.throwIfAborted();
   const dir = o.runtime === "external" ? join(o.dir, "check") : checkDir(o);
   await mkdir(dir, { recursive: true });
@@ -444,19 +475,48 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, config, 
     return `export type _${i} = Check<import(${rules}).${test}<typeof import(${quote(path)})[${quote(name)}], ${values}, ${positions}${quote(`${id}.${name}`)}>>;`;
   });
   const discovery = join(dir, "discovery.json");
+  const exempt = new Set(o.shared?.hostFiles.map(path => resolve(o.root, path)));
+  const checkedInputs = o.shared ? serverInputs.flatMap(({ path, kind }) => {
+    const name = relative(o.root, path);
+    return kind === "app" && /\.[cm]?[jt]sx?$/.test(path) && !isAbsolute(name) && !name.startsWith(`..${sep}`)
+      && !exempt.has(path) ? [path] : [];
+  }) : [];
   await Promise.all([
     updateFile(textTypes, text.map(suffix => `declare module ${quote("*" + suffix)} { const text: string; export default text; }\n`).join("")),
     updateFile(generated, checks.length ? ["type Check<Failure extends never> = Failure;", ...checks, ""].join("\n") : ""),
-    updateFile(discovery, quote({ ...node, compilerOptions: { ...node.compilerOptions, composite: false } })),
+    updateFile(discovery, quote({ ...node, files: [...new Set([...node.files, ...checkedInputs])],
+      compilerOptions: { ...node.compilerOptions, composite: false,
+        ...(checkedInputs.some(path => /\.[cm]?jsx?$/.test(path)) ? { allowJs: true } : {}) } })),
   ]);
   signal?.throwIfAborted();
-  const serverFiles = await withProject(o.root, discovery, ({ program }) => {
+  const restricted: Diagnostic[] = [];
+  const ast = o.shared && await import("typescript/unstable/ast");
+  const serverFiles = await withProject(o.root, discovery, ({ checker, program }) => {
+    if (o.shared && ast) {
+      const forbidden = new Set(["env", "cwd", "argv", "stdin", "stdout", "exit", "exitCode", "on", "once", "chdir", "execve"]);
+      for (const path of checkedInputs) {
+        const name = relative(o.root, path);
+        const file = program.getSourceFile(path);
+        if (!file) continue;
+        const visit = (node: Ast.Node) => {
+          if (ast.isPropertyAccessExpression(node) && ast.isIdentifier(node.expression) && node.expression.text === "process"
+            && forbidden.has(node.name.text) && checker.getSymbolAtLocation(node.expression)?.declarations.some(declaration =>
+              /\/@types\/node\/(?:process|globals)\.d\.ts$/.test(declaration.resolve()?.getSourceFile().fileName ?? ""))) {
+            const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
+            restricted.push({ location: `${name}(${line + 1})`, message: `process.${node.name.text} reads the host, not the pane; use the init's context` });
+          }
+          node.forEachChild(visit);
+        };
+        visit(file);
+      }
+    }
     const files = new Set(node.files);
     for (const path of program.getSourceFileNames()) {
       if (!path.includes("/node_modules/") && (path.endsWith(".json") || source(path) && !isDeclaration(path))) files.add(path);
     }
     return files;
   });
+  if (restricted.length) return restricted;
   await Promise.all([
     updateFile(serverConfig, quote({ ...node, files: [...serverFiles].sort() })),
     updateFile(browserConfig, quote({ ...browser, references: [{ path: serverConfig }] })),
