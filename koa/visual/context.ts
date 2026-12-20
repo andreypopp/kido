@@ -9,10 +9,10 @@ import { deadline } from "./deadline.ts";
 import { buildId } from "../koa-build-fixture.ts";
 import { fixtures } from "./cases.ts";
 
-export const koaIdle = "!document.querySelector('#field').inert&&!document.querySelector('#work:not([hidden])')";
-export const koaWorking = "!!document.querySelector('#work:not([hidden])')";
+export const koaIdle = "!document.querySelector('#field').inert&&document.querySelector('#work').hidden";
+export const koaWorking = "!document.querySelector('#work').hidden";
 export const paneFocus = "window.koaFocused=true;";
-export const hideLatest = "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');style.textContent='.koa-chip-latest{display:none!important}';document.head.append(style)});";
+export const hideLatest = "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');style.textContent='#latest{display:none!important}';document.head.append(style)});";
 export function require(condition: unknown, message = "Condition failed"): asserts condition { if (!condition) throw Error(message); }
 export function equal(actual: unknown, expected: unknown, message = ""): void { require(isDeepStrictEqual(actual, expected), `${message}: ${JSON.stringify(actual)} != ${JSON.stringify(expected)}`); }
 export class Context {
@@ -127,7 +127,7 @@ export class Context {
   async until(page: Page, condition: string, seconds = 10): Promise<void> {
     try { await page.waitForFunction(condition, undefined, { polling: "raf", timeout: seconds * 1000 }); }
     catch (error) {
-      const details = await js(page, "({alert:document.querySelector('[role=alert]')?.textContent,latest:document.querySelector('.koa-chip-latest')?.textContent,field:document.querySelector('#prompt .cm-placeholder')?.textContent,items:(document.querySelector('#items')?.textContent||'').slice(-400)})").catch(() => undefined);
+      const details = await js(page, "({alert:document.querySelector('[role=alert]')?.textContent,latest:document.querySelector('#latest')?.textContent,field:document.querySelector('#prompt .cm-placeholder')?.textContent,items:(document.querySelector('#items')?.textContent||'').slice(-400)})").catch(() => undefined);
       throw Error(`Webview condition deadline: ${condition} | ${JSON.stringify(details)}`, { cause: error });
     }
   }

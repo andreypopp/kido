@@ -4,7 +4,7 @@ import type { Page } from 'playwright';
 import { Context, equal, require } from './context.ts';
 
 export async function components(context: Context, page: Page): Promise<void> {
-  const names = ['text-button', 'toggle-words', 'chip', 'pill', 'path-row', 'line-field', 'foot-cells', 'meter', 'band', 'page', 'prose', 'run-line'];
+  const names = ['text-button', 'toggle-words', 'chip', 'path-row', 'line-field', 'foot-cells', 'meter', 'band', 'page', 'prose', 'run-line'];
   const web = await page.context().newPage();
   const errors: Error[] = [];
   web.on('pageerror', error => errors.push(error));
@@ -26,7 +26,7 @@ export async function components(context: Context, page: Page): Promise<void> {
     const boxes = () => web.locator('[data-fixture], [data-fixture] > *, [data-fixture] button, .ko-fixture-before, .ko-fixture-after').evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
     const initial = await boxes();
     const buttons = web.locator('[data-fixture] button:not([disabled])');
-    const expected: Record<string, string[]> = { 'text-button': ['rest', 'main', 'danger'], 'toggle-words': ['folder', 'all'], chip: ['open', 'remove'], pill: ['Details'], 'path-row': ['parent', 'current'], prose: ['option', 'more'] };
+    const expected: Record<string, string[]> = { 'text-button': ['rest', 'main', 'danger'], 'toggle-words': ['folder', 'all'], chip: ['open', 'remove'], 'path-row': ['parent', 'current'], prose: ['option', 'more'] };
     const events: string[] = [];
     for (let index = 0; index < await buttons.count(); index++) {
       const button = buttons.nth(index);
@@ -76,7 +76,6 @@ export async function components(context: Context, page: Page): Promise<void> {
       equal(await web.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed'), 'false');
     }
     if (name === 'chip') equal(await web.getByRole('button', { name: 'Remove image.png', exact: true }).count(), 1, 'Remove has its own accessible name');
-    if (name === 'pill') equal(await buttons.first().getAttribute('aria-expanded'), 'false');
     if (name === 'path-row') equal(await web.getByRole('button', { name: 'Current', exact: true }).getAttribute('aria-current'), 'page');
     if (name === 'line-field') {
       const field = web.getByRole('textbox', { name: 'Answer', exact: true });
@@ -94,13 +93,11 @@ export async function components(context: Context, page: Page): Promise<void> {
     equal(await boxes(), initial, name + ' selected, disabled, warning or error state does not move boxes');
     if (name === 'toggle-words') equal(await web.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed'), 'true', 'Prop update changes controlled selection');
     if (name === 'line-field') equal(await web.getByRole('textbox', { name: 'Answer' }).getAttribute('aria-invalid'), 'true');
-    if (name === 'pill') equal(await buttons.first().getAttribute('aria-expanded'), 'true');
     for (const size of name === 'meter' ? [13, 16, 20] : [13, 16]) {
       await web.evaluate(size => document.documentElement.style.setProperty('--ko-font-size', size + 'px'), size);
       const scaleCases: Record<string, [string, string, number][]> = {
         band: [['.ko-band', 'padding-top', 6], ['.ko-band', 'padding-left', 24]],
         chip: [['.ko-chip', 'gap', 6], ['.ko-chip', 'font-size', 11]],
-        pill: [['.ko-pill', 'height', 22], ['.ko-pill', 'gap', 6], ['.ko-pill', 'padding-left', 8], ['.ko-pill', 'font-size', 11]],
         'text-button': [['.ko-text-button', 'font-size', 12]],
         'toggle-words': [['.ko-toggle-words', 'gap', 12]],
         'foot-cells': [['.ko-foot-cells', 'gap', 16], ['.ko-foot-cells', 'min-height', 18]],

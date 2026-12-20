@@ -59,15 +59,6 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Dark');
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
-  const detail = page.getByRole('button', { name: 'Details', exact: true }), above = page.getByRole('dialog', { name: 'Details' });
-  await detail.click();
-  const pill = await detail.boundingBox(), panel = await above.boundingBox();
-  require(pill && panel);
-  equal([panel.x, pill.y - panel.y - panel.height], [pill.x, 4], 'Above aligns to its containing block and uses the popup gap');
-  await detail.click();
-  await above.waitFor({ state: 'detached' });
-  equal(await detail.getAttribute('aria-expanded'), 'false', 'The opener toggles without an outside dismissal');
-  equal(await listeners(), baseline, 'Above removes its owner listeners');
   const counts = await page.evaluate(() => {
     const sample = () => [...document.querySelectorAll('.ko-catalogue-message .ko-prose p,.ko-notice-text,.ko-catalogue-columns > span:not(.ko-time)')].map(node => {
       const range = document.createRange();

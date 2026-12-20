@@ -25,7 +25,6 @@
 @import "../../webview/ui/toggle-words.css";
 @import "../../webview/ui/line-field.css";
 @import "../../webview/ui/chip.css";
-@import "../../webview/ui/pill.css";
 @import "../../webview/ui/image.css";
 @import "../../webview/ui/overlay.css";
 @import "./question.css";
@@ -92,6 +91,7 @@ body:has(#topics[data-form=wide]) :is(#topics>.ko-topic-title,.ko-topic-group)::
 #inbox-title{margin-inline:calc(var(--side) * -1)}
 #transcript > #dock{position:relative;margin-inline:calc(var(--side) * -1);margin-bottom:round(calc(var(--px) * 28),1px)}
 #transcript:has(> #dock) #gauge{padding-bottom:round(calc(var(--px) * 10),1px);margin-top:round(calc(var(--px) * 28),1px);margin-bottom:var(--s-3)}
+#transcript > #dock #latest{display:none}
 .row[data-inbox-topic]{cursor:pointer}
 #items>.row[data-preview]{display:grid;grid-template-columns:minmax(0,1fr) var(--thread-time);column-gap:var(--s-6)}
 .row[data-preview]>.message-time{grid-area:1/2;align-self:baseline;margin:0;text-align:end;white-space:nowrap;color:var(--faint-text)}

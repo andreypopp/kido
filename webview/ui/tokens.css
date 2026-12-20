@@ -69,15 +69,10 @@
 }
 :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group,.ko-scroll-shadow)::after {
   height: calc(1px + var(--edge-depth));
-  opacity: 0;
-  transition: opacity 120ms ease-out;
   background: linear-gradient(to bottom,
     var(--edge-line,var(--line-color)) 1px,
     color-mix(in srgb, var(--edge-ink) calc(9% * var(--edge-strength)), transparent) 1px,
     color-mix(in srgb, var(--edge-ink) calc(4.5% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) / 4),
     color-mix(in srgb, var(--edge-ink) calc(1.8% * var(--edge-strength)), transparent) calc(1px + var(--edge-depth) * .55),
     transparent);
-}
-@media (prefers-reduced-motion: reduce) {
-  :is(.ko-topics-line:not(.ko-topics-line-child),.ko-topic-group,.ko-scroll-shadow)::after { transition: none; }
 }

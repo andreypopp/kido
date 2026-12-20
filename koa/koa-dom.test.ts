@@ -1047,7 +1047,6 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const location = new URL('http://koa/');
   let historyCalls: number[] = [];
   const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { const now = context.performance.now(); historyCalls = historyCalls.filter(at => now - at < 10000); historyCalls.push(now); if (historyCalls.length > 100) throw Error('SecurityError: too many history writes'); this.state = state; if (url) location.href = new URL(url, location).href; } };
-  const mountWork = (host: { hidden: boolean }) => { host.hidden = true; return { render(work: { steps(): unknown } | undefined) { host.hidden = !work; Reflect.set(context.window, 'workShown', work && { ...work, steps: work.steps() }); }, tick() {}, close: () => false, isOpen: () => false }; };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown, name?: string) => { Object.assign(context.window, { sessionsShown: sessions, sessionHead: name }); }; };
@@ -1058,7 +1057,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -1843,7 +1842,7 @@ function idleTopicRecords(): PageRecord[] {
       ? { kind: 'work', seq: item.seq, through: item.seq, id: 2, at: item.at, revision: item.revision + 1, final: true, role: 'terminal',
         summary: { failed: false, aborted: false } } : item) } : record);
 }
-test('the working chip names its topic in both chats', async () => {
+test('the work line shows in both topic chats, with the working topic named in the other', async () => {
   for (const topic of [A, B]) {
     const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
     const records = scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, dialogs: [] } : record);
@@ -1851,9 +1850,7 @@ test('the working chip names its topic in both chats', async () => {
     evaluate('for(const record of records)apply(record);renderDirty();renderDirty()');
     assert.equal(evaluate('workHost.hidden'), false);
     const work = String(evaluate('transcript.view.work.topic'));
-    assert.equal(evaluate("window.workShown.topics[0].id"), work);
-    assert.equal(evaluate("window.workShown.topics[0].name"), evaluate(`topicName('${work}')`));
-    assert.equal(evaluate("window.workShown.topics[0].colour"), evaluate(`topicColour('${work}')`));
+    assert.equal(evaluate("workHost.querySelector('.koa-work-topic')?.textContent"), work === topic ? undefined : evaluate(`topicName('${work}')`));
     evaluate("apply({...state,dialogs:[{id:'00000000-0000-4000-8000-000000000009',title:'Go?',method:'confirm'}]});renderDirty()");
     assert.equal(evaluate('workHost.hidden'), true, 'a waiting question hides the line');
     if (topic === A) {
@@ -1869,7 +1866,7 @@ test('the work line names the target of a post through a topic alias', async () 
   const records = scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, dialogs: [] } : record);
   Object.assign(app.context, { records, target: A, into: B });
   evaluate(`for(const record of records)apply(record);renderDirty();renderDirty();apply({...state,merged:[[target,into]],topics:state.topics.filter(topic=>topic.id!==target)});apply({type:'item',item:{kind:'assistant',seq:8,at:state.turn.since+1,revision:0,final:false,stop:'',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:JSON.stringify({topic:target}),cut:0},post:{type:'name',name:target},state:{type:'running'}}]}});renderDirty();renderDirty()`);
-  assert.equal(evaluate("window.workShown.steps.find(step=>step.name==='post')?.summary"), 'Beta');
+  assert.equal(evaluate("workHost.querySelector('.koa-work-summary')?.textContent"), 'Beta');
 });
 test('retopic changes the loaded projection and a merge switches', async () => {
   const scenario = scenarios.topics('/tmp/topics-fixture'), app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
@@ -2689,11 +2686,11 @@ test('bang composer mode and live command render without blocking agent controls
     if (transcript.rowEl('cko-run')) throw Error('a running command is in the chat');
     editor.setText('!next');
     if (canSend(activeBinding())) throw Error('second command accepted');
-    const line=window.workShown;
+    const flatText=node=>(node.textContent??'')+(node.children??[]).map(flatText).join(''),line=workHost.hidden?'':flatText(workHost);
     state.bash=[{...state.bash[0],phase:'completed',ended:2000,result:{output:{text:'live',cut:0},cancelled:false,truncated:false,exit:0}}]; renderDirty(); renderWork();
     [line,workHost.hidden,!!transcript.rowEl('cko-run')];
   `);
-  assert.deepEqual(JSON.parse(JSON.stringify(shown[0])), { type: 'command', topics: [{ id: fixtureTopic, name: 'New topic', colour: '0' }], since: 1000, steps: [{ key: 'bash:ko-run', start: 1000, name: '!', summary: 'echo hi', state: { type: 'live' } }] });
+  assert.match(shown[0], /^›Running.+!echo hi$/, 'the running command is in the work line: ' + shown[0]);
   assert.deepEqual(JSON.parse(JSON.stringify(shown.slice(1))), [true, true], 'the finished command enters the chat and the line goes');
   assert.equal(fixture.elements.has('status'), false);
   assert.equal(fixture.elements.has('dot'), false);
@@ -4986,7 +4983,7 @@ async function latestPage(tracked = false) {
     evaluate(source); fixture.step(0);
   };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});transcript.input({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
-  const latest = () => String(evaluate("[window.dockShown.chips?.latest?.unread ? '↓ '+window.dockShown.chips.latest.unread+' new' : '↓ Latest', !!window.dockShown.chips?.latest].join()"));
+  const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
   const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`openView({...state,type:'state',sessionId:'${session}',view:{id:'${id}',type:'subagent',path:[{id:widgetRoot?.view.id??'root',name:'ko',type:'agent'},{id:'${id}',name:'x',type:'agent'}]},life:{type:'ready'}})`);
   evaluate("apply({type:'reset',epoch:'a',more:false,items:[]});element('dock').getBoundingClientRect=()=>({top:100})");
@@ -6157,7 +6154,7 @@ test('file input during a view switch starts no upload and changes no draft', as
   assert.equal(evaluate("JSON.stringify([editor.text(),draft.count])"), JSON.stringify(['committed', 0]));
 });
 
-test('a job view renders the log and reads above the end without a Latest chip', async () => {
+test('a job view renders the log, follows live output, and shows Latest with no count while the reader is above', async () => {
   const f = await jobPage();
   f.open('j1');
   const first = 'one\n\x1b[31mtwo\x1b[0m\n', size = Buffer.byteLength(first);
@@ -6169,8 +6166,7 @@ test('a job view renders the log and reads above the end without a Latest chip',
   f.append('j1', size, 'three\n');
   assert.deepEqual(f.lines(), ['one', 'two', 'three']);
   assert.equal(f.evaluate('activeCursor()?.after'), size + 6);
-  assert.equal(f.evaluate('latestShown?.unread'), 0);
-  assert.equal(f.evaluate('window.dockShown.chips'), undefined);
+  assert.equal(f.latest(), '↓ Latest,true');
   f.append('j1', size + 20, 'gap\n');
   assert.deepEqual(f.lines(), ['one', 'two', 'three'], 'a gap in the byte range is not painted');
 });
@@ -6263,7 +6259,7 @@ test('a following job that grows while the pane is in the background is a reader
   f.step(16);
   f.focus(true);
   f.step(16);
-  assert.deepEqual([f.evaluate("element('scroll').scrollTop"), f.evaluate('transcript.scroll.mode.kind'), f.evaluate('latestShown?.unread')], [900, 'reader', 0]);
+  assert.deepEqual([f.evaluate("element('scroll').scrollTop"), f.evaluate('transcript.scroll.mode.kind'), f.latest().split(',')[1]], [900, 'reader', 'true']);
 });
 
 test('a following reply that grows while the pane is in the background is a reader on return and does not jump', async () => {

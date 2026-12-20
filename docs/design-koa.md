@@ -918,7 +918,7 @@ first line (`lead`) without the body. A digest is a notice, not an
 opener, and an embedded summary comes with the run that holds it.
 
 While a turn runs, the feed sends its open work full: the
-working chip's steps and `openWork` read the full sources. A stretch seals
+work line and `openWork` read the full sources. A stretch seals
 when its close is definitive and every member is final; a late
 result of a parallel call joins its old owner. The seal is one
 `item` record at the first seq with a revision above every earlier
@@ -1139,8 +1139,8 @@ the epoch, view, revision and projected owners before it applies an
 answer. A row that a revision or a reset changes while open loads
 again.
 
-Running work is not in the chat: the working chip shows it ("The
-chips line"). A step is in the chat once it ended, so `View.open`
+Running work is not in the chat: the work line shows it ("The work
+line"). A step is in the chat once it ended, so `View.open`
 (`openWork` in `koa/runs.ts`) holds the steps that still run, and
 the projection, find and copy leave them out. A segment's run enters
 the chat when the segment closes (the model's prose or a post starts,
@@ -1220,10 +1220,10 @@ their animation frames. A visibility change transfers pending work between
 these mechanisms; pagehide cancels it.
 
 Every transcript view but a job's ends in one ending slot, an empty
-row of the projection (`end`) of `--work-slot` (34 design px: the
-22 px chips line and 6 px above and below it), always, also in the
-Inbox after the last thread's reply field. At the chat's end the
-chips stand on the slot's empty paper. So a turn's
+row of the projection (`end`) of `--work-slot` (30 design px: the
+22 px work line and 8 px of paper above it), always, also in the
+Inbox after the last thread's reply field. At the chat's end the work
+line and its paper cover exactly the slot. So a turn's
 start, its steps and its end never change the transcript's height.
 No dots stand in the chat.
 
@@ -1482,7 +1482,8 @@ cannot fight the reader.
 
 - The *tail* is the landing's lead row (the sent row) and every row
   under it. It starts fully visible directly above the editor: on
-  the top edge of the chips line when a chip shows, else the band. A send from the Inbox, from a thread's reply field
+  the top edge of the stack over the dock (Latest, the work line,
+  else the band). A send from the Inbox, from a thread's reply field
   or its composer, is different: only the sent row moves, from the
   first text line of the field that sent it, read before the switch,
   and every other row stands at its place from the first frame
@@ -1498,7 +1499,8 @@ cannot fight the reader.
   frame mounts them. The glide shows the final layout's rows, never
   the old position: a reader far up sees a cut to the end, then the
   glide.
-- The head, a stuck group name, the chips and the dock do not move; the rows pass under them and take no pointer events
+- The head, a stuck group name, Latest, the work line and the dock
+  do not move; the rows pass under them and take no pointer events
   while they move. A row that mounts during the slide takes the
   current offset of its part.
 - Both offsets run on one clock and one decelerating curve. The
@@ -1555,13 +1557,13 @@ fold toggle). A fold toggle holds its header at the same screen
 position. A scrollbar jump into unmounted
 space uses the table to mount the destination.
 
-**Latest.** A click follows at once, in one write: the chip hides in
-the same frame, and the view is at the end, and the chip goes in
+**Latest.** A click follows at once, in one write: the row hides in
+the same frame, and the view is at the end, and the row goes in
 that frame with no fade ("Painting"). Latest has no glide (user
-decision); the send's slide is no scroll animation ("The slide"). The chip shows while the view is a reader and the content's end is
+decision); the send's slide is no scroll animation ("The slide"). The row shows while the view is a reader and the content's end is
 more than 2 px under the view's bottom; with
 unread messages below the view it shows as "↓ N new". It needs no
-hysteresis, because it is a part of the dock ("The chips line").
+hysteresis, because it is a row of the dock.
 
 **Unread.** In a root, only a post can be unread: the visible text
 of an agent's post to a topic (`countedMessage` in `koa/runs.ts`).
@@ -1815,7 +1817,8 @@ decision). Editing leaves history browsing; moving past its newest
 entry restores the draft.
 
 The dock is one band of the component library (`koa/page/dock.tsx`).
-Above it, out of flow, stands the chips line ("The chips line"). The
+Above it, out of flow and on the chat's paper, stand the Latest row,
+the work line's opened list and the work line ("The work line"). The
 band is the composer only, so it has the same height idle and
 working. In the band, from the top:
 a question or the exit, the alert line, the "Drop to attach" row, the attachments,
@@ -1900,8 +1903,8 @@ it.
 Attachments are refused. The command belongs to the topic in which
 it was typed ("Topics", "Rows").
 
-A running command is a step of the working chip, with no output
-("The chips line"); the chat shows it only when it ended. The saved
+A running command is a step of the work line, with no output
+("The work line"); the chat shows it only when it ended. The saved
 pi bash message becomes the transcript item. pi emits no event for
 that message: it appends it before `runBash` returns when idle, and
 during a turn it queues it and flushes the queue later, at the
@@ -2105,8 +2108,7 @@ stops (user decision); the widget has their actions.
 
 **Escape**, the first match wins: the lightbox; a dialog, a picker,
 the session picker or the rename field, each with its own Escape;
-an open completion; the steps popup, the topics popup or the path
-popup, which close;
+an open completion; the topics popup or the path popup, which close;
 the widget or row mode, which give the focus to the main composer;
 else composer mode, which leaves to row mode with the mark on that
 composer. Escape never stops work and never clears the draft (user
@@ -2121,68 +2123,47 @@ selection keeps its fill. A marked composer has the two lines, no
 bar and no caret, and a faint `↩` (user decision), so it differs at
 a glance from a composer that has the focus.
 
-### The chips line
+### The work line
 
-One line of chips floats over the dock's top, out of flow, so it
-moves no row when a chip shows, changes or goes: the working chip at
-the left and Latest at the right (`koa/page/work-chip.tsx`,
-`koa/page/work-view.tsx`; the look and the user's decisions are in
-"The working chip, Latest and the dock's edge" in
-`app/design/koa2/NOTES.md`). The line has no surface: the chat shows
-around the chips, and only a chip takes the pointer. Each chip is a
-`Pill` of the component library, no Tab stop, and a click on it
-leaves the focus in the composer. The dock's model has the line
-(`Dock.chips`) only in a topic view and a subagent's view, so one
-rule says where it is: the Inbox (its composer is at the top) and a
-job's view have no line, and so no edge and no Latest.
-
-The working chip's source is the state that runs now: the turn
-(`state.turn`, with its start time and the feed length at its
+Running work shows in one line above the dock, out of flow, so it
+moves no row when it shows, changes or goes (`koa/page/work.ts`;
+see "The work line, redesign" in `app/design/koa2/NOTES.md`). Its
+source is the state that runs now: the turn (`state.turn`, with its
+start time and the feed length at its
 `agent_start`, kept through a compaction and cleared at settle), a
-running `!` command, a compaction (`WorkLine` in
-`koa/page/work.ts`). It shows the dots, the turn's topics and the
-elapsed time, and nothing more: no word, no step and no count of
-live steps. It names the turn's topics in every root view, also the
-view's own topic, so the chip is the same in each chat (designer's
-ruling); two names, then "+N". A subagent's turn has no topics, and
-a compaction alone shows "compacting". A name is cut at its end,
-down to 3ch; under 300 design px of line the chip drops the names
-and "+N" (a container query, no measuring). The chip is hidden while
-a question, the switch confirm or the exit shows. The page's clock
-ticks only its time; its dots take their phase from the source's
-start (`phase` in `koa/page/working.ts`); reduced motion makes them
-static. Find, copy and selection do not reach it.
+running `!` command, a compaction. Its headline says "Working" for a
+turn, "Running" for a `!` command alone and "Compacting" for a
+compaction alone, with the elapsed time, the live step's name and
+summary, and "+N" for the other live steps; in a view of another
+topic, the working topic's name in its ink. The Inbox shows no work
+line (user decision). Its
+steps are `View.work`: the open segment's ended and live steps in
+start order, with a running command and a compaction as steps. A
+click opens them as a list above the line; open or closed is page
+state that outlives the turn. The line is no Tab stop, and find,
+copy and selection do not reach it. It is hidden while a question,
+the switch confirm or the exit shows, and in a job view. The line
+renders again when the projection, the dock or the state changes;
+the page's clock ticks only its time. Its dots take their phase from
+the source's start (`phase` in `koa/page/working.ts`); reduced
+motion makes them static.
 
-The turn's topics are a fact of the host, because the page's window
-can start in the middle of a long turn and miss its first topics.
-Until the host's field exists (branch `koa-turn-topics`), the page
-gives the chip the one topic of the open work, at one marked place
-in `renderWork` (`koa/page/page.ts`), and derives no set itself.
-
-A click on the working chip opens its steps (`View.work`: the open
-segment's ended and live steps in start order, with a running
-command and a compaction as steps) in a shared Popup over the chip,
-left edges equal, eight rows high at most, newest at the bottom. The
-Popup's `above` anchor places it by CSS over its containing block,
-so it follows a draft that grows and a resize without a measure.
-The popup is transient: a second click, a pointer-down outside it
-and the chip, Escape, the chip's end (the work ends or a question
-shows) and a change of view close it; it never opens again by
-itself. The page resolves the steps' text only while it is open. It
-follows new steps and stays at its newest row unless the reader
-scrolled it. It takes no focus and no arrow keys. While it is open,
-Escape closes it and does nothing else: the page's capture listener
-takes that Escape before the composer, the completion, the abort of
-a command and the stop of the run (designer's ruling, so a reflex
-Escape does not stop work).
-
-Latest is described under "Latest". While it shows, chat is behind
-the dock, so the dock's top has the header's 1px line and 16 px
-shadow turned upward (`.koa-dock-edge`, the shared
-`.ko-scroll-shadow` of `webview/ui/tokens.css`, with its 120 ms fade
-and its Reduce Motion rule); at the chat's end there is neither. The
-edge stays on the dock's top whatever the band shows, also a
-question.
+The line reads as a row of the chat, not as a part of the composer:
+the user found the band's line too high and hard to tell from the
+draft. It is 22 design px, on the paper's opaque fill, without the
+band's bar, flush on the band's top. Its fold mark is the chat's run
+mark, the same glyph in the same box, turned when the list is open.
+The dots, the mark's ink and the middle of the capital height of
+the headline stand on the row's centre: the line box alone draws
+them too high, so the content moves down. Its opened list and Latest
+have the same fill; the list has a line at its top and one between
+it and the work line, and no padding, so Latest, each step and the
+line form one grid of 22 px rows with centred text. The stack shares
+the chat's edges: its text starts at the chat text's left edge, and
+its times and live dots end at the chat times' right edge. When the
+reader is not at the end, the line covers chat text, so the top row
+of the stack (Latest, else the line) has a line at its top; at the
+end it has none.
 
 ### Completion and editors
 
@@ -2592,7 +2573,7 @@ model").
   `Segment.span` is the whole work of a joined segment, which
   `segmentContext` gives whole to the host's window.
 - The newest segment, which nothing ends yet, is open and shows in
-  every chat, in the working chip's steps. So no work is filed into a later
+  every chat, in the work line. So no work is filed into a later
   turn's post, and no work stays in every chat for ever.
 - An input with no topic shows with the segment that it starts.
 - A move of a message changes only the message's topic; the next
@@ -2632,12 +2613,11 @@ the page projects the rows back to the previous message again ("The
 scroll contract"). A run joins the steps that are adjacent in the
 chat's own order. Find matches a step only in the chats that show it.
 
-`fileSegments` gives the topic that the next work joins with the
-segments (`nextWork`): the last post that ends the newest segment,
-else the message that started it. With no such edge, or a
-topicless one, there is no such topic. Until the host gives the
-turn's topics, the working chip names this one topic ("The chips
-line").
+The work line names the topic that the next work joins, when the
+view shows another topic. `fileSegments` gives that
+edge with the segments (`nextWork`): the last post that ends the
+newest segment, else the message that started it. With no such edge,
+or a topicless one, the line names no topic.
 
 ### Delivery
 
@@ -2938,7 +2918,7 @@ topic's last delivered user message, its unread posts, or with none
 the one last post when it comes after that user message, the
 topic's waiting prompts ("Waiting messages") and a one-line reply
 field. Messages stand oldest first. Only posts and user messages
-show: no run, step, notice or topicless row, and no chips line, no
+show: no run, step, notice or topicless row, and no work line, no
 "new messages" line and no Latest (user decisions). The user
 message and a read post are cut after 3 lines and an unread post
 after 6. A cut ends under the last whole line at or under that
@@ -3276,7 +3256,7 @@ shown rows and stop last on the control, which Return or Space
 toggles; a drag that rests on "show N more" for 600 ms opens it.
 The designer's notes (`app/design/koa2/NOTES.md`) give the look.
 
-The working chip and a dialog of the agent show in every chat while
+The work line and a dialog of the agent show in every chat while
 the session works (`state.turn`). Control-C stops in every chat,
 from every region (Escape never stops, user decision), in this
 order: a running `!` command that shows there; else,

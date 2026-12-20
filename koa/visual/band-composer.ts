@@ -28,7 +28,7 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
       equal(geometry.opacity, '0.45');
       equal(await js(web, "Array.from(document.querySelectorAll('#field .cm-cursor')).every(node=>getComputedStyle(node).visibility==='hidden'||node.getClientRects().length===0)"), true, 'The external editor owns the caret');
       equal(await js(web, "document.querySelector('.koa-dock').title"), 'Editing in nvim');
-      equal(await js(web, "Array.from(document.querySelector('.koa-dock .ko-band-content').children).every(child=>getComputedStyle(child).opacity==='1')"), true, 'The content wrapper dims its content once');
+      equal(await js(web, "Array.from(document.querySelector('.koa-dock .ko-band-content').children).filter(child=>child.id!=='latest').every(child=>getComputedStyle(child).opacity==='1')"), true, 'The content wrapper dims its content once; Latest has its own fade');
       await js(web, "(()=>{window.ko.focus=pane=>{window.bandFocused=pane};document.querySelector('#model').click();return true})()");
       equal(await js(web, "window.bandFocused==='editor'&&document.querySelector('#picker').hidden"), true, 'An editing-band control focuses the editor instead of opening a picker');
     }

@@ -22,12 +22,6 @@ test('Popup markup preserves its dialog and row states', () => {
   }
 });
 
-test('Popup above uses CSS placement without inline geometry', () => {
-  const markup = renderToStaticMarkup(<Popup anchor="above" label="Details" onClose={() => {}}>Work</Popup>);
-  assert.match(markup, /class="ko-popup ko-popup-above" role="dialog" aria-label="Details"/);
-  assert.doesNotMatch(markup, /style=/);
-});
-
 test('each component has one export and bundles only its import graph', async () => {
   for (const name of components) {
     const result = await build({ ...options, entryPoints: [name] });
