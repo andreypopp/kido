@@ -158,7 +158,10 @@ against `commandTopicSend` in `koa/page/page.ts` first.
 `koa/koa-records.ts` gets the wire types. A `Row` is a tagged union
 on `kind`. Every row has `key` and `seq`. `seq` is the seq of the
 source at which the row stands; it orders the rows and addresses
-ranges. Each row carries its content, so no client reads an item.
+ranges: it is the row's place and never decreases in a list, so a
+row with no item of its own, or one that stands out of order, has
+the place of the row before it. Each row carries its content, so no
+client reads an item.
 
 - `user`: the text, images, attachments, time, topic and send id.
 - `waiting`: a queued prompt and its mode.
@@ -254,9 +257,12 @@ key.
 
 ### Paging
 
-`rows` replaces `items`: a view, a scope and `before` (a seq). The
+`rows` replaces `items`: a view, a scope, `before` (a seq) and
+`until`, the place of the client's lowest row that is not a run. The
+answer restates the rows of `[from, until)`: a run at the bottom of
+the client's list can merge with the page below it. The
 answer has the epoch, the version, `from`, `more` and the rows of
-`[from, before)`. The cut is today's (`window` in
+`[from, until)`. The cut is today's (`window` in
 `koa/koa-transcript.ts` and `koa/koa-history.ts`): the hundredth
 counted message of the scope, moved to a clean cut. The context
 rows leave the wire; the host reads them itself.
@@ -403,8 +409,9 @@ tags the two requests of today that are not: the answer of `dialog`
 and the request of `editorPath`. The types that leave the wire
 (`Patch`, the items) stay as they are. `RunSummary` of
 `koa/page/transcript/rows.ts` gets its tag when it reaches the wire
-in unit 3, and `State` is split on `view.type`, a nested tag: unit
-3 decides its form for the phone.
+in unit 3. `State` is split on `view.type`, a nested tag, and stays
+as it is: the phone decodes `state` by hand until its own unit, and
+a tag comes then if that unit wants the type generated.
 
 The hash of `hello` is its field `schema`. `koapp schema` writes it
 as the document's `info.version`: the SHA-256, in hex, of the
@@ -502,11 +509,19 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    `find` and `copy` also use. The item feed stays. Tests:
    the existing DOM and visual tests of runs, lazy runs and the
    chip pass with no new reference.
-3. **The stage, in shadow.** The store and `project` move to host
-   modules that the page still imports. The stage, the row records,
-   the `rows` call, the threads and `place` exist; `events` takes
-   an argument that selects the row feed, and the page does not use
-   it yet. The parity check and the vectors come here (below).
+3. **The stage, in shadow,** in three units, each with no change
+   in the page:
+   - **3a.** The store and `project` move to shared host modules
+     (`koa/row-store.ts`, `koa/rows.ts`) that the page imports. The
+     row wire types, the encoder from a projection to wire rows
+     with its tests, and `Refusal` as a component.
+   - **3b.** The stage (`koa/row-stage.ts`), the row feed as a
+     second stream `feed` beside `events`, the `rows` call, the
+     threads, the `work` record, the parity check, the vectors and
+     the measurement. A reconnect with another version gets a
+     reset.
+   - **3c.** The client id, `place` on `prompt`, the list of one
+     subscriber and the replay ring.
 4. **The page shows the host's rows.** The page's store holds row
    lists; the engine, the renderers, find, copy, the history and the
    Inbox read them; the local row, the line and the thread choice
@@ -515,7 +530,7 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    (`transcript.store.items`, about 170 places) get a mechanical
    rename to the harness's store; that is the unit's test update,
    and its time box applies. No visual reference changes.
-5. **The item wire goes.** The `events` argument, `items`, the
+5. **The item wire goes.** The item stream `events`, `items`, the
    context rows and the page's item types are deleted. The parity
    check goes with the page's projection; the test that pages join
    without a new projection stays as a host test. The manager
