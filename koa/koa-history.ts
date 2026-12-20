@@ -1,13 +1,13 @@
 import type { Item } from './koa-records.ts';
 import type { RootSelection, TopicId } from './records.ts';
-import { allOwner, countedMessage, fileStep, filingRole, isFilingMessage, listedPlace, firstRunPart, segmentContext, segmentTopics, startFiling, topicMembership, type Placed, type Role, type Segment } from './runs.ts';
+import { allOwner, countedMessage, fileStep, filingRole, isFilingMessage, firstRunPart, segmentContext, segmentTopics, startFiling, topicMembership, type Placed, type Role, type Segment } from './runs.ts';
 import { adjustWeight, buildOrder, countBefore, keys, lowerBound, seek, setKey, type Order } from './seq-index.ts';
 import { firstTopic, topicListing, type TopicChange, type Topics } from './koa-topics.ts';
 
 export type HistoryMetrics = { nodes: number; members: number; contexts: number; steps: number; entryReads: number };
 type Rows = { direct: Order; segments: Order };
 type Chat = { own: Rows; replies: Order };
-type Facts = { kind: Item['kind']; owner?: TopicId; topic?: TopicId; role: Role; counted: boolean; startsRun: boolean; reply?: number; activity?: number; postAt?: number };
+type Facts = { kind: Item['kind']; topic?: TopicId; role: Role; counted: boolean; startsRun: boolean; reply?: number; activity?: number; postAt?: number };
 type Entry = Facts & { segment?: Filed; replies?: Set<number> };
 type Filed = { segment: Segment; members: number[]; counted: Order; topics: Set<TopicId>; folded: Set<number>; replies: Set<number> };
 export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
@@ -24,7 +24,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   const segments = new Map<Segment, Filed>();
   const activity = new Map<TopicId, Order>(), maxima = new Map<TopicId, number>();
   const inputs = order(), wide = rows(), all = rows();
-  let frontier = startFiling();
+  let frontier = startFiling(new Set());
   const write = (posting: Order, seq: number, weight: number | undefined) => {
     if (!pending) { setKey(posting, seq, weight); return; }
     let rows = pending.get(posting);
@@ -100,7 +100,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     if (filed.members.length === 1 || entry.counted) segmentPostings(filed, true);
     for (const reply of entry.replies ?? []) { filed.replies.add(reply); replyLinks(entry, reply, true); }
   };
-  const changedSegment = (segment: Segment, previousOwner: TopicId | undefined, owner: TopicId | undefined, topic: TopicId | undefined) => {
+  const changedSegment = (segment: Segment, previousOwner: TopicId | undefined, owner: TopicId | undefined, edit: { topic: TopicId; type: 'add' | 'replace' } | undefined) => {
     const old = segments.get(segment);
     if (!old) return;
     if (previousOwner !== owner) {
@@ -111,9 +111,17 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         for (const reply of old.replies) write(all.direct, reply, live(owner) ? 0 : undefined);
       }
     }
-    if (topic && !old.topics.has(topic)) {
+    if (!edit) return;
+    const { type, topic } = edit, wasWide = !old.topics.size;
+    if (type === 'replace') for (const id of old.topics) {
+      if (id === topic) continue;
+      if (old.members.length) write(chat(id).own.segments, old.members[0], undefined);
+      for (const reply of old.replies) write(chat(id).replies, reply, undefined);
+      old.topics.delete(id);
+    }
+    if (!old.topics.has(topic)) {
       if (old.members.length) {
-        if (!old.topics.size) write(wide.segments, old.members[0], undefined);
+        if (wasWide) write(wide.segments, old.members[0], undefined);
         write(chat(topic).own.segments, old.members[0], weightOf(old));
         for (const reply of old.replies) write(chat(topic).replies, reply, 0);
       }
@@ -141,7 +149,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     if (!entry.segment) direct(entry, seq, true);
   };
   const setActivity = (entry: Facts, add: boolean) => {
-    const id = entry.owner, at = entry.activity;
+    const id = entry.topic, at = entry.activity;
     if (id === undefined || at === undefined) return;
     let bucket = activity.get(id);
     if (!bucket) activity.set(id, bucket = {});
@@ -153,8 +161,8 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   const append = (classify: (seq: number) => Facts, end: number, before?: Map<TopicId, number | undefined>) => {
     for (let seq = entries.length; seq < end; seq++) {
       const entry = classify(seq);
-      if (before && entry.owner && entry.activity !== undefined && !before.has(entry.owner)) before.set(entry.owner, maxima.get(entry.owner));
-      entries.push(entry); link(byTopic, entry.owner, seq, true); setActivity(entry, true);
+      if (before && entry.topic && entry.activity !== undefined && !before.has(entry.topic)) before.set(entry.topic, maxima.get(entry.topic));
+      entries.push(entry); link(byTopic, entry.topic, seq, true); setActivity(entry, true);
       step(frontier, seq, entry);
     }
   };
@@ -171,11 +179,11 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
       const old = entries[seq];
       if (!old) continue;
       const next = classify(seq);
-      if (old.owner !== next.owner || old.activity !== next.activity) {
-        for (const id of [old.owner, next.owner]) if (id && !before.has(id)) before.set(id, maxima.get(id));
+      if (old.topic !== next.topic || old.activity !== next.activity) {
+        for (const id of [old.topic, next.topic]) if (id && !before.has(id)) before.set(id, maxima.get(id));
         setActivity(old, false); setActivity(next, true);
       }
-      if (old.owner !== next.owner) { link(byTopic, old.owner, seq, false); link(byTopic, next.owner, seq, true); }
+      if (old.topic !== next.topic) { link(byTopic, old.topic, seq, false); link(byTopic, next.topic, seq, true); }
       if (old.kind !== next.kind || old.topic !== next.topic || old.role.type !== next.role.type || old.role.type === 'work' && next.role.type === 'work' && old.role.terminal !== next.role.terminal) {
         updates.set(seq, next);
         if (old.role.type !== 'inert' || next.role.type !== 'inert') cuts.push(seq);
@@ -204,7 +212,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         const entry = entries[seq];
         if (entry.segment) removed.add(entry.segment);
       }
-      const state = startFiling();
+      const state = startFiling(new Set());
       for (const filed of removed) clearSegment(filed);
       for (let seq = interval.from; seq < interval.end; seq++) if (!entries[seq].segment) direct(entries[seq], seq, false);
       for (let seq = interval.from; seq < interval.end; seq++) {
@@ -344,13 +352,8 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         if (seq !== undefined && seq < entries.length) affected.add(seq);
         break;
       }
-      case 'listing': case 'merge': {
-        const id = change.type === 'listing' ? change.topic : change.source;
-        for (const seq of byTopic.get(id) ?? []) affected.add(seq);
-        if (change.type === 'listing') owners.add(id);
-        break;
-      }
-      case 'archive': owners.add(change.topic); break;
+      case 'merge': for (const seq of byTopic.get(change.source) ?? []) affected.add(seq); break;
+      case 'listing': case 'archive': owners.add(change.topic); break;
       case 'bash': break;
     }
     update(affected, classify, entries.length, before);
@@ -360,15 +363,24 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   return { get length() { return entries.length; }, messageBoundary: (seq: number) => isFilingMessage(entries[seq].role),
     owner(seq: number) { const entry = entries[seq]; return entry && allOwner(entry.topic, entry.segment?.segment); },
     topicRows: (topic: TopicId): Iterable<number> => byTopic.get(topic) ?? [],
+    turnTopics: (from?: number): readonly TopicId[] => from === undefined || seek(inputs, from, 'lower') !== undefined ? [...frontier.turn ?? []] : [],
+    newestMessage(topic: TopicId): number | undefined {
+      const direct = chats.get(topic)?.own.direct;
+      if (!direct) return;
+      for (let seq = seek(direct, Infinity, 'previous'); seq !== undefined; seq = seek(direct, seq, 'previous')) {
+        const entry = entries[seq];
+        if (entry.kind === 'user' || entry.postAt !== undefined) return seq;
+      }
+    },
     maxima: activityMaxima, build, update, foldChanged, window, inbox };
 }
 
-export function historyFacts(item: Item, owner: TopicId | undefined, topics: Topics, transient: boolean): Facts {
-  const final = item.final;
-  const place = listedPlace<Placed>({ kind: item.kind, topic: owner, ...(item.kind === 'assistant' ? { stop: item.stop, final, blocks: item.blocks } : item.kind === 'agent' ? { inbound: item.inbound } : {}) }, { has: id => topicListing(topics, id) !== 'unlisted' });
+export function historyFacts(item: Item, topic: TopicId | undefined, transient: boolean): Facts {
+  const final = item.final, starts = 'starts' in item ? item.starts : undefined;
+  const place: Placed = { kind: item.kind, topic, starts, ...(item.kind === 'assistant' ? { stop: item.stop, final, blocks: item.blocks } : item.kind === 'agent' ? { inbound: item.inbound } : {}) };
   const counted = !!countedMessage(item);
   const first = firstRunPart(item, final);
-  return { kind: item.kind, owner, topic: place.topic, role: filingRole(place), counted, startsRun: !!first && first.kind !== 'boundary', reply: item.kind === 'annotations' ? item.reply.seq : undefined,
+  return { kind: item.kind, topic, role: filingRole(place), counted, startsRun: !!first && first.kind !== 'boundary', reply: item.kind === 'annotations' ? item.reply.seq : undefined,
     postAt: item.kind === 'assistant' && item.post && counted && !transient ? item.at : undefined,
-    activity: owner && (item.kind === 'notify' || item.kind === 'command' || transient && counted && !final) ? item.at : undefined };
+    activity: topic && (item.kind === 'notify' || item.kind === 'command' || transient && counted && !final) ? item.at : undefined };
 }

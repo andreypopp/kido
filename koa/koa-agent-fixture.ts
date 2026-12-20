@@ -4,10 +4,13 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import type { TestContext } from "node:test";
 import { hostFacts, type Agent, type AgentHost, type Delivery } from "./koa-agents.ts";
-import { noTopics, topicSnapshot, foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
+import { noTopics, topicSnapshot, setWorkTopics, foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
 import { parseTopicId } from './records.ts';
+import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
+import { createView, type TopicModels } from './koa-view.ts';
+import { attachments } from './koa-attach.ts';
 import type { CompletionContext } from "./completion-context.ts";
-import { createPublisher, deriveRecords, jobRecord } from "./koa-status.ts";
+import { createPublisher, deriveRecords, jobRecord, workTopics } from "./koa-status.ts";
 import type { PageRecord } from "./koa-records.ts";
 
 import assert from "node:assert/strict";
@@ -440,18 +443,31 @@ export const stubAgent = (fields: object): Agent => {
     agent.view.life ??= { type: "ready" };
     if (!agent.view.topics) Object.assign(agent.view, { topics: noTopics() });
     agent.view.unreadCounts ??= () => new Map();
-    agent.view.topicsState ??= keep => topicSnapshot(agent.view.topics, undefined, keep);
+    agent.view.topicsState ??= () => topicSnapshot(agent.view.topics);
     agent.view.root.message ??= "";
   }
   return agent;
 };
+
+export function mountTopicView(root: Agent, dir: string, models: TopicModels, prepare: (manager: ReturnType<typeof piSdk.SessionManager.inMemory>) => void) {
+  const manager = piSdk.SessionManager.inMemory(dir);
+  prepare(manager);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [], async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages: piSdk.sessionEntryToContextMessages, root: () => models, dir: mkdtempSync(join(dir, 'topic-view-')),
+    metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }),
+    compose: own => ({ ...own, jobs: [], topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
+    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { root.host.records.changed(); } });
+  Object.assign(root, { view }); view.refresh();
+  return view;
+}
 
 export function createChannel(active = true) {
   const unused = (): never => { throw new Error("this fixture has no agent tree"); };
   const facts = hostFacts(process.env, process.cwd());
   const topics = foldTopics(['00000000', 'aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(topic => ({ type: 'custom', id: topic, parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
   const deliveries: { delivery: Delivery }[] = [];
-  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, workTopic(text: string) {
+  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, jobTopic: () => undefined, workStarted() {}, workTopic(text: string) {
     const ref = resolveTopicRef(topics, text);
     if (ref.type === 'known') return ref.topic;
     if (ref.type !== 'new') throw Error((ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown') + ' topic: ' + text + '\n' + allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n'));
@@ -461,7 +477,7 @@ export function createChannel(active = true) {
     stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'name', name: ref.name, by: 'model' } } });
     return topic;
   }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
-  const records = createPublisher({ env: process.env, cwd: process.cwd(), active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
+  const records = createPublisher({ env: process.env, cwd: process.cwd(), active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", changed: () => setWorkTopics(self.view.topics, workTopics(self)), derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
   const host: AgentHost = {
     self, get facts() { return hostFacts(process.env, process.cwd()); }, browser: false, pathEditor: true, skillPath: join(import.meta.dirname, "skills"), trusted: undefined, records, jobs: createJobs(piSdk, { env: process.env, changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined, exit: undefined,
     deliver: unused,

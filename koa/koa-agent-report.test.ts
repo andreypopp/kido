@@ -9,6 +9,7 @@ function parentLedger() {
   const reports: string[] = [];
   const notes: string[] = [];
   const extension = {
+    childTopic: () => undefined,
     markWork: () => { work = ++counter; },
     receiveReport: (_child: unknown, body: string, interim: boolean) => { report = interim ? -1 : ++counter; text = body; reports.push(body); },
     childState: () => {
@@ -36,6 +37,7 @@ test("a child reports completed work only before queued parent input or after se
     await child(fx, async (s, ledger, channel) => {
       const extension = channel.host.extension;
       assert.ok(extension);
+      assert.doesNotThrow(() => channel.host.records.changed());
       const service = await s.tool("async_bash").execute("c", { command: gatedCommand(`${fx.dir}/service`), name: "service", service: true });
       const own = await s.tool("async_bash").execute("c", { command: gatedCommand(`${fx.dir}/own`), name: "own" });
       await s.emit("agent_start");

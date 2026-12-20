@@ -5,7 +5,7 @@ import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
 const archiveControl = Symbol();
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; unfiled?: readonly TopicKid[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; all: string; form: 'wide' | 'narrow'; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; onDayChange?(): void; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -59,7 +59,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     const others = live.filter(row => isAll || row.id !== props.current), listed = others.filter(row => row.type === 'listed');
     const unread = isAll && !child ? 0 : listed.reduce((sum, row) => sum + row.unread, 0);
     const marks = (child || others.length > 0) && <span className="ko-topics-line-rest">
-      {(listed.some(row => row.waiting || child && row.kids.some(kid => kid.status === 'waits')) || child && props.unfiled?.some(kid => kid.status === 'waits')) && <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" />}
+      {listed.some(row => row.waiting || child && row.kids.some(kid => kid.status === 'waits')) && <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" />}
       {unread > 0 && <span className="ko-count" aria-label={isAll ? `${unread} new` : undefined}>{unread}</span>}
       <span>{others.length} {isAll ? others.length === 1 ? 'topic' : 'topics' : 'more'}</span>
     </span>;
@@ -89,7 +89,6 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     const current = child?.child === kid.id;
     return <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} role="option" aria-selected={false} aria-current={current || undefined} style={{ paddingInlineStart: `calc(var(--ko-kid-start) + ${kid.depth} * var(--s-5))` }} onClick={current ? undefined : () => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>;
   };
-  const unfiled = !!props.unfiled?.length && <><div className="ko-topic-date" role="presentation">No topic</div><div className="ko-topic-kids ko-topic-unfiled" data-topic-colour="new" role="presentation">{props.unfiled.map(kidRow)}</div></>;
   const rendered = rows.map((row, index) => {
     const listed = row.type === 'listed' ? row : undefined;
     const stamp = listed?.archived ? listed.at : entries[index].at;
@@ -149,7 +148,6 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
       const eligible = members.map(entry => entry.row).filter(row => canArchive(row) && !row.archived);
       return [<div key={'date:' + members[0].row.id} className="ko-topic-date" role="presentation">{day === undefined ? title : <time className="ko-topic-day" {...dateAttributes(day, 'day')}>{title}</time>}{eligible.length > 0 && <button type="button" className="ko-topic-act" tabIndex={-1} onClick={() => { for (const row of eligible) props.onArchive(row.id, true); }}>archive all</button>}</div>, ...views];
     })}</div>
-    {unfiled}
     {(label >= 0 || hidden.length > 0) && <>
       <div className="ko-topic-label" role="presentation">Archived</div>
       <div role="presentation">

@@ -43,7 +43,7 @@ export const scenarios: Scenarios = {
         { type: 'question', range: [checklist.length + 2, checklist.length + 2 + releaseQuestion.length], kind: 'yes_no' },
       ] },
     ];
-    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/inbox.jsonl', first: A, topics, turn: { since, from: 8 } },
+    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/inbox.jsonl', first: A, topics, turn: { since, from: 8, topics: [A] } },
       { type: 'unread', epoch: 'inbox', topics: [{ topic: B, at: at(B) - 1, count: 2, first: 6 }, { topic: C, at: at(C) - 1, count: 1, first: 3 }] },
       { type: 'reset', epoch: 'inbox', items, more: false }], steps: [], files: {} };
   },
@@ -57,7 +57,6 @@ export const scenarios: Scenarios = {
       { id: 'topic/a/planner', view: 'planner', kind: 'agent', name: 'planner', state: 'working', started: now - 252000, topic: A },
       { id: 'topic/a/planner/a/explorer', view: 'explorer', kind: 'agent', parent: 'topic/a/planner', name: 'explore-router', state: 'blocked', topic: A },
       { id: 'topic/0/j/build', view: 'build', kind: 'job', name: 'make e2e', state: 'working', started: now - 65000, topic: A },
-      { id: 'z/a/unfiled', view: 'unfiled', kind: 'agent', name: 'unfiled', state: 'idle' },
     ] };
     const row = { seq: 0, revision: 1, at: since, final: true };
     const user = (text: string): WireItem => ({ ...row, kind: 'user', text, images: [], attachments: [] });
@@ -67,7 +66,6 @@ export const scenarios: Scenarios = {
     const { topics, merged, ...common } = base;
     const planner: PageRecord = { ...common, sessionId: 'planner-session', view: { id: 'planner', type: 'subagent', path: [...path, { id: 'planner', name: 'planner', type: 'agent' }] } };
     const job: PageRecord = { ...common, sessionId: session, view: { id: 'build', type: 'job', path: [...path, { id: 'build', name: 'make e2e', type: 'job' }], record: 'topic/0/j/build', job: { name: 'make e2e', command: 'make e2e', service: false, startedAt: now - 65000, place: { type: 'mac' }, log: '/tmp/build' } } };
-    const unfiled: PageRecord = { ...common, sessionId: 'unfiled-session', view: { id: 'unfiled', type: 'subagent', path: [...path, { id: 'unfiled', name: 'unfiled', type: 'agent' }] } };
     const log = Buffer.from('test server_keeps_clients ... ok\ntest client_reconnect_keeps_scroll ... running\n');
     const plannerReset = reset('widget-agent', [user('Plan the refusal and the force flag.'), reply('The stop path needs one guard. @explore-router is checking the request boundary.')]);
     const initial = [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A }));
@@ -81,7 +79,6 @@ export const scenarios: Scenarios = {
         choose('planner', [planner]),
         next([plannerReset], 'planner'),
         choose('build', [job, { type: 'job-reset', view: 'build', epoch: 'widget-job', start: 0, end: log.length, data: log.toString('base64') }]),
-        choose('unfiled', [unfiled, reset('widget-unfiled', [user('Check which clients are attached.'), reply('The terminal client and the app both count.')])]),
         choose('planner', [planner, plannerReset]),
       ], files: {},
     };
@@ -104,7 +101,7 @@ export const scenarios: Scenarios = {
       { id: A, name: 'Alpha', colour: 0 as const, archived: false, at: since },
       { id: B, name: 'Beta', colour: 1 as const, archived: false, at: since - 10000 },
       { id: C, name: 'Gamma', colour: 2 as const, archived: false, at: 0 },
-    ], turn: { since, from: 0 },
+    ], turn: { since, from: 0, topics: [A] },
     dialogs: [{ method: 'confirm' as const, id: 'alpha-question', title: 'Alpha decision', message: 'Continue Alpha?' }],
     queue: { steering: [{ id: 'q1', topic: A, text: 'Alpha steering', attachments: [] }, { id: 'q2', topic: B, text: 'Beta queued', attachments: [] }], followUp: [{ id: 'q3', topic: C, text: 'Gamma queued', attachments: [] }] } };
     const base = { revision: 1, at: since - 10000, final: true };
@@ -119,6 +116,6 @@ export const scenarios: Scenarios = {
       { ...base, seq: 7, at: since, final: false, kind: 'assistant', blocks: [{ type: 'thinking', text: 'Check the Alpha implementation.' }], stop: 'pending', error: '' },
     ];
     const move: PageRecord = { type: 'item', item: { ...base, seq: 8, kind: 'retopic', topic: B, ranges: [[0, 0]] } };
-    return { open: [state, { type: 'reset', epoch: 'topics', items, more: false }], steps: [next([move]), next([{ ...state, topics: state.topics.filter(row => row.id !== A).map(row => row.id === B ? { ...row, at: since } : row), merged: [[A, B]], first: B }])], files: {} };
+    return { open: [state, { type: 'reset', epoch: 'topics', items, more: false }], steps: [next([move]), next([{ ...state, topics: state.topics.filter(row => row.id !== A).map(row => row.id === B ? { ...row, at: since } : row), merged: [[A, B]], first: B, turn: { ...state.turn, topics: [B] } }])], files: {} };
   },
 };

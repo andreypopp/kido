@@ -1,4 +1,4 @@
-import { selectTopicRows, fileSegments, filingRole, listedPlace, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
+import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
   isInput, runParts, summarize,
   type Source } from '../../runs.ts';
 import { noticeOf } from '../steps.ts';
@@ -50,7 +50,7 @@ type LocalSend = { kind: 'local-user'; prompt: QueuedPrompt; at: number }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' };
 export type SendPlacement = { after: number; work: readonly Source[]; local?: LocalSend };
 export type Projection = {
-  items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope; listed: ReadonlySet<TopicId>;
+  items: readonly WireItem[]; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope;
   first: boolean; covered: number;
   cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
   open(key: RowKey, refs?: readonly Ref[]): boolean; turn: number | undefined; job: boolean;
@@ -74,10 +74,16 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
 }
 export const decoration = (row: Row) => row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
-export function lastWorkTopic(items: readonly WireItem[], listed: ReadonlySet<TopicId>) {
-  const latest = items.findLast(item => { const role = filingRole(listedPlace(item, listed)); return role.type === 'input' || role.type === 'post'; });
-  const place = latest && listedPlace(latest, listed);
-  return place && 'topic' in place ? place.topic : undefined;
+export function lastWorkTopic(items: readonly WireItem[]) {
+  let joined: TopicId | undefined;
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index], topic = 'topic' in item ? item.topic : undefined;
+    switch (filingRole(item).type) {
+      case 'input': case 'post': return topic ?? joined;
+      case 'joins': joined = topic; break;
+    }
+  }
+  return joined;
 }
 
 export function project(input: Projection): View {
@@ -190,13 +196,13 @@ export function project(input: Projection): View {
     }
     return { rows, threads: ranges, items, messages, sends, index: new Map(rows.map((row, at) => [row.key, at])),
       live: rows.length, owners: new Map(), open,
-      work: input.turn === undefined ? undefined : { topic: lastWorkTopic(input.items, input.listed), steps: [] } };
+      work: input.turn === undefined ? undefined : { topic: lastWorkTopic(input.items), steps: [] } };
   }
-  const filing = fileSegments(input.items, item => listedPlace(item, input.listed));
+  const filing = fileSegments(input.items);
   const work = opened && { topic: filing.nextWork?.topic, steps: opened.steps };
   let list: readonly Input[] = display;
   if (scope.type === 'topic') {
-    list = selectTopicRows(display.filter(item => 'local' in item || through(item) >= input.covered), item => listedPlace(item, input.listed), item =>
+    list = selectTopicRows(display.filter(item => 'local' in item || through(item) >= input.covered), item =>
       item.kind === 'annotations' ? item.reply.seq : undefined, scope.topic, input.first ? 0 : undefined, filing)
       .map(item => 'local' in item ? item : shownInTopic(item, scope.topic));
   }
@@ -212,18 +218,21 @@ export function project(input: Projection): View {
     if (!items.has(item.seq) && isInput(item)) hiddenInput = item.seq;
     sections.set(item.seq, { island, hiddenInput }); loaded = through(item);
   }
-  const gaps = new Set<number>(), runBreaks = new Set<number>();
+  const separate = new Set<number>(), runBreaks = new Set<number>();
   let previous: Section | undefined, afterLocal = false;
   for (const item of list) {
     if ('local' in item) { afterLocal = true; continue; }
     if (afterLocal) { runBreaks.add(item.seq); afterLocal = false; }
     const current = sections.get(item.seq);
     if (current && previous) {
-      if (current.island !== previous.island) { gaps.add(item.seq); runBreaks.add(item.seq); }
+      if (current.island !== previous.island) { separate.add(item.seq); runBreaks.add(item.seq); }
       if (current.hiddenInput !== previous.hiddenInput) runBreaks.add(item.seq);
     }
     previous = current ?? previous;
-    if (isInput(item)) runBreaks.add(item.seq);
+    if (isInput(item)) {
+      runBreaks.add(item.seq);
+      if (item.kind === 'work' ? item.role === 'start' : 'starts' in item && item.starts) separate.add(item.seq);
+    }
   }
   const { owners: filedOwners, trailing, steps } = runs(wire, runBreaks, filing, open);
   const normalized = new Map<string, Source>();
@@ -300,7 +309,7 @@ export function project(input: Projection): View {
       const card = cards.shift();
       if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id });
     }
-    if (gaps.has(item.seq)) flushRuns();
+    if (separate.has(item.seq)) flushRuns();
     if (item.kind === 'annotations' || item.kind === 'retopic') continue;
     const seq = item.seq, local = 'local' in item;
     if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });

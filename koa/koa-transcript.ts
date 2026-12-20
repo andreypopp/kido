@@ -1,6 +1,6 @@
-import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
-import { countedMessage, firstRunPart, isInput, liveSource, openWork, runParts } from './runs.ts';
+import { countedMessage, firstRunPart, isInput, isInputForm, liveSource, openWork, runParts, terminalStop } from './runs.ts';
 import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
 
@@ -11,11 +11,12 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, type Annotation } from "./koa-records.ts";
-import { isRelation, isAgentFailure } from "./records.ts";
+import { isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
 import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
-import type { JobPlace, AgentRef, AgentOutcome, JobRef, JobEnd, Inbound, AgentDetails, NoticeDetails, StreamDetails } from "./records.ts";
+import { agentRef, agentDetails } from './koa-delivery.ts';
+import type { JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -51,10 +52,6 @@ function cap(text: string, limit: number): Text {
   return { text: prefix, cut: bytes - Buffer.byteLength(prefix) };
 }
 
-function agentRef(value: unknown): AgentRef | undefined {
-  if (!isRecord(value) || typeof value.name !== 'string' || !value.name || value.session !== undefined && typeof value.session !== 'string' || value.pane !== undefined && typeof value.pane !== 'string') return;
-  return { name: value.name, ...(typeof value.session === 'string' ? { session: value.session } : {}), ...(typeof value.pane === 'string' ? { pane: value.pane } : {}) };
-}
 function jobRef(value: unknown): JobRef | undefined {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || typeof value.log !== 'string' || typeof value.service !== 'boolean') return;
   const where = value.place;
@@ -77,22 +74,6 @@ function jobEnd(value: unknown): JobEnd | undefined {
     case 'timeout': return typeof value.seconds === 'number' && Number.isFinite(value.seconds) && value.seconds >= 0 ? { type: 'timeout', seconds: value.seconds } : undefined;
     default: return;
   }
-}
-function inbound(value: unknown): Inbound | undefined {
-  if (!isRecord(value) || value.relation !== undefined && !isRelation(value.relation)) return;
-  const related = isRelation(value.relation) ? { relation: value.relation } : {};
-  switch (value.form) {
-    case 'message': return isRelation(value.relation) && (value.runtime === undefined || typeof value.runtime === 'string') ? { form: 'message', relation: value.relation, ...(typeof value.runtime === 'string' ? { runtime: value.runtime } : {}) } : undefined;
-    case 'steer': return { form: 'steer', ...related };
-    case 'report': return { form: 'report', ...related };
-    case 'notice': return { form: 'notice' };
-    default: return;
-  }
-}
-function agentDetails(value: unknown): AgentDetails | undefined {
-  if (!isRecord(value) || typeof value.body !== 'string') return;
-  const agent = agentRef(value.agent), form = inbound(value.inbound);
-  return agent && form ? { agent, body: value.body, inbound: form } : undefined;
 }
 function noticeDetails(value: unknown): Extract<NoticeDetails, { kind: 'job' }> | undefined {
   if (!isRecord(value)) return;
@@ -122,23 +103,27 @@ function sameAgent(a: AgentCall | undefined, b: AgentCall | undefined): boolean 
     && (a.outcome === b.outcome || !!a.outcome && !!b.outcome && a.outcome.ok === b.outcome.ok && (a.outcome.ok || !b.outcome.ok && a.outcome.failure === b.outcome.failure && a.outcome.message === b.outcome.message));
 }
 
+const assistantText = (item: Assistant) => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+
 function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
   const bashRows: number[] = [], bashCorrections = new Set<number>();
   let bound = topics?.();
-  const userIndices = new Map<number, number>();
+  const userIndices = new Map<number, number>(), deliveryIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
     if (!bound) return undefined;
     switch (item.kind) {
-      case 'user': return messageTopic(bound, item.at, item.index);
+      case 'user': return messageTopic(bound, { type: 'user', at: item.at, index: item.index });
       case 'assistant': { const post = item.post && tools.get(item.post.call)?.block.post; return item.post ? postMessage(bound, item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(bound, post.topic) : undefined) : undefined; }
-      case 'job': case 'agent': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(bound, item.topic) : undefined;
+      case 'agent': return item.topic ? resolveTopic(bound, item.topic) : messageTopic(bound, { type: 'delivery', at: item.at, index: item.index });
+      case 'job': case 'notice': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(bound, item.topic) : undefined;
       default: return undefined;
     }
   };
+  const movableDelivery = (item: Extract<Item, { kind: 'agent' }>) => !item.topic && isInputForm(item.inbound.form);
   const wireItem = (item: Item): FullItem => {
     const topic = itemTopic(item), owner = topic ? { topic } : {}, fold = bound;
     switch (item.kind) {
@@ -151,8 +136,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         return { ...wire, ...owner };
       }
       case 'user': { const { index, ...wire } = item; return { ...wire, ...owner }; }
-      case 'agent': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
-      case 'notice': return { ...item, ...owner };
+      case 'agent': { const { index, topic, ...wire } = item; return { ...wire, ...owner, ...(messageAt(item.seq)?.type === 'delivery' && { movable: true as const }) }; }
+      case 'notice': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
       case 'bash': {
         const { topic, ...wire } = item;
         return { ...wire, ...owner };
@@ -185,33 +170,54 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   let epoch = mintId();
   let items: Item[] = [];
   let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
-  let assistant: number | undefined;
+  let assistant: number | undefined, idle = true;
   const subscribers = new Set<Subscriber>();
   const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
   const posts = new Map<string, Assistant>();
   const postStarts = new Map<string, number>();
   const completedCalls = new Set<string>();
   let history = bound && newHistory(bound, historyMetrics), rebuilding = false;
+  const turnTopicIds = (from?: number) => history?.turnTopics(from) ?? [];
+  let publishedTurnTopics: readonly TopicId[] = [];
+  const notifyTurnTopics = () => {
+    if (!turnChanged) return;
+    const topics = turnTopicIds();
+    if (publishedTurnTopics.length === topics.length && topics.every((topic, index) => topic === publishedTurnTopics[index])) return;
+    publishedTurnTopics = [...topics];
+    turnChanged();
+  };
   const activityBefore = new Map<TopicId, number | undefined>();
-  const users = new Map<string, number>();
+  const inputs = new Map<string, number>();
+  const rowKey = (seq: number): (MessageKey & { at: number }) | undefined => {
+    const item = items[seq];
+    if (item?.kind === 'user') return { type: 'user', at: item.at, index: item.index };
+    if (item?.kind === 'agent' && movableDelivery(item)) return { type: 'delivery', at: item.at, index: item.index };
+    if (item?.kind === 'assistant' && item.post) return { type: 'post', at: item.at, call: item.post.call };
+  };
+  const messageAt = (seq: number) => {
+    const key = rowKey(seq);
+    if (key?.type === 'delivery' && !itemTopic(items[seq])) return;
+    return key;
+  };
   const topicActivity = () => new Map(history?.maxima);
   const classify = (seq: number) => {
     if (!bound) throw Error('Root history has no topic fold');
     const item = items[seq];
-    if (item.kind === 'user') users.set(messageKey({ type: 'user', at: item.at, index: item.index }), seq);
+    const key = rowKey(seq);
+    if (key && key.type !== 'post') inputs.set(messageKey(key), seq);
     const transient = item.kind === 'assistant' && !!item.post && !postMessage(bound, item.post.call);
-    return historyFacts(item, itemTopic(item), bound, transient);
+    return historyFacts(item, itemTopic(item), transient);
   };
   let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
   const unreadRecords = () => unreadRecord ? [JSON.stringify(unreadRecord)] : [];
   const foldChanged = (changes: readonly TopicChange[]) => {
     if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
-    for (const change of changes) if (change.type === 'listing' || change.type === 'merge') {
-      for (const seq of history?.topicRows(change.type === 'listing' ? change.topic : change.source) ?? []) {
+    for (const change of changes) if (change.type === 'merge') {
+      for (const seq of history?.topicRows(change.source) ?? []) {
         if (ranges.get(head(seq))?.kind === 'work') dirty.add(seq);
       }
     }
-    history?.foldChanged(changes, key => key.type === 'user' ? users.get(messageKey(key)) : posts.get(key.call)?.seq, classify, activityBefore);
+    history?.foldChanged(changes, key => key.type === 'post' ? posts.get(key.call)?.seq : inputs.get(messageKey(key)), classify, activityBefore);
     let corrected = false;
     for (const change of changes) if (change.type === 'bash' && bound) {
       const seq = bashRows[change.index], item = items[seq], owner = pairedBashTopic(bound, change.index);
@@ -220,7 +226,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         bashCorrections.add(seq); publish(item); corrected = true;
       }
     }
-    if (corrected) flush();
+    if (corrected) flush(); else notifyTurnTopics();
   };
   if (bound) watchTopics(bound, foldChanged);
   let replayCalls: Set<string> | undefined;
@@ -268,7 +274,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!item || !item.final || held.has(seq)) return;
       if (item.kind === 'summary') return digest(item);
       const id = ordinal.get(seq);
-      if (id !== undefined && (item.kind === 'assistant' || item.kind === 'agent' || item.kind === 'job'))
+      if (id !== undefined && (item.kind === 'assistant' || item.kind === 'agent' && !(bound && movableDelivery(item)) || item.kind === 'job'))
         return work({ ...item, topic: itemTopic(item) }, id, resolve);
     };
     pendingRanges: for (const seq of [...refresh].sort((a, b) => a - b)) {
@@ -285,7 +291,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         };
         const hasError = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !!item.error; };
         const pending = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !item.post && !item.final && !item.error; };
-        if (candidate.role !== 'mixed' && candidate.role !== 'input' && pending(seq - 1) && compatible(seq - 1)) { blocked.add(seq); continue; }
+        if (candidate.role !== 'mixed' && candidate.role !== 'input' && candidate.role !== 'start' && pending(seq - 1) && compatible(seq - 1)) { blocked.add(seq); continue; }
         const previous = ranges.get(head(seq - 1));
         const joined = previous?.kind === 'work' && !hasError(previous.through) && compatible(previous.seq) ? extendWork(previous, candidate) : undefined;
         let stretch = joined ?? candidate;
@@ -330,7 +336,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     let start = end, messages = 0;
     while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
     while (start > 0 && firstRunPart(items[start])?.kind !== 'boundary') start--;
-    for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row.kind === 'agent' ? { kind: 'agent', inbound: row.inbound } : row)); row = items[start]) start--;
+    for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row)); row = items[start]) start--;
     start = head(start);
     return { items: published(items.slice(start, end).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
   };
@@ -500,6 +506,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       epoch = mintId(); ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
       seal(new Set(items.map(item => item.seq)), currentState?.turn, true);
       unreadDirty = true; updateUnread(false);
+      notifyTurnTopics();
       const record = reset();
       for (const req of subscribers) body(req, record, 'reset');
       return;
@@ -530,6 +537,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     if (counters && dirty.size) { counters.flushes++; broadcast(flushRecord(counters.bytes, counters.flushes)); }
     dirty.clear();
+    notifyTurnTopics();
     updateUnread(true);
     if (activityBefore.size) {
       let changed = false;
@@ -551,6 +559,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (!branch && topics) for (const block of message.content) if (block.type === 'toolCall' && block.name === 'post_message' && !posts.has(block.id) && !postStarts.has(block.id)) postStarts.set(block.id, Date.now());
       let item = !branch && assistant !== undefined ? items[assistant] : undefined;
       if (phase === "start" || branch || item?.kind !== "assistant") {
+        idle = false;
         item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", blocks: [], stop: "", error: "", lifecycle: "streaming" };
         items.push(item);
         ordinal.set(item.seq, ordinal.size);
@@ -562,6 +571,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (branch) for (const block of item.blocks) if (block.type === "tool") block.started ??= message.timestamp;
       } else pending.set(item.seq, { message, phase });
       if (phase === "end") { item.ended = ended; assistant = undefined; }
+      if (branch || phase === 'end') idle = terminalStop(message.stopReason);
       if (!branch) { if (phase === "update") schedule(); else flush(); }
       return item;
     }
@@ -572,6 +582,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     let item: Item;
     switch (message.role) {
       case "user": {
+        idle = false;
         const files = phase === "branch" ? [] : attachments;
         const decoded = decodePrompt(send?.text ?? contentText(message.content), files);
         item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", index: userIndices.get(message.timestamp) ?? 0, ...decoded,
@@ -582,11 +593,18 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (!message.display) return;
         const details = isRecord(message.details) ? message.details : undefined;
         const agent = agentDetails(details), notice = agent ? undefined : noticeDetails(details), stream = agent || notice ? undefined : streamDetails(details);
-        const owner = parseTopicId(details?.topic), topic = owner ? { topic: owner } : {};
-        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', ...topic, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
-        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...topic, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
-        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...topic, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
-        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
+        const topic = agent ? agent.topic : parseTopicId(details?.topic), delivery = agent || notice || stream || topic;
+        const starts = bound && (idle && delivery || agent && !topic && isInputForm(agent.inbound.form));
+        const placement = { ...(topic && { topic }), ...(starts && { starts: true as const }) };
+        if (delivery) idle = false;
+        if (agent) {
+          const index = deliveryIndices.get(message.timestamp) ?? 0;
+          deliveryIndices.set(message.timestamp, index + 1);
+          item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', index, ...placement, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
+        }
+        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...placement, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
+        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...placement, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
+        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', ...placement, customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
         break;
       }
       case "bashExecution": {
@@ -665,9 +683,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
-    users.clear(); userIndices.clear(); bashRows.length = 0; bashCorrections.clear(); ordinal.clear();
+    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.length = 0; bashCorrections.clear(); ordinal.clear();
     ranges.clear(); heads.clear(); heldWork.clear(); blocked.clear();
-    assistant = undefined;
+    assistant = undefined; idle = true;
     sent.clear();
     dirty.clear();
     pending.clear(); pendingTimes.length = 0;
@@ -843,9 +861,40 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   return {
     readRuns, iterateRuns, items: (): readonly Item[] => items,
+    turnTopicIds,
+    turnTopics(): { topic: TopicId; text: string }[] {
+      flush();
+      const hints = new Map(turnTopicIds().map(topic => [topic, '']));
+      const missing = new Set(hints.keys());
+      for (let seq = items.length - 1; seq >= 0 && missing.size; seq--) {
+        const item = items[seq], topic = itemTopic(item);
+        if (topic && missing.has(topic)) {
+          let text: string | undefined;
+          switch (item.kind) {
+            case 'user': case 'notice': text = item.text; break;
+            case 'agent': text = item.text.text; break;
+            case 'job': text = item.job.command; break;
+            case 'assistant': if (item.post) text = assistantText(item); break;
+          }
+          if (text !== undefined) { hints.set(topic, text); missing.delete(topic); }
+        }
+        if (isInput({ ...item, topic })) break;
+      }
+      return [...hints].map(([topic, text]) => ({ topic, text }));
+    },
     get epoch() { return epoch; },
     userIndex(at: number) { return userIndices.get(at) ?? 0; },
-    messageAt(seq: number): { type: 'user'; at: number; index: number } | { type: 'post'; at: number; call: string } | undefined { const item = items[seq]; return item?.kind === 'user' ? { type: 'user', at: item.at, index: item.index } : item?.kind === 'assistant' && item.post ? { type: 'post', at: item.at, call: item.post.call } : undefined; },
+    deliveryIndex(at: number) { return deliveryIndices.get(at) ?? 0; },
+    messageAt,
+    inputSeq(key: MessageKey): number | undefined { return inputs.get(messageKey(key)); },
+    latestTopicLines(ids: readonly TopicId[]): Map<TopicId, string> {
+      const lines = new Map<TopicId, string>();
+      for (const id of ids) {
+        const seq = history?.newestMessage(id), row = seq === undefined ? undefined : items[seq];
+        if (row?.kind === 'user' || row?.kind === 'assistant') lines.set(id, (row.kind === 'user' ? row.text : assistantText(row)).split('\n', 1)[0]);
+      }
+      return lines;
+    },
     post(call: string, topic: TopicId, text: string, at: number) { flush(); post(call, topic, text, at); flush(); },
     completeToolCall(call: string) { completedCalls.add(call); flush(); },
     postAt(call: string) { flush(); return posts.get(call)?.at ?? postStarts.get(call); },
@@ -868,7 +917,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       flush();
       const target = bound && topic ? resolveTopic(bound, topic) : topic;
       const item = items.findLast(row => row.kind === 'assistant' && countedMessage(row) && (!topics || target !== undefined && itemTopic(row) === target));
-      return item?.kind === 'assistant' ? item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') : undefined;
+      return item?.kind === 'assistant' ? assistantText(item) : undefined;
     },
     retopic(seq: number, topic: TopicId) {
       flush();
@@ -877,6 +926,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (!sent.has(tool.item.seq)) sent.set(tool.item.seq, { ...tool.item, topic: itemTopic(tool.item), blocks: tool.item.blocks.map(block => ({ ...block })) });
         tool.block.post = { type: 'topic', topic }; publish(tool.item);
       }
+      if (row?.kind === 'agent') publish(row);
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
     open, historyEntries, page, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };

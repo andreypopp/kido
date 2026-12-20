@@ -10,9 +10,9 @@ import type { SessionRow, SessionScope } from "./koa-records.ts";
 import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
-import { createPublisher, deriveRecords, jobRecord, liveRecords } from "./koa-status.ts";
+import { createPublisher, deriveRecords, jobRecord, liveRecords, workTopics } from "./koa-status.ts";
 import { which } from "./koa-child.ts";
-import { type Small } from './koa-topics.ts';
+import { setWorkTopics, type Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -622,7 +622,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const root: Agent = makeAgent(undefined, undefined, "", facts.cwd, undefined);
-  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
+  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", changed: () => setWorkTopics(root.view.topics, workTopics(root)), derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,

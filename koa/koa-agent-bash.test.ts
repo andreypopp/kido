@@ -2,10 +2,69 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeFixture, selfPane, startSession, notices, pollUntil, text, gatedCommand, movedId, logHas, captureStatusRecords, at, jsonRows, rowWhere, get, getStr, getRows, type ToolResult } from "./koa-agent-fixture.ts";
+import { makeFixture, selfPane, startSession, notices, pollUntil, text, gatedCommand, movedId, logHas, captureStatusRecords, at, jsonRows, rowWhere, get, getStr, getRows, jobOf, mountTopicView, type ToolResult } from "./koa-agent-fixture.ts";
+import { deriveRecords } from './koa-status.ts';
+import { allTopics, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
+import { parseTopicId } from './records.ts';
+import { isRecord } from './text.ts';
 
 const listed = async (s: Awaited<ReturnType<typeof startSession>>) => jsonRows(await s.tool("list_async_bash").execute("l", {}));
 const capture = (updates: string[]) => (result: ToolResult) => updates.push(result.content.map((part) => part.text ?? "").join(""));
+
+for (const mode of ['one', 'empty', 'choose', 'off', 'timeout', 'failure', 'invalid'] as const) test(`a moved root bash takes its turn topic (${mode})`, async t => {
+  const fx = makeFixture(); t.after(() => fx.restore());
+  process.env.KO_JOB_MOVE_MS = '50';
+  fx.setPanes([selfPane()]);
+  const s = await startSession(fx), root = s.channel.host.self;
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const warnings: unknown[] = [], prompts: string[] = [];
+  let choose = (_answer: string) => {};
+  const held = new Promise<string>(resolve => { choose = resolve; });
+  const small: Small | undefined = mode === 'off' ? undefined : { async complete(context, signal) {
+    prompts.push(JSON.stringify(context));
+    switch (mode) {
+      case 'choose': return held;
+      case 'timeout': return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      case 'failure': throw Error('small model failed');
+      case 'invalid': return '3';
+      default: throw Error('one topic does not need a model');
+    }
+  } };
+  const view = mountTopicView(root, fx.dir, { small, warning: error => warnings.push(error), namingDeadlineMs: mode === 'timeout' ? 5 : 5000 }, manager => {
+    for (const topic of [A, B]) {
+      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
+      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'name', name: topic === A ? 'Alpha' : 'Beta', by: 'user' } });
+    }
+    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+    manager.appendMessage({ role: 'user', content: 'Start in Alpha', timestamp: 1 });
+    if (mode === 'empty') manager.appendMessage({ role: 'user', content: 'No topic on this turn', timestamp: 2 });
+  });
+  t.after(() => view.close());
+  if (mode !== 'one' && mode !== 'empty') view.post('post', B, 'A post in Beta');
+  if (mode === 'choose') view.editTopic({ topic: B, change: { type: 'archive', archived: true } });
+  const gate = join(fx.dir, 'release'), id = movedId(await s.tool('bash').execute('move', { command: gatedCommand(gate, '', 'done\n') }));
+  const job = jobOf(id);
+  assert.equal(job.topic, A);
+  const record = () => deriveRecords(root, 99).records.find(row => row.id.endsWith('/j/' + id))?.id;
+  assert.equal(record(), `topic/00000000-${A}/j/${id}`);
+  if (mode === 'choose') {
+    await pollUntil(() => prompts.length === 1, 2000, 'classifier request');
+    assert.match(prompts[0], /Start in Alpha.*A post in Beta/);
+    assert.match(prompts[0], /shell command runs in the background/);
+    choose('2');
+    await pollUntil(() => job.topic === B, 2000, 'chosen job topic');
+    assert.equal(record(), `topic/00000001-${B}/j/${id}`);
+    assert.equal(allTopics(view.topics).find(row => row.id === B)?.archived, false);
+  } else if (mode === 'timeout' || mode === 'failure' || mode === 'invalid') {
+    await pollUntil(() => warnings.length === 1, 2000, 'classifier warning');
+  } else assert.deepEqual(prompts, []);
+  assert.equal(warnings.length, ['timeout', 'failure', 'invalid'].some(reason => mode === reason) ? 1 : 0);
+  writeFileSync(gate, '');
+  await pollUntil(() => s.channel.deliveries.some(({ delivery }) => delivery.type === 'custom' && delivery.message.customType === 'ko-notice'), 2000, 'job notice');
+  const notice = s.channel.deliveries.at(-1)?.delivery;
+  assert.ok(notice?.type === 'custom' && isRecord(notice.message.details));
+  assert.equal(notice.message.details.topic, mode === 'choose' ? B : A);
+});
 
 test("bash without a timeout moves at the limit, keeps running, and announces the exit", async () => {
   const fx = makeFixture();

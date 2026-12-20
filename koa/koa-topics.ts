@@ -1,12 +1,14 @@
 import type { Context } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import type { Topic } from './koa-records.ts';
+import { newestActivityFirst, type Topic } from './koa-records.ts';
+import { agentDetails } from './koa-delivery.ts';
+import { isInputForm } from './runs.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { contentText, isRecord, utf8Prefix } from './text.ts';
 import { adjustWeight, seek, setKey, weights, type Order } from './seq-index.ts';
 
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash';
-type MessageTopic = { topic: TopicId; at: number } & ({ type: 'user'; index: number } | { type: 'post'; call: string });
+type MessageTopic = MessageKey & { topic: TopicId; at: number };
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type TopicChange = { type: 'message'; key: MessageKey } | { type: 'bash'; index: number } | { type: 'listing'; topic: TopicId } | { type: 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
 type TopicData = Omit<Topic, 'at' | 'name' | 'record'> & { position: number; naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
@@ -15,12 +17,14 @@ type Data = {
   rows: Map<TopicId, TopicData>;
   messages: Map<string, MessageTopic>;
   users: Map<number, number>;
+  deliveries: Map<number, number>;
   merges: Map<TopicId, TopicId>;
   members: Map<TopicId, Set<TopicId>>;
   contributions: Map<TopicId, Contributions>;
   knownMessages: number;
   positions: TopicData[];
   firstPositions: Order;
+  workTopics: Set<TopicId>;
   sink?: (changes: readonly TopicChange[]) => void;
   aliases: Map<string, TopicId>;
   names: Map<string, Set<TopicId>>;
@@ -37,14 +41,15 @@ const topicName = (data: Data, row: TopicData): string | undefined => row.naming
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], pairs: [] } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), deliveries: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, workTopics: new Set(), aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], pairs: [] } };
 }
-type MessageKey = { type: 'user'; at: number; index: number } | { type: 'post'; call: string };
-export const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${message.at}:${message.index}` : `post:${message.call}`;
-export function messageTopic(topics: Topics, at: number, index: number): TopicId | undefined {
-  const message = topics[state].messages.get(messageKey({ type: 'user', at, index }));
+export type MessageKey = { type: 'user'; at: number; index: number } | { type: 'delivery'; at: number; index: number } | { type: 'post'; call: string };
+export const messageKey = (message: MessageKey) => message.type === 'post' ? `post:${message.call}` : `${message.type}:${message.at}:${message.index}`;
+export function messageTopic(topics: Topics, key: Exclude<MessageKey, { type: 'post' }>): TopicId | undefined {
+  const message = topics[state].messages.get(messageKey(key));
   return message && resolveTopic(topics, message.topic);
 }
+export function deliveryCount(topics: Topics, at: number): number { return topics[state].deliveries.get(at) ?? 0; }
 export function postMessage(topics: Topics, call: string): { topic: TopicId; at: number } | undefined {
   const message = topics[state].messages.get(messageKey({ type: 'post', call }));
   return message && { topic: resolveTopic(topics, message.topic), at: message.at };
@@ -56,7 +61,7 @@ export function messageTopicEntry(entry: SessionEntry): MessageTopic | undefined
   if (!isRecord(value) || typeof value.at !== 'number' || !Number.isFinite(value.at)) return;
   const topic = parseTopicId(value.topic);
   if (!topic) return;
-  if (value.type === 'user' && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) return { type: 'user', topic, at: value.at, index: value.index };
+  if ((value.type === 'user' || value.type === 'delivery') && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) return { type: value.type, topic, at: value.at, index: value.index };
   if (value.type === 'post' && typeof value.call === 'string' && value.call) return { type: 'post', topic, at: value.at, call: value.call };
 }
 function topicEdit(value: unknown): TopicEdit | undefined {
@@ -77,9 +82,10 @@ function topicEdit(value: unknown): TopicEdit | undefined {
 export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   return topics[state].merges.get(topic) ?? topic;
 }
-export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map(), kept: ReadonlySet<TopicId> = new Set()) {
-  const keep = new Set([...queued.keys(), ...kept]);
-  const rows = topicList(topics, keep), visible = new Set(rows.map(row => row.id));
+export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map()) {
+  const keep = new Set([...queued.keys()].map(id => resolveTopic(topics, id)));
+  const rows = allTopics(topics).filter(row => keep.has(row.id) || topicListing(topics, row.id) !== 'unlisted');
+  const visible = new Set(rows.map(row => row.id));
   for (const row of rows) {
     const at = queued.get(row.id);
     if (at !== undefined) row.at = Math.max(row.at ?? at, at);
@@ -93,8 +99,7 @@ export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, numbe
     if (!path.has(into)) result.push([from, into]);
   }
   let position = data.firstPositions.root?.first;
-  for (const keptId of keep) {
-    const id = resolveTopic(topics, keptId);
+  for (const id of keep) {
     if (!visible.has(id)) continue;
     for (const member of [id, ...data.members.get(id) ?? []]) {
       const row = data.rows.get(member);
@@ -111,12 +116,7 @@ export function pairedBashTopic(topics: Topics, index: number): { topic: TopicId
   const pair = topics[state].pairs[index];
   return pair && { ...pair, topic: resolveTopic(topics, pair.topic) };
 }
-export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()): Topic[] {
-  const { rows, occupied } = topicRows(topics);
-  for (const id of keep) occupied.add(resolveTopic(topics, id));
-  return rows.filter(row => occupied.has(row.id));
-}
-export function allTopics(topics: Topics): Topic[] { return topicRows(topics).rows; }
+export function topicList(topics: Topics): Topic[] { return allTopics(topics).filter(row => topicListing(topics, row.id) !== 'unlisted'); }
 export function liveTopicPosition(topics: Topics, id: TopicId): number | undefined {
   const data = topics[state], row = data.rows.get(id);
   if (row && !row.dropped && !row.archived && !data.merges.has(id)) return row.position;
@@ -130,15 +130,13 @@ export function topicRow(topics: Topics, resolved: TopicId): Topic | undefined {
   const at = explicit === undefined ? implicit : implicit === undefined ? explicit : Math.max(explicit, implicit);
   return { id: resolved, ...(name === undefined ? {} : { name }), archived: row.archived, colour: row.colour, ...(at === undefined ? {} : { at }) };
 }
-function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
-  const rows: Topic[] = [], occupied = new Set<TopicId>();
+export function allTopics(topics: Topics): Topic[] {
+  const rows: Topic[] = [];
   for (const id of topics[state].rows.keys()) {
     const row = topicRow(topics, id);
-    if (!row) continue;
-    rows.push(row);
-    if (topicListing(topics, id) !== 'unlisted') occupied.add(id);
+    if (row) rows.push(row);
   }
-  return { rows, occupied };
+  return rows;
 }
 export function hasTopic(topics: Topics, topic: TopicId): boolean {
   const row = topics[state].rows.get(resolveTopic(topics, topic));
@@ -159,10 +157,33 @@ function make(data: Data, id: TopicId): TopicData {
 }
 export function topicListing(topics: Topics, resolved: TopicId): 'unlisted' | 'archived' | 'live' {
   const data = topics[state], row = data.rows.get(resolved), occupation = data.contributions.get(resolved);
-  if (!row || row.dropped || data.merges.has(resolved) || !occupation?.messages && !occupation?.pairs && !(data.first && resolveTopic(topics, data.first) === resolved)) return 'unlisted';
+  if (!row || row.dropped || data.merges.has(resolved) || !occupation?.messages && !occupation?.pairs && !data.workTopics.has(resolved) && !(data.first && resolveTopic(topics, data.first) === resolved)) return 'unlisted';
   return row.archived ? 'archived' : 'live';
 }
 export function watchTopics(topics: Topics, sink?: (changes: readonly TopicChange[]) => void): void { topics[state].sink = sink; }
+export function setWorkTopics(topics: Topics, ids: Iterable<TopicId>): void {
+  const data = topics[state], next = new Set([...ids].map(id => resolveTopic(topics, id)));
+  const changed = [...data.workTopics].filter(id => !next.has(id));
+  for (const id of next) if (!data.workTopics.has(id)) changed.push(id);
+  if (!changed.length) return;
+  const before = changed.map(id => topicListing(topics, id));
+  data.workTopics = next;
+  const changes: TopicChange[] = [];
+  for (const [index, topic] of changed.entries()) {
+    if (topicListing(topics, topic) !== before[index]) {
+      indexListing(topics, topic, true);
+      changes.push({ type: 'listing', topic });
+    }
+  }
+  if (changes.length) data.sink?.(changes);
+}
+function indexListing(topics: Topics, id: TopicId, members: boolean): void {
+  const data = topics[state], listed = topicListing(topics, resolveTopic(topics, id)) !== 'unlisted';
+  for (const topic of [id, ...(members ? data.members.get(id) ?? [] : [])]) {
+    const row = data.rows.get(topic);
+    if (row) setKey(data.firstPositions, row.position, !row.dropped && listed ? 0 : undefined);
+  }
+}
 const nameKey = (name: string) => normalizeTopicName(name).toLowerCase();
 function indexedName(data: Data, id: TopicId): string | undefined {
   const row = data.rows.get(id), name = row && !row.dropped && !data.merges.has(id) ? topicName(data, row) : undefined;
@@ -187,6 +208,7 @@ function contributors(data: Data, id: TopicId): Contributions {
   if (!value) data.contributions.set(id, value = { messages: 0, pairs: 0, order: {} });
   return value;
 }
+export const canClaimFirstTopic = (topics: Topics): boolean => !topics[state].pairs.length && !topics[state].knownMessages;
 export function stepTopics(topics: Topics, entry: SessionEntry): void {
   const data = topics[state], changes: TopicChange[] = [];
   const touched = new Map<TopicId, { listing: ReturnType<typeof topicListing>; name?: { before: string | undefined } }>();
@@ -199,16 +221,21 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
   apply();
   for (const [id, { listing: before, name }] of touched) {
     if (name) reindexName(data, id, name.before);
-    const after = topicListing(topics, id), row = data.rows.get(id);
-    const listingChanged = (before === 'unlisted') !== (after === 'unlisted');
-    if (row && (listingChanged || data.merges.has(id))) setKey(data.firstPositions, row.position, !row.dropped && topicListing(topics, resolveTopic(topics, id)) !== 'unlisted' ? 0 : undefined);
-    if (listingChanged) for (const member of data.members.get(id) ?? []) {
-      const row = data.rows.get(member);
-      if (row) setKey(data.firstPositions, row.position, !row.dropped && after !== 'unlisted' ? 0 : undefined);
-    }
+    const after = topicListing(topics, id), listingChanged = (before === 'unlisted') !== (after === 'unlisted');
+    if (listingChanged || data.merges.has(id)) indexListing(topics, id, listingChanged);
     if (before !== after) changes.push({ type: listingChanged ? 'listing' : 'archive', topic: id });
   }
   if (changes.length) data.sink?.(changes);
+  function claim(at: number, text?: string) {
+    if (!canClaimFirstTopic(topics) || !data.firstEntry) return;
+    const first = data.first ?? data.firstEntry;
+    touch(resolveTopic(topics, first)); touch(first, true);
+    data.first = first;
+    if (!data.rows.has(first)) data.knownMessages += data.contributions.get(first)?.messages ?? 0;
+    make(data, first);
+    if (text !== undefined) data.firstLine ??= normalizeTopicName(text.split('\n')[0] ?? '').slice(0, 200);
+    data.firstAt = Math.max(data.firstAt ?? at, at);
+  }
   function apply() {
   data.firstEntry ??= parseTopicId(entry.id);
   if (entry.type === 'custom') {
@@ -241,6 +268,7 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
             if (!members) data.members.set(into, members = new Set());
             for (const member of [id, ...data.members.get(id) ?? []]) { data.merges.set(member, into); members.add(member); touch(member); }
             data.members.delete(id);
+            if (data.workTopics.delete(id)) data.workTopics.add(into);
             const source = data.contributions.get(id);
             if (source) {
               const target = contributors(data, into);
@@ -285,21 +313,20 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
         data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
       }
     }
+  } else if (entry.type === 'custom_message' && entry.display && isRecord(entry.details)) {
+    const details = agentDetails(entry.details);
+    if (!details) return;
+    const at = Date.parse(entry.timestamp);
+    data.deliveries.set(at, deliveryCount(topics, at) + 1);
+    if (!details.topic && isInputForm(details.inbound.form)) claim(at, details.body);
   } else if (entry.type === 'session_info') {
     if (data.first) touch(data.first, true);
     data.sessionName = entry.name && entry.name !== 'koa' ? entry.name : undefined;
   } else if (entry.type === 'message') {
     const message = entry.message;
     if (message.role === 'user') data.users.set(message.timestamp, userCount(topics, message.timestamp) + 1);
-    if ((message.role === 'user' || message.role === 'assistant' || message.role === 'bashExecution') && !data.pairs.length && !data.knownMessages && data.firstEntry) {
-      const first = data.first ?? data.firstEntry;
-      touch(resolveTopic(topics, first)); touch(first, true);
-      data.first = first;
-      if (!data.rows.has(data.first)) data.knownMessages += data.contributions.get(data.first)?.messages ?? 0;
-      make(data, data.first);
-      if (message.role === 'user') data.firstLine ??= normalizeTopicName(contentText(message.content).split('\n')[0] ?? '').slice(0, 200);
-      data.firstAt = Math.max(data.firstAt ?? message.timestamp, message.timestamp);
-    }
+    if (message.role === 'user') claim(message.timestamp, contentText(message.content));
+    if (message.role === 'assistant') claim(message.timestamp);
     if (message.role === 'bashExecution') {
       const pair = pairedBashTopic(topics, data.bash.length);
       if (pair) adjustWeight(contributors(data, pair.topic).order, message.timestamp, 1);
@@ -313,18 +340,28 @@ export function foldTopics(branch: readonly SessionEntry[]): Topics {
   for (const entry of branch) stepTopics(topics, entry);
   return topics;
 }
-type TopicRef = { type: 'known'; topic: TopicId } | { type: 'new'; name: TopicName } | { type: 'unknown' } | { type: 'ambiguous' };
+type TopicRef = { type: 'known'; topic: TopicId } | { type: 'new'; name: TopicName } | { type: 'unknown' } | { type: 'ambiguous'; topics: TopicId[] };
 export function resolveTopicRef(topics: Topics, text: string): TopicRef {
   const id = parseTopicId(text);
   if (id && hasTopic(topics, id)) return { type: 'known', topic: resolveTopic(topics, id) };
   const name = parseTopicName(text);
   const data = topics[state], normalized = name && nameKey(name);
   const matching = normalized ? data.names.get(normalized) : undefined;
-  if (matching && matching.size > 1) return { type: 'ambiguous' };
+  if (matching && matching.size > 1) return { type: 'ambiguous', topics: [...matching] };
   if (matching) for (const topic of matching) return { type: 'known', topic };
   const alias = normalized ? data.aliases.get(normalized) : undefined;
   if (alias !== undefined && hasTopic(topics, alias)) return { type: 'known', topic: resolveTopic(topics, alias) };
   return !id && name ? { type: 'new', name } : { type: 'unknown' };
+}
+export function fallbackTopic(topics: Topics, name: string): TopicRef {
+  const ref = resolveTopicRef(topics, name);
+  if (ref.type !== 'ambiguous') return ref;
+  const rows = ref.topics.flatMap(id => {
+    const row = topicRow(topics, id), position = topics[state].rows.get(id)?.position;
+    return row && position !== undefined ? [{ row, position }] : [];
+  });
+  const first = rows.sort((a, b) => Number(a.row.archived) - Number(b.row.archived) || newestActivityFirst(a.row.at, b.row.at) || a.position - b.position)[0];
+  return first ? { type: 'known', topic: first.row.id } : ref;
 }
 export function topicLabel(topics: Topics, id: TopicId): string {
   const topic = resolveTopic(topics, id), data = topics[state], candidate = data.rows.get(topic), row = candidate?.dropped ? undefined : candidate;
@@ -350,6 +387,32 @@ async function completeSmall(small: Small, context: Context, signal: AbortSignal
   const aborted = new Promise<never>((_resolve, reject) => { cancel = () => reject(combined.reason); combined.addEventListener('abort', cancel, { once: true }); });
   try { return await Promise.race([small.complete(context, combined), aborted]); }
   finally { clearTimeout(timer); combined.removeEventListener('abort', cancel); }
+}
+type Candidate = { name?: string; text: string };
+const candidatesText = (rows: readonly Candidate[], bytes: number) => rows.map((row, index) => `${index + 1}. ${row.name ?? 'New topic'}\n${utf8Prefix(row.text, bytes)}`).join('\n\n');
+function answerIndex(reply: string, count: number): number | undefined {
+  const index = Number(reply) - 1;
+  if (/^[1-9]\d*$/.test(reply) && Number.isSafeInteger(index) && index < count) return index;
+}
+export async function chooseTopic(small: Small, command: string, rows: readonly Candidate[], signal: AbortSignal, deadlineMs: number): Promise<number> {
+  const systemPrompt = 'A shell command runs in the background. Choose the topic that it belongs to. Answer with the number of the topic and nothing else.';
+  const content = `${utf8Prefix(command, 2000)}\n\n${candidatesText(rows, 500)}`;
+  const reply = (await completeSmall(small, { systemPrompt, messages: [{ role: 'user', content, timestamp: Date.now() }] }, signal, deadlineMs)).trim();
+  signal.throwIfAborted();
+  const index = answerIndex(reply, rows.length);
+  if (index === undefined) throw Error('Invalid topic number: ' + JSON.stringify(utf8Prefix(reply, 200)));
+  return index;
+}
+export async function classifyMessage(small: Small, sender: string, text: string, rows: readonly Candidate[], signal: AbortSignal, deadlineMs: number): Promise<{ type: 'topic'; index: number } | { type: 'new'; name: TopicName }> {
+  const systemPrompt = "A message reached an agent that works in a chat with topics. Choose the topic that the message belongs to. Answer with the number of the topic, or, when none fits, with 'new: ' and a topic name of 2 to 6 words. Answer with nothing else.";
+  const content = `From ${sender}:\n${utf8Prefix(text, 2000)}\n\n${candidatesText(rows, 200)}`;
+  const reply = (await completeSmall(small, { systemPrompt, messages: [{ role: 'user', content, timestamp: Date.now() }] }, signal, deadlineMs)).trim();
+  signal.throwIfAborted();
+  const index = answerIndex(reply, rows.length);
+  if (index !== undefined) return { type: 'topic', index };
+  const name = reply.startsWith('new:') && parseTopicAnswer(reply.slice(4));
+  if (name) return { type: 'new', name };
+  throw Error('Invalid message topic: ' + JSON.stringify(utf8Prefix(reply, 200)));
 }
 export async function nameTopic(small: Small, text: string, signal: AbortSignal, deadlineMs: number): Promise<TopicName> {
   const reply = await completeSmall(small, { systemPrompt: 'Name this subject as a short, clear topic of 2 to 6 words and at most 60 characters, without a final period. Answer with the topic name and nothing else.', messages: [{ role: 'user', content: utf8Prefix(text, 2000), timestamp: Date.now() }] }, signal, deadlineMs);

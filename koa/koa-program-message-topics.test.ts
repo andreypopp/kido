@@ -1,11 +1,258 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { upload, realFixture } from './koa-program-fixture.ts';
-import { ofType, pollUntil } from './koa-agent-fixture.ts';
+import { upload, realFixture, posted } from './koa-program-fixture.ts';
+import { makeFixture, mountTopicView, ofType, pollUntil, selfPane, startSession } from './koa-agent-fixture.ts';
+import { MESSAGE, TOPIC, allTopics } from './koa-topics.ts';
+import { isRecord } from './text.ts';
+import { state, branch, finished } from './testdata/topic-program.ts';
+import { parseTopicId } from './records.ts';
+import { selectTopicRows } from './runs.ts';
 import type { Api } from './koa-program.ts';
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
+type InputMode = 'number' | 'new' | 'bad' | 'off-prompt' | 'off-peer';
+const inputText = (mode: InputMode, n: number) => `unbound ${mode} ${n}`;
+for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] satisfies InputMode[][]) test(`unbound inputs are filed live and on reopen (${modes.join(', ')})`, async t => {
+  const off = modes[0].startsWith('off'), clock = modes[0] === 'off-peer';
+  const app = await realFixture(t, { panes: [selfPane()], models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }],
+    settings: { koa: { topics: { model: off ? 'off' : 'fake/small' } } },
+    ...(clock && { extensions: { 'delivery-clock.ts': `export default function(pi) {
+      pi.on('message_start', event => {
+        if (event.message.role === 'custom' && event.message.customType === 'ko-message') event.message.timestamp = 1;
+      });
+      pi.on('context', event => ({ messages: event.messages.flatMap(message => message.role === 'custom' && message.customType === 'ko-message' && message.details?.body === 'unbound off-peer 1'
+        ? [{ role: 'custom', customType: 'fixture.delivery-clock', content: 'Delivery stamp ' + message.timestamp, display: false, timestamp: message.timestamp }, message] : [message]) }));
+    }` } }),
+    replies: modes.flatMap(mode => [
+      { when: inputText(mode, 1), gate: 'work-' + mode, tools: [{ name: 'bash', args: { command: 'printf unbound-work' } }] },
+      { when: inputText(mode, 1), text: 'Finished' }, { when: inputText(mode, 2), text: 'Finished again' },
+      ...off ? [] : [{ model: 'small', when: inputText(mode, 1), gate: mode === 'bad' ? undefined : 'classifier-' + mode, text: mode === 'number' ? '2' : mode === 'new' ? 'new: Build fixes' : '99' },
+        { model: 'small', when: inputText(mode, 2), text: '99' }],
+      ...clock ? [{ when: inputText(mode, 3), text: 'After reopening' }] : [],
+    ]), setup: async ({ cwd, sessions }) => {
+      const manager = SessionManager.create(cwd, sessions);
+      for (const [at, id, name] of [[1, A, 'Alpha'], [2, B, 'Beta'], [3, 'cccccccc', 'Secret archived']] as const) {
+        manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'made' } });
+        manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'name', name, by: 'user' } });
+        manager.appendCustomEntry(MESSAGE, { type: 'user', topic: id, at, index: 0 });
+        manager.appendMessage({ role: 'user', timestamp: at, content: name + ' latest context' });
+        if (at === 3) manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'archive', archived: true } });
+      }
+      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+    },
+  });
+  const send = (mode: InputMode, n: number) => {
+    const prompt = mode === 'number' || mode === 'off-prompt';
+    return app.feed({ id: `unbound-${mode}-${n}`, kind: prompt ? 'user' : 'message', text: inputText(mode, n),
+      ...(prompt ? { record: '' } : { from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } }) });
+  };
+  const pageFor = async (topic: string): Promise<Awaited<ReturnType<Api['items']>>> => (await app.call('items', { topic, before: Number.MAX_SAFE_INTEGER })).json();
+  const projection = async (topic: string) => {
+    const id = parseTopicId(topic); assert.ok(id);
+    return selectTopicRows((await pageFor(topic)).items, () => undefined, id);
+  };
+  const inputOwners = (values: Awaited<ReturnType<typeof projection>>) => values.flatMap(row => row.seq >= 3 && (row.kind === 'user' || row.kind === 'agent' || row.kind === 'work' && row.role === 'start') ? [row.topic] : []);
+  const checks = new Map<InputMode, { topic: string; owners: (string | undefined)[]; label: string }>();
+  const contextStamp = (messages: unknown) => Number(/Delivery stamp (\d+)/.exec(JSON.stringify(messages))?.[1]);
+  const mainCalls = () => app.provider.requests.filter(request => request.body.model === 'fake-model').length;
+  for (const mode of modes) {
+    const prompt = mode === 'number' || mode === 'off-prompt', gated = mode === 'number' || mode === 'new';
+    const count = app.count(), requests = app.provider.requests.length, main = mainCalls();
+    await send(mode, 1);
+    const gate = 'work-' + mode;
+    const name = mode === 'number' ? 'Alpha' : mode === 'new' ? 'Build fixes' : prompt ? 'from ko prompt' : '@Reporter';
+    const target = () => { const root = state(app); return 'topics' in root ? root.topics.find(row => row.name === name)?.id : undefined; };
+    try {
+      await pollUntil(() => mainCalls() === main + 1, 5000, 'main model received input');
+      if (gated) {
+        await pollUntil(() => app.provider.requests.slice(requests).some(request => request.body.model === 'small'), 5000, 'input classifier request');
+        const classifier = app.provider.requests.slice(requests).find(request => request.body.model === 'small'); assert.ok(classifier);
+        if (mode === 'number') assert.match(JSON.stringify(classifier.body.messages), /Beta latest context.*Alpha latest context/);
+        assert.doesNotMatch(JSON.stringify(classifier.body.messages), /Secret archived/);
+        const early = app.records().slice(count).filter(ofType('item')).find(({ item }) => prompt ? item.kind === 'user' && item.text === inputText(mode, 1) : item.kind === 'agent');
+        assert.ok(early && (early.item.kind === 'user' || early.item.kind === 'agent'));
+        assert.equal(early.item.topic, undefined);
+        app.provider.release('classifier-' + mode);
+      }
+      await pollUntil(() => !!target() && (off || app.records().slice(count).some(ofType('item', ({ item }) => item.kind === 'retopic' && item.topic === target()))), 5000, `input placed in ${name}`);
+    } finally { app.provider.release('classifier-' + mode); app.provider.release(gate); }
+    await app.until(ofType('state', record => !record.turn && mainCalls() === main + 2), count);
+    const topic = target(); assert.ok(topic);
+    const entries = () => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.topic === topic && typeof entry.data.at === 'number' && entry.data.at > 3 ? [entry.data] : []);
+    if (!gated) {
+      const next = app.count();
+      await send(mode, 2);
+      await app.until(ofType('state', record => !record.turn && mainCalls() === main + 3), next);
+      await pollUntil(() => entries().length === 2, 5000, 'second topic assignment');
+      const root = state(app); assert.ok('topics' in root);
+      assert.deepEqual(root.topics.filter(row => row.name === name).map(row => row.id), [topic]);
+    }
+    assert.deepEqual(entries().map(row => row.type), gated ? [prompt ? 'user' : 'delivery'] : Array(2).fill(prompt ? 'user' : 'delivery'));
+    const live = await projection(topic), owners = inputOwners(live), label = `[topic ${topic}: ${name}]`;
+    assert.deepEqual(owners, Array(gated ? 1 : 2).fill(topic));
+    assert.ok(live.some(row => row.seq >= 3 && row.kind === 'work' && (row.role === 'work' || row.role === 'terminal')));
+    const context = app.provider.requests.filter(request => request.body.model === 'fake-model')[main + (off ? 0 : 1)];
+    assert.ok(JSON.stringify(context.body.messages).includes(label));
+    if (clock) {
+      const saved = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-message'); assert.ok(saved);
+      assert.notEqual(Date.parse(saved.timestamp), 1);
+      assert.equal(contextStamp(context.body.messages), Date.parse(saved.timestamp));
+    }
+    checks.set(mode, { topic, owners, label });
+  }
+  const before = app.provider.requests.length, file = state(app).sessionFile; assert.ok(file);
+  const reopen = app.count();
+  assert.equal((await app.call('sessionsSwitch', { path: file })).status, 200);
+  await app.until(ofType('state', record => record.life.type === 'ready'), reopen);
+  for (const { topic, owners } of checks.values()) assert.deepEqual(inputOwners(await projection(topic)), owners);
+  assert.equal(app.provider.requests.length, before);
+  const peer = checks.get('off-peer');
+  if (peer) {
+    const saved = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-message'); assert.ok(saved);
+    const next = app.count(); await send('off-peer', 3);
+    await app.until(ofType('state', record => !record.turn && app.provider.requests.length === before + 1), next);
+    const request = app.provider.requests.at(-1); assert.ok(request);
+    assert.equal(contextStamp(request.body.messages), Date.parse(saved.timestamp));
+    assert.ok(JSON.stringify(request.body.messages).includes(peer.label));
+  }
+  assert.deepEqual(app.provider.violations, []);
+  const made = checks.get('new');
+  if (made) {
+    const page = await pageFor(made.topic), start = page.items.find(row => row.kind === 'agent' && row.movable); assert.ok(start);
+    assert.equal((await app.call('topicsTurn', { epoch: page.epoch, seq: start.seq, topic: A })).status, 200);
+    assert.ok((await projection(A)).some(row => row.seq === start.seq && 'topic' in row && row.topic === A));
+  }
+});
+
+for (const mode of ['first-prompt', 'first-peer', 'composer-first'] as const) test(`unbound input after ${mode} uses the right first topic`, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }],
+    settings: { koa: { topics: { model: 'fake/small' } } },
+    replies: [
+      ...mode === 'composer-first' ? [...posted(A, 'Composer answer'), { model: 'small', when: 'Composer input', text: 'Composer topic' }] : [],
+      { when: 'Input without a topic', text: 'Done' }, { model: 'small', when: 'Input without a topic', text: '1' },
+    ] });
+  if (mode === 'composer-first') {
+    await finished(app, 'Composer input', A);
+    await app.until(ofType('state', row => 'topics' in row && row.topics.some(topic => topic.name === 'Composer topic')));
+  }
+  const cursor = app.count(), calls = app.provider.requests.length;
+  await app.feed({ id: `unbound-${mode}`, kind: mode === 'first-peer' ? 'message' : 'user', text: 'Input without a topic',
+    ...(mode === 'first-peer' ? { from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } } : { record: '' }) });
+  const inputType = mode === 'first-peer' ? 'delivery' : 'user';
+  const assignment = () => branch(app).findLast(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === inputType);
+  await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
+  await pollUntil(() => {
+    const entry = assignment();
+    return entry?.type === 'custom' && isRecord(entry.data) && (mode !== 'composer-first' || branch(app).filter(e => e.type === 'custom' && e.customType === MESSAGE && isRecord(e.data) && e.data.type === 'user').length === 2);
+  }, 5000, 'saved input assignment');
+  assert.deepEqual(app.provider.requests.slice(calls).filter(call => call.body.model === 'small').map(call => call.body.model), mode === 'composer-first' ? ['small'] : []);
+  const root = state(app); assert.ok('topics' in root);
+  assert.equal(root.topics.length, 1);
+  const topic = root.topics[0].id, owned = assignment();
+  if (mode === 'composer-first') assert.equal(topic, A);
+  if (mode === 'first-peer') assert.equal(topic, branch(app)[0].id);
+  assert.ok(owned?.type === 'custom' && isRecord(owned.data));
+  assert.equal(owned.data.topic, topic);
+  const getInput = async () => {
+    const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic, before: Number.MAX_SAFE_INTEGER })).json();
+    return page.items.find(row => row.kind === 'user' ? row.text === 'Input without a topic' : row.kind === 'agent' && row.text.text === 'Input without a topic');
+  };
+  const input = await getInput();
+  assert.ok(input && 'topic' in input);
+  assert.equal(input.topic, topic);
+  const before = app.provider.requests.length, reopen = app.count(); assert.ok(root.sessionFile);
+  assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
+  const rebuilt = await app.until(ofType('state', row => row.life.type === 'ready'), reopen);
+  assert.ok('topics' in rebuilt);
+  assert.deepEqual(rebuilt.topics.map(row => row.id), [topic]);
+  const replayed = await getInput();
+  assert.ok(replayed && 'topic' in replayed);
+  assert.equal(replayed.topic, topic);
+  assert.equal(app.provider.requests.length, before);
+});
+
+for (const mode of ['existing', 'new'] as const) test(`a peer after the first page shell command classifies with ${mode}`, async t => {
+  const answer = mode === 'existing' ? '1' : 'new: Build fixes';
+  const app = await realFixture(t, { panes: [selfPane()], models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }],
+    settings: { koa: { topics: { model: 'fake/small' } } }, replies: [
+      { when: 'Peer after shell', text: 'Done' }, { model: 'small', when: 'Peer after shell', text: answer },
+    ] });
+  const start = app.count();
+  assert.equal((await app.call('prompt', { text: '! printf first', mode: 'prompt', attachments: [], topic: A })).status, 200);
+  await app.until(ofType('item', ({ item }) => item.kind === 'bash'), start);
+  const calls = app.provider.requests.length, cursor = app.count();
+  await app.feed({ id: `shell-peer-${mode}`, kind: 'message', text: 'Peer after shell', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
+  await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
+  const assignment = () => branch(app).find(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'delivery');
+  await pollUntil(() => !!assignment());
+  const root = state(app); assert.ok('topics' in root);
+  const small = app.provider.requests.slice(calls).filter(call => call.body.model === 'small');
+  assert.equal(small.length, 1, 'peer classifier calls');
+  assert.match(JSON.stringify(small[0].body.messages), /1\. printf first/);
+  assert.doesNotMatch(JSON.stringify(small[0].body.messages), /2\. /);
+  assert.deepEqual(root.topics.map(row => row.name).sort(), answer === '1' ? ['printf first'] : ['Build fixes', 'printf first']);
+  assert.equal(root.first, A);
+  const owner = root.topics.find(row => row.name === (answer === '1' ? 'printf first' : 'Build fixes')); assert.ok(owner);
+  const saved = assignment(); assert.ok(saved?.type === 'custom' && isRecord(saved.data));
+  assert.equal(saved.data.topic, owner.id);
+  const checkRow = async () => {
+    const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: owner.id, before: Number.MAX_SAFE_INTEGER })).json();
+    assert.ok(page.items.some(row => row.kind === 'agent' && row.topic === owner.id && row.text.text === 'Peer after shell'));
+  };
+  await checkRow();
+  assert.ok(root.sessionFile);
+  const reopen = app.count(), before = app.provider.requests.length;
+  assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
+  const rebuilt = await app.until(ofType('state', row => row.life.type === 'ready'), reopen);
+  assert.ok('topics' in rebuilt);
+  assert.deepEqual(rebuilt.topics.map(({ id, name }) => [id, name]), root.topics.map(({ id, name }) => [id, name]));
+  await checkRow();
+  assert.equal(app.provider.requests.length, before);
+});
+
+test('the input classifier includes a queued-only topic in page activity order', async t => {
+  const fx = makeFixture(); t.after(() => fx.restore());
+  const { channel } = await startSession(fx);
+  const queued = parseTopicId(B); assert.ok(queued);
+  const prompts: string[] = [], message = { role: 'user' as const, content: 'An external message', timestamp: 3 };
+  let save = () => {};
+  const view = mountTopicView(channel.host.self, fx.dir, { small: { complete: async context => { prompts.push(JSON.stringify(context)); return '1'; } }, warning(error) { throw error; }, namingDeadlineMs: 200 }, manager => {
+    save = () => { manager.appendMessage(message); };
+    for (const [topic, name] of [[A, 'Older'], [B, 'Queued only']]) {
+      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
+      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'name', name, by: 'user' } });
+    }
+    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+    manager.appendMessage({ role: 'user', content: 'Older line', timestamp: 1 });
+  });
+  t.after(() => view.close());
+  view.prompts.queued(view.prompts.add('Waiting', [], undefined, queued), 'steer', { role: 'user', content: 'Waiting', timestamp: 2 });
+  view.hooks.onEvent({ type: 'message_start', message }); view.hooks.onEvent({ type: 'message_end', message });
+  save(); view.refresh();
+  await pollUntil(() => prompts.length > 0);
+  assert.match(prompts[0], /1\. Queued only.*2\. Older/);
+});
+
+test('a message classifier deadline falls back to the ko prompt topic', async t => {
+  const fx = makeFixture(); t.after(() => fx.restore());
+  const { channel } = await startSession(fx);
+  const warnings: unknown[] = [], message = { role: 'user' as const, content: 'Waiting for topic', timestamp: 2 };
+  let save = () => {};
+  const view = mountTopicView(channel.host.self, fx.dir, { small: { complete: async () => new Promise(() => {}) }, warning: error => warnings.push(error), namingDeadlineMs: 5 }, manager => {
+    manager.appendCustomEntry(TOPIC, { topic: A, change: { type: 'made' } });
+    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+    manager.appendMessage({ role: 'user', timestamp: 1, content: 'An owned message' });
+    save = () => { manager.appendMessage(message); };
+  });
+  t.after(() => view.close());
+  view.hooks.onEvent({ type: 'message_start', message });
+  view.hooks.onEvent({ type: 'message_end', message });
+  save(); view.refresh();
+  await pollUntil(() => allTopics(view.topics).some(row => row.name === 'from ko prompt'), 100, 'timeout fallback topic');
+  assert.equal(warnings.length, 1);
+});
+
 test('another chat steers the same run and each user message owns its topic', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'first', text: 'first output' }, { text: 'second output' }] });
   const send = (text: string, topic: string) => app.call('prompt', { topic, text, mode: 'prompt', attachments: [] });

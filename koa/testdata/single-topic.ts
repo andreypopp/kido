@@ -12,7 +12,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   let scope: { type: 'single'; state: Extract<PageRecord, { type: 'state' }> } | { type: 'other' } | { type: 'unbound' } = { type: 'unbound' };
   function state(value: Extract<PageRecord, { type: 'state' }>) {
     if (value.view.type === 'root' && 'topics' in value && (!value.topics.length || value.topics.length === 1 && value.topics[0].id === fixtureTopic)) {
-      const normalized = { ...value, first: fixtureTopic, topics: value.topics.length ? value.topics : [{ id: fixtureTopic, colour: 0 as const, archived: false, at: 0 }], bash: value.bash.map(card => card.topic ? card : { ...card, topic: fixtureTopic }), queue: { steering: value.queue.steering.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })), followUp: value.queue.followUp.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })) } };
+      const normalized = { ...value, first: fixtureTopic, turn: value.turn && { ...value.turn, topics: [fixtureTopic] }, topics: value.topics.length ? value.topics : [{ id: fixtureTopic, colour: 0 as const, archived: false, at: 0 }], bash: value.bash.map(card => card.topic ? card : { ...card, topic: fixtureTopic }), queue: { steering: value.queue.steering.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })), followUp: value.queue.followUp.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })) } };
       scope = { type: 'single', state: normalized }; return normalized;
     }
     scope = { type: 'other' }; return value;

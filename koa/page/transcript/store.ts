@@ -20,7 +20,8 @@ function shapeOf(item: WireItem): string {
         ? visibleText(block) : !!block.text.trim() + ':' + !!block.redacted + ':' + (block.ended !== undefined)))].join('|');
     case 'user': return [item.kind, item.topic, item.sendId, countedMessage(item)].join('|');
     case 'command': return [item.kind, item.result.type, item.result.type === 'compaction' ? item.result.state.type : ''].join('|');
-    case 'agent': return [item.kind, item.topic, item.inbound.form].join('|');
+    case 'agent': return [item.kind, item.topic, item.inbound.form, item.starts, item.movable].join('|');
+    case 'job': case 'notice': return [item.kind, item.topic, item.starts].join('|');
     case 'annotations': return item.kind + '|' + item.reply.seq;
     case 'retopic': return item.kind + '|' + item.topic + '|' + JSON.stringify(item.ranges);
     default: return [item.kind, 'topic' in item ? item.topic : undefined].join('|');
@@ -92,7 +93,8 @@ export function retopic(store: Store, item: Extract<WireItem, { kind: 'retopic' 
   for (const [seq, row] of store.items) {
     if (!item.ranges.some(([first, last]) => seq >= first && seq <= last)) continue;
     switch (row.kind) {
-      case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': putItem(store, { ...row, topic: item.topic }, true);
+      case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': putItem(store, { ...row, topic: item.topic }, true); break;
+      case 'work': if (row.role === 'start') putItem(store, { ...row, topic: item.topic }, true); break;
     }
   }
 }

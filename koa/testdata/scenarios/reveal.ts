@@ -12,8 +12,8 @@ export const scenarios: Scenarios = {
     steps: [
       next([]),
       next([
-        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
-        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
+        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
         { type: "item", item: { seq: 2, revision: 1, at: 1794177120000, final: true, kind: "user", text: "Explain how the sweep decides what to remove, with a table", images: [], attachments: [] } },
         { type: "item", item: { seq: 3, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
         { type: "item", item: { seq: 3, revision: 2, at: 1794177120000, final: false, kind: "assistant", blocks: [{ type: "text", text: "First the rows are read.\n\n- one\n- two\n\n```swift\nlet a = 1\nlet b = 2\nlet c" }], stop: "pending", error: "" } },

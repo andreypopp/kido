@@ -16,8 +16,8 @@ import { captureFeed } from "./koa-feed-fixture.ts";
 import { queueFeed } from "./koa-feed.ts";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import { through, type FullItem, type PageRecord, type Ref, type WireItem } from "./koa-records.ts";
-import { shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
-import { topicList, BASH, MESSAGE, TOPIC } from './koa-topics.ts';
+import { shownInTopic, countedMessage, selectTopicRows } from './runs.ts';
+import { BASH, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { referenceWindow } from './testdata/reference-window.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
@@ -583,7 +583,7 @@ test('each streamed post starts its own activity after earlier thinking and user
 test('text timing edges keep assistant updates in their scheduled batch', t => {
   const dir = directory(t), topics = foldTopics([]);
   const view = transcript({ dir, flushMs: 50, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
-  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0 } });
+  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0, topics: [] } });
   const lines = captureFeed(view, record), message = assistant(''); message.content = [];
   view.message(message, 'start');
   message.content = [{ type: 'text', text: 'Finished output' }]; view.message(message, 'update');
@@ -792,7 +792,7 @@ test('settling seals a final suffix and a late parallel result seals its origina
   const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
   t.after(() => view.close());
   const idle = stateIdle(dir);
-  view.state({ ...idle, turn: { since: 1, from: 0 } });
+  view.state({ ...idle, turn: { since: 1, from: 0, topics: [] } });
   const events = captureFeed(view, record);
   const parallel = { ...assistant(''), stopReason: 'toolUse' as const, content: ['left', 'right'].map(id => ({
     type: 'toolCall' as const, id, name: 'read', arguments: { path: id },
@@ -820,7 +820,7 @@ test('settling seals a final suffix and a late parallel result seals its origina
 test('a late result replaces a compact head inside the merged host range', t => {
   const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
   t.after(() => view.close());
-  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0 } });
+  view.state({ ...stateIdle(dir), turn: { since: 1, from: 0, topics: [] } });
   const events = captureFeed(view, String), store = createStore();
   const feed = () => {
     for (const data of events().splice(0)) {
@@ -850,7 +850,7 @@ test('a failed tentative post does not seal the open suffix at its provisional b
     data: { topic: A, change: { type: 'made' } } }]);
   const dir = directory(t), view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
   const idle = stateIdle(dir);
-  view.state({ ...idle, turn: { since: 1, from: 0 } });
+  view.state({ ...idle, turn: { since: 1, from: 0, topics: [] } });
   const events = captureFeed(view, record);
   view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'thinking', thinking: 'Earlier ended work' }] }, 'end');
   view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'bad', name: 'post_message', arguments: { topic: A, message: 'Provisional' } }] }, 'end');
@@ -875,12 +875,12 @@ test('a topic window files work steps by the posts after them, as the live proje
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'Work for B' }] }, 'end');
   stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(2).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } });
   view.post('post', B, 'Answer in B', 2);
-  const window = (topic: TopicId) => selectTopicRows(view.page(99, topic).items, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq);
+  const window = (topic: TopicId) => selectTopicRows(view.page(99, topic).items, () => undefined, topic, 0).map(item => item.seq);
   const live = captureFeed(view, record)().filter(row => row.type === 'item' || row.type === 'reset').flatMap(row => row.type === 'reset' ? row.items : [row.item]);
-  for (const topic of [A, B]) assert.deepEqual(window(topic), selectTopicRows(live, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
+  for (const topic of [A, B]) assert.deepEqual(window(topic), selectTopicRows(live, () => undefined, topic, 0).map(item => item.seq), topic);
   assert.deepEqual([window(A), window(B)], [[0], [1, 2]]);
   const pages: WireItem[] = [A, B].flatMap(topic => view.page(99, topic).items), store = [...new Map(pages.map(item => [item.seq, item])).values()].sort((a, b) => a.seq - b.seq);
-  for (const topic of [A, B]) assert.deepEqual(selectTopicRows(store, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), window(topic), 'the page projection of loaded pages equals the host window');
+  for (const topic of [A, B]) assert.deepEqual(selectTopicRows(store, () => undefined, topic, 0).map(item => item.seq), window(topic), 'the page projection of loaded pages equals the host window');
 });
 test('a sparse topic window counts posts not output and reports coverage', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
@@ -1052,7 +1052,7 @@ test('post question annotations select the post topic live and after rebuild', t
     const items: WireItem[] = view.page(100, topic).items;
     const post = items.find(item => item.kind === 'assistant' && item.post);
     assert.ok(post?.kind === 'assistant');
-    const selected = selectTopicRows(items, item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, 0);
+    const selected = selectTopicRows(items, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, 0);
     const annotation = selected.find(item => item.kind === 'annotations');
     assert.ok(annotation?.kind === 'annotations');
     assert.deepEqual(annotation.reply, { seq: post.seq, block: 0 });
@@ -1420,13 +1420,13 @@ test("rebuild sends reset then exactly one caller-supplied state and keeps the e
   assert.match(firstEpoch, /^[A-Za-z0-9_-]{22}$/);
   lines().length = 0;
   view.rebuild(...linked([{ role: "user", content: "restored", timestamp: 456 }]));
-  view.state({ ...state, turn: { since: 1, from: 0 }, name: "after" });
+  view.state({ ...state, turn: { since: 1, from: 0, topics: [] }, name: "after" });
   const records = lines();
   assert.deepEqual(records.map(record => record.type), ["reset", "state"]);
   assert.deepEqual(records[0].items, [{ seq: 0, revision: 0, at: 456, final: true, kind: "user", text: "restored", images: [], attachments: [] }]);
   assert.match(records[0].epoch, /^[A-Za-z0-9_-]{22}$/);
   assert.notEqual(records[0].epoch, firstEpoch);
-  assert.deepEqual(records[1], { ...state, type: "state", turn: { since: 1, from: 0 }, name: "after" });
+  assert.deepEqual(records[1], { ...state, type: "state", turn: { since: 1, from: 0, topics: [] }, name: "after" });
   view.close();
 });
 
@@ -1549,10 +1549,10 @@ for (const promptStart of [false, true]) test(`topic windows hold the messages t
   const all: WireItem[] = captureFeed(view, record)().flatMap(row => row.type === 'reset' ? row.items : row.type === 'item' ? [row.item] : []);
   const pages: WireItem[] = [A, C].flatMap(topic => view.page(99, topic).items);
   const store = [...new Map(pages.map(item => [item.seq, item])).values()].sort((a, b) => a.seq - b.seq);
-  for (const topic of [A, C]) assert.deepEqual(selectTopicRows(store, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), selectTopicRows(all, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
+  for (const topic of [A, C]) assert.deepEqual(selectTopicRows(store, () => undefined, topic, 0).map(item => item.seq), selectTopicRows(all, () => undefined, topic, 0).map(item => item.seq), topic);
   compareWindows(view, topics, [A, B, C]);
 });
-test('a report whose topic is not listed shows with its segment, and in its topic once that topic is listed', t => {
+test('a report whose topic is not listed keeps its turn in its topic once that topic is listed', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
   const topics = foldTopics([A, B, C].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
   for (const [index, topic] of [C, B].entries()) stepTopics(topics, { type: 'custom', id: 'u' + index, parentId: null, timestamp: new Date(index + 1).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: index + 1, index: 0 } });
@@ -1562,13 +1562,91 @@ test('a report whose topic is not listed shows with its segment, and in its topi
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'W' }] }, 'end');
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'kid', session: 's1' }, body: 'kid done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 3 }, 'end');
   const post = (call: string, topic: TopicId, at: number) => { stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } }); view.post(call, topic, 'Answer', at); };
-  post('one', B, 4);
-  const shows = (topic: TopicId) => { const listed = new Set(topicList(topics).map(row => row.id)); return selectTopicRows(view.page(99, topic).items, (item: WireItem) => listedPlace(item, listed), () => undefined, topic, 0).some(item => item.kind === 'work' && item.role === 'report'); };
-  assert.deepEqual([shows(B), shows(C)], [true, false], 'with its segment in B, not in C');
+  view.message({ ...assistant('private work'), timestamp: 4 }, 'end');
+  const shows = (topic: TopicId) => project(view.page(99, topic).items, topic).map(row => row.seq);
+  assert.deepEqual([shows(B), shows(C)], [[1, 2, 4], [0, 4]]);
   compareWindows(view, topics, [A, B, C]);
-  post('two', A, 5);
-  assert.deepEqual([shows(A), shows(B)], [true, false], 'a post lists A, and the report shows in A');
+  view.message({ role: 'user', content: 'next', timestamp: 5 }, 'end');
+  post('one', A, 6);
+  assert.deepEqual([shows(A), shows(B)], [[3, 4, 5, 6], [1, 2]]);
   compareWindows(view, topics, [A, B, C]);
+});
+const project = (items: readonly WireItem[], topic: TopicId) => selectTopicRows(items, () => undefined, topic);
+
+test('open work is wide until a new input files it with the start and joined topics', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  const rows = [
+    { kind: 'user', seq: 0, topic: A },
+    { kind: 'assistant', seq: 1 },
+    { kind: 'work', role: 'report', seq: 2, topic: B },
+  ] as const;
+  const views = (items: readonly (typeof rows[number] | { kind: 'user'; seq: number; topic: TopicId })[]) =>
+    [A, B, C].map(topic => selectTopicRows(items, () => undefined, topic, 0).some(item => item.seq === 1));
+  assert.deepEqual(views(rows), [true, true, true]);
+  assert.deepEqual(views([...rows, { kind: 'user', seq: 3, topic: A }]), [true, true, false]);
+});
+
+for (const mode of ['starts', 'joins', 'post', 'sparse', 'merge'] as const) test(`delivery topics in a turn: ${mode}`, t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const branch: SessionEntry[] = [];
+  const custom = (customType: string, data: unknown): SessionEntry => ({ type: 'custom', id: String(branch.length), parentId: branch.at(-1)?.id ?? null, timestamp: new Date(branch.length).toISOString(), customType, data });
+  for (const topic of [A, B]) branch.push(custom(TOPIC, { topic, change: { type: 'made' } }));
+  branch.push(custom(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 }));
+  branch.push(custom(MESSAGE, { type: 'user', topic: B, at: 2, index: 0 }));
+  branch.push(custom(MESSAGE, { type: 'user', topic: A, at: 8, index: 0 }));
+  const topics = foldTopics(branch);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const append = (message: AgentMessage) => {
+    const base = { id: String(branch.length), parentId: branch.at(-1)?.id ?? null, timestamp: new Date(message.timestamp).toISOString() };
+    if (message.role === 'custom') branch.push({ ...base, type: 'custom_message', customType: message.customType, content: message.content, display: message.display, details: message.details });
+    else if (message.role === 'user' || message.role === 'assistant' || message.role === 'toolResult') branch.push({ ...base, type: 'message', message });
+    view.message(message, 'end');
+  };
+  const report = (topic: TopicId, timestamp: number) => append({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic }, timestamp });
+  const work = (timestamp: number, stopReason: 'stop' | 'toolUse') => append({ ...assistant(''), timestamp, stopReason, content: [{ type: 'thinking', thinking: `work ${timestamp}` }] });
+  const post = (timestamp: number) => {
+    const call = 'post';
+    append({ ...assistant(''), timestamp, stopReason: 'toolUse', content: [{ type: 'toolCall', id: call, name: 'post_message', arguments: { topic: A, message: 'Answer' } }] });
+    const entry = custom(MESSAGE, { type: 'post', call, topic: A, at: timestamp }); branch.push(entry); stepTopics(topics, entry);
+    view.post(call, A, 'Answer', timestamp);
+    append({ role: 'toolResult', timestamp, content: [{ type: 'text', text: 'sent' }], toolCallId: call, toolName: 'post_message', isError: false });
+  };
+  append({ role: 'user', content: 'earlier B', timestamp: 2 });
+  append({ role: 'user', content: 'in A', timestamp: 1 });
+  work(3, 'toolUse');
+  if (mode === 'starts' || mode === 'sparse') { post(4); work(5, 'stop'); }
+  report(B, 6);
+  if (mode === 'sparse') report(A, 6);
+  work(7, mode === 'post' ? 'toolUse' : 'stop');
+  if (mode === 'post') { post(7); work(7, 'stop'); }
+  if (mode === 'merge') {
+    assert.deepEqual(view.turnTopics().map(row => row.topic), [A, B]);
+    const entry = custom(TOPIC, { topic: B, change: { type: 'merge', into: A } }); branch.push(entry);
+    stepTopics(topics, entry);
+  } else append({ role: 'user', content: 'next A', timestamp: 8 });
+  const check = () => {
+    const all: WireItem[] = view.page(99, 'all').items;
+    const loaded = (topic: TopicId) => project(view.page(99, topic).items, topic);
+    const hasWork = (rows: WireItem[]) => rows.some(row => row.at === 7);
+    if (mode === 'sparse') {
+      assert.deepEqual(view.items().filter(item => item.kind === 'agent').map(item => item.starts), [true, undefined]);
+      for (const topic of [A, B]) {
+        const page = view.page(99, topic).items;
+        assert.ok(page.length < all.length);
+        assert.deepEqual(project(page, topic).map(row => row.seq), project(all, topic).map(row => row.seq));
+      }
+    } else if (mode === 'merge') {
+      assert.deepEqual(view.turnTopics().map(row => row.topic), [A]);
+      assert.deepEqual([hasWork(loaded(A)), hasWork(loaded(B))], [true, false]);
+    } else {
+      assert.deepEqual([hasWork(loaded(A)), hasWork(loaded(B))], mode === 'starts' ? [false, true] : mode === 'post' ? [true, false] : [true, true]);
+      if (mode === 'post') assert.equal(loaded(B).some(row => row.kind === 'work' && row.role === 'report'), true);
+    }
+    compareWindows(view, topics, [A, B]);
+  };
+  check();
+  view.rebuild(branch);
+  check();
 });
 test('history windows keep the completed trailing work and its run owner across the post', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
@@ -1589,7 +1667,7 @@ test('history windows keep the completed trailing work and its run owner across 
     assert.deepEqual(page.items.map((row: WireItem) => [row.seq, through(row)]), topic === 'all' ? [[0, 0], [1, 1], [2, 2], [3, 3], [4, 5]]
       : [[1, 1], [2, 2], [3, 3], [4, 5]]);
     assert.equal(page.from, topic === 'all' ? 0 : 1); assert.equal(page.more, false);
-    assert.deepEqual(selectTopicRows(page.items, (item: WireItem) => item, () => undefined, B).map(item => item.seq), [1, 2, 3, 4]);
+    assert.deepEqual(selectTopicRows(page.items, () => undefined, B).map(item => item.seq), [1, 2, 3, 4]);
   }
 });
 test('a page that ends between work and its closing post still holds that post', t => {
@@ -1602,7 +1680,7 @@ test('a page that ends between work and its closing post still holds that post',
   stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(3).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: C, at: 3 } });
   view.post('post', C, 'Answer in C', 3);
   const page: WireItem[] = view.page(2, C).items;
-  assert.deepEqual(selectTopicRows(page, (item: WireItem) => item, () => undefined, A, 0).map(item => item.seq), [0], 'W is C\'s, so A shows only its own message');
+  assert.deepEqual(selectTopicRows(page, () => undefined, A, 0).map(item => item.seq), [0], 'W is C\'s, so A shows only its own message');
   const all = view.page(2, 'all');
   assert.equal(all.from, 0); assert.equal(all.more, false);
   assert.deepEqual(all.items.map((row: WireItem) => row.seq), [0, 1, 2]);

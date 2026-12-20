@@ -13,7 +13,7 @@ export function work(item: FullItem, id: number, topic: (id: TopicId) => TopicId
   const summary = (sources: readonly Source[]) => summarize(() => item, sources);
   if (item.kind === 'agent' || item.kind === 'job') {
     const fact = summary([{ kind: 'item', seq: item.seq }]);
-    const role = item.kind === 'agent' && isInputForm(item.inbound.form) ? 'input' : item.topic ? 'report' : 'work';
+    const role = item.starts ? 'start' : item.kind === 'agent' && isInputForm(item.inbound.form) ? 'input' : item.topic ? 'report' : 'work';
     if (role === 'work') return { ...header, role, summary: fact };
     return { ...header, role, ...(item.topic && { topic: item.topic }), summary: fact };
   }
@@ -58,7 +58,7 @@ export function work(item: FullItem, id: number, topic: (id: TopicId) => TopicId
 }
 
 export function extendWork(first: Work, next: Work): Work | undefined {
-  if (first.through + 1 !== next.seq || first.role === 'terminal' || first.role === 'input' || next.role === 'input'
+  if (first.through + 1 !== next.seq || first.role === 'terminal' || first.role === 'input' || next.role === 'input' || first.role === 'start' || next.role === 'start'
     || first.role === 'mixed' || next.role === 'mixed' || 'error' in first && first.error) return;
   if (first.role === 'report' || next.role === 'report') {
     if (first.role !== 'report' || next.role !== 'report' || first.topic !== next.topic) return;

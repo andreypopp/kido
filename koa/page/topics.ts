@@ -59,8 +59,8 @@ export function createTopics(deps: { changed(): void }) {
   };
 }
 
-export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId | undefined, time: (start: number) => string): Map<TopicId | undefined, TopicKid[]> {
-  const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId | undefined, TopicKid[]>();
+export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, time: (start: number) => string): Map<TopicId, TopicKid[]> {
+  const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId, TopicKid[]>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
   for (const child of children) add(under, child.parent !== undefined && known.has(child.parent) ? child.parent : undefined, child);
   type Branch = { child: TopicChild; status: TopicKid['status']; descendants: Branch[]; live: boolean };
@@ -76,7 +76,7 @@ export function topicKids(children: readonly TopicChild[], resolve: (topic: Topi
     for (const { child, status, descendants } of branches) {
       const topic = child.topic && resolve(child.topic);
       const clock = status === 'works' ? child.started : undefined;
-      add(result, topic, { id: child.view, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: clock === undefined ? '' : time(clock), ...(clock === undefined ? {} : { clock }) });
+      if (topic) add(result, topic, { id: child.view, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: clock === undefined ? '' : time(clock), ...(clock === undefined ? {} : { clock }) });
       visit(descendants, depth + 1);
     }
   };

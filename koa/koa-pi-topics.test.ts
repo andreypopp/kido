@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadSdk } from './koa-sdk.ts';
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { sessionEntryToContextMessages, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import { transcript } from './koa-transcript.ts';
+import { foldTopics, BASH, TOPIC } from './koa-topics.ts';
+import { parseTopicId } from './records.ts';
+import { selectTopicRows } from './runs.ts';
 import type { Reply } from './koa-fake-provider.ts';
 import { startProvider, writeAgentDir } from './koa-fake-provider.ts';
 import { pollUntil } from './koa-agent-fixture.ts';
 import { contentText } from './text.ts';
 
-async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[], extension?: ExtensionFactory) {
+async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[], extension?: ExtensionFactory, tools?: string[]) {
   const dir = await mkdtemp('/tmp/koa-pi-topics-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const provider = await startProvider(replies);
@@ -20,10 +25,10 @@ async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[]
   const settingsManager = pi.SettingsManager.create(dir, dir);
   const resourceLoader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, extensionFactories: extension ? [extension] : [] });
   await resourceLoader.reload();
-  const { session } = await pi.createAgentSession({ cwd: dir, agentDir: dir, noTools: 'all', sessionManager: manager, settingsManager, resourceLoader });
+  const { session } = await pi.createAgentSession({ cwd: dir, agentDir: dir, ...(tools ? { tools } : { noTools: 'all' }), sessionManager: manager, settingsManager, resourceLoader });
   t.after(() => session.dispose());
   await session.bindExtensions({ mode: 'rpc' });
-  return { session, manager, provider };
+  return { session, manager, provider, dir };
 }
 
 test('unit3 real pi cross-topic steer and follow-up reach the model in their existing modes', { timeout: 15000 }, async t => {
@@ -65,6 +70,36 @@ test('real pi supplies partial tool arguments in updates and clears them on abor
   assert.ok(call?.type === 'toolCall');
   // pi clears a tool call's partial arguments when it stores an aborted message.
   assert.deepEqual(call.arguments, {});
+});
+
+test('real pi abort inside a tool stores a terminal step, so the next delivery starts a turn', { timeout: 15000 }, async t => {
+  const B = parseTopicId('bbbbbbbb'); assert.ok(B);
+  let entered = false;
+  const { session, manager, dir } = await fixture(t, [{ tools: [{ name: 'gated', args: {} }] }, { text: 'reply to delivery' }], pi => {
+    pi.registerTool({ name: 'gated', label: 'gated', description: 'Wait for abort', parameters: Type.Object({}),
+      execute: async (_id, _params, signal) => {
+        assert.ok(signal);
+        entered = true;
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return { content: [{ type: 'text', text: 'tool observed abort' }], details: {} };
+      },
+    });
+  }, ['gated']);
+  manager.appendCustomEntry(TOPIC, { topic: B, change: { type: 'made' } });
+  manager.appendCustomEntry(BASH, { topic: B });
+  const running = session.prompt('run a tool');
+  await pollUntil(() => entered, 5000, 'tool execution');
+  await session.abort(); await running;
+  const saved = manager.getBranch().flatMap(entry => entry.type === 'message' ? [entry.message] : []);
+  assert.deepEqual(saved.map(message => message.role === 'assistant' ? [message.role, message.stopReason] : message.role), ['system', 'user', ['assistant', 'toolUse'], 'toolResult', ['assistant', 'aborted']]);
+  await session.sendCustomMessage({ customType: 'koa.notice', content: 'report', display: true,
+    details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: B } }, { triggerTurn: true });
+  const branch = manager.getBranch(), topics = foldTopics(branch);
+  const view = transcript({ dir, sessionEntryToContextMessages, flushMs: 1, topics: () => topics }); t.after(() => view.close());
+  view.rebuild(branch);
+  const rows = selectTopicRows(view.page(99, B).items, () => undefined, B);
+  assert.equal(rows.find(row => row.kind === 'work')?.role, 'start');
+  assert.equal(rows.some(row => row.seq === 1 && row.kind === 'work'), false, 'B excludes the aborted turn’s tool step');
 });
 
 test('real pi hidden custom messages append without starting a turn, including compaction', { timeout: 15000 }, async t => {

@@ -22,8 +22,8 @@ export const modelsStep: Step = expect({ on: { fn: "models" }, reply: { json: { 
 export const userExplainHowThe: PageRecord = { type: "item", item: { seq: 0, revision: 1, at: 1794177120000, final: true, kind: "user", text: "Explain how the sweep decides what to remove, with a table", images: [], attachments: [] } };
 
 export const nextStateWithWorkingAndSince = (dir: string): Step => (next([
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   userExplainHowThe,
 ]));
 
@@ -72,12 +72,12 @@ export const patchSeq1Rev8: PageRecord = { type: "patch", seq: 1, baseRevision: 
 
 export const nextPatchSeq1Rev4 = (dir: string): Step => (next([
   { type: "patch", seq: 1, baseRevision: 3, revision: 4, blocks: [], final: true, stop: "stop", error: "", ended: 1794177120000 },
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   stateIdle(dir),
   stateIdle(dir),
   resetOf1ItemsSecond,
   stateIdle(dir),
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
   assistantTheSweepNeedsSeq1Rev2Second,
   assistantTheSweepNeedsSeq1Rev3,
@@ -124,10 +124,10 @@ export const assistantBashSeq2Rev0Second: WireItem = { seq: 2, revision: 0, at: 
 export const assistantTheLingerTestSeq3Rev0: WireItem = { seq: 3, revision: 0, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "text", text: "The linger test fails because `dead_since` is set before the focus check. Looking at the order in `sweep()`." }], stop: "stop", error: "" };
 
 export const nextStateWithWorkingAndSinceSecond = (dir: string): Step => (next([
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   assistantEmptySeq5Rev1,
   { type: "patch", seq: 5, baseRevision: 1, revision: 2, blocks: [], final: true, stop: "aborted", error: "Request aborted", ended: 1794177120000 },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { type: "reset", epoch: "epoch5", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Run the whole unit stage", images: [], attachments: [] }, assistantReadSeq1Rev0Second, assistantBashSeq2Rev0Second, assistantTheLingerTestSeq3Rev0, { seq: 4, revision: 0, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "thinking", text: "the order in sweep()", redacted: false }, { type: "tool", id: "abort", name: "edit", args: { text: "{\"path\":\"ko_server/src/sweep.rs\",\"oldText\":\"\",\"newText\":\"\"}", cut: 0 }, state: { type: "not_run" }, started: 1794177120000 }], stop: "aborted", error: "" }], more: false },
@@ -139,10 +139,10 @@ export const toolReadKoServerSrcSecond: Block = { type: "tool", id: "call_2_0", 
 export const patchSeq1Rev9Second: PageRecord = { type: "patch", seq: 1, baseRevision: 8, revision: 9, blocks: [{ index: 1, block: toolReadKoServerSrcSecond }], final: false, stop: "toolUse", error: "", ended: 1794177120000 };
 
 export const nextStateWithWorkingAndSinceThird = (dir: string): Step => (next([
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   assistantEmptySeq5Rev1,
   { type: "patch", seq: 5, baseRevision: 1, revision: 2, blocks: [], final: true, stop: "aborted", error: "Request aborted", ended: 1794177120000 },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { type: "reset", epoch: "epoch5", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Run the whole unit stage", images: [], attachments: [] }, assistantReadSeq1Rev0Second, assistantBashSeq2Rev0Second, assistantTheLingerTestSeq3Rev0, { seq: 4, revision: 0, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "thinking", text: "the order in sweep()", redacted: false }, { type: "tool", id: "abort", name: "edit", args: { text: "{\"newText\":\"\",\"oldText\":\"\",\"path\":\"ko_server/src/sweep.rs\"}", cut: 0 }, state: { type: "not_run" }, started: 1794177120000 }], stop: "aborted", error: "" }], more: false },
@@ -150,10 +150,10 @@ export const nextStateWithWorkingAndSinceThird = (dir: string): Step => (next([
 ]));
 
 export const nextStateWithWorkingAndSinceFourth = (dir: string): Step => (next([
-  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
   assistantEmptySeq5Rev1,
   { type: "patch", seq: 5, baseRevision: 1, revision: 2, blocks: [], final: true, stop: "aborted", error: "Request aborted", ended: 1794177120000 },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
   { type: "reset", epoch: "epoch5", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Run the whole unit stage", images: [], attachments: [] }, assistantReadSeq1Rev0Second, assistantBashSeq2Rev0Second, assistantTheLingerTestSeq3Rev0, { seq: 4, revision: 0, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "thinking", text: "the order in sweep()", redacted: false }, { type: "tool", id: "abort", name: "edit", args: { text: "{\"oldText\":\"\",\"newText\":\"\",\"path\":\"ko_server/src/sweep.rs\"}", cut: 0 }, state: { type: "not_run" }, started: 1794177120000 }], stop: "aborted", error: "" }], more: false },

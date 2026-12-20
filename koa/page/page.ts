@@ -227,7 +227,6 @@ type Reset = Extract<PageRecord, { type: 'reset' }>;
 type BufferedRecord = Exclude<PageRecord, { type: 'hello' | 'reload' | 'view_gone' | 'flush' }>;
 type Switching = { stream: Stream; state?: State; snapshot?: Reset | Extract<PageRecord, { type: 'job-reset' }>; records: BufferedRecord[]; prepared?: AbortController | { coverage?: HistoryCoverage; older: WireItem[] } };
 let switching: Switching | undefined;
-const listedTopics = (value: State) => new Set('topics' in value ? value.topics.map(topic => topic.id) : []);
 const liveTopics = (value: State) => new Set('topics' in value ? value.topics.filter(topic => !topic.archived).map(topic => topic.id) : []);
 const currentScope = (): Scope => ({ view: state.view.id, sessionId: state.sessionId, ...(state.view.type === 'root' ? { type: 'root', selection: topics.shown() } as const : { type: 'view' } as const) });
 function topicLabel(id: TopicId) {
@@ -285,7 +284,7 @@ const transcript = createTranscript({
   previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
-    scope: projectionScope(), listed: listedTopics(state),
+    scope: projectionScope(),
     first: 'topics' in state && state.first === activeTopic(), covered: state.view.type === 'root' ? transcriptHistory.covered : 0,
     cards: bashHere().filter((card): card is Done => card.phase === 'completed' && !handedOff.has(card.id) && (!resetHandoff || !!state.turn)),
     turn: state.turn?.from, queue: state.queue, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
@@ -1207,13 +1206,13 @@ function renderTopics() {
   if (!root || state.life.type === 'picking') { clearTimeout(kidTick); topicsView.render(undefined); return; }
   const child = state.view.type !== 'root', selection = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
   const unread = topicUnread();
-  const now = Date.now(), listed = listedTopics(root);
-  const kids = topicKids(root.children ?? [], topic => { const id = root.aliases.get(topic) ?? topic; return listed.has(id) ? id : undefined; }, start => runTime(now - start));
+  const now = Date.now();
+  const kids = topicKids(root.children ?? [], topic => root.aliases.get(topic) ?? topic, start => runTime(now - start));
   const owner = child ? [...kids].find(([, rows]) => rows.some(row => row.id === state.view.id))?.[0] : undefined;
-  const unfiled = kids.get(undefined) ?? [], binding = { view: root.view.id, sessionId: root.sessionId };
+  const binding = { view: root.view.id, sessionId: root.sessionId };
   const stored = transcript.root;
   const hiddenWork = child && root.turn && stored?.ledger.sessionId === root.sessionId && stored?.ledger.view === root.view.id
-    ? lastWorkTopic(sorted(stored.store), listed) : undefined;
+    ? lastWorkTopic(sorted(stored.store)) : undefined;
   const workTopic = child ? hiddenWork : transcript.view.work?.topic;
   paintedWorkTopic = child ? undefined : workTopic;
   const active = topicActivityOrder(root.topics.filter(row => !row.archived), row => row.at);
@@ -1223,7 +1222,7 @@ function renderTopics() {
   if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });
   const liveOrder = !child && selection.type === 'all' ? topics.inbox(root.topics) : undefined;
-  topicsView.render({ rows, liveOrder, unfiled, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, onDayChange: () => { if (allTopics()) transcript.refresh(); }, focus: () => bottomEditor.focus(), onShow: showTopic,
+  topicsView.render({ rows, liveOrder, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, onDayChange: () => { if (allTopics()) transcript.refresh(); }, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void calls.topicsName({ ...binding, topic, name }, callSignal()).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void calls.topicsArchive({ ...binding, topic, archived }, callSignal()).catch(reportError); },
     onTitleArchive(id, archived, keyboard) { const topic = parseTopicId(id); if (topic) archiveThread(topic, archived, keyboard); },
@@ -1246,7 +1245,8 @@ function topicDrop(target: EventTarget | null) {
   const row = target.closest<HTMLElement>('[data-turn-seq]') ?? target.closest<HTMLElement>('[data-seq]');
   if (!row || !element('items').contains(row)) return undefined;
   const item = transcript.store.items.get(Number(row.dataset.turnSeq ?? row.dataset.seq));
-  return item?.kind === 'user' && item.topic !== draggedTopic ? { row, seq: item.seq } : undefined;
+  const movable = item?.kind === 'user' || item?.kind === 'agent' && item.movable;
+  return movable && item.topic !== draggedTopic ? { row, seq: item.seq } : undefined;
 }
 let threadPress: { topic: string; x: number; y: number } | undefined;
 function hitThread(target: EventTarget | null, y: number) {

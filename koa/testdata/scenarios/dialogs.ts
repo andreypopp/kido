@@ -28,28 +28,28 @@ const toolReadScriptsReleaseSh: Block = { type: "tool", id: "call_5_0", name: "r
 const nextResetOf1ItemsFourth = (dir: string): Step => (next([
   { type: "reset", epoch: "epoch6", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Release 0.32 and write the notes", images: [], attachments: [] }], more: false },
   { ...stateIdle(dir), aborted: true, context: { tokens: 87972, window: 200000, percent: 43.986 } },
-  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
   { type: "item", item: { seq: 1, revision: 2, at: 1794177120000, final: false, kind: "assistant", blocks: [{ type: "tool", id: "call_5_0", name: "read", args: { text: "{\"path\":\"scripts/release.sh\"}", cut: 0 }, state: { type: "pending" } }, { type: "tool", id: "call_5_1", name: "release", args: { text: "{}", cut: 0 }, state: { type: "pending" } }], stop: "toolUse", error: "", ended: 1794177120000 } },
   { type: "patch", seq: 1, baseRevision: 2, revision: 3, blocks: [{ index: 0, block: { type: "tool", id: "call_5_0", name: "read", args: { text: "{\"path\":\"scripts/release.sh\"}", cut: 0 }, state: { type: "running" }, started: 1794177120000 } }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
   { type: "patch", seq: 1, baseRevision: 3, revision: 4, blocks: [{ index: 1, block: { type: "tool", id: "call_5_1", name: "release", args: { text: "{}", cut: 0 }, state: { type: "running" }, started: 1794177120000 } }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
-  { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "select", options: ["0.31.1 · 20857320", "0.31.0 · 6153fce8", "custom…"], timeout: 20000, expires: 1794177140000 }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
-  { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "select", options: ["0.31.1 · 20857320", "0.31.0 · 6153fce8", "custom…"], timeout: 20000, expires: 1794177140000 }, { id: "00000000-0000-4000-8000-000000000002", title: "Force-push main?", method: "confirm", message: "origin/main moves from 20857320 to 88bdb070. Other clones need a reset." }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "select", options: ["0.31.1 · 20857320", "0.31.0 · 6153fce8", "custom…"], timeout: 20000, expires: 1794177140000 }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
+  { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "select", options: ["0.31.1 · 20857320", "0.31.0 · 6153fce8", "custom…"], timeout: 20000, expires: 1794177140000 }, { id: "00000000-0000-4000-8000-000000000002", title: "Force-push main?", method: "confirm", message: "origin/main moves from 20857320 to 88bdb070. Other clones need a reset." }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { type: "patch", seq: 1, baseRevision: 4, revision: 5, blocks: [{ index: 0, block: toolReadScriptsReleaseSh }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
 ]));
 
 const dialogStep = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000001", value: "0.31.1 · 20857320" }) }, before: [
-    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000002", title: "Force-push main?", method: "confirm", message: "origin/main moves from 20857320 to 88bdb070. Other clones need a reset." }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000002", title: "Force-push main?", method: "confirm", message: "origin/main moves from 20857320 to 88bdb070. Other clones need a reset." }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ], reply: { json: {} } }));
 
 const dialogStepSecond = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000002", confirmed: true }) }, reply: { json: {} }, after: [
-    { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
-    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000003", title: "Version for the tap", method: "input", placeholder: "0.32.0", timeout: 49000, expires: 1794177169000 }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
+    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000003", title: "Version for the tap", method: "input", placeholder: "0.32.0", timeout: 49000, expires: 1794177169000 }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ] }));
 
 const dialogStepThird = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000003", value: "0.32.0" }) }, reply: { json: {} }, after: [
-    { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
-    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000004", title: "Release notes", method: "editor", prefill: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
+    { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000004", title: "Release notes", method: "editor", prefill: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ] }));
 
 
@@ -86,12 +86,12 @@ export const scenarios: Scenarios = {
       nextPatchSeq1Rev3Second,
       next([
         { type: "patch", seq: 1, baseRevision: 3, revision: 4, blocks: [], final: true, stop: "stop", error: "", ended: 1794177120000 },
-        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
         stateIdle(dir),
         stateIdle(dir),
         resetOf1ItemsSecond,
         stateIdle(dir),
-        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
         { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
         assistantTheSweepNeedsSeq1Rev2Second,
         assistantTheSweepNeedsSeq1Rev3Second,
@@ -107,10 +107,10 @@ export const scenarios: Scenarios = {
         { type: "item", item: { seq: 1, revision: 11, at: 1794177120000, final: true, kind: "assistant", blocks: blocksFifth, stop: "toolUse", error: "", ended: 1794177120000 } },
         { type: "item", item: { seq: 1, revision: 12, at: 1794177120000, final: true, kind: "assistant", blocks: blocksFifth, stop: "toolUse", error: "", ended: 1794177120000 } },
         { type: "item", item: { seq: 1, revision: 13, at: 1794177120000, final: true, kind: "assistant", blocks: blocksFifth, stop: "toolUse", error: "", ended: 1794177120000 } },
-        { ...stateIdle(dir), context: { tokens: 84483, window: 200000, percent: 42.2415 }, turn: { since: 1794177120000, from: 0 } },
+        { ...stateIdle(dir), context: { tokens: 84483, window: 200000, percent: 42.2415 }, turn: { since: 1794177120000, from: 0, topics: [] } },
         { type: "item", item: { seq: 2, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
         assistantDoneDueNowSeq2Rev2,
-        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+        { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
         stateIdle(dir),
         stateIdle(dir),
         resetOf6ItemsSecond,
@@ -123,11 +123,11 @@ export const scenarios: Scenarios = {
       dialogStepSecond(dir),
       dialogStepThird(dir),
       expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000004", value: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }) }, reply: { json: {} }, after: [
-          { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0 } },
+          { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
           { type: "patch", seq: 1, baseRevision: 5, revision: 6, blocks: [{ index: 1, block: toolReleaseSecond }], final: true, stop: "toolUse", error: "", ended: 1794177120000 },
           { type: "item", item: { seq: 1, revision: 7, at: 1794177120000, final: true, kind: "assistant", blocks: blocksSixth, stop: "toolUse", error: "", ended: 1794177120000 } },
           { type: "item", item: { seq: 1, revision: 8, at: 1794177120000, final: true, kind: "assistant", blocks: blocksSixth, stop: "toolUse", error: "", ended: 1794177120000 } },
-          { ...stateIdle(dir), context: { tokens: 84008, window: 200000, percent: 42.004000000000005 }, turn: { since: 1794177120000, from: 0 } },
+          { ...stateIdle(dir), context: { tokens: 84008, window: 200000, percent: 42.004000000000005 }, turn: { since: 1794177120000, from: 0, topics: [] } },
         ] }),
     ],
     files: {},

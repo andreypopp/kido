@@ -8,7 +8,7 @@ import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.t
 import type { PageRecord, RunsReply } from './koa-records.ts';
 import type { Api } from './koa-program.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
-import { contentText } from './text.ts';
+import { contentText, isRecord } from './text.ts';
 import { selectTopicRows } from './runs.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { A, B, send, state, branch, finished, type App } from './testdata/topic-program.ts';
@@ -19,6 +19,37 @@ const bashUpdate = (record: PageRecord): record is Extract<PageRecord, { type: '
 const reminder = 'You ended your turn without post_message';
 const noPost = { when: reminder, text: '' };
 const silent = (text: string) => [{ text }, noPost];
+
+test('rebuilding a moved bash notice keeps its topic without classifying again', async t => {
+  const gate = 'release-moved-job';
+  const app = await realFixture(t, { env: { KO_JOB_MOVE_MS: '50' }, models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }],
+    settings: { koa: { topics: { model: 'fake/small' } } }, replies: [
+      { when: 'start bash', tools: [{ name: 'bash', args: { command: gatedCommand(gate, '', 'done\n') } }] }, ...posted(A, 'Job moved'),
+      { model: 'small', when: 'start bash', text: 'Background work' }, { when: 'still running', text: '' }, { when: 'job ', text: '' },
+    ],
+  });
+  const cursor = app.count();
+  assert.equal((await send(app, 'start bash', A)).status, 200);
+  await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.id === A && topic.name === 'Background work') && !!record.jobs.length), cursor);
+  await app.until(ofType('state', record => !record.turn && !!record.jobs.length), cursor);
+  const ending = app.count();
+  await writeFile(join(app.cwd, gate), '');
+  await pollUntil(() => branch(app).some(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice'), 5000, 'saved job notice');
+  const noticeTurn = await app.until(ofType('state', record => !!record.turn && !record.jobs.length), ending);
+  await app.until(ofType('state', record => !record.turn && !record.jobs.length), app.records().indexOf(noticeTurn) + 1);
+  const owned = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice');
+  assert.ok(owned?.type === 'custom_message');
+  assert.ok(isRecord(owned.details));
+  assert.equal(owned.details.topic, A);
+  const calls = app.provider.requests.length, file = state(app).sessionFile; assert.ok(file);
+  const switching = app.count();
+  assert.equal((await app.call('sessionsSwitch', { path: file })).status, 200);
+  await app.until(ofType('state', record => record.life.type === 'ready'), switching);
+  const page = await fetchItems(app, A);
+  assert.ok(page.items.some(item => item.kind === 'work' && item.role === 'start' && item.topic === A));
+  assert.equal(app.provider.requests.length, calls);
+  assert.deepEqual(app.provider.violations, []);
+});
 
 test('a child-only topic stays readable while its child is live', async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
@@ -203,7 +234,7 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
     const response = await send(app, '/copy', topic);
     assert.deepEqual(await response.json(), { disposition: 'handled', action: { type: 'copy', text }, row: false });
     const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: topic, before: 999 })).json();
-    const posts = selectTopicRows(page.items, item => item, () => undefined, topicOf(topic), 0).filter(item => item.kind === 'assistant' && item.post);
+    const posts = selectTopicRows(page.items, () => undefined, topicOf(topic), 0).filter(item => item.kind === 'assistant' && item.post);
     assert.equal(posts.length, 1); assert.ok(posts[0].kind === 'assistant');
     assert.deepEqual(posts[0].blocks, [{ type: 'text', text }]);
     assert.equal(posts[0].topic, topic);
@@ -282,7 +313,7 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   assert.deepEqual((await app.call('items', { before: Number.MAX_SAFE_INTEGER })).status, 500);
   const response = await app.call('items', { topic: A, before: Number.MAX_SAFE_INTEGER }); assert.deepEqual(response.status, 200);
   const page: Awaited<ReturnType<Api['items']>> = await response.json();
-  const shown = selectTopicRows(page.items, item => item, () => undefined, topicOf(A), 0), messages = shown.filter(item => item.kind === 'user');
+  const shown = selectTopicRows(page.items, () => undefined, topicOf(A), 0), messages = shown.filter(item => item.kind === 'user');
   assert.deepEqual(messages.length, 55); assert.equal(shown.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
   assert.ok(page.items.some(item => item.kind === 'digest' && item.lead === 'session-wide summary'));
   assert.doesNotMatch(JSON.stringify(page), /B failed/, 'the error of B\'s segment files into B');
@@ -599,24 +630,25 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
   const details = await app.call('runs', { type: 'details', topic: 'all', epoch: reset.epoch, refs: [{ seq, revision }] });
   assert.equal(details.status, 200);
   assert.match(JSON.stringify(await details.json()), /R done/);
-  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'work' && item.role === 'report'); assert.ok(user && report);
+  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'); assert.ok(user);
+  assert.ok(before.items.some(item => item.kind === 'work' && item.role === 'start' && item.topic === A));
   const start = app.count();
   assert.deepEqual((await app.call('topicsTurn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
   const correction = await app.until(ofType('item', record => record.item.kind === 'retopic'), start); assert.ok(correction.item.kind === 'retopic');
   assert.deepEqual(correction.item.ranges, [[user.seq, user.seq]]);
-  const changed = await pageItems(app);
+  const changed = await fetchItems(app, B), reportTopic = await fetchItems(app, A);
   assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
-  const reportAfter = changed.items.find(item => item.kind === 'work' && item.role === 'report'); assert.ok(reportAfter?.kind === 'work' && reportAfter.role === 'report');
-  assert.equal(reportAfter.topic, A, 'the wire keeps the work\'s topic; the projection applies the listing');
+  assert.ok(reportTopic.items.some(item => item.kind === 'work' && item.role === 'start' && item.topic === A), 'moving the user row does not move the report’s turn');
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
   assert.deepEqual((await app.call('sessionsSwitch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), switching);
-  const rebuilt = await pageItems(app);
+  const rebuilt = await fetchItems(app, B);
   assert.deepEqual(rebuilt.items.filter(item => item.kind === 'retopic'), []);
   const placement = (page: typeof changed) => page.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'work')
-    .map(item => [item.seq, item.kind, 'topic' in item ? item.topic : undefined]);
+    .map(item => [item.seq, item.kind === 'work' ? item.role : item.kind, 'topic' in item ? item.topic : undefined]);
   assert.deepEqual(placement(rebuilt), placement(changed));
+  assert.deepEqual(placement(await fetchItems(app, A)), placement(reportTopic));
 });
 
 test('a replacement failure clears old queued prompts and topics', async t => {

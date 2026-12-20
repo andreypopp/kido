@@ -4,7 +4,8 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
-import { messageTopic, topicLabel, allTopics, userCount } from './koa-topics.ts';
+import { messageTopic, deliveryCount, topicLabel, allTopics, userCount } from './koa-topics.ts';
+import { agentDetails } from './koa-delivery.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiCallSync, KO_TIMEOUT_MS, type Reply, type CommandEnv, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
@@ -403,15 +404,15 @@ export function createJobs(sdk: Pick<PiSdk, 'DEFAULT_MAX_LINES' | 'truncateTail'
       }
     } catch { outcome("refused"); }
   };
+  const changed = (job: BackgroundJob): void => { options.view?.changed(job); options.changed(); };
   const ended = (job: BackgroundJob): void => {
-    options.view?.changed(job);
-    options.changed();
+    changed(job);
     detachJob(job);
     announce();
   };
-  registry.owner = { onStart(job) { options.view?.changed(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
+  registry.owner = { onStart: changed, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
   return {
-    registry,
+    registry, changed,
     selectable: options.view !== undefined,
     set working(value: boolean) { working = value; },
     finishWorking(): void {
@@ -1739,7 +1740,13 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
             if (!job && reason === "reload") { pendingReload = true; cleanup(); }
             if (!job || isBackgroundJob(job) || job.state.type === "ended" || controller.signal.aborted) return false;
             try {
-              const moved = promoteJob(jobRegistry(), job, { type: "bash", move: reason });
+              const moving = job;
+              if (!host.self.parent) moving.topic = host.self.view.jobTopic(command, topic => {
+                if (moving.state.type !== 'running' || !isBackgroundJob(moving)) return;
+                moving.topic = host.self.view.workTopic(topic);
+                host.jobs.changed(moving);
+              });
+              const moved = promoteJob(jobRegistry(), moving, { type: "bash", move: reason });
               if (options.timeout !== undefined && !job.deadline) armJobDeadline(job, options.timeout, started + options.timeout * 1000);
               cleanup();
               reject(new MovedToJob(moved, reason));
@@ -1963,6 +1970,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     if ("error" in made) return made;
     if (!ownSessionId) return { error: "this session has no id" };
     append(ENTRY_AGENT, { role: "subagent", ...(topic === undefined ? {} : { topic }), name: plan.name, session: plan.id, model: plan.model, cwd: plan.cwd, ...(plan.runtime ? { runtime: { name: plan.runtime } } : {}), fork: plan.fork });
+    if (topic) host.self.view.workStarted(topic);
     if (task) await made.extension?.receive({ kind: "user", text: task });
     return made;
   };
@@ -2225,7 +2233,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     ],
     parameters: Type.Object(
       {
-        ...(!host.self.parent ? { topic: Type.Optional(Type.String({ description: 'Required, except with resume_from of your own recorded subagent, which keeps its topic' })) } : {}),
+        ...(!host.self.parent ? { topic: Type.Optional(Type.String({ description: 'ID or name of the work topic. Work restores an archived topic. Required except with resume_from of your own recorded subagent, which keeps its topic.' })) } : {}),
         task: Type.String({
           description:
             "First task. State the files, changes and required result. Empty only when resuming without fork: starts no turn and owes no report.",
@@ -2320,9 +2328,10 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         if (mode.kind === "continue" && !toplevel && host.scope().some(({ agent, relationship }) => agent.id === childSession && relationship !== "own")) return refuse(`session ${childSession} is an ancestor or a relative of this session`);
         const existing = mode.kind === "continue" ? childBySession(childSession) : undefined;
         if (existing && (toplevel || existing.name !== name)) return refuse("resume this child with its existing name and without toplevel");
-        if (!host.self.parent && !params.topic && !existing?.topic) return refuse('topic is required, except with resume_from of your own recorded subagent that has a topic\n' + allTopics(host.self.view.topics).map(row => topicLabel(host.self.view.topics, row.id)).join('\n'));
+        if (!host.self.parent && !params.topic && !existing) return refuse('topic is required, except with resume_from of your own recorded subagent\n' + allTopics(host.self.view.topics).map(row => topicLabel(host.self.view.topics, row.id)).join('\n'));
         let topic = existing?.topic;
-        try { if (!host.self.parent && typeof params.topic === 'string') topic = host.self.view.workTopic(params.topic); }
+        const requested = params.topic ?? topic;
+        try { if (!host.self.parent && typeof requested === 'string') topic = host.self.view.workTopic(requested, 'resolve'); }
         catch (error) { return refuse(errorText(error)); }
         if (!claimName(name)) return taken();
         try {
@@ -2340,6 +2349,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
             const made = await createPane(plan);
             if ("error" in made) return refuse(made.error);
             recordPeer(plan, made.placement);
+            if (topic) host.self.view.workStarted(topic);
             const { window, pane: childPane } = made.placement;
             const inRuntime = childRuntime?.name ?? host.facts.runtime;
             return reply(
@@ -2437,7 +2447,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     ],
     parameters: Type.Object(
       {
-        ...(!host.self.parent ? { topic: Type.String({ description: 'Topic id or name of the work.' }) } : {}),
+        ...(!host.self.parent ? { topic: Type.String({ description: 'ID or name of the work topic. Work restores an archived topic.' }) } : {}),
         command: Type.String({
           description:
             'The command to run in the background, as a shell command line (e.g. "make -j8 && ./run"), run through the configured pi shell.',
@@ -2457,7 +2467,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       if (routed && "refusal" in routed) return reply(`could not start background command: ${routed.refusal}`);
       if (!host.self.parent && !params.topic) return { ...reply("topic is required"), isError: true };
       let topic: TopicId | undefined;
-      try { if (!host.self.parent && typeof params.topic === 'string') topic = host.self.view.workTopic(params.topic); }
+      try { if (!host.self.parent && typeof params.topic === 'string') topic = host.self.view.workTopic(params.topic, 'resolve'); }
       catch (error) { return { ...reply(errorText(error)), isError: true }; }
       if (!params.name) return reply("could not start background command: --name is required");
       const nameError = checkName(params.name);
@@ -2489,6 +2499,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
             },
           }).catch(reject);
         });
+        if (topic) host.self.view.workStarted(topic);
         const progress = params.stream ? "batches of its new lines arrive meanwhile, capped; the log holds its whole output" : "read the log to check its output meanwhile";
         const lifecycle = serviceJob(job)
           ? "it does not hold your report; a notice with its exit status still arrives when it ends"
@@ -2567,23 +2578,41 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   pi.on('context', event => {
     if (host.self.parent) return;
-    const topics = host.self.view.topics, kept = new Map<number, number>();
-    for (const message of event.messages) if (message.role === 'user') kept.set(message.timestamp, (kept.get(message.timestamp) ?? 0) + 1);
-    const indices = new Map([...kept].map(([at, count]) => [at, Math.max(0, userCount(topics, at) - count)]));
+    const topics = host.self.view.topics, keptUsers = new Map<number, number>(), keptDeliveries = new Map<number, number>();
+    const deliveries = new Map<typeof event.messages[number], NonNullable<ReturnType<typeof agentDetails>>>();
+    for (const message of event.messages) {
+      const at = message.timestamp;
+      if (message.role === 'user') keptUsers.set(at, (keptUsers.get(at) ?? 0) + 1);
+      else if (message.role === 'custom' && message.display) {
+        const details = agentDetails(message.details);
+        if (details) { deliveries.set(message, details); keptDeliveries.set(at, (keptDeliveries.get(at) ?? 0) + 1); }
+      }
+    }
+    const users = new Map([...keptUsers].map(([at, count]) => [at, Math.max(0, userCount(topics, at) - count)]));
+    const delivered = new Map([...keptDeliveries].map(([at, count]) => [at, Math.max(0, deliveryCount(topics, at) - count)]));
+    const nextIndex = (indices: Map<number, number>, at: number) => {
+      const index = indices.get(at) ?? 0;
+      indices.set(at, index + 1);
+      return index;
+    };
     return { messages: event.messages.flatMap(message => {
       let topic: TopicId | undefined;
       if (message.role === 'user') {
-        const index = indices.get(message.timestamp) ?? 0;
-        indices.set(message.timestamp, index + 1);
-        topic = messageTopic(topics, message.timestamp, index);
-      } else if (message.role === 'custom' && isRecord(message.details)) topic = parseTopicId(message.details.topic);
+        topic = messageTopic(topics, { type: 'user', at: message.timestamp, index: nextIndex(users, message.timestamp) });
+      } else if (message.role === 'custom') {
+        const details = deliveries.get(message);
+        if (details) {
+          const index = nextIndex(delivered, message.timestamp);
+          topic = details.topic ?? messageTopic(topics, { type: 'delivery', at: message.timestamp, index });
+        } else topic = isRecord(message.details) ? parseTopicId(message.details.topic) : undefined;
+      }
       return topic ? [{ role: 'custom' as const, customType: 'koa.topic-label', content: '[' + topicLabel(topics, topic) + ']', display: false, timestamp: message.timestamp }, message] : [message];
     }) };
   });
 
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
-    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A message with no such line, as one of another agent, has no topic: choose the topic of your answer yourself. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post into an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.');
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);

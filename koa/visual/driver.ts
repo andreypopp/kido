@@ -1169,14 +1169,14 @@ if (context.fixture === 'ChildWidget') {
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
   const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
-  await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===4");
+  await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===3");
   const childGeometry = await web.locator('#topics>.ko-topics').evaluate(list =>
     [...list.querySelectorAll('.ko-topic-kid-name')].map(name => [
       name.textContent, name.getBoundingClientRect().left - list.getBoundingClientRect().left,
       name.parentElement?.getBoundingClientRect().height,
     ]));
-  equal(JSON.stringify(childGeometry), JSON.stringify([['@planner', 24, 22], ['@explore-router', 36, 22], ['make e2e', 24, 22], ['@unfiled', 12, 22]]), 'Child rows indent from the name edge by depth');
-  const band = await web.locator('#topics>.ko-topics .ko-topic-current, #topics>.ko-topics .ko-topic-kids:not(.ko-topic-unfiled) .ko-topic-kid').evaluateAll(rows =>
+  equal(JSON.stringify(childGeometry), JSON.stringify([['@planner', 24, 22], ['@explore-router', 36, 22], ['make e2e', 24, 22]]), 'Child rows indent from the name edge by depth');
+  const band = await web.locator('#topics>.ko-topics .ko-topic-current, #topics>.ko-topics .ko-topic-kids .ko-topic-kid').evaluateAll(rows =>
     rows.map(row => { const paint = getComputedStyle(row, '::before'); return [paint.left, paint.backgroundSize.split(',')[0]]; }));
   equal(band.every(([left, stripe]) => left === '4px' && stripe === '2px 100%'), true, 'Shown topic and child bars share the same 8 px hang');
   await advanceReplay(web);
@@ -1209,9 +1209,6 @@ if (context.fixture === 'ChildWidget') {
   await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"); await ready(web);
   equal(await js(web, '(cancelAnimationFrame(window.widgetFrame),JSON.stringify(window.widgetFrames))'), '[]', 'Every paint preserves every widget row and rectangle');
   context.captured.add('geometry');
-  await select('@unfiled'); await selected('@unfiled'); await capture('unfiled');
-  await web.locator('#topics .ko-topic[data-topic-colour="0"]').click();
-  await context.until(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')");
   await select('@planner'); await selected('@planner');
   await web.setViewportSize({ width: 460, height: 580 });
   await context.until(web, "!!document.querySelector('#path-topics>button span.ko-count')");

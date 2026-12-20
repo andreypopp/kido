@@ -26,7 +26,6 @@ const rows: Listed[] = [
   topic('picker', 'Startup session picker', 0, now - 2 * dayMs),
   topic('old', 'Release 0.31', 1, now - 9 * dayMs, { archived: true }),
 ];
-const unfiled = [kid('u', '@scratch', 0, 'works', '1m')];
 const foot = [
   { key: 'model', content: <>claude-opus-5-5 <span className="mock-faint">high</span></> },
   { key: 'context', content: <><Meter part={0.42} tone="rest" />84k / 200k 42%</> },
@@ -64,7 +63,7 @@ function Threads(props: { onOpen(id: string): void }): ReactNode {
   </>;
 }
 function Widget(props: { current: TopicCurrent; form: 'wide' | 'narrow'; onShow(id: string): void }): ReactNode {
-  return <TopicsList rows={rows} current={props.current} unfiled={unfiled} all="all" form={props.form} onShow={props.onShow} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} />;
+  return <TopicsList rows={rows} current={props.current} all="all" form={props.form} onShow={props.onShow} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} />;
 }
 function Wide(): ReactNode {
   const [current, setCurrent] = useState(() => new URLSearchParams(location.search).get('show') ?? 'all');

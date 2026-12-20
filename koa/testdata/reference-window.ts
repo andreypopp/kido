@@ -1,7 +1,7 @@
 import type { Item, FullItem as WireItem } from '../koa-records.ts';
 import { firstTopic, topicList, messageTopic, postMessage, resolveTopic, type Topics } from './reference-topics.ts';
 import type { RootSelection, TopicId } from '../records.ts';
-import { projectRows, segmentTopics, countedMessage, runParts, runs, sourceKey, placeInTopic, fileSegments, segmentContext, isWork, listedPlace, type Placed } from './reference-runs.ts';
+import { projectRows, segmentTopics, countedMessage, runParts, runs, sourceKey, placeInTopic, fileSegments, segmentContext, isWork, type Placed } from './reference-runs.ts';
 
 export function referenceWindow(items: readonly Item[], topics: Topics, before: number, selection: RootSelection) {
     const tools = new Map(items.flatMap(item => item.kind === 'assistant' ? item.blocks.flatMap(block => block.type === 'tool' ? [[block.id, block] as const] : []) : []));
@@ -13,7 +13,7 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
           const post = tools.get(item.post.call)?.post;
           return postMessage(topics, item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(topics, post.topic) : undefined);
         }
-        case 'job': case 'agent': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(topics, item.topic) : undefined;
+        case 'job': case 'agent': case 'notice': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(topics, item.topic) : undefined;
         default: return;
       }
     };
@@ -25,12 +25,13 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
           return { ...wire, ...owner, blocks: wire.blocks.map(block => block.type === 'tool' && block.post?.type === 'topic' ? { ...block, post: { type: 'topic', topic: resolveTopic(topics, block.post.topic) } } : block) };
         }
         case 'user': { const { index: _index, ...wire } = item; return { ...wire, ...owner }; }
-        case 'job': case 'agent': case 'bash': case 'notify': case 'command': { const { topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
+        case 'agent': { const { index: _index, topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
+        case 'job': case 'notice': case 'bash': case 'notify': case 'command': { const { topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
         default: return item;
       }
     };
-    const end = Math.min(before, items.length), listed = new Set(topicList(topics).map(row => row.id));
-    const placed = (item: Item): Placed => listedPlace({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks, final: item.final } : item.kind === 'agent' ? { inbound: item.inbound } : {}) }, listed);
+    const end = Math.min(before, items.length);
+    const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...('starts' in item && { starts: item.starts }), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks, final: item.final } : item.kind === 'agent' ? { inbound: item.inbound } : {}) });
     const live = new Set(topicList(topics).filter(row => !row.archived).map(row => row.id));
     const filing = fileSegments(items, placed), primary = selection.type === 'topic' && firstTopic(topics) === selection.topic;
     const projected = projectRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, selection, live, primary ? 0 : undefined, filing);

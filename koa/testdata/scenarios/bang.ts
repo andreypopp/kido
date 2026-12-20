@@ -64,24 +64,24 @@ const abortStep = (dir: string): Step => (expect({ on: { fn: "abort", body: valu
 const nextResetOf1ItemsThird = (dir: string): Step => (next([
   { type: "reset", epoch: "epoch10", items: [{ seq: 0, revision: 0, at: 1794177120000, final: true, kind: "user", text: "Verify the sidebar unit", images: [], attachments: [] }], more: false },
   stateIdleThird(dir),
-  { ...stateIdleThird(dir), turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdleThird(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
 ]));
 
 const assistantTheSweepNeedsSeq1Rev2: PageRecord = { type: "item", item: { seq: 1, revision: 2, at: 1794177120000, final: false, kind: "assistant", blocks: [{ type: "text", text: "The sweep needs to distinguish a start failure from a program exit. Checking the close policy." }], stop: "pending", error: "" } };
 
-const stateWithBashAndWorking = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "running", started: 1794177133000, output: { text: "", cut: 0 } }], turn: { since: 1794177120000, from: 0 } });
+const stateWithBashAndWorking = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "running", started: 1794177133000, output: { text: "", cut: 0 } }], turn: { since: 1794177120000, from: 0, topics: [] } });
 
-const stateWithBashAndWorkingSecond = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "running", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0 } });
+const stateWithBashAndWorkingSecond = (dir: string): PageRecord => ({ ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "running", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0, topics: [] } });
 
 const abortStepSecond = (dir: string): Step => (expect({ on: { fn: "abort", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, before: [
-    { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "cancelling", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "cancelling", started: 1794177133000, output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 } }], turn: { since: 1794177120000, from: 0, topics: [] } },
   ], reply: { json: {} }, after: [
-    { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], turn: { since: 1794177120000, from: 0, topics: [] } },
   ] }));
 
 const nextPatchSeq1Rev3 = (dir: string): Step => (next([
   { type: "patch", seq: 1, baseRevision: 2, revision: 3, blocks: [], final: true, stop: "stop", error: "", ended: 1794177134000 },
-  { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], context: { tokens: 84000, window: 200000, percent: 42 }, turn: { since: 1794177120000, from: 0 } },
+  { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], context: { tokens: 84000, window: 200000, percent: 42 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], context: { tokens: 84000, window: 200000, percent: 42 } },
   { ...stateIdleThird(dir), bash: [{ id: "2", command: "git status --short", excludeFromContext: false, phase: "completed", started: 1794177133000, ended: 1794177134000, result: { output: { text: " M app/App/SidebarRow.swift\n?? app/Tests/__Snapshots__/SidebarTests/testIndicatorRight.1.png", cut: 0 }, cancelled: true, truncated: false } }], context: { tokens: 84028, window: 200000, percent: 42.014 } },
   { ...stateIdleThird(dir), context: { tokens: 84028, window: 200000, percent: 42.014 } },

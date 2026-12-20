@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, savedSession, assistant } from './koa-agent-fixture.ts';
+import { makeFixture, selfPane, startSession, createChannel, mountTopicView, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, savedSession, assistant } from './koa-agent-fixture.ts';
 import { isRecord } from './text.ts';
-import { MESSAGE, TOPIC, stepTopics } from './koa-topics.ts';
+import { MESSAGE, TOPIC, stepTopics, allTopics } from './koa-topics.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
 
 async function mixedContext(s: Awaited<ReturnType<typeof startSession>>, message: unknown) {
@@ -77,6 +77,29 @@ for (const resume of ['message_agent', 'spawn_agent'] as const) test(`a child an
     await extension.receive({ kind: 'system', child: String(child.session), text: 'stopped child' });
     assert.deepEqual(channel.deliveries.slice(-3).map(({ delivery }) => delivery.type === 'custom' && isRecord(delivery.message.details) ? delivery.message.details.topic : undefined), [A, A, A]);
   } finally { await fx.restore(); }
+});
+for (const tool of ['spawn_agent', 'async_bash'] as const) test(`${tool} restores the archive without a topic notice`, async t => {
+  const fx = makeFixture(); t.after(() => fx.restore());
+  fx.setPanes([selfPane()]);
+  const channel = createChannel();
+  Object.assign(channel.host, { spawn: async (plan: { id: string }) => stubAgent({ id: plan.id, extension: { receive: async () => {} } }) });
+  const s = await startSession(fx, { channel });
+  const view = mountTopicView(channel.host.self, fx.dir, { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 100 }, manager => {
+    manager.appendCustomEntry(TOPIC, { topic: A, change: { type: 'made' } });
+    manager.appendCustomEntry(TOPIC, { topic: A, change: { type: 'archive', archived: true } });
+  });
+  t.after(() => view.close());
+  const taken = await s.tool('async_bash').execute('hold', { topic: 'Taken work', name: 'taken', command: gatedCommand(join(fx.dir, 'taken')) });
+  assert.equal(!!taken.isError, false);
+  const refused = await s.tool(tool).execute('refuse', tool === 'spawn_agent' ? { topic: A, name: 'taken', task: 'work', model: 'acme/m' }
+    : { topic: A, name: 'taken', command: 'printf forbidden' });
+  assert.match(JSON.stringify(refused), /taken/);
+  assert.equal(allTopics(view.topics).find(topic => topic.id === A)?.archived, true, `${tool} leaves a refused topic archived`);
+  const result = await s.tool(tool).execute('work', tool === 'spawn_agent' ? { topic: A, name: 'kid', task: 'work', model: 'acme/m' }
+    : { topic: A, name: 'job', command: gatedCommand(join(fx.dir, 'release')) });
+  assert.equal(!!result.isError, false);
+  assert.equal(allTopics(view.topics).find(topic => topic.id === A)?.archived, false);
+  assert.equal(view.feed.items().length, 0);
 });
 test('root work tools refuse missing topics before they start anything', async () => {
   const fx = makeFixture();

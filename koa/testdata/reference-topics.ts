@@ -150,18 +150,24 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       const topic = parseTopicId(entry.data.topic);
       if (topic) data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
     }
+  } else if (entry.type === 'custom_message' && entry.display && isRecord(entry.details) && !parseTopicId(entry.details.topic)
+    && isRecord(entry.details.inbound) && (entry.details.inbound.form === 'message' || entry.details.inbound.form === 'steer') && typeof entry.details.body === 'string') {
+    claim(Date.parse(entry.timestamp), entry.details.body);
   } else if (entry.type === 'session_info') {
     data.sessionName = entry.name && entry.name !== 'koa' ? entry.name : undefined;
   } else if (entry.type === 'message') {
     const message = entry.message;
     if (message.role === 'user') data.users.set(message.timestamp, userCount(topics, message.timestamp) + 1);
-    if ((message.role === 'user' || message.role === 'assistant' || message.role === 'bashExecution') && !data.pairs.length && ![...data.messages.values()].some(message => hasTopic(topics, message.topic)) && data.firstEntry) {
-      data.first ??= data.firstEntry;
-      make(data, data.first);
-      if (message.role === 'user') data.firstLine ??= normalizeTopicName(contentText(message.content).split('\n')[0] ?? '').slice(0, 200);
-      data.firstAt = Math.max(data.firstAt ?? message.timestamp, message.timestamp);
-    }
+    if (message.role === 'user') claim(message.timestamp, contentText(message.content));
+    if (message.role === 'assistant') claim(message.timestamp);
     if (message.role === 'bashExecution') data.bash.push(message.timestamp);
+  }
+  function claim(at: number, text?: string) {
+    if (data.pairs.length || [...data.messages.values()].some(message => hasTopic(topics, message.topic)) || !data.firstEntry) return;
+    data.first ??= data.firstEntry;
+    make(data, data.first);
+    if (text !== undefined) data.firstLine ??= normalizeTopicName(text.split('\n')[0] ?? '').slice(0, 200);
+    data.firstAt = Math.max(data.firstAt ?? at, at);
   }
 }
 export function foldTopics(branch: readonly SessionEntry[]): Topics {

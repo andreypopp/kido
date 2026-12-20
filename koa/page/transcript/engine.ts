@@ -20,9 +20,8 @@ import { plainRow } from './row-plain.ts';
 
 type Env = Host & {
   scope(): Scope;
-  projection(): Omit<Projection, 'items' | 'line' | 'open' | 'scope' | 'listed'> & {
+  projection(): Omit<Projection, 'items' | 'line' | 'open' | 'scope'> & {
     scope: Exclude<Projection['scope'], { type: 'inbox' }> | Pick<Extract<Projection['scope'], { type: 'inbox' }>, 'type' | 'topics'>;
-    listed: Set<TopicId>;
   };
   history: { readonly pending: boolean; unloaded(seq: number): boolean; fill(): void; anchor(seq: number, generation: number): void };
   job: { rows(): ArrayLike<HTMLElement>; start(): number; earlier(): Promise<boolean> };
@@ -111,7 +110,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   let ledger: Ledger = bound.type === 'root' ? rootLedger(bound.view, bound.sessionId) : { type: 'child', unread: new Set() };
   let root: { ledger: RootLedger; store: Store; coverage: HistoryCoverage; presentation?: ReturnType<typeof presentation> } | undefined =
     ledger.type === 'root' ? { ledger, store, coverage: historyCoverage() } : undefined;
-  const emptyView: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(),
+  const emptyView: View = project({ items: [], queue: { steering: [], followUp: [] }, scope: { type: 'agent' },
     first: false, covered: 0, cards: [], line: undefined,
     warnings: new Set(), open: () => false, turn: undefined, job: false });
   const emptyLayout = arrange(emptyView, heights, () => 0, spacing(), () => false);
@@ -284,12 +283,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const topics = input.scope.type === 'inbox' ? input.scope.topics : undefined;
     const unread = topics && ledger.type === 'root' ? ledger.record : undefined;
     const scope = input.scope.type === 'topic' ? input.scope : input.scope.type;
-    const key = JSON.stringify([store.shape, scope, [...input.listed], input.first, input.covered, input.cards.map(card => card.id),
+    const key = JSON.stringify([store.shape, scope, input.first, input.covered, input.cards.map(card => card.id),
       input.turn, input.job, input.queue, heldSend, [...input.warnings], line(), opened, topics && ledger.type === 'root' ? [...ledger.pending] : null]);
     if (key === viewKey && topics === projectedTopics && unread === projectedUnread) return false;
     viewKey = key; projectedTopics = topics; projectedUnread = unread;
     const placements = new Map([...sends].flatMap(([id, send]) => send.placed ? [[id, send.placed]] : []));
-    for (const { local } of placements.values()) if (local?.prompt.topic) input.listed.add(local.prompt.topic);
     view = project({ ...input, heldSend, placements, items: sorted(store), line: inInbox() ? undefined : line(),
       scope: input.scope.type === 'inbox' ? { ...input.scope, unread: item => isUnread(ledger, store.epoch, item), waiting: waitingInVisit } : input.scope,
       open: (fold, refs) => ctx.folds.get(fold) === true && (!refs || refs.every(ref => ctx.details(ref))) });

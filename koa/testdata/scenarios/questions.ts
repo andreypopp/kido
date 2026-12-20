@@ -9,10 +9,10 @@ const recordsFromResetOf3Items = (dir: string): PageRecord[] => ([
 
 const stepsFromNextStateWithWorkingAndSinceFifth = (dir: string): Step[] => ([
   next([
-    { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
     { type: "item", item: { seq: 3, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 3, revision: 2, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "text", text: "Which should I do?\n\n1. Rebase the branch onto main and rerun the full verification before the push, including the application tests and all checks for the changed files.\n2. Push the branch as it is now and let CI check the combination on main, including the application tests and all checks for the changed files.\n\n😀 Pick `one` or **two**?\r\n\r\n- Keep the cache?\r\n\r\n## Use alpha or beta?\r\n\r\n| Choice |\r\n| --- |\r\n| Use red or blue? |\r\n\r\nLiteral 999;x" }], stop: "stop", error: "", ended: 1794177120000 } },
-    { ...stateIdle(dir), turn: { since: 1794177120000, from: 0 } },
+    { ...stateIdle(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
     stateIdle(dir),
     stateIdle(dir),
     { type: "item", item: { kind: "annotations", seq: 4, revision: 1, at: 1794177120000, final: true, reply: { seq: 3, block: 0 }, annotations: [{ type: "question", kind: "choice", range: [0, 313], options: [[23, 168], [173, 312]] }, { type: "question", kind: "choice", range: [315, 339], options: [[322, 327], [331, 338]] }, { type: "question", kind: "yes_no", range: [345, 360] }, { type: "question", kind: "choice", range: [367, 385], options: [[371, 376], [380, 384]] }, { type: "question", kind: "choice", range: [412, 428], options: [[416, 419], [423, 427]] }] } },

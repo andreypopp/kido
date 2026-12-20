@@ -1032,7 +1032,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,listedPlace,placeInTopic,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,mergePostBuckets})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,mergePostBuckets})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(stepsSource + '\n({stepInfo,stepParts,toolArgs,agentBody,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export \{[^}]*\} from .*;\n/gm, '').replace(/^export /gm, '');
@@ -6876,8 +6876,8 @@ for (const target of [A, B]) test(`a post is prose in its own chat and a linked 
   assert.equal(evaluate("transcript.view.items.get(8).blocks[0].text"), '');
 });
 
-for (const named of [false, true]) test(`a failed post stays a step in the target chat (plain name ${named})`, async () => {
-  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+for (const named of [false, true]) test(`a failed post stays a step in the turn’s chat (plain name ${named})`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, items: record.items.filter(item => item.seq !== 7) } : record), named });
   evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:JSON.stringify({message:'Not posted'}),cut:0},post:named?{type:'name',name:'ffffffff'}:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:true,result:{text:'Cannot post',cut:0,images:[]}}}]}});renderDirty()`);
   assert.equal(evaluate("!!openStep('8:0')"), true);
@@ -7067,7 +7067,7 @@ test('failed take-back restores undelivered prompts into their own topic drafts'
 
 
 
-test('topic drag targets only user rows in another topic with epoch and sequence', async () => {
+test('topic drag moves user rows and peer inputs but does not move child reports', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'reset' ? { ...record, items: record.items.filter(item => item.seq !== 7) } : record) });
   evaluate('for(const record of records)apply(record);renderDirty()');
@@ -7077,6 +7077,10 @@ test('topic drag targets only user rows in another topic with epoch and sequence
   assert.deepEqual(calls, [['/topicsTurn', { sessionId: session, epoch: 'topics', seq: 0, topic: B }]]);
   evaluate(`window.topicsShown.onDrag('aaaaaaaa');element('items').ondrop({target:rowOf(0),preventDefault(){throw Error('same topic')}});put({kind:'agent',seq:8,revision:0,at:1,final:true,direction:'in',from:{name:'parent'},text:{text:'Report',cut:0},inbound:{form:'report',relation:'child'}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:openStep('8:item'),preventDefault(){throw Error('agent row')}})`);
   assert.equal(calls.length, 1);
+  evaluate(`put({kind:'agent',seq:9,revision:0,at:1,final:true,starts:true,movable:true,topic:'aaaaaaaa',direction:'in',from:{name:'peer'},text:{text:'Peer input',cut:0},inbound:{form:'message',relation:'sibling'}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:openStep('9:item'),preventDefault(){}})`);
+  assert.deepEqual(calls.at(-1), ['/topicsTurn', { sessionId: session, epoch: 'topics', seq: 9, topic: B }]);
+  evaluate(`put({kind:'work',role:'start',seq:11,through:11,id:11,revision:0,at:1,final:true,topic:'aaaaaaaa',summary:{failed:false,aborted:false}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:rowOf(11),preventDefault(){throw Error('fixed delivery')}})`);
+  assert.equal(calls.length, 2);
 });
 
 
@@ -7114,10 +7118,10 @@ for (const topic of [A,B]) test(`command precedence and queue take-back use the 
 for (const topic of [A,B]) test(`session-wide provider errors remain red in chat ${topic}`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record.type==='reset'?{...record,items:[{kind:'user',topic:'aaaaaaaa',seq:0,revision:0,at:1,final:true,text:'A',images:[],attachments:[]},{kind:'user',topic:'bbbbbbbb',seq:1,revision:0,at:1,final:true,text:'B',images:[],attachments:[]},{kind:'assistant',seq:2,revision:0,at:2,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Session work'}]},{kind:'assistant',seq:3,revision:0,at:3,final:true,stop:'error',error:'Provider failed',blocks:[]}]}:record);renderDirty()`);
-  evaluate('openRun(runAt(2))');
-  assert.equal(evaluate('rowOf(2).querySelector(".notice")?.classList.contains("ko-run-error")'),true);
-  assert.equal(evaluate('rowOf(2).querySelector(".notice")?.textContent'),'Provider failed');
+  evaluate(`for(const record of records)apply(record.type==='reset'?{...record,items:[{kind:'user',topic:'aaaaaaaa',seq:0,revision:0,at:1,final:true,text:'A',images:[],attachments:[]},{kind:'user',topic:'bbbbbbbb',seq:1,revision:0,at:1,final:true,text:'B',images:[],attachments:[]},{kind:'user',seq:2,revision:0,at:2,final:true,text:'Session prompt',images:[],attachments:[]},{kind:'assistant',seq:3,revision:0,at:3,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Session work'}]},{kind:'assistant',seq:4,revision:0,at:4,final:true,stop:'error',error:'Provider failed',blocks:[]}]}:record);renderDirty()`);
+  evaluate('openRun(runAt(3))');
+  assert.equal(evaluate('rowOf(3).querySelector(".notice")?.classList.contains("ko-run-error")'),true);
+  assert.equal(evaluate('rowOf(3).querySelector(".notice")?.textContent'),'Provider failed');
 });
 
 test('a message retopic keeps its cursor and session run without a visible metadata row', async () => {
@@ -7336,15 +7340,15 @@ test('history work that arrives between loaded boundary messages files into its 
   assert.equal(evaluate('transcript.view.items.has(21)'), false, 'the late work belongs to B, not A');
 });
 
-test('a report follows the listing of its topic live: with its segment while unlisted, in its topic once listed', async () => {
+test('a report stays in its own topic when its listing changes', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'user',topic:'bbbbbbbb',seq:20,revision:0,at:20,final:true,text:'go',images:[],attachments:[]}});apply({type:'item',item:{kind:'agent',topic:'dddddddd',seq:21,revision:0,at:21,final:true,direction:'in',from:{name:'kid'},text:{text:'done',cut:0},inbound:{form:'report',relation:'child'}}});apply({type:'item',item:{kind:'assistant',seq:22,revision:0,at:22,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'p'},blocks:[{type:'text',text:'Answer'}]}});renderDirty()`);
-  assert.equal(evaluate('transcript.view.items.has(21)'), true, "D is not listed: the report is work of B's segment");
+  assert.equal(evaluate('transcript.view.items.has(21)'), false, 'the report is not in B while D is unlisted');
   evaluate(`applyState({...state,topics:[...state.topics,{id:'dddddddd',colour:2,archived:false,at:30}]});renderDirty()`);
-  assert.equal(evaluate('transcript.view.items.has(21)'), false, 'D is listed: the report leaves B');
+  assert.equal(evaluate('transcript.view.items.has(21)'), false, 'listing D does not move the report to B');
   evaluate(`applyState({...state,topics:state.topics.filter(topic=>topic.id!=='dddddddd')});renderDirty()`);
-  assert.equal(evaluate('transcript.view.items.has(21)'), true, 'unlisted again: back with its segment');
+  assert.equal(evaluate('transcript.view.items.has(21)'), false, 'unlisting D does not move the report to B');
 });
 
 for (const resetFirst of [true, false]) test(`a reset that arrives ${resetFirst ? 'before' : 'after'} the first state binds its epoch to the store`, async () => {

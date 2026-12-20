@@ -45,7 +45,7 @@ import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
 
 type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
@@ -290,8 +290,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     };
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const topicProjection = (agent: Agent) => {
-      const { children, topics, snapshot, keep } = liveRecords(agent);
-      return { snapshot, topics, keep, children: children.map((entry): TopicChild => {
+      const { children, topics, snapshot } = liveRecords(agent);
+      return { snapshot, topics, children: children.map((entry): TopicChild => {
         const topic = entry.topic;
         const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
         return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
@@ -299,7 +299,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
-    const compose = (agent: Agent) => (own: Own): State => {
+    const compose = (agent: Agent) => (own: Own): StateDraft => {
       const view = agentViewOf(agent);
       const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
@@ -539,11 +539,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             accepted: result => { if (result === 'started') v.prompts.started(entry, id !== undefined); },
             queued: queued => { v.prompts.queued(entry, sending, queued); v.publish(); },
           });
-          if (disposition === 'handled' && topic) v.dropEmptyTopic(topic, topicProjection(root()).keep);
+          if (disposition === 'handled' && topic) v.dropEmptyTopic(topic);
           return disposition;
         } catch (error) {
           if (agent.runtime?.session === session && !agent.stopping) v.settleBash();
-          if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep);
+          if (topic) v.dropEmptyTopic(topic);
           throw error;
         }
       };
@@ -585,7 +585,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           return { steering: returned.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: returned.filter(item => item.behavior === 'follow_up').map(item => item.entry) };
         } finally {
           v.prompts.endClear();
-          for (const entry of discarded) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
+          for (const entry of discarded) if (entry.topic) v.dropEmptyTopic(entry.topic);
           v.publish();
         }
       });

@@ -5,7 +5,7 @@ import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import type { Reply } from "./runtime-exec.ts";
 import { stubAgent, at } from "./koa-agent-fixture.ts";
-import { noTopics, stepTopics, TOPIC, topicSnapshot } from './koa-topics.ts';
+import { noTopics, stepTopics, TOPIC, topicSnapshot, setWorkTopics } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 
 test('only visible topics get sidebar records', () => {
@@ -13,11 +13,13 @@ test('only visible topics get sidebar records', () => {
   const empty = parseTopicId('00000000'), held = parseTopicId('00000001'), parent = parseTopicId('00000002');
   assert.ok(empty && held && parent);
   for (const topic of [empty, held, parent]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
-  Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[held, 100]]), keep) });
+  Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[held, 100]])) });
   Object.assign(root, { extension: { childTopic: () => parent } });
   const topicIds = () => deriveRecords(root, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
+  setWorkTopics(topics, [parent]);
   assert.deepEqual(topicIds(), ['topic/00000001-00000001', 'topic/00000002-00000002']);
   child.stopping = true;
+  setWorkTopics(topics, []);
   assert.deepEqual(topicIds(), ['topic/00000001-00000001']);
 });
 
@@ -27,7 +29,7 @@ test('the total unread label counts only listed topics and caps their sum', () =
   assert.ok(first && second && unlisted);
   for (const topic of [first, second, unlisted]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
   const counts = new Map([[first, 6], [second, 5], [unlisted, 99]]);
-  Object.assign(root.view, { topics, unreadCounts: () => counts, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, 100], [second, 200]]), keep) });
+  Object.assign(root.view, { topics, unreadCounts: () => counts, topicsState: () => topicSnapshot(topics, new Map([[first, 100], [second, 200]])) });
   assert.equal(liveRecords(root).totalLabel, '11');
   counts.set(first, 60); counts.set(second, 50);
   assert.deepEqual(deriveRecords(root, 20).records.map(record => record.label), ['50', '60']);
@@ -41,7 +43,7 @@ test('topic records are offered, retain unread labels and have stable child addr
   assert.ok(first && second);
   for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
   const root = member(''), child = member('kid', root);
-  Object.assign(root.view, { topics, unreadCounts: () => new Map([[first, 100], [second, 3]]), topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, 100], [second, 100]]), keep) });
+  Object.assign(root.view, { topics, unreadCounts: () => new Map([[first, 100], [second, 3]]), topicsState: () => topicSnapshot(topics, new Map([[first, 100], [second, 100]])) });
   Object.assign(root, { extension: { childTopic: () => first } });
   Object.assign(child, { id: '00000000-0000-4000-8000-000000000001' });
   const records = deriveRecords(root, 200).records;
@@ -83,7 +85,7 @@ test('topic records follow settled activity while child addresses stay fixed', (
   for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
   const root = member(''), child = member('kid', root);
   let firstAt = 10;
-  Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, new Map([[first, firstAt], [second, 20]]), keep) });
+  Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[first, firstAt], [second, 20]])) });
   Object.assign(root, { extension: { childTopic: () => second } });
   job(root, 'unfiled');
   const records = deriveRecords(root, 200).records;
@@ -103,7 +105,7 @@ test('more than64 topics keep their child subtree and obey the byte allowance', 
     stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
     activity.set(topic, 100);
   }
-  Object.assign(root.view, { topics, topicsState: (keep?: ReadonlySet<TopicId>) => topicSnapshot(topics, activity, keep) });
+  Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, activity) });
   Object.assign(root, { extension: { childTopic: () => parseTopicId('00000000') } }); job(child, 'j1234567');
   const records = deriveRecords(root, 1000).records;
   assert.equal(records.length, 102); closedTree(records.map(record => record.id));

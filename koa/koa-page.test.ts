@@ -50,7 +50,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
-const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, listed: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
 test('a seal replaces only its range and a sparse page cannot restore interior records', () => {
   const store = createStore();
   const item = (seq: number): WireItem => ({ kind: 'assistant', seq, at: seq, final: true, revision: 1, stop: 'toolUse', error: '',
@@ -118,7 +118,7 @@ test('run timing stops at a later run and includes only its own closing post', (
     blocks: [{ type: 'thinking', text: 'Work before the post', started: 12_000, ended: 13_000 }] };
   const post: FullItem = { ...later, seq: 5, at: 30_000, ended: 31_000, topic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
   const view = agentView([timedWork(1, 100, 800), { ...timedWork(2, 1000, 1800), role: 'input' }, input, later, post],
-    { scope: { type: 'topic', topic }, listed: new Set([topic]), first: true, warnings: new Set([1, 2]) });
+    { scope: { type: 'topic', topic }, first: true, warnings: new Set([1, 2]) });
   assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.summary.span]] : []), [
     ['r1', { start: 100, end: 800 }], ['r2', { start: 1000, end: 1800 }], ['r3', { start: 10_000, end: 30_000 }],
   ]);
@@ -140,16 +140,17 @@ test('adjacent work rows share a key, sources, lazy refs and the union of their 
   const third: Work = { ...aborted, topic, role: 'report', summary: { ...aborted.summary, aborted: true } };
   const hidden = (seq: number): WireItem => ({ kind: 'user', seq, revision: 1, at: seq, final: true, topic: other, text: 'Other topic', images: [], attachments: [] });
   const scope = { type: 'topic', topic } as const;
-  const listed = new Set([topic, other]);
-  const view = agentView([first, hidden(2), second, hidden(4), third], { scope, listed });
+  const view = agentView([first, hidden(2), second, hidden(4), third], { scope });
   assert.deepEqual(view.rows.map(row => row.key), ['r1', 'end']);
   const row = view.rows[0]; assert.equal(row.kind, 'run');
   assert.deepEqual(row.steps.map(sourceKey), ['1:item', '3:item', '5:item']);
   assert.deepEqual(row.refs, [1, 3, 5].map(seq => ({ seq, revision: 1 })));
   assert.deepEqual(row.summary, { elapsed: 1400, failed: true, aborted: true });
   assert.deepEqual([...view.owners.values()].map(sourceKey), ['1:item', '1:item', '1:item']);
-  assert.deepEqual(agentView([first, hidden(2), second], { scope, listed, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r3', 'end']);
+  assert.deepEqual(agentView([first, hidden(2), second], { scope, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r3', 'end']);
   assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r5', 'end']);
+  const start = agentView([first, { ...second, role: 'start' }, { ...third, seq: 4, through: 4 }], { scope });
+  assert.deepEqual(start.rows.flatMap(row => row.kind === 'run' ? [row.steps.map(sourceKey)] : []), [['1:item'], ['3:item', '4:item']]);
 });
 
 test('eleven unfiled work records fold into one row before the final prose', () => {
@@ -224,7 +225,7 @@ test('closed compact tails stay hidden until disclosed, except when the tail fai
 test('a disclosed post tail keeps its row beside a report', () => {
   const [user, post, tail] = trailingRows('only');
   const report: Work = { ...timedWork(1, 1000, 1500), role: 'report', topic: trailingTopic };
-  const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }], { listed: new Set([trailingTopic]), open: () => true });
+  const view = agentView([user, report, { ...post, seq: 2 }, { ...tail, seq: 3 }], { open: () => true });
   assert.deepEqual(view.rows.flatMap(row => row.kind === 'run' ? [[row.key, row.trailing]] : []), [['r1', false], ['r2', true]]);
 });
 
@@ -240,7 +241,7 @@ test('sealing stops the live suffix without dropping a tool that still runs', ()
 });
 
 for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
-  const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
+  const rows = trailingRows(kind), filing = fileSegments(rows);
   const trailing = rows.at(-1); assert.ok(trailing);
   if (kind === 'running') assert.notEqual(filing.segments.get(trailing.seq), filing.segments.get(1));
   else {
@@ -248,7 +249,7 @@ for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as 
     assert.equal(filing.segments.get(trailing.seq), filing.segments.get(first.seq));
     assert.deepEqual(runOwner(rows, { kind: 'block', seq: trailing.seq, index: 0 }, new Set(), filing), kind === 'only' || kind === 'error' ? { kind: 'item', seq: 1 } : { kind: 'block', seq: 1, index: 0 });
     if (kind === 'two-posts') {
-      assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
+      assert.deepEqual(selectTopicRows(rows, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
     }
   }
 });
@@ -256,17 +257,17 @@ test('a late delivery in display order does not hide trailing work', () => {
   const rows = trailingRows('only'), [user, post, tail] = rows;
   if (user.kind !== 'user') throw Error('Expected the user row');
   const delivered = { ...user, seq: 3, sendId: 'placed' };
-  const filing = fileSegments([...rows, delivered], item => item);
+  const filing = fileSegments([...rows, delivered]);
   assert.deepEqual(runs([user, post, delivered, tail], new Set(), filing).owners.get('2:0'), { kind: 'item', seq: 1 });
 });
 test('demo-shaped trailing work has one shared segment for each turn', () => {
-  const filing = fileSegments(trailingDemo, row => row);
+  const filing = fileSegments(trailingDemo);
   assert.equal(new Set([...filing.segments].filter(([seq]) => trailingDemo.find(row => row.seq === seq)?.kind === 'assistant').map(([, segment]) => segment)).size, 7);
 });
 test('unit3 next-work metadata uses the last post while closed work stays with the first', () => {
   const A=parseTopicId('aaaaaaaa'),B=parseTopicId('bbbbbbbb');assert.ok(A&&B);
   const rows=[{seq:0,kind:'user' as const,topic:A},{seq:1,kind:'assistant' as const,blocks:[{type:'thinking' as const,text:'work'}]},{seq:2,kind:'assistant' as const,topic:A,blocks:[{type:'text' as const,text:'A post'}]},{seq:3,kind:'assistant' as const,topic:B,blocks:[{type:'text' as const,text:'B post'}]}];
-  const filing=fileSegments(rows,row=>row);
+  const filing=fileSegments(rows);
   assert.deepEqual(filing.nextWork,{seq:3,topic:B});
 
 });
@@ -284,7 +285,7 @@ test('Inbox projects one thread per live topic with only its latest user and unr
   const reply = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, topic, revision: 1, at: seq, final: true, stop: 'stop', error: '', post: { call: 'p' + seq }, blocks: [{ type: 'text', text: 'post' }] });
   const rows = [user(0, B), user(1, A), user(2, D), reply(3, A), reply(4, B), reply(5, A), user(6, A), reply(7, A), user(8), reply(9, B)];
   const view = agentView(rows, { scope: { type: 'inbox', topics: [{ id: B, unread: 0 }, { id: C, unread: 0 }, { id: A, unread: 2 }],
-    unread: item => item.seq === 5 || item.seq === 7, waiting: new Set() }, listed: new Set([A, B, C, D]), covered: 6, line: 5 });
+    unread: item => item.seq === 5 || item.seq === 7, waiting: new Set() }, covered: 6, line: 5 });
   assert.deepEqual(view.rows.map(row => row.key), [
     'title:' + B, 'u0', 't9.0', 'reply:' + B,
     'title:' + C, 'reply:' + C,
@@ -292,7 +293,7 @@ test('Inbox projects one thread per live topic with only its latest user and unr
   ]);
   assert.deepEqual([...view.items.keys()], [0, 9, 5, 6, 7]);
   const read = agentView(rows.slice(0, 7), { scope: { type: 'inbox', topics: [A, B].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() },
-    listed: new Set([A, B]) });
+    });
   assert.deepEqual(read.rows.map(row => row.key), [
     'title:' + A, 'u6', 'reply:' + A,
     'title:' + B, 'u0', 't4.0', 'reply:' + B,
@@ -356,25 +357,25 @@ test('topic projection starts at its first own row, hides other posts and shares
     { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
     { kind: 'assistant', seq: 6, revision: 1, at: 6, final: true, blocks: [{ type: 'output', text: 'session work' }], stop: 'error', error: 'model failed' },
   ];
-  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
+  const projected = selectTopicRows(rows, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
   assert.deepEqual(projected.map(row => row.seq), [1, 3]);
-  assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, B).map(row => row.seq), [2, 3, 4, 6]);
+  assert.deepEqual(selectTopicRows(rows, () => undefined, B).map(row => row.seq), [2, 3, 4, 6]);
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
-  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
-  assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
+  assert.deepEqual(selectTopicRows(rows, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
+  assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
 });
 test('work steps file into the topics of the posts that follow them', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc');
   const user = (seq: number, topic?: TopicId): WireItem => ({ kind: 'user', seq, revision: 1, at: seq, final: true, ...(topic ? { topic } : {}), text: 'u', images: [], attachments: [] });
   const work = (seq: number, final = true): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final, stop: '', error: '', blocks: [{ type: 'thinking', text: 'step', redacted: false }] });
   const post = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final: true, stop: 'stop', error: '', topic, post: { call: 'c' + seq }, blocks: [{ type: 'text', text: 'p' }] });
-  const seqs = (rows: WireItem[], topic: TopicId) => selectTopicRows(rows, row => row, () => undefined, topic, 0).map(row => row.seq);
+  const seqs = (rows: WireItem[], topic: TopicId) => selectTopicRows(rows, () => undefined, topic, 0).map(row => row.seq);
   const filed = [user(0, A), work(1), post(2, B)];
   assert.deepEqual([seqs(filed, A), seqs(filed, B)], [[0], [1, 2]], 'a post after work files the segment');
   const both = [user(0, A), work(1), post(2, B), post(3, C), work(4), post(5, A)];
   assert.deepEqual([seqs(both, A), seqs(both, B), seqs(both, C)], [[0, 4, 5], [1, 2], [1, 3]], 'several posts file the segment in each of their topics');
   const running = [user(0, A), work(1), post(2, B), work(3, false)];
-  assert.deepEqual([seqs(running, A), seqs(running, B), seqs(running, C)], [[0, 3], [1, 2, 3], [3]], 'a segment with no post yet shows in every topic');
+  assert.deepEqual([seqs(running, A), seqs(running, B), seqs(running, C)], [[0, 3], [1, 2, 3], [3]], 'an open segment after a post stays session-wide');
   const peer = [user(0), work(1)];
   assert.deepEqual(seqs(peer, C), [0, 1], 'a segment after a message with no topic stays session-wide');
   const steer = [user(0, A), work(1), user(2, B), work(3), post(4, A)];
@@ -386,7 +387,7 @@ test('work steps file into the topics of the posts that follow them', () => {
   const afterPost = [user(0, A), work(1), post(2, A), work(3), user(4, B)];
   assert.deepEqual([seqs(afterPost, A), seqs(afterPost, B)], [[0, 1, 2, 3], [4]], 'a segment that a post started belongs to that post when a message ends it');
   const emptied: WireItem[] = [user(0, A), work(1), { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, stop: 'stop', error: '', topic: B, post: { call: 'c2' }, blocks: [{ type: 'text', text: '' }] }, work(3)];
-  assert.deepEqual([seqs(emptied, A), seqs(emptied, B)], [[0, 1, 3], [1, 2, 3]], 'an emptied post cuts nothing, so the segment stays open');
+  assert.deepEqual([seqs(emptied, A), seqs(emptied, B)], [[0, 1, 3], [1, 2, 3]], 'an emptied post cuts nothing, so open work stays session-wide');
   const prompted = [user(0), work(1), post(2, B)];
   assert.deepEqual([seqs(prompted, A), seqs(prompted, B)], [[], [0, 1, 2]], 'a topic-less input goes with the segment it starts');
   assert.deepEqual(seqs([user(0, C), work(1), user(2, B)], C), [0, 1], 'a moved starting message takes its segment');
@@ -395,8 +396,8 @@ test('work steps file into the topics of the posts that follow them', () => {
   assert.deepEqual([seqs(peered, A), seqs(peered, B)], [[0, 1], [2, 3, 4]], 'a topic-less agent message cuts and goes with the segment it starts');
   const report: WireItem = { kind: 'agent', seq: 2, revision: 1, at: 2, final: true, direction: 'in', from: { name: 'kid' }, text: { text: 'done', cut: 0 }, inbound: { form: 'report', relation: 'child' } };
   const reported = [user(0, A), work(1), report, post(3, B)];
-  assert.deepEqual([seqs(reported, A), seqs(reported, B), seqs(reported, C)], [[0], [1, 2, 3], []], 'a report whose topic is not listed is a work row of its segment and cuts nothing');
-  assert.deepEqual(seqs([user(0, A), work(1), { ...report, topic: A }, post(3, B)], A), [0, 2], 'a report of a listed topic shows in that topic');
+  assert.deepEqual([seqs(reported, A), seqs(reported, B), seqs(reported, C)], [[0], [1, 2, 3], []], 'a report with no topic stays in its segment and cuts nothing');
+  assert.deepEqual(seqs([user(0, A), work(1), { ...report, topic: A }, post(3, B)], A), [0, 2], 'a report with a topic shows in that topic');
   const moved = [user(0, A), work(1), { ...post(2, B), topic: C }];
   assert.deepEqual([seqs(moved, B), seqs(moved, C)], [[], [1, 2]], 'a moved post takes its segment with it');
 });
@@ -435,7 +436,7 @@ test('topic child rows put live subtrees first in sibling order', () => {
   assert.deepEqual(groups.get(topic)?.map(row => [row.id, row.depth]), [
     ['live', 0], ['parent', 0], ['live-child', 1], ['ended-child', 1], ...ended.map(child => [child.id, 0]),
   ]);
-  assert.deepEqual(groups.get(undefined)?.map(row => row.id), ['unfiled-live', 'unfiled-ended']);
+  assert.deepEqual([...groups.keys()], [topic]);
 });
 
 test('Inbox holds live topic order until the next visit', () => {
@@ -478,10 +479,10 @@ for (const fails of [true,false]) test(`automatic history stops at a failed or s
 test('typed notifications own their topic and raw wide notices need an own row or live since', () => {
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb');
   const rows:WireItem[]=[{kind:'notify',topic:A,seq:0,revision:0,at:1,final:true,level:'info',text:{text:'typed',cut:0}},{kind:'command',topic:A,seq:1,revision:0,at:1,final:true,result:{type:'export',path:'/tmp/file'}},{kind:'notify',seq:2,revision:0,at:1,final:true,level:'info',text:{text:'wide',cut:0}}];
-  assert.deepEqual(selectTopicRows(rows,row=>row,()=>undefined,B),[]);
-  assert.deepEqual(selectTopicRows(rows,row=>row,()=>undefined,A).map(row=>row.seq),[0,1,2]);
-  assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B),[]);
-  assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B,2).map(row=>row.seq),[2]);
+  assert.deepEqual(selectTopicRows(rows,()=>undefined,B),[]);
+  assert.deepEqual(selectTopicRows(rows,()=>undefined,A).map(row=>row.seq),[0,1,2]);
+  assert.deepEqual(selectTopicRows(rows.slice(2),()=>undefined,B),[]);
+  assert.deepEqual(selectTopicRows(rows.slice(2),()=>undefined,B,2).map(row=>row.seq),[2]);
 });
 test('topic history preserves coverage after a move and loads an already stored row', async () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let selected = B;
@@ -491,7 +492,7 @@ test('topic history preserves coverage after a move and loads an already stored 
   const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async request => { requests.push(request); const reply = replies.shift(); assert.ok(reply); return reply; };
   const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'topic', topic: selected }),
     viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
-    accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
+    accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
     apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},
   });
   history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ ...row, seq: 200, topic: A }] }));
@@ -862,7 +863,7 @@ test('local sends stay in display order when pi delivers them out of order', () 
   const items = [user(0, b), user(1, b)];
   const placements = new Map([['follow', { after: 0, work: [] }], ['steer', { after: 0, work: [] }]]);
   const queue = { steering: [prompt('steer')], followUp: [prompt('follow')] };
-  const root: Partial<Projection> = { scope: { type: 'inbox', topics: [a, b].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() }, listed: new Set([a, b]),
+  const root: Partial<Projection> = { scope: { type: 'inbox', topics: [a, b].map(id => ({ id, unread: 0 })), unread: () => false, waiting: new Set() },
     placements, queue };
   const waiting = agentView(items, root);
   assert.deepEqual(waiting.rows.map(row => row.key), ['title:' + a, 'sfollow', 'ssteer', 'reply:' + a, 'title:' + b, 'u1', 'reply:' + b]);
@@ -887,7 +888,7 @@ test('a run that closes after a send appears below it', () => {
 test('closed work goes with its filed topic after a send to another topic', () => {
   const [user, work, post] = trailingRows('work');
   const view = agentView([user, work, post], {
-    scope: { type: 'topic', topic: trailingTopic }, listed: new Set([trailingTopic, trailingOther]),
+    scope: { type: 'topic', topic: trailingTopic },
     placements: new Map([['placed', { after: 1, work: [{ kind: 'block', seq: 1, index: 0 }] }]]),
     queue: { steering: [{ id: 'placed', topic: trailingOther, text: 'Also check the logs', attachments: [] }], followUp: [] },
   });
@@ -1111,9 +1112,10 @@ test('session-wide steps join across a hidden user and a changed boundary invali
     { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
     { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
     { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
+    { kind: 'assistant', seq: 3, revision: 1, at: 3, final: true, topic: A, post: { call: 'post-a' }, blocks: [{ type: 'text', text: 'answer' }], stop: 'stop', error: '' },
   ];
-  const rows = selectTopicRows(all, row => row, () => undefined, A, 0);
-  assert.deepEqual(rows.map(row => row.seq), [0, 2]);
+  const rows = selectTopicRows(all, () => undefined, A, 0);
+  assert.deepEqual(rows.map(row => row.seq), [0, 2, 3]);
   assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
   const changed: WireItem[] = [{ ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' }, rows[1]];
   assert.deepEqual(runOwner(changed, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
@@ -1147,7 +1149,7 @@ test('a notice inside the open segment goes to the work line with its steps', ()
 test('the new-messages line has no height and sits in the middle of the gap', () => {
   const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
-  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, listed: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
+  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
   const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
   const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
   assert.equal(layout.total, plain.total);

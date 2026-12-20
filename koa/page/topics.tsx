@@ -4,9 +4,9 @@ import { createPortal, flushSync } from 'react-dom';
 import { TopicsList } from '../../webview/ui/topics-list.tsx';
 import { TopicTitle } from '../../webview/ui/topic-title.tsx';
 import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
-import { createTopicOrder, type TopicRow, type TopicCurrent, type TopicKid } from '../../webview/ui/topic-row.ts';
+import { createTopicOrder, type TopicRow, type TopicCurrent } from '../../webview/ui/topic-row.ts';
 
-type Model = { rows: TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; unfiled: readonly TopicKid[]; form: 'wide' | 'narrow'; walking: boolean; inboxHref: string; agent: string; clocks?(): void; onDayChange(): void; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
+type Model = { rows: TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; form: 'wide' | 'narrow'; walking: boolean; inboxHref: string; agent: string; clocks?(): void; onDayChange(): void; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onTitleArchive(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
 function TopicsView({ model, host, slot, inbox, marks, register, order }: { model: Model; host: HTMLElement; slot: HTMLElement;
   inbox: HTMLElement; marks: HTMLElement; register(close: () => boolean, open?: (word: HTMLElement) => void): void; order: ReturnType<typeof createTopicOrder> }) {
   const [menu, setMenu] = useState<{ word: HTMLElement; opener: HTMLElement; anchor: Anchor; preserveFocus: boolean }>();

@@ -1,6 +1,6 @@
 import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit } from './koa-seen.ts';
-import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
-import { newTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -8,10 +8,12 @@ import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import { attachments } from "./koa-attach.ts";
 import { prompts } from "./koa-queue.ts";
 import { later } from "./koa-timer.ts";
-import { errorText, replaceControlCharacters } from "./text.ts";
+import { errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { wasQueued, type Agent, type Dialogs } from "./koa-agents.ts";
-import type { SeenTime, Life, AbortTarget, State, StateData, Dialog, CommandResult } from "./koa-records.ts";
+import { newestActivityFirst, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type CommandResult } from "./koa-records.ts";
+import { agentDetails } from './koa-delivery.ts';
+import { isInputForm } from './runs.ts';
 
 const FLUSH_MS = 50;
 
@@ -21,7 +23,8 @@ export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Replaced = "new" | "resume" | "fork" | undefined;
 type Message = Extract<AgentSessionEvent, { type: 'message_end' }>['message'];
 type Cursor = { manager: AgentSession['sessionManager']; leaf: SessionEntry | null; count: number };
-type FeedWork = { type: 'entry'; entry: SessionEntry } | { type: 'event'; event: AgentSessionEvent };
+type FeedWork = { type: 'entry'; entry: SessionEntry } | { type: 'event'; event: AgentSessionEvent }
+  | { type: 'input'; key: Extract<MessageKey, { type: 'user' }>; text: string };
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 
 export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number };
@@ -35,7 +38,7 @@ type ViewOptions = {
   cwd: string;
   home: string;
   agent(): { session: AgentSession; runtime: AgentSessionRuntime; extension?: Agent['extension'] };
-  compose(own: Own): State;
+  compose(own: Own): StateDraft;
   status(value: Root["value"] | "clear", message: string, dialog: string | undefined): void;
   title(own: Own): void;
   closed(): boolean;
@@ -75,18 +78,26 @@ export function createView(options: ViewOptions) {
     if (waiting) unreadTimer ??= later(() => { unreadTimer = undefined; published = new Map(actual); options.changed(); }, 300);
     return fell;
   };
-  const listedTopics = (keep: ReadonlySet<TopicId> = new Set()) => {
+  const listedTopics = () => {
     const activity = pendingPrompts.topics();
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
-    return topicSnapshot(topics, activity, keep);
+    return topicSnapshot(topics, activity);
   };
   let cursor: Cursor | undefined;
   let delivered = new WeakSet<Message>();
   const deferred: FeedWork[] = [];
   let draining = false;
-  const naming = new Map<TopicId, AbortController>();
-  const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish(), unreadChanged: () => { if (syncUnread()) options.changed(); } } : {}) });
+  const naming = new Map<TopicId, AbortController>(), choosing = new Set<AbortController>();
+  const cancelTopicModels = () => {
+    for (const controller of [...naming.values(), ...choosing]) controller.abort();
+    naming.clear(); choosing.clear();
+  };
+  let turnPublishPending = false;
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, topicSeenAt: (topic: TopicId) => seenAt(seen, topics, topic), activityChanged: () => publish(), turnChanged: () => {
+    if (turnPublishPending || !state.turn || compaction && !compaction.turn) return;
+    turnPublishPending = true;
+    queueMicrotask(() => { if (turnPublishPending && !stopping()) publish(); });
+  }, unreadChanged: () => { if (syncUnread()) options.changed(); } } : {}) });
   const appendTopic = (customType: string, data: unknown) => {
     options.agent().session.sessionManager.appendCustomEntry(customType, data);
     sync();
@@ -123,11 +134,12 @@ export function createView(options: ViewOptions) {
   };
   let lastText = "";
   const publish = (dialogsChanged = false) => {
+    turnPublishPending = false;
     if (options.root) syncUnread();
     options.changed();
     if (life.type === 'starting' && !dialogsChanged) return;
     const next = options.compose(own());
-    feed.state(next);
+    feed.state('topics' in next ? { ...next, turn: next.turn && { ...next.turn, topics: compaction && !compaction.turn ? [] : [...feed.turnTopicIds(next.turn.from)] } } : next);
   };
   const status = (value: Root["value"] | "clear", message: string) => {
     if (value !== "clear") root = { value, message };
@@ -141,7 +153,7 @@ export function createView(options: ViewOptions) {
     const ready = waiters; waiters = [];
     for (const resolve of ready) resolve(result);
   };
-  const newSessionScope = () => { cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
+  const newSessionScope = () => { cancelTopicModels(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
@@ -163,7 +175,7 @@ export function createView(options: ViewOptions) {
     publish();
   };
   const fail = (error: unknown) => {
-    cancelNames(); cancelDialogs();
+    cancelTopicModels(); cancelDialogs();
     life = { type: "failed", at: Date.now(), message: errorText(error) };
     delete state.turn; state.statuses = {}; dropBash();
     process.stderr.write(`koa: ${life.message}\n`);
@@ -236,11 +248,13 @@ export function createView(options: ViewOptions) {
       if (entry !== prior.leaf || suffix.length !== delta) { rebuild(current); return; }
       cursor = current;
       for (const saved of suffix.reverse()) {
+        const user = options.root && saved.type === 'message' && saved.message.role === 'user' ? saved.message : undefined;
+        const key = user && { type: 'user' as const, at: user.timestamp, index: userCount(topics, user.timestamp) };
         if (options.root) { stepTopics(topics, saved); stepSeen(seen, saved); }
         if (saved.type === 'session_info') state.name = options.name ?? saved.name?.trim() ?? '';
-        if (saved.type === 'message' && (saved.message === live || delivered.delete(saved.message))) continue;
-        if (saved.type === 'custom_message' && !saved.display) continue;
-        deferred.push({ type: 'entry', entry: saved });
+        const alreadyShown = saved.type === 'message' && (saved.message === live || delivered.delete(saved.message));
+        if (!alreadyShown && !(saved.type === 'custom_message' && !saved.display)) deferred.push({ type: 'entry', entry: saved });
+        if (user && key && !messageTopic(topics, key)) deferred.push({ type: 'input', key, text: contentText(user.content) });
       }
     }
     if (!deferred.length || draining) return;
@@ -251,15 +265,23 @@ export function createView(options: ViewOptions) {
       while (next < deferred.length) {
         const work = deferred[next];
         if (work.type === 'event') { next++; dispatch(work.event); continue; }
+        if (work.type === 'input') { next++; classifyInput(work.key, work.text); continue; }
         const { entry } = work;
         if (entry.type === 'message' && entry.message.role === 'bashExecution') {
           const card = state.bash[0];
           if (card && card.phase !== 'completed') break;
           feed.appendEntry(entry, card?.sendId ? { id: card.sendId, text: card.command } : undefined);
           if (card) { state.bash.shift(); changed = true; }
-        } else for (const item of feed.appendEntry(entry)) {
-          const line = itemLine(item);
-          if (line) { lastText = line; status(root.value, line); }
+        } else {
+          if (options.root && entry.type === 'custom_message' && entry.display) {
+            const details = agentDetails(entry.details), at = Date.parse(entry.timestamp);
+            if (details && !details.topic && isInputForm(details.inbound.form)) classifyInput({ type: 'delivery', at, index: feed.deliveryIndex(at) }, details.body,
+              { name: details.agent.name, relation: 'relation' in details.inbound ? details.inbound.relation : undefined });
+          }
+          for (const item of feed.appendEntry(entry)) {
+            const line = itemLine(item);
+            if (line) { lastText = line; status(root.value, line); }
+          }
         }
         next++;
       }
@@ -288,13 +310,11 @@ export function createView(options: ViewOptions) {
   const event = (event: AgentSessionEvent): void => {
     if (life.type === "failed" || stopping()) return;
     sync(false, event.type === 'message_start' || event.type === 'message_end' ? event.message : undefined, event.type !== 'agent_settled' && event.type !== 'compaction_end');
-    if ((event.type === 'message_end' || event.type === 'message_start') && event.message.role === 'custom') {
-      if (event.type === 'message_end') {
-        const signal = sessionStop.signal;
-        background(Promise.resolve().then(() => { if (!signal.aborted && life.type !== 'failed' && !stopping()) sync(); }));
-      }
-      return;
+    if (event.type === 'message_end' && (event.message.role === 'custom' || options.root && event.message.role === 'user')) {
+      const signal = sessionStop.signal;
+      background(Promise.resolve().then(() => { if (!signal.aborted && life.type !== 'failed' && !stopping()) sync(); }));
     }
+    if ((event.type === 'message_end' || event.type === 'message_start') && event.message.role === 'custom') return;
     if (event.type === 'message_end') delivered.add(event.message);
     if (deferred.length && event.type !== 'bash_execution_update') deferred.push({ type: 'event', event });
     else dispatch(event);
@@ -372,7 +392,7 @@ export function createView(options: ViewOptions) {
   };
   const resetSession = () => {
     clearUnread(); seen = foldSeen([]);
-    cancelNames(); wake('stopped');
+    cancelTopicModels(); wake('stopped');
     topics = noTopics(); cursor = sampled = undefined; deferred.length = 0; delivered = new WeakSet();
     state.aborted = false; delete state.turn; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); attached.reset();
@@ -440,16 +460,61 @@ export function createView(options: ViewOptions) {
     replacing: () => { cancelDialogs(); newSessionScope(); switchingUI = []; life = { type: "switching" }; publish(); },
     replaced,
     replaceFailed: (error: unknown, torn: boolean) => { replaySwitching(); if (torn) { resetSession(); fail(error); } else { life = { type: "ready" }; publish(); } },
-    treeNavigated: (editorText: string | undefined) => { cancelNames(); sync(true); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
+    treeNavigated: (editorText: string | undefined) => { cancelTopicModels(); sync(true); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
     notify: (message: string, level: "info" | "warning" | "error") => feed.notify(message, level),
     shutdown: () => options.shutdown(),
   };
-  const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>): TopicId => {
-    if (ref.type === 'known') return ref.topic;
+  const restoreTopic = (topic: TopicId) => {
+    if (lookupTopic(topic)?.archived) editTopic({ topic, change: { type: 'archive', archived: false } });
+    return topic;
+  };
+  const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>, use: 'restore' | 'resolve' = 'restore'): TopicId => {
+    if (ref.type === 'known') return use === 'restore' ? restoreTopic(ref.topic) : ref.topic;
     if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
     let topic = newTopicId();
     while (hasTopic(topics, topic) || resolveTopic(topics, topic) !== topic) topic = newTopicId();
     ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
+  };
+  const classifyInput = (key: Extract<MessageKey, { index: number }>, text: string, from?: { name: string; relation?: Relation }) => {
+    const occupied = () => messageTopic(topics, key);
+    if (occupied()) return;
+    const fallback = from ? '@' + utf8Prefix(replaceControlCharacters(from.name), 199) : 'from ko prompt';
+    const place = (destination: string, ref = resolveTopicRef(topics, destination)) => {
+      const topic = workTopic(destination, ref);
+      appendTopic(MESSAGE, { ...key, topic });
+      const seq = feed.inputSeq(key);
+      if (seq !== undefined) feed.retopic(seq, topic);
+      publish();
+    };
+    const placeFallback = () => place(fallback, fallbackTopic(topics, fallback));
+    if (canClaimFirstTopic(topics)) {
+      const first = firstTopic(topics);
+      if (first) place(first); else placeFallback();
+      return;
+    }
+    const config = options.root?.(), small = config?.small;
+    if (!small) { placeFallback(); return; }
+    const owner = options.agent().session, epoch = feed.epoch, controller = new AbortController(); choosing.add(controller);
+    const current = () => !controller.signal.aborted && !stopping() && feed.epoch === epoch && options.agent().session === owner && !occupied();
+    const sender = from ? `${from.name}${from.relation ? ` (${relationWords[from.relation]})` : ''}` : 'ko prompt';
+    void Promise.resolve().then(() => {
+      const candidates = listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, 30);
+      const lines = feed.latestTopicLines(candidates.map(row => row.id));
+      return classifyMessage(small, sender, text, candidates.map(row => ({ name: row.name, text: lines.get(row.id) ?? '' })), controller.signal, config.namingDeadlineMs)
+        .then(answer => serial(async () => {
+          if (!current()) return;
+          if (answer.type === 'new') place(answer.name);
+          else {
+            const topic = lookupTopic(candidates[answer.index].id);
+            if (!topic || topic.archived) throw Error('The selected message topic is not live');
+            place(topic.id);
+          }
+        }));
+    }).catch(error => serial(async () => {
+      if (!current()) return;
+      config.warning(error);
+      placeFallback();
+    })).catch(error => { if (!controller.signal.aborted) config.warning(error); }).finally(() => { choosing.delete(controller); });
   };
   const notice = (id: TopicId, name: string, text: string) => {
     void options.agent().session.sendCustomMessage({ customType: 'koa.topic-notice', display: false, content: `[topic ${id}: ${name}] ${text}` });
@@ -473,14 +538,29 @@ export function createView(options: ViewOptions) {
         feed.seenChanged();
       }
     },
-    dropEmptyTopic(topic: TopicId, keep: ReadonlySet<TopicId>) { if (!listedTopics(keep).topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
-    workTopic(text: string) { return workTopic(text, resolveTopicRef(topics, text)); },
+    dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
+    workTopic(text: string, use?: 'resolve') { return workTopic(text, resolveTopicRef(topics, text), use); },
+    workStarted(topic: TopicId) { if (lookupTopic(topic)?.archived) { restoreTopic(topic); publish(); } },
+    jobTopic(command: string, assign: (topic: TopicId) => void): TopicId | undefined {
+      const ids = feed.turnTopicIds(), first = ids[0] ?? firstTopic(topics);
+      if (!first) return;
+      const fallback = restoreTopic(first), config = options.root?.(), small = config?.small;
+      if (ids.length > 1 && small) {
+        const owner = options.agent().session, controller = new AbortController(); choosing.add(controller);
+        const candidates = feed.turnTopics(), rows = candidates.map(({ topic, text }) => ({ name: lookupTopic(topic)?.name, text }));
+        void Promise.resolve().then(() => chooseTopic(small, command, rows, controller.signal, config.namingDeadlineMs)).then(index => serial(async () => {
+          if (controller.signal.aborted || stopping() || options.agent().session !== owner) return;
+          const topic = lookupTopic(candidates[index].topic)?.id;
+          if (topic && topic !== resolveTopic(topics, fallback)) assign(topic);
+        })).catch(error => { if (!controller.signal.aborted) config.warning(error); }).finally(() => { choosing.delete(controller); });
+      }
+      return fallback;
+    },
     post(call: string, text: string, message: string): string {
       if (!message.trim()) throw Error('The message is empty');
       const ref = resolveTopicRef(topics, text), made = ref.type === 'new';
+      const restored = ref.type === 'known' && lookupTopic(ref.topic)?.archived;
       const topic = workTopic(text, ref), row = lookupTopic(topic);
-      const restored = row?.archived;
-      if (restored) editTopic({ topic, change: { type: 'archive', archived: false } });
       const at = feed.postAt(call) ?? Date.now();
       if (seen.floor === undefined) appendSeen({ type: 'floor', at: newestPostAt(seen, call) });
       appendTopic(MESSAGE, { type: 'post', call, topic, at });
@@ -553,7 +633,7 @@ export function createView(options: ViewOptions) {
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const message = feed.messageAt(seq);
       if (!message) return { type: 'refused', reason: 'row' };
-      const source = message.type === 'user' ? messageTopic(topics, message.at, message.index) : postMessage(topics, message.call)?.topic;
+      const source = message.type === 'post' ? postMessage(topics, message.call)?.topic : messageTopic(topics, message);
       if (source === row.id) return { type: 'unchanged' };
       if (message.type === 'post' && source) {
         const from = seenAt(seen, topics, source), into = seenAt(seen, topics, row.id);
@@ -585,7 +665,7 @@ export function createView(options: ViewOptions) {
     replaySwitching, setModel, announce, serial, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
-    close: () => { closed = true; clearUnread(); cancelNames(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
+    close: () => { closed = true; clearUnread(); cancelTopicModels(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }
 

@@ -603,7 +603,7 @@ test('two jobs and a child arriving together each arrive once with their explici
     const response = await app.call('items', { topic: "all", before: Number.MAX_SAFE_INTEGER });
     assert.equal(response.status, 200);
     const { epoch, items }: { epoch: string; items: WireItem[] } = await response.json();
-    const refs = items.flatMap(item => item.kind === 'work' && item.role === 'report' ? [{ seq: item.seq, revision: item.revision }] : []);
+    const refs = items.flatMap(item => item.kind === 'work' && (item.role === 'start' || item.role === 'report') ? [{ seq: item.seq, revision: item.revision }] : []);
     const hydrated = await app.call('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
     assert.equal(hydrated.status, 200);
     const detail: RunsReply = await hydrated.json(); assert.equal(detail.type, 'details');

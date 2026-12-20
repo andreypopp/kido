@@ -44,30 +44,42 @@ type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
 const unreadLabel = (count: number): string | undefined => count > 99 ? "99+" : count ? String(count) : undefined;
+type LiveWork = { topic?: TopicId; top?: Agent } & ({ kind: 'agent'; agent: Agent; owner: Agent } | { kind: 'job'; job: BackgroundJob; owner: Agent });
+function* liveWork(agent: Agent, top?: Agent): Generator<LiveWork> {
+  if (agent.stopping) return;
+  if (agent.parent) {
+    top ??= agent;
+    yield { kind: 'agent', agent, owner: agent.parent, top, topic: childTopic(agent) };
+  }
+  for (const job of agent.host.jobs.registry.jobs.values()) {
+    if (job.mode.type !== 'job' || job.state.type !== 'running') continue;
+    const running = { ...job, mode: job.mode };
+    yield { kind: 'job', job: running, owner: agent, top, topic: childTopic(agent, running) };
+  }
+  for (const child of agent.children) yield* liveWork(child, top);
+}
+export function* workTopics(root: Agent): Generator<TopicId> {
+  for (const { topic } of liveWork(root)) if (topic) yield topic;
+}
 
 export function liveRecords(root: Agent) {
   const selection = root.host.browser ? {} : { selectable: true };
-  const children: Exclude<Entry, { kind: "topic" }>[] = [];
-  const walk = (agent: Agent, group?: string): void => {
-    if (agent.stopping) return;
-    const path = agentPath(agent), top = group ?? path;
-    if (agent.parent) {
+  const children: Exclude<Entry, { kind: 'topic' }>[] = [];
+  for (const work of liveWork(root)) {
+    const { owner, topic, top } = work;
+    if (work.kind === 'agent') {
+      const { agent } = work;
       const dialog = agent.view.state.dialogs[0]?.title;
-      const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
-      const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent) } : {}), topic: childTopic(agent), record: { id: path, title, ...selection, closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
+      const failed = agent.view.life.type === 'failed' ? agent.view.life.message : undefined;
+      const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048), id = agentPath(agent);
+      children.push({ kind: 'agent', agent, owner, topic, group: top ? agentPath(top) : id, ...(owner.parent ? { parent: agentPath(owner) } : {}), record: { id, title, ...selection, closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: 'blocked', kind: 'question' } : { state: agent.view.life.type === 'failed' ? 'error' : agent.view.root.value }) } });
+    } else {
+      const { job } = work, { mode } = job;
+      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), id = jobRecord(owner, job);
+      children.push({ kind: 'job', job, owner, topic, group: top ? agentPath(top) : id, ...(owner.parent ? { parent: agentPath(owner) } : {}), record: { id, state: mode.origin.type === 'async_bash' && mode.origin.service ? 'idle' : 'working', ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(owner.host.jobs.selectable ? { ...selection, closeable: true } : {}) } });
     }
-    for (const job of agent.host.jobs.registry.jobs.values()) {
-      const mode = job.mode;
-      if (mode.type !== "job" || job.state.type !== "running") continue;
-      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), running = { ...job, mode }, id = jobRecord(agent, running);
-      children.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { ...selection, closeable: true } : {}) } });
-    }
-    for (const child of agent.children) walk(child, agent.parent ? top : undefined);
-  };
-  walk(root);
-  const keep = new Set(children.flatMap(child => child.topic ? [child.topic] : []));
-  const snapshot = root.view.topicsState(keep), counts = root.view.unreadCounts();
+  }
+  const snapshot = root.view.topicsState(), counts = root.view.unreadCounts();
   const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
   let total = 0;
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
@@ -78,7 +90,7 @@ export function liveRecords(root: Agent) {
     const label = unreadLabel(unread);
     topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, ...selection, ...(label ? { label } : {}) } });
   }
-  return { children, topics, snapshot, keep, totalLabel: unreadLabel(total) };
+  return { children, topics, snapshot, totalLabel: unreadLabel(total) };
 }
 
 function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number {
@@ -130,6 +142,7 @@ export function createPublisher(options: {
   active: boolean;
   pane: string;
   derive(budget: number, bytes: number): Replacement;
+  changed?(): void;
   transport?(method: string, path: string, body?: Replacement, timeoutMs?: number): Promise<Reply>;
   retry?(ms: number): Promise<void>;
   log?(message: string): void;
@@ -217,7 +230,9 @@ export function createPublisher(options: {
     } finally { running = false; }
   };
   const changed = (force = false): void => {
-    if (closed() || !options.active) return;
+    if (closed()) return;
+    options.changed?.();
+    if (!options.active) return;
     revision++; if (force) forced = revision;
     wake?.();
     if (!running && !scheduled) { scheduled = true; queueMicrotask(() => { void run(); }); }

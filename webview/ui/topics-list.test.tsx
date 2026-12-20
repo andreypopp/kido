@@ -8,7 +8,7 @@ import { TopicsList } from './topics-list.tsx';
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<Extract<TopicRow, { type: 'listed' }>> = {}): Extract<TopicRow, { type: 'listed' }> => ({ type: 'listed', id, name: id, colour: 0, archived: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', unfiled?: TopicKid[], order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} unfiled={unfiled} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: TopicCurrent, form: 'wide' | 'narrow' = 'wide', order?: ReturnType<typeof createTopicOrder>) => renderToStaticMarkup(<TopicsList rows={rows} current={current} order={order} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
@@ -18,15 +18,15 @@ const names = (markup: string) => [...markup.matchAll(/class="ko-topic-name">([^
 test('dated groups hold their boundaries while a topic gains activity', () => {
   const today = new Date(), yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 9, 5);
   const order = createTopicOrder(), holder = {}, rows = [row('today', { at: today.getTime() }), row('old', { at: yesterday.getTime() })];
-  const markup = list(rows, 'all', 'wide', undefined, order);
+  const markup = list(rows, 'all', 'wide', order);
   assert.match(markup, />Inbox<.*>today<.*>Yesterday<.*>archive all<.*>old<.*>09:05</);
   assert.equal((markup.match(/ko-topic-date/g) ?? []).length, 1);
   assert.match(list([{ ...rows[1], waiting: true }], 'all'), />archive all</);
   order.hold(holder, true);
   const update = [{ ...rows[1], at: today.getTime() }, rows[0]];
-  assert.match(list(update, 'all', 'wide', undefined, order), />today<.*>Yesterday<.*>old</);
+  assert.match(list(update, 'all', 'wide', order), />today<.*>Yesterday<.*>old</);
   order.hold(holder, false);
-  assert.doesNotMatch(list(update, 'all', 'wide', undefined, order), /Yesterday/);
+  assert.doesNotMatch(list(update, 'all', 'wide', order), /Yesterday/);
 });
 
 test('day boundaries roll at local midnight after the widget hold releases', () => {
@@ -64,13 +64,13 @@ test('archived exceptions stay in order without raising the cap', () => {
 
 test('the archive setting belongs to the order, not a list mount', () => {
   const order = createTopicOrder(), rows = archive.slice(0, 7);
-  assert.match(list(rows, 'all', 'wide', undefined, order), />show 2 more</);
+  assert.match(list(rows, 'all', 'wide', order), />show 2 more</);
   order.setArchiveOpen(true);
-  assert.doesNotMatch(list(rows, 'all', 'narrow', undefined, order), /ko-topic-archive-control/);
-  assert.match(list(rows, 'all', 'wide', undefined, order), />show less</);
+  assert.doesNotMatch(list(rows, 'all', 'narrow', order), /ko-topic-archive-control/);
+  assert.match(list(rows, 'all', 'wide', order), />show less</);
   assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
   order.setArchiveOpen(false);
-  assert.match(list(rows, 'all', 'wide', undefined, order), />show 2 more</);
+  assert.match(list(rows, 'all', 'wide', order), />show 2 more</);
   assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
 });
 
@@ -79,9 +79,9 @@ test('a hold keeps a just-archived row visible until the hold ends', () => {
   order.rows([row('live'), ...rows]);
   order.hold(holder, true);
   const update = [...rows, row('live', { archived: true })];
-  assert.match(list(update, 'all', 'wide', undefined, order), />live<.*>show 2 more</);
+  assert.match(list(update, 'all', 'wide', order), />live<.*>show 2 more</);
   order.hold(holder, false);
-  const markup = list(update, 'all', 'wide', undefined, order);
+  const markup = list(update, 'all', 'wide', order);
   assert.doesNotMatch(markup, />live</);
   assert.match(markup, />show 3 more</);
 });
@@ -218,22 +218,12 @@ test('a child marks its own row and opens its owner past the fold', () => {
   assert.doesNotMatch(markup, /ko-topic-current|ko-topic-kid-more/);
   assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
   assert.match(markup, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid7</);
-  const unfiled = list(rows, { child: 'kid7' }, 'wide', [kids[7]]);
-  assert.doesNotMatch(unfiled, /ko-topic-current/);
-  assert.match(unfiled, /ko-topic-unfiled[^>]*data-topic-colour="new"[^>]*>.*aria-current="true"/);
+  const missing = list(rows, { child: 'missing' });
+  assert.doesNotMatch(missing, /ko-topic-current|aria-current="true"/);
   const narrow = list(rows, { child: 'kid7', owner: 'a' }, 'narrow');
   assert.doesNotMatch(narrow, /ko-topics-line-name/);
   assert.match(narrow, /ko-dot-waiting.*aria-label="2 new">2<.*>2 topics</);
   assert.match(list([], { child: 'kid7' }, 'narrow'), />0 topics</);
-});
-
-test('the no-topic group stands between live and archived topics', () => {
-  const rows = [row('live'), row('old', { archived: true })];
-  const unfiled: TopicKid[] = [0, 1].map(depth => ({ id: `agent${depth}`, name: `@agent${depth}`, status: 'works', time: '', depth }));
-  const html = list(rows, { child: 'agent0' }, 'wide', unfiled);
-  assert.deepEqual([...html.matchAll(/>(live|No topic|@agent0|@agent1|Archived|old)</g)].map(match => match[1]), ['live', 'No topic', '@agent0', '@agent1', 'Archived', 'old']);
-  assert.match(html, /ko-topic-date" role="presentation">No topic/);
-  assert.doesNotMatch(list(rows, 'all'), />No topic</);
 });
 
 test('the narrow line names the topic and counts the other live ones', () => {

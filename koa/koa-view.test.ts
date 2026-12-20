@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { attachments } from './koa-attach.ts';
 import { createView, type Own } from './koa-view.ts';
-import { allTopics, foldTopics, topicSnapshot } from './koa-topics.ts';
+import { allTopics, foldTopics, topicSnapshot, MESSAGE, TOPIC } from './koa-topics.ts';
+import type { PageRecord } from './koa-records.ts';
 import { parseTopicId, parseTopicName } from './records.ts';
 
 
@@ -122,9 +123,9 @@ for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) 
     if (owned) view.prompts.started(view.prompts.add(text, [], undefined, A));
     view.hooks.onEvent({ type: 'message_start', message });
     view.hooks.onEvent({ type: 'message_end', message });
-    if (mode === 'no-chat' && at === 1) assert.deepEqual(view.topicsState().topics, []);
     manager.appendMessage(message);
     view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
+    if (!owned) assert.equal(view.topicsState().topics.some(row => row.name === 'from ko prompt'), mode === 'after-owned');
   };
   deliver('First message', mode === 'composer' || mode === 'after-owned', 1);
   if (mode === 'after-owned') deliver('No chat later', false, 2);
@@ -132,8 +133,10 @@ for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) 
   view.hooks.onEvent({ type: 'message_end', message: reply }); manager.appendMessage(reply);
   view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
   assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(manager.getBranch())));
-  assert.deepEqual(view.topicsState().topics.map(row => row.id), mode === 'composer' || mode === 'after-owned' ? [A] : [manager.getBranch()[0].id]);
-  if (mode === 'old-made') assert.equal(view.topicsState().topics[0].name, 'First message');
+  const snapshot = view.topicsState();
+  assert.equal(snapshot.first, mode === 'no-chat' || mode === 'old-made' ? snapshot.topics[0]?.id : A);
+  if (mode === 'old-made') assert.notEqual(snapshot.first, A);
+  assert.equal(snapshot.topics.length, mode === 'after-owned' ? 2 : 1);
 });
 
 test('the append cursor consumes persisted entries without replaying live messages', async t => {
@@ -157,13 +160,57 @@ test('the append cursor consumes persisted entries without replaying live messag
   assert.equal(view.feed.items().at(-1)?.at, Date.parse(saved.timestamp));
   manager.appendSessionInfo('Renamed'); view.hooks.onEvent({ type: 'session_info_changed', name: 'Renamed' });
   view.refresh();
-  const rows = () => view.feed.items().map(item => item.kind === 'user' || item.kind === 'notice' ? item.text : item.kind);
+  const rows = () => view.feed.items().flatMap(item => item.kind === 'retopic' ? [] : [item.kind === 'user' || item.kind === 'notice' ? item.text : item.kind]);
   assert.deepEqual(rows(), ['Live', 'Silent notice', 'Live notice', 'Late notice']);
   assert.deepEqual([branch.mock.callCount(), entries.mock.callCount(), view.feed.epoch], [0, 0, epoch]);
   const rebuilt = manager.getBranch();
   assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(rebuilt)));
   const live = rows(); view.feed.rebuild(rebuilt, 'session');
   assert.deepEqual(rows(), live);
+});
+
+test('the published turn retains its topics beyond a new subscriber’s reset window', t => {
+  const dir = mkdtempSync('/tmp/koa-view-turn-'), manager = SessionManager.inMemory(dir);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  t.after(() => view.close());
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  for (const topic of [A, B, C]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
+  view.refresh();
+  const active = captureFeed<PageRecord>(view.feed, JSON.parse);
+  view.hooks.onEvent({ type: 'agent_start' });
+  manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
+  manager.appendMessage({ role: 'user', content: 'Start in A', timestamp: 1 });
+  manager.appendCustomMessageEntry('ko-notice', 'Work in B', true, { topic: B, agent: { name: 'kid' }, body: 'Work in B', inbound: { form: 'report', relation: 'child' } });
+  view.refresh();
+  for (let index = 0; index < 101; index++) view.post(`call-${index}`, C, `Posted ${index}`);
+  const late = captureFeed<PageRecord>(view.feed, JSON.parse)();
+  const reset = late.find(row => row.type === 'reset');
+  assert.ok(reset?.more);
+  assert.equal(reset.items.some(item => item.kind === 'user' || item.kind === 'agent' || item.kind === 'work' && item.role === 'report'), false);
+  const state = late.find(row => row.type === 'state');
+  assert.ok(state && 'topics' in state);
+  assert.deepEqual(state.turn?.topics, [A, B, C]);
+  const live = active().flatMap(row => row.type === 'state' && 'topics' in row && row.turn ? [row.turn.topics] : []);
+  assert.deepEqual(live.at(-1), [A, B, C]);
+  assert.ok(live.some(topics => topics.length === 2));
+  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
+  const compacting = active().findLast(row => row.type === 'state');
+  assert.ok(compacting && 'topics' in compacting);
+  assert.deepEqual(compacting.turn?.topics, []);
+  view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false });
+  view.hooks.onEvent({ type: 'agent_start' });
+  const inA = { role: 'user' as const, content: 'Finish in A', timestamp: 200 };
+  view.prompts.started(view.prompts.add(inA.content, [], undefined, A));
+  view.hooks.onEvent({ type: 'message_start', message: inA }); view.hooks.onEvent({ type: 'message_end', message: inA }); manager.appendMessage(inA);
+  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+  const from = active().length;
+  view.hooks.onEvent({ type: 'agent_start' });
+  const starting = active().slice(from).find(row => row.type === 'state');
+  assert.ok(starting && 'topics' in starting);
+  assert.deepEqual(starting.turn?.topics, [], 'a new run does not publish the previous turn’s topic');
 });
 
 test('settle waiters resolve together on settle and when the session stops', async t => {
