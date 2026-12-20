@@ -597,7 +597,7 @@ test('all topics routes inline attachments by the paste field and the drop row',
   assert.equal(evaluate('window.dockShown.drop'), true);
   over('replyEl(B)');
   assert.equal(evaluate('window.dockShown.drop'), false);
-  assert.equal(evaluate('window.dockShown.bar'), 'accent');
+  assert.equal(evaluate('window.dockShown.bar'), 'none');
   assert.equal(evaluate('replyEl(A).contains(inlineHost) && inline.hasFocus()'), true);
   assert.equal(evaluate("replyEl(B).classList.contains('ko-reply-drop') && !replyEl(A).classList.contains('ko-reply-drop')"), true);
   over('document.body');
@@ -706,11 +706,11 @@ test('a waiting remove control stays disabled across a queue update', async () =
   assert.equal(evaluate(remove + '.disabled'), false);
 });
 
-test('dock model carries the neutral focus, alert and editor state without a status cell', async () => {
+test('dock model carries the alert and editor state without a status cell', async () => {
   const app = await page(), evaluate = app.repl();
   evaluate("state={...state,life:{type:'ready'},model:{id:'model'},thinking:'high',context:{tokens:88000,window:200000,percent:76},cwd:'/home/test/project',home:'/home/test',statuses:{tests:'ok'},queue:{steering:[],followUp:[]}};refreshComposer();setAlert('Problem')");
   const model = JSON.parse(String(evaluate('JSON.stringify(window.dockShown)')));
-  assert.equal(model.bar, 'accent');
+  assert.equal(model.bar, 'none');
   assert.equal(model.alert, 'Problem');
   assert.equal('queue' in model, false);
   assert.deepEqual(model.foot, {model:'model',thinking:'high',tokens:'88k / 200k',percent:'76%',part:.76,high:true,extras:[['tests','ok']]});
@@ -721,7 +721,7 @@ test('dock model carries the neutral focus, alert and editor state without a sta
   evaluate("state={...state,edit:undefined};refreshComposer()");
   app.listeners.get('dragenter')?.({ dataTransfer: { types: ['Files'] } });
   assert.equal(evaluate('window.dockShown.drop'), true);
-  assert.equal(evaluate('window.dockShown.bar'), 'accent');
+  assert.equal(evaluate('window.dockShown.bar'), 'none');
 });
 
 test('dock bar gives questions and failures priority and stays off for jobs and editing', async () => {
@@ -3424,56 +3424,6 @@ test("async send and dialog completion preserve focus while the document lacks f
     else await app.run("state.life={type:'ready'};picker('thinking');closePicker()");
     assert.equal(app.context.document.activeElement, undefined, action);
   });
-});
-
-test('composer focus border follows key routing, not the active element', async () => {
-  const app = await page();
-  let focused = true;
-  app.context.document.hasFocus = () => focused;
-  const controls = app.run(`state={...state,life:{type:'ready'}};refreshComposer();focusComposer();({
-    picker(){state.levels=['off','low'];return picker('thinking')},
-    working(){closePicker();state.turn={since:0,from:0};refreshComposer()},
-    dialog(method){state.dialogs=[{id:method,method,title:'Question',options:['One'],message:'Proceed?'}];refreshComposer();dialogs()},
-    clear(){state.dialogs=[];document.body.focus();refreshComposer();dialogs()},
-    preview(){preview('/images/0',element('model'),'image',composerFocus)},
-    closePreview(){previewKey({key:'Escape',preventDefault(){},stopPropagation(){}})},
-    exit(){state.life={type:'failed',at:1,message:''};refreshComposer();exited()}
-  })`);
-  const field = app.elements.get('field'); assert.ok(field);
-  const border = () => Reflect.get(app.context.window, 'dockShown').bar === 'accent';
-  assert.equal(border(), true);
-  app.context.document.body.focus();
-  assert.equal(border(), true);
-  const completion = app.context.document.createElement('div'); completion.setAttribute('role', 'listbox'); completion.focus();
-  assert.equal(border(), true);
-  await controls.picker();
-  assert.equal(border(), true);
-  controls.working();
-  assert.equal(border(), true);
-  for (const tag of ['input', 'textarea', 'select']) {
-    const input = app.context.document.createElement(tag); input.focus();
-    assert.equal(border(), false);
-    app.context.document.body.focus(); assert.equal(border(), true);
-  }
-  const editable = app.context.document.createElement('div'); editable.isContentEditable = true; editable.focus();
-  assert.equal(border(), false);
-  app.context.document.body.focus();
-  for (const method of ['input', 'select', 'confirm']) {
-    controls.dialog(method);
-    assert.equal(border(), false);
-    controls.clear(); assert.equal(border(), true);
-  }
-  controls.preview();
-  assert.equal(border(), false);
-  const restore = app.elements.get('model'); assert.ok(restore);
-  app.context.document.body.append(restore); restore.focus();
-  assert.equal(border(), false);
-  controls.closePreview();
-  assert.equal(border(), true);
-  focused = false; app.windowListeners.get('blur')?.(); assert.equal(border(), false);
-  focused = true; app.windowListeners.get('focus')?.(); assert.equal(border(), true);
-  controls.exit();
-  assert.equal(border(), false);
 });
 
 test("composer waits for document focus at startup and load", async () => {
