@@ -14,7 +14,8 @@ phone (branch `ios-native`) does it again in Swift, and it differs
 from the page. After this work the host composes the rows, and the
 page and the phone only show them. One schema of koa's API gives the
 Swift types. The page's behaviour is the reference and does not
-change. "Decisions" records what the user decided.
+change, except for the two filing faults that unit 4 fixes.
+"Decisions" records what the user decided.
 
 ## The pipeline today
 
@@ -557,7 +558,27 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    The tests that read the page's item store by name
    (`transcript.store.items`, about 170 places) get a mechanical
    rename to the harness's store; that is the unit's test update,
-   and its time box applies. No visual reference changes.
+   and its time box applies.
+
+   Unit 4 fixes two faults of today's page, as an intended visible
+   change (user decision). Both come from the page's filing over
+   its own loaded items, and both go because the host's rows take
+   their filing from the index, which knows every item:
+   - *The Inbox load.* The Inbox's answer puts old rows with no
+     context into the page's one store. An old post of a topic can
+     then make later work belong to that topic too, so a run row
+     shows in a topic only on a client that opened the Inbox.
+   - *Filing under the page's base.* A topic's page does not hold
+     the item of another topic that closes a segment, so a run can
+     hold work that belongs to the other topic, such as an unscoped
+     steer that the other topic's post closed.
+
+   The test oracle is the parity check's two conditions: a list of
+   the page model may differ from the host's rows only if its list
+   before the Inbox load equals them, or if its own store projected
+   with the index's filing gives them. A DOM test or a visual
+   reference changes only for these two cases; every other
+   expectation stays as it is.
 5. **The item wire goes.** The item stream `events`, `items`, the
    context rows and the page's item types are deleted. The parity
    check goes with the page's projection; the test that pages join
@@ -618,6 +639,10 @@ The user decided these. None is open.
    and the phone refuses another hash with an "update Kido" screen.
    Decoding an unknown kind as an unsupported row was rejected,
    because it hides a fault.
+7. **Unit 4 fixes the two filing faults of the page** (the Inbox
+   load, and the filing under the page's base) as a side effect of
+   the host's rows. This is the one intended visible change of the
+   work.
 
 ## Follow-up items, not in this work
 
