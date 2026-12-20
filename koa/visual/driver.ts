@@ -1497,6 +1497,7 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     await captureThemes(context, 'thread');
     await inboxInk(stuck, '#items>.ko-topic-stuck', '#items>.ko-topic-stuck .ko-thread-name');
     await web.setViewportSize({ width: 450, height: 800 });
+    await web.mouse.move(449, 799);
     await web.locator('#scroll').evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
     const longTitle = 'Stop the server on exit after the final connected client has left';
     await js(web, `topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...topicsState,

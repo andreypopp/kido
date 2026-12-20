@@ -24,7 +24,9 @@ export async function ready(page: Page, seconds = 5): Promise<void> {
       await new Promise(done => { turnTimer = setTimeout(done, 0); });
       if (stopped) return;
       last = "images=" + Array.from(document.images).filter(image => !image.complete).length + " events=" + (events - seen) + " bounds=" + (now === previous ? "unchanged" : "changed");
-      stable = events === seen && now === previous && !document.querySelector('#items[data-send-slide]') ? stable + 1 : 0; previous = now;
+      const dockEdgeSettled = [...document.querySelectorAll('.koa-dock-edge')].every(edge =>
+        getComputedStyle(edge, '::after').opacity === (edge.hasAttribute('data-on') ? '1' : '0'));
+      stable = events === seen && now === previous && dockEdgeSettled && !document.querySelector('#items[data-send-slide]') ? stable + 1 : 0; previous = now;
       if (stable >= 2) finish(resolve, true); else turnTimer = setTimeout(turn, 0);
     }
     turn();
