@@ -57,11 +57,13 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
   has no imports.
 - `build.ts`: the esbuild plugin, the two bundles, the document, the
   build identity, the install and the type check.
+- `schema.ts`: the OpenAPI document of `koapp schema` ("The
+  schema").
 - `dev.ts` and `watch.ts`: the watch mode of `koapp run`;
   `dev-page.ts` and `dev-diagnostics.ts`: its overlay in the page
   and the diagnostics that it shows.
-- `cli.ts` and `bin/koapp`: the tool, with `build`, `check` and
-  `run`.
+- `cli.ts` and `bin/koapp`: the tool, with `build`, `check`,
+  `schema` and `run`.
 - `run.ts` and `slot.ts`: `koapp run` and its cache slot.
 - `path.ts`: the lookup of a command on `PATH`.
 - `json.d.ts`: the types of the signature check.
@@ -527,6 +529,37 @@ the browser project's options and no reference, whose roots are the
 shared modules, and only their diagnostics count. The check is
 one-sided on purpose: DOM use in a shared module fails in the server
 project, where the module is a root without the DOM library.
+
+## The schema
+
+`koapp schema PAGE` writes an OpenAPI 3.1 document of the app's
+wire to stdout, for a client that is not the app's own page, such
+as a native app. The app's TypeScript types stay the one source, as
+the Rust types are for ko. The command builds the graph as `koapp
+check` does and reads the types through the server project's
+checker; it adds no dependency.
+
+- **Paths.** One path for each export of the registry ("The
+  build"), in the form of "The wire": a call is a POST whose body
+  is the tuple of its values, without the signal, and whose answer
+  is the result, or 204 for none; a stream is a GET whose events
+  have the yield's schema; a byte call is a GET with a binary
+  answer of any media type and a range answer. An upload call
+  describes its open.
+- **Components.** Each type alias or interface that the walk
+  reaches is one component with its declared name. An anonymous
+  type and an instance of a generic alias are inline. Two
+  declarations with one name are an error.
+- **Unions.** A union of objects that all have one property of
+  distinct literal values is a `oneOf` whose members carry the tag
+  as a constant, the form of ko's own document; any other union is
+  an `anyOf`. The walker accepts what `Json` accepts ("The static
+  checks").
+- **The hash.** `info.version` is the SHA-256 of the serialized
+  paths and components, so it changes exactly when the wire
+  changes. An app that commits its document compares it in its lint
+  with a fresh run, which keeps the hash true; the server can import
+  the document as JSON and name the hash to its clients.
 
 ## The API
 

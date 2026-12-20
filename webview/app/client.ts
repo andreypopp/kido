@@ -21,7 +21,7 @@ function splitSignal(args: unknown[]) {
   return last instanceof AbortSignal ? args.pop() as AbortSignal : undefined;
 }
 
-function path(module: string, name: string) {
+export function rpcPath(module: string, name: string) {
   return `/@rpc/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(name)}`;
 }
 
@@ -102,7 +102,7 @@ export function call(module: string, name: string): (...args: unknown[]) => Prom
     const signal = splitSignal(args);
     try {
       const { list, u } = argumentsFor(args);
-      return await readResult(await post(path(module, name), signal, { json: list, u }));
+      return await readResult(await post(rpcPath(module, name), signal, { json: list, u }));
     } catch (error) {
       throw callError(error);
     }
@@ -151,7 +151,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
       acquired = true;
       signal?.throwIfAborted();
       const { list, u } = argumentsFor(args);
-      const opening = post(path(module, name), signal, { json: { call, args: list, uploads: positions }, u });
+      const opening = post(rpcPath(module, name), signal, { json: { call, args: list, uploads: positions }, u });
       opened = true;
       let response = await opening;
       await checkResponse(response, 200);
@@ -200,7 +200,7 @@ export function upload(module: string, name: string, positions: number[]): (...a
 }
 
 export function bytes(module: string, name: string): (...args: unknown[]) => Promise<Blob> {
-  const target = path(module, name);
+  const target = rpcPath(module, name);
   const fn = async (...args: unknown[]) => {
     const signal = splitSignal(args);
     try {
@@ -257,7 +257,7 @@ export function stream(module: string, name: string): (...args: unknown[]) => As
               if (signal?.aborted) cancel();
               else {
                 try {
-                  const target = getTarget(path(module, name), args);
+                  const target = getTarget(rpcPath(module, name), args);
                   if (active >= MAX_STREAMS) throw new TransportError("Too many RPC streams");
                   source = new EventSource(target);
                   active++;

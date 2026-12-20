@@ -134,7 +134,10 @@ stop or change the live server that runs the developer's pane.
 `koa/Makefile` is the one entry point of koa's checks:
 
 - `make -C koa typecheck` checks all TypeScript code in `koa/`
-- `make -C koa lint` other lint checks
+- `make -C koa lint` other lint checks; it also compares
+  `koa/openapi.json` with a fresh `koapp schema`
+- `make -C koa schema` writes `koa/openapi.json` again after a change
+  of the wire's types
 - `make -C koa test` runs the test suite: the files that
   `koa/scripts/test.sh` selects by name (`koa-*.test.ts`,
   `agents.test.ts` and the files that it lists). A test file with

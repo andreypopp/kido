@@ -5,10 +5,10 @@ import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
-const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
+const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
 function parseArgs([command, page, ...options]: string[]) {
-  if ((command !== "build" && command !== "check" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new UsageError(usage);
+  if ((command !== "build" && command !== "check" && command !== "schema" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new UsageError(usage);
   const entry = resolve(page), pageDir = dirname(entry);
   let root = pageDir;
   while (!existsSync(join(root, "package.json"))) {
@@ -70,7 +70,7 @@ function parseArgs([command, page, ...options]: string[]) {
     if (!out) throw new UsageError(usage);
     return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name } as const;
   }
-  return { command, app: bundled } as const;
+  return { command, app: bundled, name } as const;
 }
 
 function report(error: unknown): string {
@@ -89,11 +89,12 @@ try {
       const { run } = await import("./run.ts");
       await run(options.app, options.args, options.watch ? { prepared: options.prepared, report } : undefined);
     } else {
-      const { assemble, buildApp, checkApp, installApp } = await import("./build.ts");
+      const { appSchema, assemble, buildApp, checkApp, installApp } = await import("./build.ts");
       const result = await buildApp(options.app);
       const diagnostics = await checkApp(options.app, result);
       if (diagnostics.length) throw new Error(formatCheck(diagnostics));
       if (options.command === "build") await installApp({ ...options, shared: options.app.shared }, await assemble(options.app, result));
+      if (options.command === "schema") process.stdout.write(await appSchema(options.app, result, options.name));
     }
   }
 } catch (error) {

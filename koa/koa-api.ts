@@ -4,7 +4,7 @@
 
 import type { Upload } from '../webview/app/types.ts';
 import { program, run, runPicker } from './koa-main.ts';
-import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
+import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, DialogAnswer, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
 type Empty = Record<string, never>;
@@ -24,8 +24,8 @@ export async function models(request: Session, signal: AbortSignal): Promise<{ m
 export async function model(request: Session & { provider: string; modelId: string }, signal: AbortSignal): Promise<{ id: string; provider: string }> { return run('model', { scope: 'agent', access: 'session' }, request, signal); }
 export async function thinking(request: Session & { level: ThinkingLevel }, signal: AbortSignal): Promise<Empty> { return run('thinking', { scope: 'agent', access: 'session' }, request, signal); }
 export async function abort(request: Session & { target: AbortTarget }, signal: AbortSignal): Promise<Empty> { return run('abort', { scope: 'agent', access: 'session' }, request, signal); }
-export async function dialog(request: Session & { id: string } & ({ cancelled: true } | { confirmed: boolean } | { value: string | undefined }), signal: AbortSignal): Promise<{ token?: string }> { return program(signal).closeDialog(request) ?? run('dialog', { scope: 'agent', access: 'dialog' }, request, signal); }
-export async function editorPath(request: Session & ({ text: string } | { attachment: { seq: number; index: number } }), signal: AbortSignal): Promise<{ type: 'opened'; pane: string } | { type: 'preview'; token: string } | { type: 'warning'; text: string }> { return run('editorPath', { scope: 'agent', access: 'session' }, request, signal); }
+export async function dialog(request: Session & { id: string } & DialogAnswer, signal: AbortSignal): Promise<{ token?: string }> { return program(signal).closeDialog(request) ?? run('dialog', { scope: 'agent', access: 'dialog' }, request, signal); }
+export async function editorPath(request: Session & ({ type: 'text'; text: string } | { type: 'attachment'; attachment: { seq: number; index: number } }), signal: AbortSignal): Promise<{ type: 'opened'; pane: string } | { type: 'preview'; token: string } | { type: 'warning'; text: string }> { return run('editorPath', { scope: 'agent', access: 'session' }, request, signal); }
 export async function editorOpen(request: Session & { text: string; opener: string }, signal: AbortSignal): Promise<{ pane: string }> { return run('editorOpen', { scope: 'agent', access: 'session' }, request, signal); }
 export async function editorAck(request: Session & { id: string }, signal: AbortSignal): Promise<Empty> { return run('editorAck', { scope: 'agent', access: 'session' }, request, signal); }
 export async function seen(request: { sessionId: string; topics: SeenTime[] }, signal: AbortSignal): Promise<Empty> { return run('seen', { scope: 'root' }, request, signal); }

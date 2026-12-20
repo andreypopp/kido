@@ -7,8 +7,8 @@ SHARED := --ko-shared=PI_CODING_AGENT_DIR,PI_OFFLINE --ko-host-file=koa-sdk.ts
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/koa
 
-.PHONY: build deps install typecheck lint test check koapp-check prompts visual verify measure
-typecheck lint prompts:
+.PHONY: build deps install typecheck lint test check koapp-check prompts schema koapp-schema visual verify measure
+typecheck lint prompts schema:
 	./scripts/test.sh $@
 
 test:
@@ -32,6 +32,9 @@ deps: $(DEPS)
 koapp-check: deps
 	$(KOAPP) check page/page.ts $(SHARED)
 
+koapp-schema: deps
+	@$(KOAPP) schema page/page.ts $(SHARED)
+
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
 	@touch $@
@@ -44,7 +47,7 @@ node_modules/.package-lock.json: package-lock.json package.json
 
 ifneq ($(MAKECMDGOALS),deps)
 SOURCES := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
-$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh package.json skills/ko/SKILL.md ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
+$(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh openapi.json package.json skills/ko/SKILL.md ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
 	rm -rf "$(SHARE)"
 	$(KOAPP) build page/page.ts --out $(OUT) --name koa $(SHARED)
 endif

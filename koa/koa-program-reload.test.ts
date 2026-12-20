@@ -157,7 +157,7 @@ async function checkout(t: TestContext) {
   await mkdir(source);
   const modules = (await readdir(import.meta.dirname, { withFileTypes: true }))
     .filter(entry => entry.isFile() && /\.ts$/.test(entry.name) && !/(?:\.test|-fixture)\.ts$/.test(entry.name));
-  await Promise.all([...modules.map(entry => entry.name), 'package.json', 'tsconfig.json', 'koa-shell.sh', 'page', 'skills']
+  await Promise.all([...modules.map(entry => entry.name), 'package.json', 'tsconfig.json', 'koa-shell.sh', 'openapi.json', 'page', 'skills']
     .map(name => cp(join(import.meta.dirname, name), join(source, name), { recursive: true })));
   await symlink(web, join(dir, 'webview'));
   await symlink(join(import.meta.dirname, 'node_modules'), join(source, 'node_modules'));

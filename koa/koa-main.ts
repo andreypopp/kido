@@ -31,6 +31,7 @@ import { piPackage } from "./koa-child.ts";
 import { loadSdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
 import koSkill from "./skills/ko/SKILL.md" with { type: "text" };
+import schema from "./openapi.json" with { type: "json" };
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
@@ -47,14 +48,13 @@ import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
 
-type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
-  if ("cancelled" in answer && answer.cancelled) return { cancelled: true };
+  if (answer.type === "cancelled") return answer;
   if (dialog.method === "confirm" || dialog.method === "close") {
-    if ("confirmed" in answer && answer.confirmed !== undefined) return { confirmed: answer.confirmed };
-  } else if ("value" in answer && answer.value !== undefined && (dialog.method !== "select" || dialog.options.includes(answer.value))) return { value: answer.value };
+    if (answer.type === "confirmed" && typeof answer.confirmed === "boolean") return answer;
+  } else if (answer.type === "value" && typeof answer.value === "string" && (dialog.method !== "select" || dialog.options.includes(answer.value))) return answer;
   throw new Error("A valid dialog answer is required");
 }
 
@@ -857,12 +857,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
       async editorPath({ agent, valid }, value, signal) {
         let input: string | { path: string };
-        if ("attachment" in value) {
+        if (value.type === "attachment") {
           const ref = value.attachment;
           const path = Number.isSafeInteger(ref.seq) && Number.isSafeInteger(ref.index) && ref.seq >= 0 && ref.index >= 0 ? agent.view.feed.attachmentPath(ref.seq, ref.index) : undefined;
           if (path === undefined) throw new Error("An attached file is required");
           input = wholePath(path);
-        } else input = value.text;
+        } else if (value.type === "text" && typeof value.text === "string") input = value.text;
+        else throw new Error("A valid editor path is required");
         const text = typeof input === "string" ? input : input.path;
         const self = facts.pane;
         if (!pathEditor || !self) return { type: "warning", text: `${text}: cannot open an editor here` };
@@ -975,13 +976,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (!closeDialog || value.id !== closeDialog.id) return;
         const answer = dialogBody(value, closeDialog);
 
-        if ('confirmed' in answer && answer.confirmed) return prepareStop(() => stop('user'));
+        if (answer.type === 'confirmed' && answer.confirmed) return prepareStop(() => stop('user'));
         closeDialog = undefined; publishDialogs();
         return {};
       },
       api,
       events: (subscriber, view, cursor) => {
-        send(subscriber, JSON.stringify({ type: 'hello', process: uploadLifetime, ...(metrics ? { metrics } : {}) } satisfies PageRecord), 'live');
+        send(subscriber, JSON.stringify({ type: 'hello', process: uploadLifetime, schema: schema.info.version, ...(metrics ? { metrics } : {}) } satisfies PageRecord), 'live');
         const tree = loaded?.tree;
         const id = view ?? tree?.root.id ?? '';
         if (!tree && !id) { rootView.feed.open(subscriber, id, cursor ?? undefined); return; }

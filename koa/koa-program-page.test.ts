@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import schema from "./openapi.json" with { type: "json" };
 import { readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -8,6 +9,8 @@ import { eventsUrl, posted, realFixture, type Real } from "./koa-program-fixture
 
 test("page koa routes its root and title without terminal controls, and takes an idle close", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
+  const hello = await app.until(ofType('hello'));
+  assert.equal(hello.schema, schema.info.version);
   const acceptedRoots = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records).filter(record => record.id === "");
   await pollUntil(async () => (await acceptedRoots()).some(record => record.app === "koa" && record.title?.includes("koa - koa") && record.closeable), 5000, "accepted route root");
   const roots = await acceptedRoots();
@@ -59,13 +62,13 @@ test("page root close is refused for a pane and asks once for a running user com
   const first = await reader.read();
   assert.ok(new TextDecoder().decode(first.value).includes(dialog.id));
   await reader.cancel();
-  assert.equal((await app.call("dialog", { id: dialog.id, cancelled: true })).status, 200);
+  assert.equal((await app.call("dialog", { id: dialog.id, type: 'cancelled' })).status, 200);
   await app.until(ofType("state", record => record.dialogs.length === 0));
   await app.feed({ id: "close-again", kind: "close", text: "" });
   await app.until(ofType("state", record => record.dialogs[0]?.method === "close" && record.dialogs[0].id !== dialog.id));
   const next = app.records().filter(ofType("state")).at(-1)?.dialogs[0];
   assert.ok(next);
-  assert.equal((await app.call('dialog', { id: next.id, confirmed: true })).status, 200);
+  assert.equal((await app.call('dialog', { id: next.id, type: 'confirmed', confirmed: true })).status, 200);
   assert.deepEqual(await app.close, [0, null]);
 });
 
@@ -78,7 +81,7 @@ test("a root close asks while a turn is running and publishes the question", asy
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === "" && record.state === "blocked" && record.kind === "question")), 5000, "accepted root question status");
   const cursor = app.count();
   app.provider.release("turn");
-  assert.equal((await app.call("dialog", { id: state.dialogs[0].id, cancelled: true })).status, 200);
+  assert.equal((await app.call("dialog", { id: state.dialogs[0].id, type: 'cancelled' })).status, 200);
   await app.until(ofType("state", record => !record.turn && !record.dialogs.length), cursor);
   await app.feed({ id: "close-after-turn", kind: "close", text: "" });
   assert.deepEqual(await app.close, [0, null]);
@@ -108,7 +111,7 @@ test("stdin end shuts down a page koa and its live registry job's descendant", a
   const job = await app.subscribe(jobRecord.id);
   const viewing = await job.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
   assert.equal(viewing.dialogs.length, 1);
-  assert.equal((await job.call("dialog", { id: asking.dialogs[0].id, sessionId: "stale", cancelled: true })).status, 200);
+  assert.equal((await job.call("dialog", { id: asking.dialogs[0].id, sessionId: "stale", type: 'cancelled' })).status, 200);
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");

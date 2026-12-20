@@ -64,10 +64,10 @@ test('each path click opens a new float beside the draft; missing paths warn and
   const open = (text: string | { path: string }) => withEnv({ KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: f.panes, PATH: `${f.dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, { type: 'host', cwd: f.app.cwd }, f.app.agentDir, 'pane_1', hostFacts(process.env, f.app.cwd), () => true, () => 'preview-token'));
   await writeFile(join(f.app.cwd, 'binary.pdf'), Buffer.from([0, 1, 2]));
   assert.deepEqual(await open('binary.pdf'), { type: 'preview', token: 'preview-token' });
-  const browser = await f.app.call('editorPath', { text: 'review.ts' });
+  const browser = await f.app.call('editorPath', { type: 'text', text: 'review.ts' });
   assert.deepEqual(await browser.json(), { type: 'warning', text: 'review.ts: cannot open an editor here' });
   assert.equal((await f.rows()).filter(row => row.float).length, 0);
-  await f.app.call('editorPath', { attachment: { seq: -1, index: 0 } }).then(response => assert.equal(response.status, 500));
+  await f.app.call('editorPath', { type: 'attachment', attachment: { seq: -1, index: 0 } }).then(response => assert.equal(response.status, 500));
   await f.open('draft stays');
   const draft = await f.float();
   const first = await open('review.ts:12:3'), second = await open('review.ts:12:3');

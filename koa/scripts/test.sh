@@ -23,6 +23,13 @@ typecheck)
 	make --no-print-directory koapp-check
 	exec ./node_modules/.bin/tsc --build .
 	;;
+schema)
+	scratch=$(mktemp)
+	trap 'rm -f "$scratch"' EXIT
+	make -s --no-print-directory koapp-schema > "$scratch"
+	cp "$scratch" openapi.json
+	exit 0
+	;;
 lint|prompts)
 	scratch=$(mktemp)
 	trap 'rm -f "$scratch"' EXIT
@@ -35,6 +42,14 @@ lint|prompts)
 			echo 'koa/testdata/ko-prompts.txt:1: prompt snapshot differs; regenerate: make -C koa prompts'
 			failed=1
 		}
+	fi
+	if [ "$mode" = lint ]; then
+		if ! make -s --no-print-directory koapp-schema > "$scratch"; then
+			failed=1
+		elif ! cmp -s openapi.json "$scratch"; then
+			echo 'koa/openapi.json:1: schema differs; regenerate: make -C koa schema'
+			failed=1
+		fi
 		if [ "$failed" = 0 ]; then echo 'koa lint: PASS'; fi
 	fi
 	exit "$failed"
@@ -58,7 +73,7 @@ fi
 if [ "$#" -gt 0 ]; then
 	exec ../scripts/quiet-limit 180 -- node --experimental-import-text --test --test-timeout=60000 --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./testdata/start-reporter.mjs --test-reporter-destination=stdout "$@"
 fi
-set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts ../webview/app/app.test.ts ../webview/app/build.test.ts ../webview/app/dev.test.ts ../webview/app/dev-page.test.ts ../webview/app/shelf.test.ts ../webview/app/shared.test.ts visual/pixels.test.ts
+set -- koa-program-topics.test.ts koa-program-topic-model.test.ts koa-program-reminders.test.ts koa-program-agents.test.ts koa-program-editor.test.ts koa-program-session.test.ts koa-program-real.test.ts koa-program-job-view.test.ts koa-agent-runtime.test.ts koa-program-reload.test.ts koa-program-seen.test.ts koa-program-restore.test.ts koa-webview-sdk.test.ts koa-dom.test.ts ../webview/app/app.test.ts ../webview/app/build.test.ts ../webview/app/schema.test.ts ../webview/app/dev.test.ts ../webview/app/dev-page.test.ts ../webview/app/shelf.test.ts ../webview/app/shared.test.ts visual/pixels.test.ts
 for file in koa-*.test.ts agents.test.ts; do
 	case " $* " in *" $file "*) ;; *) set -- "$@" "$file" ;; esac
 done

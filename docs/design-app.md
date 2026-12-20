@@ -4850,6 +4850,10 @@ file is the generator's output. The generator refuses a schema shape that
 it does not support. A struct with a bounded integer field (through its
 `$ref`) gets an `init(from:)` that refuses a value out of the schema's
 range with `DecodingError.dataCorrupted`; the typealiases stay `Int`.
+A second form, `gen-ko-model.py --schema NAMESPACE ROOTS OPENAPI
+OUTPUT`, writes the roots of another OpenAPI document, such as
+`koa/openapi.json`, and what they reach, with the document's
+`info.version` as `hash`.
 
 `make -C app project` runs `make -C $KO_CHECKOUT ko-client-xcframework`
 (`KO_CHECKOUT` defaults to the repository root) before xcodegen, into the

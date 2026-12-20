@@ -565,7 +565,12 @@ build"). koa reads the shell-completion script at startup.
 
 The document is static, so a fact of the process reaches the page
 on the feed: the first record of every `events` stream is `hello`,
-with the process's id and, under `--metrics`, the measure. The id
+with the process's id, the hash of koa's wire schema and, under
+`--metrics`, the measure. The schema is `koa/openapi.json`, which
+`koapp schema` writes from koa's types (design-node-app.md, "The
+schema") and koa's lint compares; the hash is its `info.version`.
+A client that was built from another schema refuses the feed; the
+page is of the host's own build and ignores it. The id
 is the lifetime of the uploads ("Drafts"), and it ties a page to
 one process: a later `hello` with another id, after a `/restart`,
 reloads the page. The build identity of the runtime ties a page to

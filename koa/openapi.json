@@ -1,0 +1,7522 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "page",
+    "version": "5c8cae6df8a6d8aadac29727a4eea4e80796edd5a3d8e5727710b85c6d69d98a"
+  },
+  "paths": {
+    "/@rpc/koa-api/attach": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "call",
+                  "args",
+                  "uploads"
+                ],
+                "properties": {
+                  "call": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "args": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "size"
+                        ]
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": false
+                  },
+                  "uploads": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "const": 0
+                      }
+                    ],
+                    "minItems": 1,
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Upload state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "next"
+                      ],
+                      "properties": {
+                        "next": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "done"
+                      ],
+                      "properties": {
+                        "done": {
+                          "const": true
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-upload-result": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/detach": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/prompt": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "mode": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/PromptMode"
+                          },
+                          {
+                            "const": "steer"
+                          }
+                        ]
+                      },
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      },
+                      "sendId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "mode",
+                      "attachments"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/complete": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "pos": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "pos"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/history": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "entries"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/items": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "topic": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/TopicId"
+                          },
+                          {
+                            "const": "all"
+                          }
+                        ]
+                      },
+                      "inbox": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "before"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "number"
+                    },
+                    "more": {
+                      "type": "boolean"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/WireItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "from",
+                    "more",
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/runs": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/RunsRequest"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunsReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/sessionsList": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "$ref": "#/components/schemas/SessionScope"
+                      }
+                    },
+                    "required": [
+                      "scope"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SessionRow"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/sessionsSwitch": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cancelled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "cancelled"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/sessionsNew": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cancelled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "cancelled"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/models": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "provider"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "models"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/model": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "modelId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "modelId"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/thinking": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "level": {
+                        "$ref": "#/components/schemas/ThinkingLevel"
+                      }
+                    },
+                    "required": [
+                      "level"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/abort": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "$ref": "#/components/schemas/AbortTarget"
+                      }
+                    },
+                    "required": [
+                      "target"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/dialog": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "cancelled"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "confirmed"
+                          },
+                          "confirmed": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "confirmed"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "value"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "value"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/editorPath": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "text"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "text"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "attachment"
+                          },
+                          "attachment": {
+                            "type": "object",
+                            "properties": {
+                              "seq": {
+                                "type": "number"
+                              },
+                              "index": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "seq",
+                              "index"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "attachment"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "opened"
+                        },
+                        "pane": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "pane"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "preview"
+                        },
+                        "token": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "token"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "warning"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "text"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/editorOpen": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "opener": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "opener"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pane": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pane"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/editorAck": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/seen": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "topics": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/SeenTime"
+                        }
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "topics"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/topicsName": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "topic",
+                      "name"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/topicsArchive": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      },
+                      "archived": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "topic",
+                      "archived"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/topicsMerge": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "$ref": "#/components/schemas/TopicId"
+                      },
+                      "into": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "from",
+                      "into"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/topicsTurn": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "epoch": {
+                        "type": "string"
+                      },
+                      "seq": {
+                        "type": "number"
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "epoch",
+                      "seq",
+                      "topic"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/queueClear": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    }
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "steering": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QueuedPrompt"
+                      }
+                    },
+                    "followUp": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QueuedPrompt"
+                      }
+                    }
+                  },
+                  "required": [
+                    "steering",
+                    "followUp"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/queueRemove": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/agentStart": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/quit": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/leave": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "token": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "token"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/jobEarlier": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "epoch": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "epoch",
+                      "before"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogChunk"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/jobStop": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/metrics": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "samples": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/MetricsSample"
+                        }
+                      },
+                      "observations": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Observation"
+                        }
+                      },
+                      "view": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "samples",
+                      "observations"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-events/events": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/FeedCursor"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  ],
+                  "minItems": 2,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each data event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-files/attachment": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ]
+                    }
+                  ],
+                  "minItems": 1,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bytes",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Byte range",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-files/image": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/components/schemas/Session"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "epoch": {
+                          "type": "string"
+                        },
+                        "revision": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "epoch",
+                        "revision"
+                      ]
+                    }
+                  ],
+                  "minItems": 3,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bytes",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Byte range",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-files/stepFile": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/components/schemas/Session"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "minItems": 3,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bytes",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Byte range",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-files/pathPreview": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/components/schemas/Session"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "minItems": 2,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bytes",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Byte range",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-files/jobLog": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "$ref": "#/components/schemas/Session"
+                    }
+                  ],
+                  "minItems": 1,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bytes",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Byte range",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AbortTarget": {
+        "enum": [
+          "command",
+          "turn"
+        ]
+      },
+      "AgentCall": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "const": "out"
+          },
+          "to": {
+            "$ref": "#/components/schemas/AgentRef"
+          },
+          "text": {
+            "$ref": "#/components/schemas/Text"
+          },
+          "call": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "tool": {
+                    "const": "spawn"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "fork": {
+                    "type": "boolean"
+                  },
+                  "runtime": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "fork"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "tool": {
+                    "const": "message"
+                  },
+                  "mode": {
+                    "enum": [
+                      "message",
+                      "steer",
+                      "interrupt-and-steer"
+                    ]
+                  }
+                },
+                "required": [
+                  "tool",
+                  "mode"
+                ]
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AgentOutcome"
+          }
+        },
+        "required": [
+          "direction",
+          "to",
+          "text",
+          "call"
+        ]
+      },
+      "AgentOutcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "const": false
+              },
+              "failure": {
+                "enum": [
+                  "refused",
+                  "not_found",
+                  "ambiguous",
+                  "not_running",
+                  "gone",
+                  "error"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "failure",
+              "message"
+            ]
+          }
+        ]
+      },
+      "AgentRef": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "pane": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "Annotation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "question"
+              },
+              "range": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "minItems": 2,
+                "items": false
+              },
+              "kind": {
+                "const": "choice"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "minItems": 2,
+                  "items": false
+                }
+              }
+            },
+            "required": [
+              "type",
+              "range",
+              "kind",
+              "options"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "question"
+              },
+              "range": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "minItems": 2,
+                "items": false
+              },
+              "kind": {
+                "const": "yes_no"
+              }
+            },
+            "required": [
+              "type",
+              "range",
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "question"
+              },
+              "range": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "minItems": 2,
+                "items": false
+              },
+              "kind": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "type",
+              "range",
+              "kind"
+            ]
+          }
+        ]
+      },
+      "Attachment": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "type": "number"
+              },
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "image"
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "width": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "size",
+              "path",
+              "kind",
+              "mimeType"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "type": "number"
+              },
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "file"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "size",
+              "path",
+              "kind"
+            ]
+          }
+        ]
+      },
+      "Bash": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "sendId": {
+                "type": "string"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "id": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "excludeFromContext": {
+                "type": "boolean"
+              },
+              "started": {
+                "type": "number"
+              },
+              "phase": {
+                "enum": [
+                  "running",
+                  "cancelling"
+                ]
+              },
+              "output": {
+                "$ref": "#/components/schemas/Text"
+              }
+            },
+            "required": [
+              "id",
+              "command",
+              "excludeFromContext",
+              "started",
+              "phase",
+              "output"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "sendId": {
+                "type": "string"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "id": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "excludeFromContext": {
+                "type": "boolean"
+              },
+              "started": {
+                "type": "number"
+              },
+              "phase": {
+                "const": "completed"
+              },
+              "ended": {
+                "type": "number"
+              },
+              "result": {
+                "$ref": "#/components/schemas/BashResult"
+              }
+            },
+            "required": [
+              "id",
+              "command",
+              "excludeFromContext",
+              "started",
+              "phase",
+              "ended",
+              "result"
+            ]
+          }
+        ]
+      },
+      "BashResult": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "$ref": "#/components/schemas/Text"
+          },
+          "exit": {
+            "type": "number"
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "fullOutputPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "output",
+          "cancelled",
+          "truncated"
+        ]
+      },
+      "Block": {
+        "oneOf": [
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "started": {
+                    "type": "number"
+                  },
+                  "ended": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "output"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "started": {
+                    "type": "number"
+                  },
+                  "ended": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "thinking"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "started": {
+                    "type": "number"
+                  },
+                  "ended": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "tool"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "args": {
+                "$ref": "#/components/schemas/Text"
+              },
+              "state": {
+                "$ref": "#/components/schemas/ToolState"
+              },
+              "started": {
+                "type": "number"
+              },
+              "ended": {
+                "type": "number"
+              },
+              "durationMs": {
+                "type": "number"
+              },
+              "exit": {
+                "type": "number"
+              },
+              "post": {
+                "$ref": "#/components/schemas/PostTarget"
+              },
+              "agent": {
+                "$ref": "#/components/schemas/AgentCall"
+              },
+              "job": {
+                "$ref": "#/components/schemas/JobRef"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "name",
+              "args",
+              "state"
+            ]
+          }
+        ]
+      },
+      "Colour": {
+        "enum": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "CommandAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "warning"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "copy"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "picker"
+              },
+              "kind": {
+                "enum": [
+                  "model",
+                  "thinking"
+                ]
+              },
+              "search": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "kind",
+              "search"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "session"
+              },
+              "kind": {
+                "enum": [
+                  "resume",
+                  "new"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "quit"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "reload"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "CommandResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "export"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "path"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "session"
+              },
+              "stats": {
+                "$ref": "#/components/schemas/SessionStats"
+              },
+              "name": {
+                "type": "string"
+              },
+              "model": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "id"
+                ]
+              },
+              "thinking": {
+                "$ref": "#/components/schemas/ThinkingLevel"
+              }
+            },
+            "required": [
+              "type",
+              "stats",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "compaction"
+              },
+              "state": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "running"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "failed"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "message"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "cancelled"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "state"
+            ]
+          }
+        ]
+      },
+      "CompletionOption": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "insert": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "command"
+              },
+              "source": {
+                "enum": [
+                  "builtin",
+                  "extension",
+                  "prompt",
+                  "skill"
+                ]
+              },
+              "matched": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "label",
+              "insert",
+              "kind",
+              "source",
+              "matched"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "insert": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "agent"
+              },
+              "matched": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "label",
+              "insert",
+              "kind",
+              "matched"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "insert": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "file",
+                  "directory"
+                ]
+              }
+            },
+            "required": [
+              "label",
+              "insert",
+              "kind"
+            ]
+          }
+        ]
+      },
+      "CompletionResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PromptCompletion"
+          },
+          {
+            "$ref": "#/components/schemas/ShellCompletion"
+          }
+        ]
+      },
+      "Dialog": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "select"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "timeout": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "options"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "confirm"
+              },
+              "message": {
+                "type": "string"
+              },
+              "timeout": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "message"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "close"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "message"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "input"
+              },
+              "placeholder": {
+                "type": "string"
+              },
+              "timeout": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "editor"
+              },
+              "prefill": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method"
+            ]
+          }
+        ]
+      },
+      "Digest": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "number"
+          },
+          "at": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "final": {
+            "const": true
+          },
+          "kind": {
+            "const": "digest"
+          },
+          "source": {
+            "enum": [
+              "branch",
+              "compaction"
+            ]
+          },
+          "lead": {
+            "type": "string"
+          },
+          "sendId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "revision",
+          "final",
+          "kind",
+          "source",
+          "lead"
+        ]
+      },
+      "Empty": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "FeedCursor": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "string"
+          },
+          "after": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "epoch",
+          "after"
+        ]
+      },
+      "FullItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "annotations"
+              },
+              "reply": {
+                "type": "object",
+                "properties": {
+                  "seq": {
+                    "type": "number"
+                  },
+                  "block": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "block"
+                ]
+              },
+              "annotations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "reply",
+              "annotations"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "retopic"
+              },
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "minItems": 2,
+                  "items": false
+                }
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "ranges",
+              "topic"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "notify"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "level": {
+                "$ref": "#/components/schemas/NotifyLevel"
+              },
+              "text": {
+                "$ref": "#/components/schemas/Text"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "level",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "command"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "result": {
+                "$ref": "#/components/schemas/CommandResult"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "result"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "summary"
+              },
+              "source": {
+                "enum": [
+                  "branch",
+                  "compaction"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "source",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "user"
+              },
+              "text": {
+                "type": "string"
+              },
+              "images": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImageRef"
+                }
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "text",
+              "images",
+              "attachments"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "assistant"
+              },
+              "post": {
+                "type": "object",
+                "properties": {
+                  "call": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "call"
+                ]
+              },
+              "blocks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Block"
+                }
+              },
+              "stop": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              },
+              "ended": {
+                "type": "number"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "blocks",
+              "stop",
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "job"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "starts": {
+                "const": true
+              },
+              "job": {
+                "$ref": "#/components/schemas/JobRef"
+              },
+              "event": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "ended"
+                      },
+                      "end": {
+                        "$ref": "#/components/schemas/JobEnd"
+                      },
+                      "tail": {
+                        "$ref": "#/components/schemas/Text"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "end",
+                      "tail"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "stream"
+                      },
+                      "batch": {
+                        "$ref": "#/components/schemas/Text"
+                      },
+                      "omitted": {
+                        "type": "number"
+                      },
+                      "cut": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "batch",
+                      "omitted",
+                      "cut"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "job",
+              "event"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "notice"
+              },
+              "customType": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "starts": {
+                "const": true
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "customType",
+              "from",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "bash"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "command": {
+                "type": "string"
+              },
+              "excludeFromContext": {
+                "type": "boolean"
+              },
+              "result": {
+                "$ref": "#/components/schemas/BashResult"
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "command",
+              "excludeFromContext",
+              "result"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "agent"
+              },
+              "direction": {
+                "const": "in"
+              },
+              "from": {
+                "$ref": "#/components/schemas/AgentRef"
+              },
+              "text": {
+                "$ref": "#/components/schemas/Text"
+              },
+              "inbound": {
+                "$ref": "#/components/schemas/Inbound"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "starts": {
+                "const": true
+              },
+              "movable": {
+                "const": true
+              }
+            },
+            "required": [
+              "seq",
+              "revision",
+              "at",
+              "final",
+              "kind",
+              "direction",
+              "from",
+              "text",
+              "inbound"
+            ]
+          }
+        ]
+      },
+      "ImageRef": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "mimeType",
+          "bytes"
+        ]
+      },
+      "Inbound": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "form": {
+                "const": "message"
+              },
+              "relation": {
+                "$ref": "#/components/schemas/Relation"
+              },
+              "runtime": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "form",
+              "relation"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "form": {
+                "const": "notice"
+              }
+            },
+            "required": [
+              "form"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "form": {
+                "const": "steer"
+              },
+              "relation": {
+                "$ref": "#/components/schemas/Relation"
+              }
+            },
+            "required": [
+              "form"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "form": {
+                "const": "report"
+              },
+              "relation": {
+                "$ref": "#/components/schemas/Relation"
+              }
+            },
+            "required": [
+              "form"
+            ]
+          }
+        ]
+      },
+      "JobEnd": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "exit"
+              },
+              "code": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "code"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "signal"
+              },
+              "signal": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "signal"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "failed"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "message"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "stopped"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "timeout"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "seconds"
+            ]
+          }
+        ]
+      },
+      "JobPlace": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "runtime"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "mac"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "machine"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "remote"
+              },
+              "host": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "host"
+            ]
+          }
+        ]
+      },
+      "JobRef": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "boolean"
+          },
+          "log": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "place": {
+            "$ref": "#/components/schemas/JobPlace"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "service",
+          "log",
+          "command",
+          "startedAt",
+          "place"
+        ]
+      },
+      "JobSnapshot": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "service": {
+            "type": "boolean"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "place": {
+            "$ref": "#/components/schemas/JobPlace"
+          },
+          "log": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "command",
+          "service",
+          "startedAt",
+          "place",
+          "log"
+        ]
+      },
+      "Life": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "starting"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "picking"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "ready"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "switching"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "reloading"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "failed"
+              },
+              "at": {
+                "type": "number"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "message"
+            ]
+          }
+        ]
+      },
+      "LogChunk": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "number"
+          },
+          "end": {
+            "type": "number"
+          },
+          "data": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "data"
+        ]
+      },
+      "MetricsMode": {
+        "enum": [
+          "applied",
+          "frame",
+          "probe"
+        ]
+      },
+      "MetricsSample": {
+        "type": "object",
+        "properties": {
+          "t": {
+            "type": "number"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "clockError": {
+            "type": "number"
+          },
+          "applied": {
+            "type": "number"
+          },
+          "frame": {
+            "type": "number"
+          },
+          "stages": {
+            "$ref": "#/components/schemas/Stages"
+          }
+        },
+        "required": [
+          "t",
+          "bytes",
+          "clockError"
+        ]
+      },
+      "NoticeData": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "at": {
+            "type": "number"
+          },
+          "name": {
+            "enum": [
+              "note",
+              "notify",
+              "command",
+              "error",
+              "branch",
+              "compacted"
+            ]
+          },
+          "level": {
+            "enum": [
+              "warning",
+              "error"
+            ]
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "markdown"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "summary"
+                  },
+                  "lead": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "lead",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "command"
+                  },
+                  "seq": {
+                    "type": "number"
+                  },
+                  "result": {
+                    "$ref": "#/components/schemas/CommandResult"
+                  }
+                },
+                "required": [
+                  "type",
+                  "seq",
+                  "result"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "at",
+          "name",
+          "content"
+        ]
+      },
+      "NotifyLevel": {
+        "enum": [
+          "info",
+          "warning",
+          "error"
+        ]
+      },
+      "Observation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "frame"
+              },
+              "at": {
+                "type": "number"
+              },
+              "duration": {
+                "type": "number"
+              },
+              "gap": {
+                "type": "number"
+              },
+              "lex": {
+                "type": "number"
+              },
+              "strays": {
+                "type": "number"
+              },
+              "by": {
+                "type": "object",
+                "properties": {
+                  "ResizeObserver": {
+                    "type": "number"
+                  },
+                  "animationend": {
+                    "type": "number"
+                  },
+                  "apply:flush": {
+                    "type": "number"
+                  },
+                  "apply:hello": {
+                    "type": "number"
+                  },
+                  "apply:item": {
+                    "type": "number"
+                  },
+                  "apply:job-append": {
+                    "type": "number"
+                  },
+                  "apply:job-reset": {
+                    "type": "number"
+                  },
+                  "apply:patch": {
+                    "type": "number"
+                  },
+                  "apply:reload": {
+                    "type": "number"
+                  },
+                  "apply:reset": {
+                    "type": "number"
+                  },
+                  "apply:resume": {
+                    "type": "number"
+                  },
+                  "apply:state": {
+                    "type": "number"
+                  },
+                  "apply:unread": {
+                    "type": "number"
+                  },
+                  "apply:view_gone": {
+                    "type": "number"
+                  },
+                  "frame": {
+                    "type": "number"
+                  },
+                  "key": {
+                    "type": "number"
+                  },
+                  "other": {
+                    "type": "number"
+                  },
+                  "pointer": {
+                    "type": "number"
+                  },
+                  "scroll": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "duration",
+              "lex",
+              "strays",
+              "by"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "apply"
+              },
+              "at": {
+                "type": "number"
+              },
+              "duration": {
+                "type": "number"
+              },
+              "record": {
+                "enum": [
+                  "flush",
+                  "hello",
+                  "item",
+                  "job-append",
+                  "job-reset",
+                  "patch",
+                  "reload",
+                  "reset",
+                  "resume",
+                  "state",
+                  "unread",
+                  "view_gone"
+                ]
+              },
+              "lex": {
+                "type": "number"
+              },
+              "strays": {
+                "type": "number"
+              },
+              "by": {
+                "type": "object",
+                "properties": {
+                  "ResizeObserver": {
+                    "type": "number"
+                  },
+                  "animationend": {
+                    "type": "number"
+                  },
+                  "apply:flush": {
+                    "type": "number"
+                  },
+                  "apply:hello": {
+                    "type": "number"
+                  },
+                  "apply:item": {
+                    "type": "number"
+                  },
+                  "apply:job-append": {
+                    "type": "number"
+                  },
+                  "apply:job-reset": {
+                    "type": "number"
+                  },
+                  "apply:patch": {
+                    "type": "number"
+                  },
+                  "apply:reload": {
+                    "type": "number"
+                  },
+                  "apply:reset": {
+                    "type": "number"
+                  },
+                  "apply:resume": {
+                    "type": "number"
+                  },
+                  "apply:state": {
+                    "type": "number"
+                  },
+                  "apply:unread": {
+                    "type": "number"
+                  },
+                  "apply:view_gone": {
+                    "type": "number"
+                  },
+                  "frame": {
+                    "type": "number"
+                  },
+                  "key": {
+                    "type": "number"
+                  },
+                  "other": {
+                    "type": "number"
+                  },
+                  "pointer": {
+                    "type": "number"
+                  },
+                  "scroll": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "duration",
+              "record",
+              "lex",
+              "strays",
+              "by"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "markdown"
+              },
+              "at": {
+                "type": "number"
+              },
+              "words": {
+                "type": "number"
+              },
+              "lex": {
+                "type": "number"
+              },
+              "fallbacks": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "words",
+              "lex",
+              "fallbacks"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "stray"
+              },
+              "at": {
+                "type": "number"
+              },
+              "source": {
+                "$ref": "#/components/schemas/WriteSource"
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "source"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "key"
+              },
+              "at": {
+                "type": "number"
+              },
+              "latency": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "latency"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nodes"
+              },
+              "at": {
+                "type": "number"
+              },
+              "count": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "at",
+              "count"
+            ]
+          }
+        ]
+      },
+      "PageRecord": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "hello"
+              },
+              "process": {
+                "type": "string"
+              },
+              "schema": {
+                "type": "string"
+              },
+              "metrics": {
+                "$ref": "#/components/schemas/MetricsMode"
+              }
+            },
+            "required": [
+              "type",
+              "process",
+              "schema"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "resume"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "after": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "epoch",
+              "after"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "reset"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "more": {
+                "type": "boolean"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WireItem"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "epoch",
+              "more",
+              "items"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "unread"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "topic": {
+                      "$ref": "#/components/schemas/TopicId"
+                    },
+                    "at": {
+                      "type": "number"
+                    },
+                    "count": {
+                      "type": "number"
+                    },
+                    "first": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "topic",
+                    "at",
+                    "count",
+                    "first"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "type",
+              "epoch",
+              "topics"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "item"
+              },
+              "item": {
+                "$ref": "#/components/schemas/WireItem"
+              }
+            },
+            "required": [
+              "type",
+              "item"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/Patch"
+          },
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "state"
+                  },
+                  "jobs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pathEditor": {
+                    "type": "boolean"
+                  },
+                  "compaction": {
+                    "enum": [
+                      "idle",
+                      "running"
+                    ]
+                  },
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "target": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "view"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "id"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "pane"
+                                },
+                                "pane": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "pane"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "target"
+                      ]
+                    }
+                  },
+                  "bash": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Bash"
+                    }
+                  },
+                  "turn": {
+                    "type": "object",
+                    "properties": {
+                      "since": {
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "number"
+                      },
+                      "topics": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/TopicId"
+                        }
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "from",
+                      "topics"
+                    ]
+                  },
+                  "aborted": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "id"
+                    ]
+                  },
+                  "thinking": {
+                    "$ref": "#/components/schemas/ThinkingLevel"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThinkingLevel"
+                    }
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "window": {
+                        "type": "number"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tokens",
+                      "window",
+                      "percent"
+                    ]
+                  },
+                  "cwd": {
+                    "type": "string"
+                  },
+                  "home": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "sessionFile": {
+                    "type": "string"
+                  },
+                  "queue": {
+                    "type": "object",
+                    "properties": {
+                      "steering": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      },
+                      "followUp": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      }
+                    },
+                    "required": [
+                      "steering",
+                      "followUp"
+                    ]
+                  },
+                  "dialogs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Dialog"
+                    }
+                  },
+                  "statuses": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "editor": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "opener": {
+                        "type": "string"
+                      },
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Attachment"
+                        }
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "text"
+                    ]
+                  },
+                  "edit": {
+                    "type": "object",
+                    "properties": {
+                      "editor": {
+                        "type": "string"
+                      },
+                      "pane": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "editor"
+                    ]
+                  },
+                  "life": {
+                    "$ref": "#/components/schemas/Life"
+                  },
+                  "view": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/ViewEntry"
+                        }
+                      },
+                      "type": {
+                        "const": "root"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "path",
+                      "type"
+                    ]
+                  },
+                  "topics": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Topic"
+                    }
+                  },
+                  "merged": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "$ref": "#/components/schemas/TopicId"
+                        },
+                        {
+                          "$ref": "#/components/schemas/TopicId"
+                        }
+                      ],
+                      "minItems": 2,
+                      "items": false
+                    }
+                  },
+                  "first": {
+                    "$ref": "#/components/schemas/TopicId"
+                  },
+                  "children": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TopicChild"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "jobs",
+                  "pathEditor",
+                  "compaction",
+                  "agents",
+                  "bash",
+                  "aborted",
+                  "name",
+                  "levels",
+                  "cwd",
+                  "home",
+                  "queue",
+                  "dialogs",
+                  "statuses",
+                  "life",
+                  "view",
+                  "topics",
+                  "merged"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "state"
+                  },
+                  "jobs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pathEditor": {
+                    "type": "boolean"
+                  },
+                  "compaction": {
+                    "enum": [
+                      "idle",
+                      "running"
+                    ]
+                  },
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "target": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "view"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "id"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "pane"
+                                },
+                                "pane": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "pane"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "target"
+                      ]
+                    }
+                  },
+                  "bash": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Bash"
+                    }
+                  },
+                  "turn": {
+                    "type": "object",
+                    "properties": {
+                      "since": {
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "from"
+                    ]
+                  },
+                  "aborted": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "id"
+                    ]
+                  },
+                  "thinking": {
+                    "$ref": "#/components/schemas/ThinkingLevel"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThinkingLevel"
+                    }
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "window": {
+                        "type": "number"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tokens",
+                      "window",
+                      "percent"
+                    ]
+                  },
+                  "cwd": {
+                    "type": "string"
+                  },
+                  "home": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "sessionFile": {
+                    "type": "string"
+                  },
+                  "queue": {
+                    "type": "object",
+                    "properties": {
+                      "steering": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      },
+                      "followUp": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      }
+                    },
+                    "required": [
+                      "steering",
+                      "followUp"
+                    ]
+                  },
+                  "dialogs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Dialog"
+                    }
+                  },
+                  "statuses": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "editor": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "opener": {
+                        "type": "string"
+                      },
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Attachment"
+                        }
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "text"
+                    ]
+                  },
+                  "edit": {
+                    "type": "object",
+                    "properties": {
+                      "editor": {
+                        "type": "string"
+                      },
+                      "pane": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "editor"
+                    ]
+                  },
+                  "life": {
+                    "$ref": "#/components/schemas/Life"
+                  },
+                  "view": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/ViewEntry"
+                            }
+                          },
+                          "type": {
+                            "const": "subagent"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "path",
+                          "type"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/ViewEntry"
+                            }
+                          },
+                          "type": {
+                            "const": "job"
+                          },
+                          "job": {
+                            "$ref": "#/components/schemas/JobSnapshot"
+                          },
+                          "record": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "path",
+                          "type",
+                          "job",
+                          "record"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "jobs",
+                  "pathEditor",
+                  "compaction",
+                  "agents",
+                  "bash",
+                  "aborted",
+                  "name",
+                  "levels",
+                  "cwd",
+                  "home",
+                  "queue",
+                  "dialogs",
+                  "statuses",
+                  "life",
+                  "view"
+                ]
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "flush"
+              },
+              "id": {
+                "type": "number"
+              },
+              "bytes": {
+                "type": "number"
+              },
+              "t": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "bytes",
+              "t"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "reload"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "job-reset"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              },
+              "data": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "view",
+              "epoch",
+              "start",
+              "end",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "job-append"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "start": {
+                "type": "number"
+              },
+              "data": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "view",
+              "epoch",
+              "start",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "view_gone"
+              },
+              "view": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "view",
+              "parent"
+            ]
+          }
+        ]
+      },
+      "Patch": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "patch"
+          },
+          "seq": {
+            "type": "number"
+          },
+          "baseRevision": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "index": {
+                      "type": "number"
+                    },
+                    "block": {
+                      "$ref": "#/components/schemas/Block"
+                    }
+                  },
+                  "required": [
+                    "index",
+                    "block"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "index": {
+                      "type": "number"
+                    },
+                    "suffix": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "index",
+                    "suffix"
+                  ]
+                }
+              ]
+            }
+          },
+          "final": {
+            "type": "boolean"
+          },
+          "stop": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "ended": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "type",
+          "seq",
+          "baseRevision",
+          "revision",
+          "blocks",
+          "final",
+          "stop",
+          "error"
+        ]
+      },
+      "PostTarget": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "topic"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            },
+            "required": [
+              "type",
+              "topic"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "name"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ]
+          }
+        ]
+      },
+      "PromptCompletion": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "prompt"
+          },
+          "from": {
+            "type": "number"
+          },
+          "to": {
+            "type": "number"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompletionOption"
+            }
+          }
+        },
+        "required": [
+          "type",
+          "from",
+          "to",
+          "options"
+        ]
+      },
+      "PromptMode": {
+        "enum": [
+          "prompt",
+          "follow_up"
+        ]
+      },
+      "PromptResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "disposition": {
+                "const": "handled"
+              },
+              "action": {
+                "$ref": "#/components/schemas/CommandAction"
+              },
+              "row": {
+                "type": "boolean"
+              },
+              "token": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "disposition",
+              "action",
+              "row"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "disposition": {
+                "enum": [
+                  "started",
+                  "queued"
+                ]
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          }
+        ]
+      },
+      "QueuedPrompt": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            }
+          },
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "attachments"
+        ]
+      },
+      "RecordState": {
+        "enum": [
+          "blocked",
+          "done",
+          "error",
+          "idle",
+          "working"
+        ]
+      },
+      "Ref": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "number"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "part": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "seq",
+          "revision"
+        ]
+      },
+      "Relation": {
+        "enum": [
+          "child",
+          "descendant",
+          "parent",
+          "sibling",
+          "sibling_descendant"
+        ]
+      },
+      "RunsReply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "epoch": {
+                "type": "string"
+              },
+              "type": {
+                "const": "details"
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "$ref": "#/components/schemas/Ref"
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Step"
+                      }
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "steps"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "epoch",
+              "type",
+              "groups"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "epoch": {
+                "type": "string"
+              },
+              "type": {
+                "const": "find"
+              },
+              "counts": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "epoch",
+              "type",
+              "counts"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "epoch": {
+                "type": "string"
+              },
+              "type": {
+                "const": "copy"
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "seq": {
+                        "type": "number"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "seq",
+                      "text"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "epoch",
+              "type",
+              "groups"
+            ]
+          }
+        ]
+      },
+      "RunsRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "refs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              },
+              "type": {
+                "const": "details"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "topic": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TopicId"
+                  },
+                  {
+                    "const": "all"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "refs",
+              "type",
+              "epoch"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "refs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              },
+              "type": {
+                "const": "find"
+              },
+              "query": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "topic": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TopicId"
+                  },
+                  {
+                    "const": "all"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "refs",
+              "type",
+              "query",
+              "epoch"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "refs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              },
+              "type": {
+                "const": "copy"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "topic": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TopicId"
+                  },
+                  {
+                    "const": "all"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "refs",
+              "type",
+              "epoch"
+            ]
+          }
+        ]
+      },
+      "SeenTime": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "topic",
+          "at"
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionRow": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "firstMessage": {
+            "type": "string"
+          },
+          "modified": {
+            "type": "number"
+          },
+          "messageCount": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "path",
+          "id",
+          "cwd",
+          "firstMessage",
+          "modified",
+          "messageCount"
+        ]
+      },
+      "SessionScope": {
+        "enum": [
+          "current",
+          "all"
+        ]
+      },
+      "SessionStats": {
+        "type": "object",
+        "properties": {
+          "sessionFile": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "userMessages": {
+            "type": "number"
+          },
+          "assistantMessages": {
+            "type": "number"
+          },
+          "toolCalls": {
+            "type": "number"
+          },
+          "toolResults": {
+            "type": "number"
+          },
+          "totalMessages": {
+            "type": "number"
+          },
+          "tokens": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "number"
+              },
+              "output": {
+                "type": "number"
+              },
+              "cacheRead": {
+                "type": "number"
+              },
+              "cacheWrite": {
+                "type": "number"
+              },
+              "total": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "input",
+              "output",
+              "cacheRead",
+              "cacheWrite",
+              "total"
+            ]
+          },
+          "cost": {
+            "type": "number"
+          },
+          "contextUsage": {
+            "type": "object",
+            "properties": {
+              "tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "contextWindow": {
+                "type": "number"
+              },
+              "percent": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "tokens",
+              "contextWindow",
+              "percent"
+            ]
+          }
+        },
+        "required": [
+          "sessionId",
+          "userMessages",
+          "assistantMessages",
+          "toolCalls",
+          "toolResults",
+          "totalMessages",
+          "tokens",
+          "cost"
+        ]
+      },
+      "ShellCompletion": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "shell"
+          },
+          "from": {
+            "type": "number"
+          },
+          "to": {
+            "type": "number"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "insert": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "insert"
+              ]
+            }
+          },
+          "common": {
+            "type": "string"
+          },
+          "more": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "type",
+          "from",
+          "to",
+          "options",
+          "common",
+          "more"
+        ]
+      },
+      "Source": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "item"
+              },
+              "seq": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "seq"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "block"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "index": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "seq",
+              "index"
+            ]
+          }
+        ]
+      },
+      "Stages": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "received": {
+            "type": "number"
+          },
+          "visibility": {
+            "enum": [
+              "visible",
+              "hidden"
+            ]
+          },
+          "request": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "number"
+              },
+              "fired": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "at",
+              "fired"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "received",
+          "visibility"
+        ]
+      },
+      "Step": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "kind": {
+            "enum": [
+              "thinking",
+              "output",
+              "tool",
+              "post",
+              "agent",
+              "job",
+              "notice"
+            ]
+          },
+          "tool": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "labelKind": {
+            "$ref": "#/components/schemas/StepLabel"
+          },
+          "level": {
+            "enum": [
+              "warning",
+              "error"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "delta": {
+            "type": "object",
+            "properties": {
+              "added": {
+                "type": "number"
+              },
+              "removed": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "added",
+              "removed"
+            ]
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "time": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "at"
+                  },
+                  "at": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "at"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "span"
+                  },
+                  "start": {
+                    "type": "number"
+                  },
+                  "ms": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "start"
+                ]
+              }
+            ]
+          },
+          "final": {
+            "type": "boolean"
+          },
+          "post": {
+            "$ref": "#/components/schemas/PostTarget"
+          },
+          "job": {
+            "$ref": "#/components/schemas/JobRef"
+          },
+          "agent": {
+            "type": "object",
+            "properties": {
+              "direction": {
+                "enum": [
+                  "in",
+                  "out"
+                ]
+              },
+              "ref": {
+                "$ref": "#/components/schemas/AgentRef"
+              },
+              "relation": {
+                "$ref": "#/components/schemas/Relation"
+              }
+            },
+            "required": [
+              "direction",
+              "ref"
+            ]
+          },
+          "file": {
+            "type": "boolean"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImageRef"
+            }
+          },
+          "large": {
+            "type": "boolean"
+          },
+          "body": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "style": {
+                "enum": [
+                  "output",
+                  "plain"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "style"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepPart"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "source",
+          "kind",
+          "label",
+          "labelKind",
+          "detail",
+          "failed",
+          "aborted",
+          "live",
+          "time",
+          "final",
+          "file",
+          "images",
+          "large",
+          "parts"
+        ]
+      },
+      "StepLabel": {
+        "enum": [
+          "name",
+          "command",
+          "path",
+          "plain",
+          "agent",
+          "job",
+          "post",
+          "notice"
+        ]
+      },
+      "StepPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "notice"
+              },
+              "row": {
+                "$ref": "#/components/schemas/NoticeData"
+              }
+            },
+            "required": [
+              "kind",
+              "row"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "redacted",
+                  "command",
+                  "cut",
+                  "head",
+                  "agent",
+                  "prose"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "cwd"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "diff"
+              },
+              "text": {
+                "type": "string"
+              },
+              "change": {
+                "enum": [
+                  "ctx",
+                  "del",
+                  "add"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "text",
+              "change"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "log"
+              },
+              "job": {
+                "$ref": "#/components/schemas/JobRef"
+              }
+            },
+            "required": [
+              "kind",
+              "job"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "result"
+              },
+              "text": {
+                "type": "string"
+              },
+              "note": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "text",
+              "note"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "job"
+              },
+              "job": {
+                "$ref": "#/components/schemas/JobRef"
+              },
+              "text": {
+                "type": "string"
+              },
+              "facts": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "job",
+              "text",
+              "facts"
+            ]
+          }
+        ]
+      },
+      "Summary": {
+        "type": "object",
+        "properties": {
+          "span": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ]
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "failed",
+          "aborted"
+        ]
+      },
+      "Text": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "cut": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "text",
+          "cut"
+        ]
+      },
+      "ThinkingLevel": {
+        "enum": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "ToolResult": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "cut": {
+            "type": "number"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImageRef"
+            }
+          }
+        },
+        "required": [
+          "text",
+          "cut",
+          "images"
+        ]
+      },
+      "ToolState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "running"
+              },
+              "result": {
+                "$ref": "#/components/schemas/ToolResult"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "done"
+              },
+              "result": {
+                "$ref": "#/components/schemas/ToolResult"
+              },
+              "error": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "type",
+              "result",
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "not_run"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "Topic": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "record": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "number"
+          },
+          "colour": {
+            "$ref": "#/components/schemas/Colour"
+          }
+        },
+        "required": [
+          "id",
+          "archived",
+          "colour"
+        ]
+      },
+      "TopicChild": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "job"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RecordState"
+          },
+          "started": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "view",
+          "kind",
+          "name",
+          "state"
+        ]
+      },
+      "TopicId": {
+        "type": "string"
+      },
+      "ViewEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "agent",
+              "job"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type"
+        ]
+      },
+      "WireItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FullItem"
+          },
+          {
+            "$ref": "#/components/schemas/Work"
+          },
+          {
+            "$ref": "#/components/schemas/Digest"
+          }
+        ]
+      },
+      "Work": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "final": {
+                "const": true
+              },
+              "kind": {
+                "const": "work"
+              },
+              "id": {
+                "type": "number"
+              },
+              "through": {
+                "type": "number"
+              },
+              "role": {
+                "enum": [
+                  "work",
+                  "terminal"
+                ]
+              },
+              "summary": {
+                "$ref": "#/components/schemas/Summary"
+              },
+              "posts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "topic": {
+                      "$ref": "#/components/schemas/TopicId"
+                    },
+                    "span": {
+                      "type": "object",
+                      "properties": {
+                        "start": {
+                          "type": "number"
+                        },
+                        "end": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "start",
+                        "end"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "topic"
+                  ]
+                }
+              },
+              "ended": {
+                "type": "number"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "seq",
+              "at",
+              "revision",
+              "final",
+              "kind",
+              "id",
+              "through",
+              "role"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "final": {
+                "const": true
+              },
+              "kind": {
+                "const": "work"
+              },
+              "id": {
+                "type": "number"
+              },
+              "through": {
+                "type": "number"
+              },
+              "role": {
+                "enum": [
+                  "start",
+                  "input",
+                  "report"
+                ]
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "summary": {
+                "$ref": "#/components/schemas/Summary"
+              }
+            },
+            "required": [
+              "seq",
+              "at",
+              "revision",
+              "final",
+              "kind",
+              "id",
+              "through",
+              "role",
+              "summary"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "final": {
+                "const": true
+              },
+              "kind": {
+                "const": "work"
+              },
+              "id": {
+                "type": "number"
+              },
+              "through": {
+                "type": "number"
+              },
+              "role": {
+                "const": "mixed"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "text"
+                        },
+                        "index": {
+                          "type": "number"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "index",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "const": "work"
+                        },
+                        "index": {
+                          "type": "number"
+                        },
+                        "summary": {
+                          "$ref": "#/components/schemas/Summary"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "index",
+                        "summary"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "error": {
+                "type": "string"
+              },
+              "ended": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "seq",
+              "at",
+              "revision",
+              "final",
+              "kind",
+              "id",
+              "through",
+              "role",
+              "parts"
+            ]
+          }
+        ]
+      },
+      "WriteSource": {
+        "anyOf": [
+          {
+            "enum": [
+              "ResizeObserver",
+              "animationend",
+              "frame",
+              "key",
+              "other",
+              "pointer",
+              "scroll"
+            ]
+          },
+          {
+            "enum": [
+              "apply:flush",
+              "apply:hello",
+              "apply:item",
+              "apply:job-append",
+              "apply:job-reset",
+              "apply:patch",
+              "apply:reload",
+              "apply:reset",
+              "apply:resume",
+              "apply:state",
+              "apply:unread",
+              "apply:view_gone"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

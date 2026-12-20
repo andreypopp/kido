@@ -463,7 +463,7 @@ test('a child can answer a startup dialog before it selects a deferred model', a
   const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
   const dialog = (await child.until(ofType('state', record => record.dialogs.some(dialog => dialog.method === 'confirm')))).dialogs[0];
   assert.ok(dialog);
-  assert.equal((await child.call('dialog', { id: dialog.id, confirmed: true })).status, 200);
+  assert.equal((await child.call('dialog', { id: dialog.id, type: 'confirmed', confirmed: true })).status, 200);
   const ready = await child.until(ofType('state', record => record.life.type === 'ready'));
   assert.deepEqual([ready.model?.provider, ready.model?.id, ready.thinking], ['deferred', 'late-model', 'high']);
 });

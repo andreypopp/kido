@@ -274,7 +274,7 @@ const transcript = createTranscript({
   async openPath(code, seq, attachment) {
     const origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
     try {
-      const result = await calls.editorPath({ sessionId, view: origin, ...(attachment ? { attachment } : { text: code.textContent ?? '' }) }, callSignal());
+      const result = await calls.editorPath({ sessionId, view: origin, ...(attachment ? { type: 'attachment', attachment } as const : { type: 'text', text: code.textContent ?? '' } as const) }, callSignal());
       if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
       if (result.type === 'opened') window.ko?.focus?.(result.pane);
       else if (result.type === 'preview') preview(url(pathPreview, { sessionId, view: origin }, result.token), code, 'file', composerFocus);
@@ -1753,7 +1753,7 @@ async function sessionCommand(kind: 'resume' | 'new') {
   const action = new AbortController(); sessionAction = action;
   sessionPicker = 'confirm';
   sessionAnswer = async (_id, value) => {
-    if ('cancelled' in value) { closeSessions(); return true; }
+    if (value.type === 'cancelled') { closeSessions(); return true; }
     if (action.signal.aborted) return true;
     try {
       if (!action.signal.aborted) await continueSession();

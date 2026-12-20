@@ -912,7 +912,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   evaluate('state={...state,pathEditor:true};put({...transcript.store.items.get(0),revision:1})');
   assert.equal(evaluate(path + ".classList.contains('ko-path-open')"), true);
   await evaluate(`(async()=>{const code=${path};code.closest=()=>rowOf(0);const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
-  assert.deepEqual(requests.at(-1), { path: '/editorPath', body: { sessionId: 's', view: 'root', attachment: { seq: 0, index: 0 } } });
+  assert.deepEqual(requests.at(-1), { path: '/editorPath', body: { sessionId: 's', view: 'root', type: 'attachment', attachment: { seq: 0, index: 0 } } });
 });
 
 const pageSources = new Map<string, string>();
@@ -2855,8 +2855,8 @@ test('questions project method, detail, expiry and queued requests and send scop
   assert.equal(question.placeholder, 'Answer');
   assert.equal(question.expires, 1700000017000);
   assert.deepEqual(question.queued, {count:1,next:'Next'});
-  assert.equal(await evaluate("window.questionActions.answer('q',{value:'typed'})"), true);
-  assert.deepEqual(requests, [['/dialog',{sessionId:'s',id:'q',value:'typed'}]]);
+  assert.equal(await evaluate("window.questionActions.answer('q',{type:'value',value:'typed'})"), true);
+  assert.deepEqual(requests, [['/dialog',{sessionId:'s',id:'q',type:'value',value:'typed'}]]);
 });
 
 test('built-in results keep attachments and open the requested picker', async () => {
@@ -3066,7 +3066,7 @@ test('a late startup choice refusal does not reopen Sessions over the winner', a
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
   const app = await page(), evaluate = app.repl();
   await evaluate("state={...state,life:{type:'ready'},sessionId:'old',turn:{since:0,from:0,topics:[]}};sessionCommand('resume')");
-  await evaluate("window.questionActions.answer('switch',{cancelled:true})");
+  await evaluate("window.questionActions.answer('switch',{type:'cancelled'})");
   assert.equal(evaluate('window.questionShown'), undefined);
   assert.equal(app.context.document.activeElement, app.prompt());
   evaluate("globalThis.sent=[];send=async (binding,mode)=>sent.push(mode)");
@@ -3125,7 +3125,7 @@ test('resume consumes only command text and confirms before opening the picker',
   assert.deepEqual(requests, ['/prompt']);
   assert.equal(evaluate('window.questionShown.title'), 'Switch session?');
   assert.equal(app.elements.get('field')?.inert, true);
-  void evaluate("window.questionActions.answer('switch',{confirmed:true})");
+  void evaluate("window.questionActions.answer('switch',{type:'confirmed',confirmed:true})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/prompt', '/sessionsList']);
   assert.equal(evaluate('draft.files[0].id'), 'draft');
@@ -3138,7 +3138,7 @@ test('session confirmation opens the picker without page-owned aborts', async ()
     evaluate(`state={...state,life:{type:'ready'},turn:${working ? '{since:0,from:0}' : 'undefined'},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
     assert.equal(evaluate('window.questionShown.detail'), working ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.');
     assert.deepEqual(requests, []);
-    void evaluate("window.questionActions.answer('switch',{confirmed:true})");
+    void evaluate("window.questionActions.answer('switch',{type:'confirmed',confirmed:true})");
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(requests, ['/sessionsList']);
   }
@@ -3172,7 +3172,7 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
     calls.push(path ?? '');
     return new Promise<object>(resolve => { release = () => resolve({}); });
   };
-  const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
+  const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{type:'cancelled'}:{type:'confirmed',confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['/sessionsNew']); assert.equal(saved.closed(), true);

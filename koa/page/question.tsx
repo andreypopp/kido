@@ -5,11 +5,11 @@ import { listKey } from '../../webview/ui/list-key.ts';
 import { List } from '../../webview/ui/list.tsx';
 import { LineField } from '../../webview/ui/line-field.tsx';
 import { TextButton } from '../../webview/ui/text-button.tsx';
+import type { DialogAnswer } from '../koa-records.ts';
 
 type Question = { id: string; title: string; detail?: string; expires?: number; queued?: { count: number; next: string }; whilePending: 'locked' | 'cancel'; submit?: string }
   & ({ method: 'select'; options: readonly string[] } | { method: 'confirm' | 'close' } | { method: 'input'; placeholder: string } | { method: 'editor'; prefill: string });
-type Answer = { cancelled: true } | { confirmed: true } | { value: string };
-type Actions = { answer(id: string, value: Answer): Promise<boolean> };
+type Actions = { answer(id: string, value: DialogAnswer): Promise<boolean> };
 
 function QuestionView({ question, actions }: { question: Question; actions: Actions }) {
   const [marked, setMarked] = useState(0);
@@ -27,7 +27,7 @@ function QuestionView({ question, actions }: { question: Question; actions: Acti
   const answer = async (cancelled: boolean) => {
     if (sending.current && (!cancelled || question.whilePending === 'locked')) return;
     sending.current = true; setPending(true);
-    const result: Answer = cancelled ? { cancelled: true } : question.method === 'confirm' || question.method === 'close' ? { confirmed: true } : { value: question.method === 'select' ? question.options[marked] ?? '' : value };
+    const result: DialogAnswer = cancelled ? { type: 'cancelled' } : question.method === 'confirm' || question.method === 'close' ? { type: 'confirmed', confirmed: true } : { type: 'value', value: question.method === 'select' ? question.options[marked] ?? '' : value };
     if (!await actions.answer(question.id, result)) { sending.current = false; setPending(false); }
   };
   return <form ref={ref} className="koa-question" tabIndex={-1} onSubmit={event => { event.preventDefault(); void answer(false); }} onKeyDownCapture={event => {

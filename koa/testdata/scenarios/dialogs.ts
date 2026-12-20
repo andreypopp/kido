@@ -38,16 +38,16 @@ const nextResetOf1ItemsFourth = (dir: string): Step => (next([
   { type: "patch", seq: 1, baseRevision: 4, revision: 5, blocks: [{ index: 0, block: toolReadScriptsReleaseSh }], final: false, stop: "toolUse", error: "", ended: 1794177120000 },
 ]));
 
-const dialogStep = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000001", value: "0.31.1 · 20857320" }) }, before: [
+const dialogStep = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000001", type: "value", value: "0.31.1 · 20857320" }) }, before: [
     { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000002", title: "Force-push main?", method: "confirm", message: "origin/main moves from 20857320 to 88bdb070. Other clones need a reset." }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ], reply: { json: {} } }));
 
-const dialogStepSecond = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000002", confirmed: true }) }, reply: { json: {} }, after: [
+const dialogStepSecond = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000002", type: "confirmed", confirmed: true }) }, reply: { json: {} }, after: [
     { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
     { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000003", title: "Version for the tap", method: "input", placeholder: "0.32.0", timeout: 49000, expires: 1794177169000 }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ] }));
 
-const dialogStepThird = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000003", value: "0.32.0" }) }, reply: { json: {} }, after: [
+const dialogStepThird = (dir: string): Step => (expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000003", type: "value", value: "0.32.0" }) }, reply: { json: {} }, after: [
     { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
     { ...stateIdle(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000004", title: "Release notes", method: "editor", prefill: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }], context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
   ] }));
@@ -122,7 +122,7 @@ export const scenarios: Scenarios = {
       dialogStep(dir),
       dialogStepSecond(dir),
       dialogStepThird(dir),
-      expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000004", value: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }) }, reply: { json: {} }, after: [
+      expect({ on: { fn: "dialog", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", id: "00000000-0000-4000-8000-000000000004", type: "value", value: "## 0.32\n\n- The sidebar shows status at the right and folds children\n- A program can show a webview page in its pane" }) }, reply: { json: {} }, after: [
           { ...stateIdle(dir), context: { tokens: 87972, window: 200000, percent: 43.986 }, turn: { since: 1794177120000, from: 0, topics: [] } },
           { type: "patch", seq: 1, baseRevision: 5, revision: 6, blocks: [{ index: 1, block: toolReleaseSecond }], final: true, stop: "toolUse", error: "", ended: 1794177120000 },
           { type: "item", item: { seq: 1, revision: 7, at: 1794177120000, final: true, kind: "assistant", blocks: blocksSixth, stop: "toolUse", error: "", ended: 1794177120000 } },

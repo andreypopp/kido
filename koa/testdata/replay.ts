@@ -97,7 +97,7 @@ const mismatch = (response: ServerResponse, text: string) => { mismatches++; las
 push(open);
 
 async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
-  yield { type: 'hello', process: processId } satisfies PageRecord;
+  yield { type: 'hello', process: processId, schema: 'replay' } satisfies PageRecord;
   const queue = queueFeed(signal);
   try {
     await serial(async () => {

@@ -14,7 +14,7 @@ import { cacheDirectory, checkDir, type BuildFlags } from "./slot.ts";
 
 type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
 type ServerExport = { name: string; kind: Kind; values: number; line: number };
-type ServerModule = { id: string; path: string; exports: ServerExport[] };
+export type ServerModule = { id: string; path: string; exports: ServerExport[] };
 
 const types = fileURLToPath(new URL("./types.ts", import.meta.url));
 
@@ -430,7 +430,7 @@ exec node --enable-source-maps "$share/server.js" "$@"`}
   return assembled.build;
 }
 
-async function withProject<T>(root: string, config: string, use: (project: Sync.Project) => T): Promise<T> {
+export async function withProject<T>(root: string, config: string, use: (project: Sync.Project) => T): Promise<T> {
   const { API } = await import("typescript/unstable/sync");
   const compiler = openCompiler(API, { cwd: root });
   try {
@@ -445,13 +445,22 @@ async function withProject<T>(root: string, config: string, use: (project: Sync.
   } finally { compiler.close(); }
 }
 
+function serverProject(o: AppOptions) {
+  return join(o.runtime === "external" ? join(o.dir, "check") : checkDir(o), "tsconfig.server.json");
+}
+
+export async function appSchema(o: AppOptions, { modules }: AppGraph, name: string) {
+  const { schemaDocument } = await import("./schema.ts");
+  return withProject(o.root, serverProject(o), project => schemaDocument(project, o.root, modules, name));
+}
+
 export async function checkApp(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {
   signal?.throwIfAborted();
-  const dir = o.runtime === "external" ? join(o.dir, "check") : checkDir(o);
+  const serverConfig = serverProject(o);
+  const dir = dirname(serverConfig);
   await mkdir(dir, { recursive: true });
   const generated = join(dir, "check.ts");
   const textTypes = join(dir, "imports.d.ts");
-  const serverConfig = join(dir, "tsconfig.server.json");
   const browserConfig = join(dir, "tsconfig.browser.json");
   const { DiagnosticCategory } = await import("typescript/unstable/sync");
   const source = (path: string) => /\.[cm]?tsx?$/.test(path);

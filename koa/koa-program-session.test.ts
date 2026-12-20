@@ -246,16 +246,16 @@ test("an extension dialog expires at its timeout, and only a valid answer closes
   const select = (await app.until(ofType("state", record => record.dialogs.length === 1), cursor)).dialogs[0];
   assert.ok(select);
   const answer = async (body: object) => app.call("dialog", { id: select.id, ...body });
-  assert.equal((await app.call("dialog", { id: "missing", value: "a" })).status, 500);
-  assert.equal((await answer({ value: "zzz" })).status, 500);
-  assert.equal((await answer({ confirmed: true })).status, 500);
+  assert.equal((await app.call("dialog", { id: "missing", type: "value", value: "a" })).status, 500);
+  assert.equal((await answer({ type: "value", value: "zzz" })).status, 500);
+  assert.equal((await answer({ type: "confirmed", confirmed: true })).status, 500);
   assert.deepEqual(state(app).dialogs.map(dialog => dialog.id), [select.id]);
-  assert.equal((await answer({ value: "b" })).status, 200);
+  assert.equal((await answer({ type: "value", value: "b" })).status, 200);
   await app.until(note("picked:b"));
   const confirm = (await app.until(ofType("state", record => record.dialogs.some(dialog => dialog.method === "confirm")), cursor)).dialogs[0];
   assert.ok(confirm);
-  assert.equal((await app.call("dialog", { id: confirm.id, value: "yes" })).status, 500);
-  assert.equal((await app.call("dialog", { id: confirm.id, confirmed: false })).status, 200);
+  assert.equal((await app.call("dialog", { id: confirm.id, type: "value", value: "yes" })).status, 500);
+  assert.equal((await app.call("dialog", { id: confirm.id, type: "confirmed", confirmed: false })).status, 200);
   await app.until(note("confirmed:false"));
 });
 

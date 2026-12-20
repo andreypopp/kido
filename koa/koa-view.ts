@@ -11,13 +11,12 @@ import { later } from "./koa-timer.ts";
 import { errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { wasQueued, type Agent, type Dialogs } from "./koa-agents.ts";
-import { newestActivityFirst, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type CommandResult } from "./koa-records.ts";
+import { newestActivityFirst, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type CommandResult } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { isInputForm } from './runs.ts';
 
 const FLUSH_MS = 50;
 
-type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Replaced = "new" | "resume" | "fork" | undefined;
@@ -160,7 +159,7 @@ export function createView(options: ViewOptions) {
     for (const timer of dialogTimers.values()) clearTimeout(timer);
     dialogTimers.clear();
     state.dialogs = [];
-    for (const resolve of pending.values()) resolve({ cancelled: true });
+    for (const resolve of pending.values()) resolve({ type: 'cancelled' });
     pending.clear();
   };
   const running = () => !stopping() && life.type === "ready";
@@ -401,14 +400,14 @@ export function createView(options: ViewOptions) {
   };
   let switchingUI: (() => void)[] | undefined;
   const ui = (run: () => void) => { if (switchingUI) switchingUI.push(run); else run(); };
-  const removeDialog = (id: string, answer: DialogAnswer = { cancelled: true }) => {
+  const removeDialog = (id: string, answer: DialogAnswer = { type: 'cancelled' }) => {
     clearTimeout(dialogTimers.get(id)); dialogTimers.delete(id);
     state.dialogs = state.dialogs.filter(dialog => dialog.id !== id);
     const resolve = pending.get(id); pending.delete(id); resolve?.(answer);
     status(root.value, root.message); publish(true);
   };
   const dialog = <T,>(build: (id: string, timing: { timeout?: number; expires?: number }) => Dialog, opts: { signal?: AbortSignal; timeout?: number } | undefined, map: (answer: DialogAnswer) => T): Promise<T> => new Promise(resolve => {
-    if (opts?.signal?.aborted || stopping()) { resolve(map({ cancelled: true })); return; }
+    if (opts?.signal?.aborted || stopping()) { resolve(map({ type: 'cancelled' })); return; }
     const id = randomUUID(), timeout = opts?.timeout;
     const abort = () => removeDialog(id);
     pending.set(id, answer => { opts?.signal?.removeEventListener("abort", abort); resolve(map(answer)); });
@@ -417,11 +416,11 @@ export function createView(options: ViewOptions) {
     if (timeout !== undefined) dialogTimers.set(id, later(() => removeDialog(id), timeout));
     status(root.value, root.message); publish(true);
   });
-  const text = (answer: DialogAnswer) => "value" in answer ? answer.value : undefined;
+  const text = (answer: DialogAnswer) => answer.type === "value" ? answer.value : undefined;
   const dialogApi: Dialogs = {
     select: (title, choices, opts) => dialog((id, timing) => ({ id, title, method: "select", options: choices, ...timing }), opts, text),
     input: (title, placeholder, opts) => dialog((id, timing) => ({ id, title, method: "input", placeholder, ...timing }), opts, text),
-    confirm: (title, message, opts) => dialog((id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => "confirmed" in answer && answer.confirmed),
+    confirm: (title, message, opts) => dialog((id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => answer.type === "confirmed" && answer.confirmed),
     editor: (title, prefill) => dialog(id => ({ id, title, method: "editor", prefill }), undefined, text),
     notify: (message, type) => ui(() => feed.notify(message, type ?? "info")),
     setStatus: (key, value) => ui(() => { if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); }),
