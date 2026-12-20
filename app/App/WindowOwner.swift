@@ -68,6 +68,14 @@ class OwnerWindow: NSWindow {
             DispatchQueue.main.async(execute: repaint)
         }
     }
+    private static let menuObservers = [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
+            let phase = notification.name == NSMenu.didBeginTrackingNotification ? "begin" : "end"
+            MainActor.assumeIsolated {
+                note("menu tracking \(phase) key=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none")")
+            }
+        }
+    }
     static var focusedPane: PaneView? { PaneView.owner(inputWindow?.firstResponder) }
     var isInputWindow: Bool { Self.inputWindow === self }
     override convenience init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
@@ -80,6 +88,7 @@ class OwnerWindow: NSWindow {
         #endif
         _ = Self.keyObserver
         _ = Self.resignObserver
+        _ = Self.menuObservers
     }
     #if KIDO_VISUAL || KIDO_STRESS
     func testInput(_ input: Bool) {
@@ -92,6 +101,9 @@ class OwnerWindow: NSWindow {
         pendingResign = nil
         let previousWindow = keyWindow, previousInput = inputWindow
         keyWindow = window
+        if previousWindow !== window {
+            note("key window changed class=\(window.map { String(describing: type(of: $0)) } ?? "none") kido=\(inputWindow != nil)")
+        }
         if previousInput !== inputWindow || inputWindow != nil && (previousWindow === previousInput) != (keyWindow === inputWindow) { repaintFocus() }
     }
     private static func repaintFocus() {

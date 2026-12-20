@@ -85,6 +85,180 @@ import XCTest
         try check(view.browser, dir, chrome)
     }
 
+    private func webviewOwner(split: Bool = false) throws -> WindowOwner {
+        let dir = try stateDir(), socket = dir + "/document.sock"
+        let document = try DocumentServer(path: socket, reply: .success)
+        try document.start()
+        addTeardownBlock { document.stop() }
+        _ = try server(at: dir)
+        let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
+        let page = #"{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}"#
+        let terminal = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        let tree = split ? #"{"split":"v","children":[\#(page),\#(terminal)]}"# : page
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":\#(tree)}]}]}}"#, dir: dir)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
+        addTeardownBlock { @MainActor in owner.close(); board.releaseGlobally() }
+        owner.start()
+        return owner
+    }
+
+    private func pageLoaded(_ owner: WindowOwner) -> Bool {
+        guard let browser = owner.testSession?.pane(PaneID(number: 1))?.webviewView?.browser else { return false }
+        return browser.url != nil && !browser.isHidden && !browser.isLoading
+    }
+
+    func testCreatingFromAWebviewFocusesTheNewTerminal() throws {
+        let owner = try webviewOwner()
+        wait("the page opens in WebKit") { pageLoaded(owner) }
+        let main = try XCTUnwrap(owner.window as? OwnerWindow)
+        let original = PaneID(number: 1)
+        let session = try XCTUnwrap(owner.testSession)
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let newSession = menu.addItem(withTitle: "New Session", action: #selector(WindowOwner.newSession), keyEquivalent: "n")
+        newSession.target = owner
+        let newWindow = menu.addItem(withTitle: "New Window", action: #selector(PaneView.runCommand(_:)), keyEquivalent: "t")
+        newWindow.representedObject = PaneCommand.newWindow(.shell)
+
+        for key in ["t", "+", "n", "Split Down"] {
+            owner.perform(.jump(try XCTUnwrap(owner.projection.placements[original])))
+            wait("the page selection completes") { owner.testModel?.selection.pane == original && owner.testNavigationIdle }
+            main.testInput(true)
+            let pane = try XCTUnwrap(session.pane(original))
+            let browser = try XCTUnwrap(pane.webviewView?.browser)
+            XCTAssertTrue(main.makeFirstResponder(browser))
+            XCTAssertTrue(OwnerWindow.focusedPane === pane)
+            let selected = owner.testSelectedEvents
+            if key == "+" {
+                owner.sidebar.visualNewWindow.performClick(nil)
+            } else if key == "Split Down" {
+                let item = try XCTUnwrap(PaneCommand.menu.submenu?.items.first { $0.title == "Split Down" })
+                pane.runCommand(item)
+            } else {
+                newWindow.target = pane
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                         windowNumber: main.windowNumber, context: nil, characters: key,
+                                                         charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "n" ? 45 : 17))
+                XCTAssertTrue(menu.performKeyEquivalent(with: event))
+            }
+            wait("the selection after \(key) completes") {
+                owner.testSelectedEvents > selected && owner.testNavigationIdle && owner.testModel?.selection.pane != original
+            }
+            let terminal = try XCTUnwrap(session.activePane)
+            XCTAssertEqual(terminal.pane, owner.testModel?.selection.pane)
+            XCTAssertTrue(main.firstResponder === terminal, "\(key): the new terminal is first responder at selection completion")
+            XCTAssertTrue(terminal.visualSurfaceFocused, "\(key): the cursor is solid at selection completion")
+            XCTAssertTrue(terminal.runtimeFocused, "\(key): the pane treatment marks the new terminal as focused")
+            XCTAssertFalse(terminal.shiftedBackground, "\(key): the paper is not shifted at selection completion")
+            XCTAssertFalse(owner.sidebar.list.containsFocus, "\(key): the sidebar does not draw keyboard focus")
+            XCTAssertTrue(owner.sidebar.list.visualRows.contains { $0.focused && $0.target?.pane == terminal.pane },
+                          "\(key): the sidebar marks the new terminal as selected")
+        }
+    }
+
+    private var contextMenuOpened: XCTestExpectation?
+    private var contextMenuMouseUp: NSEvent?
+
+    @objc private func dismissContextMenu(_ note: Notification) {
+        guard let menu = note.object as? NSMenu else { return }
+        contextMenuOpened?.fulfill()
+        if let up = contextMenuMouseUp { NSApp.postEvent(up, atStart: false) }
+        if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+            NSApp.postEvent(escape, atStart: false)
+        }
+        let cancel = Timer(timeInterval: 1, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
+        RunLoop.main.add(cancel, forMode: .eventTracking)
+    }
+
+    func testWebviewContextMenuRestoresPaneFocus() async throws {
+        let owner = try webviewOwner(split: true)
+        let window = try XCTUnwrap(owner.window as? OwnerWindow)
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            MainActor.assumeIsolated { pageLoaded(owner) && NSApp.keyWindow === window && window.isKeyWindow }
+        }, object: nil)
+        await fulfillment(of: [ready], timeout: 5)
+        let page = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1)))
+        let browser = try XCTUnwrap(page.webviewView?.browser)
+        let terminal = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 2)))
+        XCTAssertTrue(window.makeFirstResponder(browser))
+        XCTAssertTrue(OwnerWindow.keyWindow === window)
+        _ = try await browser.evaluateJavaScript("""
+            document.body.style.margin = '0';
+            document.body.innerHTML = '<div draggable="true" style="height:100vh;display:grid;place-items:center"><span>Topic</span></div>';
+            const topic = document.querySelector('div');
+            topic.addEventListener('mousedown', ev => { if (ev.button === 2) window.topicRightClick = true; });
+            topic.addEventListener('dragstart', ev => {
+                window.topicDragStarted = true;
+                ev.dataTransfer.effectAllowed = 'move';
+                ev.dataTransfer.setData('text/plain', 'topic');
+            });
+            """)
+
+        func centerOf(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+        let topic = centerOf(browser)
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                                            pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0))
+        }
+        func click(_ view: NSView) throws {
+            let point = centerOf(view)
+            NSApp.sendEvent(try event(.mouseMoved, at: point))
+            NSApp.postEvent(try event(.leftMouseUp, at: point), atStart: true)
+            NSApp.postEvent(try event(.leftMouseDown, at: point), atStart: true)
+            let down = try XCTUnwrap(NSApp.nextEvent(matching: .leftMouseDown, until: Date(), inMode: .default, dequeue: true))
+            NSApp.sendEvent(down)
+            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(up) }
+        }
+        let opened = expectation(description: "WebKit opens its context menu")
+        let closed = expectation(description: "WebKit closes its context menu")
+        let center = NotificationCenter.default
+        contextMenuOpened = opened
+        contextMenuMouseUp = try event(.rightMouseUp, at: topic)
+        center.addObserver(self, selector: #selector(dismissContextMenu(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        let end = center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in closed.fulfill() }
+        defer {
+            center.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+            center.removeObserver(end)
+            contextMenuOpened = nil
+            contextMenuMouseUp = nil
+        }
+        NSApp.postEvent(try event(.rightMouseDown, at: topic), atStart: true)
+        await fulfillment(of: [opened, closed], timeout: 5)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+
+        XCTAssertTrue(OwnerWindow.keyWindow === window, "key window after the WebKit menu closes: \(String(describing: OwnerWindow.keyWindow)) (AppKit: \(String(describing: NSApp.keyWindow)))")
+        XCTAssertTrue(OwnerWindow.inputWindow === window)
+        let view = try XCTUnwrap(owner.shownWindow.flatMap { owner.testSession?.windows[$0] })
+        XCTAssertFalse(view.visualPaneDragging)
+        let rightClick = try await browser.evaluateJavaScript("window.topicRightClick === true") as? Bool
+        XCTAssertEqual(rightClick, true, "the right-click reached the draggable topic")
+        try click(terminal)
+        XCTAssertTrue(window.firstResponder === terminal)
+        XCTAssertTrue(terminal.visualSurfaceFocused, "the terminal has a solid cursor after the WebKit menu closes")
+        XCTAssertFalse(terminal.shiftedBackground, "the terminal has pure paper after the WebKit menu closes")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { owner.testModel?.selection.pane == terminal.pane && owner.testNavigationIdle }
+        }, object: nil)
+        await fulfillment(of: [selected], timeout: 5)
+        try click(browser)
+        XCTAssertTrue(OwnerWindow.focusedPane === page)
+        XCTAssertFalse(page.shiftedBackground, "the refocused page has pure paper")
+        XCTAssertFalse(terminal.visualSurfaceFocused, "the terminal loses surface focus when the page is clicked")
+        let dragStarted = try await browser.evaluateJavaScript("window.topicDragStarted === true") as? Bool
+        XCTAssertFalse(view.visualPaneDragging)
+        XCTAssertEqual(dragStarted, false, "right-clicking the topic does not start a drag")
+    }
+
     func testKodiffHighlightsInModuleWorker() throws { try checkKodiffWorker(pageOnly: false) }
 
     func testKodiffPagePaneHighlightsWorkingTree() throws { try checkKodiffWorker(pageOnly: true) }
