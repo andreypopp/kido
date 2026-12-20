@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
+import { topicLabel, topicMark, createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
@@ -86,6 +86,38 @@ test('a hold keeps a just-archived row visible until the hold ends', () => {
   assert.match(markup, />show 3 more</);
 });
 
+for (const inbox of [false, true]) {
+  test(`a restored topic joins its day group during an ${inbox ? 'Inbox visit' : 'active pointer hold'}`, () => {
+    const order = createTopicOrder();
+    const today = row('today'), early = row('early', { at: new Date(2026, 11, 10, 8).getTime() });
+    const late = row('late', { at: new Date(2026, 11, 10, 15).getTime() });
+    const archived = row('archived', { archived: true });
+    const restored = row('restored', { archived: true, at: new Date(2026, 11, 10, 12).getTime() });
+    order.rows([today, late, early, archived, restored], undefined, undefined, undefined, now, inbox ? ['today', 'late', 'early'] : undefined);
+    if (!inbox) order.hold({}, true);
+    for (let render = 0; render < 2; render += 1) {
+      const result = order.rows([today, { ...restored, archived: false }, late, early, archived],
+        undefined, undefined, undefined, now, inbox ? ['today', 'late', 'restored', 'early'] : undefined);
+      assert.deepEqual(result.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
+        [undefined, ['today']], ['Yesterday', ['late', 'restored', 'early']],
+      ]);
+      assert.equal(result.archive, 4);
+      assert.deepEqual(result.shown.slice(result.archive).map(({ row }) => row.id), ['archived']);
+    }
+  });
+}
+
+test('new topics join the end of their held day group or start a group in day order', () => {
+  const order = createTopicOrder(), today = row('today'), older = row('older', { at: new Date(2026, 11, 9, 9).getTime() });
+  order.rows([today, older], undefined, undefined, undefined, now);
+  order.hold({}, true);
+  const result = order.rows([row('new-today', { at: undefined }), row('new-yesterday', { at: new Date(2026, 11, 10, 12).getTime() }), today, older],
+    undefined, undefined, undefined, now);
+  assert.deepEqual(result.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
+    [undefined, ['today', 'new-today']], ['Yesterday', ['new-yesterday']], ['9 Dec', ['older']],
+  ]);
+});
+
 test('a hold does not freeze exceptions that appear during it', () => {
   const order = createTopicOrder(), holder = {}, rows = archive.slice(0, 7);
   order.rows(rows);
@@ -95,7 +127,7 @@ test('a hold does not freeze exceptions that appear during it', () => {
   order.rows(rows);
   assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5']);
   order.rows(rows.map(row => row.id === 'a7' ? { ...row, archived: false } : row));
-  assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7']);
+  assert.deepEqual(order.ids(), ['a7', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
   order.rows(rows.slice(0, 6));
   assert.deepEqual(order.ids(), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
   order.rows(rows);
@@ -139,14 +171,11 @@ test('a topic has one mark, by rank, and its time by the day', () => {
 });
 
 test('archived rows go last unless a hold keeps them in place', () => {
-  const ids = (rows: TopicRow[], held?: string[]) => topicOrder(rows, held).map(item => item.id);
-  assert.deepEqual(ids([row('x', { archived: true }), row('b'), row('a')]), ['b', 'a', 'x']);
-  assert.deepEqual(ids([row('b'), row('a'), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
-  assert.deepEqual(ids([row('b'), row('n'), row('a')], ['a', 'b', 'gone']), ['a', 'b', 'n']);
-  assert.deepEqual(ids([row('b'), row('m'), row('n'), row('a')], ['n', 'a', 'b']), ['n', 'a', 'b', 'm']);
-  assert.deepEqual(ids([row('b'), row('a', { archived: true }), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
-  assert.deepEqual(ids([row('new-live'), row('x', { archived: true }), row('new-archived', { archived: true }), row('a')], ['a', 'x']), ['a', 'new-live', 'x', 'new-archived']);
-  assert.deepEqual(ids([row('a', { archived: true }), row('b'), row('c')], ['a', 'c', 'b']), ['a', 'c', 'b']);
+  const order = createTopicOrder(), a = row('a'), b = row('b'), x = row('x', { archived: true });
+  const ids = (rows: TopicRow[]) => order.rows(rows, undefined, undefined, undefined, now).shown.map(({ row }) => row.id);
+  assert.deepEqual(ids([x, a, b]), ['a', 'b', 'x']);
+  order.hold({}, true);
+  assert.deepEqual(ids([row('new-live'), b, x, { ...a, archived: true }, row('new-archived', { archived: true })]), ['a', 'b', 'new-live', 'x', 'new-archived']);
   assert.equal(topicLabel([row('a'), row('b')]), -1);
   assert.equal(topicLabel([row('a'), row('b', { archived: true }), row('c', { archived: true })]), 1);
   assert.equal(topicLabel([row('a', { archived: true }), row('b'), row('c', { archived: true })]), 2);
@@ -155,12 +184,18 @@ test('archived rows go last unless a hold keeps them in place', () => {
 
 test('a held list gives a provisional topic its slot before the server lists it', () => {
   const order = createTopicOrder(), popup = {};
-  const old = [row('a'), row('b')];
-  order.rows(old); order.hold(popup, true);
-  order.rows([{ type: 'provisional', id: 'new-topic' }, ...old]);
-  assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);
-  order.rows([row('new-topic'), ...old]);
-  assert.deepEqual(order.ids(), ['new-topic', 'a', 'b']);
+  const archived = row('archived', { archived: true, at: new Date(2026, 11, 10, 9).getTime() });
+  order.rows([archived], undefined, undefined, undefined, now);
+  order.hold(popup, true);
+  order.rows([{ type: 'provisional', id: 'new-topic' }, archived], undefined, undefined, undefined, now);
+  assert.deepEqual(order.ids(), ['new-topic', 'archived']);
+  const confirmed = row('new-topic');
+  order.rows([confirmed, archived], undefined, undefined, undefined, now);
+  assert.deepEqual(order.ids(), ['new-topic', 'archived']);
+  const result = order.rows([confirmed, { ...archived, archived: false }], undefined, undefined, undefined, now);
+  assert.deepEqual(result.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
+    [undefined, ['new-topic']], ['Yesterday', ['archived']],
+  ]);
 });
 
 test('a popup transfers its held order to a keyboard walk across two list renders', () => {
@@ -175,12 +210,13 @@ test('a popup transfers its held order to a keyboard walk across two list render
 });
 
 test('release takes the newest supplied activity order without changing the current topic', () => {
-  const before = [row('a'), row('b')];
-  const held = topicOrder(before, undefined).map(item => item.id);
+  const order = createTopicOrder(), holder = {}, before = [row('a'), row('b')];
   const activity = [row('b', { at: 20 }), row('a', { at: 10 })];
-  assert.deepEqual(topicOrder(activity, held).map(item => item.id), ['a', 'b']);
-  assert.deepEqual(topicOrder(activity, undefined).map(item => item.id), ['b', 'a']);
-  const markup = list(activity, 'a');
+  list(before, 'a', 'wide', undefined, order);
+  order.hold(holder, true);
+  assert.deepEqual(names(list(activity, 'a', 'wide', undefined, order)), ['Inbox', 'a', 'b']);
+  order.hold(holder, false);
+  const markup = list(activity, 'a', 'wide', undefined, order);
   assert.ok(markup.indexOf('>b</span>') < markup.indexOf('>a</span>'));
   assert.match(markup, /ko-topic-current[^>]*id="[^"]*2"/);
 });
