@@ -591,8 +591,8 @@ functions do such work.
 ### `koapp run PAGE [args…]`
 
 `koapp run` builds the app and starts it. The words after the page
-go to the app, except for `--ko-watch` and `--ko-external`, which
-`koapp` takes. After `--`, all words go to
+go to the app, except for `koapp`'s own flags (`--ko-watch`,
+`--ko-external`, `--ko-shared`, `--ko-host-file` and `--ko-plugin`). After `--`, all words go to
 the app.
 
 Where the page shows:
@@ -672,3 +672,16 @@ your login shell. The launcher takes the app's arguments and
 
 A build over a running app does not change that app until it
 restarts or calls `refresh()`.
+
+### `--ko-plugin=PATH`
+
+`build`, `check` and `run` take `--ko-plugin=PATH`, also more than
+once. PATH is a module whose default export is one esbuild plugin.
+`koapp` adds the plugins, in the order of the flags, before its own
+plugin of the page's bundle. They do not apply to the server code.
+A plugin can replace modules (`onResolve`), change the options
+(`initialOptions`, for example `minify`) or check the result
+(`onEnd`). A change of the plugin file builds again; under
+`--ko-watch`, it restarts the watch. A change of a file that the
+plugin imports does not. Give the same flags to `check`, `build` and
+`run`: different flags are different builds.

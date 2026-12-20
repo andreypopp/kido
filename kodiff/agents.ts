@@ -4,7 +4,7 @@ import type { components } from "../webview/ko-api.d.ts";
 import { editorFloat } from "../webview/editor-float.ts";
 import { findOnPath } from "../webview/app/path.ts";
 import { createInterface } from "node:readline";
-import type { Agents, AgentRow, Sent } from "./records.ts";
+import type { Agents, AgentRow, DeliveryResult } from "./records.ts";
 
 type Schema = components["schemas"];
 function call(args: string[], input?: string): Promise<{ ok: boolean; output: string; status?: number }> {
@@ -27,7 +27,7 @@ function call(args: string[], input?: string): Promise<{ ok: boolean; output: st
 function leaves(node: Schema["LeafNode"]): string[] {
   return "pane" in node ? [node.pane] : node.children.flatMap(leaves);
 }
-export function agents(from: string | undefined, editorPane?: string) {
+export function agentAccess(from: string | undefined, editorPane?: string) {
   let candidates: Schema["Candidate"][] = [];
   async function openEditor(cwd: string, title: string, argv: string[], kind: "file" | "draft") {
     if (!editorPane) return { type: "refused" as const, message: "Open the editor from a host ko pane." };
@@ -141,7 +141,7 @@ export function agents(from: string | undefined, editorPane?: string) {
         return { type: "agents", rows: [...rows.filter(row => row.window === "this"), ...rows.filter(row => row.window === "other")], ...(nearest ? { nearest } : {}) };
       } catch { candidates = []; return { type: "unavailable", message: "ko returned an invalid agent list." }; }
     },
-    async send(target: string, text: string): Promise<Exclude<Sent, { type: "sent" }> | { type: "sent"; at: number; title: string }> {
+    async send(target: string, text: string): Promise<DeliveryResult | { type: "sent"; at: number; title: string }> {
       const candidate = candidates.find(candidate => candidate.target.pane + (candidate.target.record ? `/${candidate.target.record}` : "") === target);
       if (!from || !candidate) return { type: "refused", message: "This agent is not available. Choose an agent again." };
       const body: Schema["SendPrompt"] = { from, id: randomUUID(), target: candidate.target, text };

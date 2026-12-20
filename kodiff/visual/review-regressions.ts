@@ -3,18 +3,19 @@ import { readKoCalls } from "../testdata/ko.ts";
 import { prepareFileTreeInput } from "@pierre/trees";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { harness, ready } from "./harness.ts";
+import { routeRpc, harness, ready } from "./harness.ts";
+import { rpcRoute } from "../testdata/rpc.ts";
 import { deadline } from "../../koa/visual/deadline.ts";
-import type { State } from "../records.ts";
+
 
 const run = await harness();
 const errors: string[] = [];
 try {
-  const state: State = JSON.parse(await fetch(run.url + "state").then(response => response.text()));
+  const state = await run.state();
   if (state.input.type !== "diff" || state.input.source.type !== "git") throw Error("Missing git input");
   const file = prepareFileTreeInput(state.input.source.entries.map(entry => entry.path), { flattenEmptyDirectories: true }).paths.indexOf("src/block.ts");
   const review = { ...state.review, comments: [{ id: "queued", file, place: { type: "lines", side: "new", first: 50, last: 50 }, text: "Before edit" }] };
-  await fetch(run.url + "review", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: state.revision, review }) });
+  await run.call("review", [state.revision, review]);
   const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(run.url); await ready(page);
@@ -28,7 +29,7 @@ try {
   const held = new Promise<void>(resolve => { release = resolve; });
   let reached = () => {};
   const arrived = new Promise<void>(resolve => { reached = resolve; });
-  await page.route('**/review', async route => { reached(); await held; await route.continue(); });
+  await routeRpc(page, 'review', async route => { reached(); await held; await route.continue(); });
   await page.getByRole('button', { name: 'Save', exact: false }).click(); await deadline('held edit PUT', 5, arrived);
   const expected = `Review of \`HEAD\` in ${state.input.source.directory}\n\n## src/block.ts\n\nLine 50 (new):\n\n\`\`\`diff\n+export const added1 = "needle";\n\`\`\`\n\nAfter queued edit\n`;
   const planPath = join(run.scratch, 'ko-plan.json');
@@ -40,10 +41,10 @@ try {
   const prompt = calls.find(call => call.args.at(-1) === '/prompt');
   assert.ok(prompt);
   assert.equal(JSON.parse(prompt.input).text, expected);
-  const sent: State = JSON.parse(await fetch(run.url + 'state').then(response => response.text()));
+  const sent = await run.state();
   assert.equal(sent.review.comments[0].text, 'After queued edit'); assert.ok(sent.review.comments[0].sent);
   process.stdout.write('PASS queued edit and Send use one review snapshot and exact Markdown\n');
-  await page.unroute('**/review');
+  await page.unroute(rpcRoute('review'));
   const receiver = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
   receiver.on('pageerror', error => errors.push(error.message));
   await receiver.addInitScript('window.ko={}');
@@ -53,17 +54,14 @@ try {
   const contentsArrived = new Promise<void>(resolve => { contentsReached = resolve; });
   const receiverRequests: string[] = [];
   receiver.on('request', request => receiverRequests.push(request.url()));
-  await receiver.route('**/file?*', async route => { contentsReached(); await heldContents; await route.continue(); });
+  await routeRpc(receiver, 'file', async route => { contentsReached(); await heldContents; await route.continue(); });
   await receiver.goto(run.url); await ready(receiver);
   await receiver.waitForFunction("document.getElementById('comments-button').textContent==='Comments 1'");
   await receiver.locator('#diff').focus(); await receiver.keyboard.press('r');
   await receiver.waitForFunction("document.querySelector('#comments-button button').getAttribute('aria-pressed')==='true'");
-  await page.evaluate(async file => {
-    const state = await fetch('/state').then(async response => JSON.parse(await response.text()));
-    await fetch('/review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments: [...state.review.comments, { id: 'remote-context', file, place: { type: 'lines', side: 'new', first: 1, last: 1 }, text: 'Remote context comment' }] } }) });
-  }, file);
+  await run.call("review", [sent.revision, { ...sent.review, comments: [...sent.review.comments, { id: "remote-context", file, place: { type: "lines", side: "new", first: 1, last: 1 }, text: "Remote context comment" }] }]);
   await deadline('remote context load', 5, contentsArrived).catch(async error => {
-    process.stderr.write(JSON.stringify({ receiverRequests, state: await fetch(run.url + 'state').then(response => response.text()), page: await receiver.evaluate("({toast:document.getElementById('toast').textContent,comments:document.getElementById('comments-button').textContent,files:window.kodiff.files.map(f=>({path:f.path,index:f.index}))})") }) + '\n');
+    process.stderr.write(JSON.stringify({ receiverRequests, state: await run.state(), page: await receiver.evaluate("({toast:document.getElementById('toast').textContent,comments:document.getElementById('comments-button').textContent,files:window.kodiff.files.map(f=>({path:f.path,index:f.index}))})") }) + '\n');
     throw error;
   }); releaseContents();
   await receiver.getByText('Remote context comment', { exact: true }).waitFor();
@@ -90,10 +88,10 @@ try {
   const heldAgents = new Promise<void>(resolve => { releaseAgents = resolve; });
   let agentsReached = () => {};
   const agentsArrived = new Promise<void>(resolve => { agentsReached = resolve; });
-  await receiver.route('**/agents', async route => { agentsReached(); await heldAgents; await route.continue(); });
+  await routeRpc(receiver, 'agents', async route => { agentsReached(); await heldAgents; await route.continue(); });
   await receiver.locator('#diff').focus(); await receiver.keyboard.press('S'); await deadline('agent refresh', 5, agentsArrived);
   await receiver.keyboard.press('c'); await receiver.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
-  const refreshed = receiver.waitForResponse(response => response.url().endsWith('/agents')); releaseAgents(); await refreshed;
+  const refreshed = receiver.waitForResponse(rpcRoute("agents")); releaseAgents(); await refreshed;
   await receiver.waitForFunction("document.querySelector('#send-button button[aria-haspopup]').disabled");
   assert.equal(await receiver.getByRole('menu').isVisible(), false);
   await receiver.getByRole('textbox', { name: 'Comment for the agent' }).press('Escape');

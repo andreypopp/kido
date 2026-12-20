@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BuildResult, Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
@@ -270,6 +270,8 @@ async function updateFile(path: string, text: string) {
 export async function buildApp(o: AppOptions): Promise<AppBuild> {
   const [{ build: bundle }, typescript, ast] = await Promise.all([import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
   const { root } = o;
+  const plugins: Plugin[] = [];
+  for (const path of o.plugins) plugins.push((await import(pathToFileURL(path).href)).default);
   const entry = resolve(root, o.entry);
   const source = o.runtime === "source" ? o : undefined;
   const dir = o.runtime === "bundled" ? checkDir(o) : o.dir;
@@ -293,7 +295,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const text = new Set<string>();
     const browser = await bundle({ ...common, entryPoints: [entry], platform: "browser", target: "safari26", outdir: output,
       define: { "process.env.NODE_ENV": '"production"' },
-      plugins: [appPlugin({ root, typescript, tsconfig, ast, api, found: module => modules.push(module), track: tracked, text })] });
+      plugins: [...plugins, appPlugin({ root, typescript, tsconfig, ast, api, found: module => modules.push(module), track: tracked, text })] });
     modules.sort((a, b) => a.path.localeCompare(b.path));
     const imports = o.runtime === "external" ? [] : [`import { register } from ${quote(server)};`, `import { start } from ${quote(lifecycle)};`];
     const registry = modules.map(({ id, path, exports }, i) => {

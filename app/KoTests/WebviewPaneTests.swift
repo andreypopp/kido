@@ -7,7 +7,7 @@ import XCTest
 @testable import Kido
 
 @MainActor final class WebviewPaneTests: KoTestCase {
-    private func kodiffPage(_ check: (WKWebView, String, PaneChrome) throws -> Void) throws {
+    private func kodiffPage(pageOnly: Bool = false, _ check: (WKWebView, String, PaneChrome) throws -> Void) throws {
         let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"])
         let kodiff = checkout + "/build/kodiff/bin/kodiff"
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: kodiff), "Missing kodiff build: \(kodiff)")
@@ -16,19 +16,34 @@ import XCTest
         let node = try runTool(nodePath, ["-e", "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)"], env: [:])
         XCTAssertEqual(node.status, 0, "The VM needs node 24 or later")
         let dir = try stateDir()
-        let patch = dir + "/worker.patch"
-        let lines = (1...120).map { "+export const value\($0): number = \($0);" }.joined(separator: "\n")
-        try """
-        diff --git a/example.ts b/example.ts
-        new file mode 100644
-        --- /dev/null
-        +++ b/example.ts
-        @@ -0,0 +1,120 @@
-        \(lines)
-
-        """.write(toFile: patch, atomically: true, encoding: .utf8)
+        let lines = (1...120).map { "export const value\($0): number = \($0);" }
         let koBin = URL(fileURLWithPath: tools.ko).deletingLastPathComponent().path
-        _ = try serverWithPane("export PATH='\(koBin):\(nodeDirectory):/usr/bin:/bin'; exec '\(kodiff)' < '\(patch)'", at: dir)
+        let pathEnv = "\(koBin):\(nodeDirectory):/usr/bin:/bin"
+        if pageOnly {
+            let repo = dir + "/repo"
+            try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: false)
+            let gitEnv = ["HOME": dir, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+            let initRepo = try runTool("/usr/bin/git", ["-C", repo, "init", "-q"], env: gitEnv)
+            XCTAssertEqual(initRepo.status, 0, "The VM needs git to create the repository")
+            try (lines.joined(separator: "\n") + "\n").write(toFile: repo + "/example.ts", atomically: true, encoding: .utf8)
+            _ = try server(at: dir)
+            let argv = ["/usr/bin/env", "PATH=\(pathEnv)", "HOME=\(dir)", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", kodiff]
+            let pane: [String: Any] = ["cwd": repo, "command": ["type": "page", "argv": argv]]
+            let json = try String(decoding: JSONSerialization.data(withJSONObject: pane), as: UTF8.self)
+            try put(#"{"revision":0,"layout":{"sessions":[{"name":"kodiff","windows":[{"tree":{"pane":{"new":\#(json)}}}]}]}}"#, dir: dir)
+        } else {
+            let patch = dir + "/worker.patch"
+            try """
+            diff --git a/example.ts b/example.ts
+            new file mode 100644
+            --- /dev/null
+            +++ b/example.ts
+            @@ -0,0 +1,120 @@
+            \(lines.map { "+" + $0 }.joined(separator: "\n"))
+
+            """.write(toFile: patch, atomically: true, encoding: .utf8)
+            _ = try serverWithPane("export PATH='\(pathEnv)'; exec '\(kodiff)' < '\(patch)'", at: dir)
+        }
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         var pagePath: String?
         wait("kodiff registers and serves its page") {
@@ -36,10 +51,10 @@ import XCTest
             switch row.surface {
             case .terminal(let terminal):
                 pagePath = terminal.webview?.page?.path
-                return pagePath != nil && terminal.webview?.serving == true
+                return !pageOnly && pagePath != nil && terminal.webview?.serving == true
             case .page(let page):
                 pagePath = page.page.path
-                return page.serving
+                return pageOnly && page.serving && row.label == "kodiff: working tree"
             }
         }
         let startupScreen = pagePath == nil ? try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir) : nil
@@ -70,8 +85,12 @@ import XCTest
         try check(view.browser, dir, chrome)
     }
 
-    func testKodiffHighlightsInModuleWorker() throws {
-        try kodiffPage { browser, dir, _ in
+    func testKodiffHighlightsInModuleWorker() throws { try checkKodiffWorker(pageOnly: false) }
+
+    func testKodiffPagePaneHighlightsWorkingTree() throws { try checkKodiffWorker(pageOnly: true) }
+
+    private func checkKodiffWorker(pageOnly: Bool) throws {
+        try kodiffPage(pageOnly: pageOnly) { browser, dir, _ in
             var diagnostics = "The page has not loaded"
             var highlighted = false
             wait("kodiff completes worker highlighting", within: 15) {

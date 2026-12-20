@@ -2,7 +2,7 @@ import { webkit } from 'playwright';
 import {spawn} from 'node:child_process';
 import { once } from 'node:events';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { deadline } from '../../koa/visual/deadline.ts';
 const args = process.argv.slice(2);
 let runs = 3;
@@ -18,7 +18,7 @@ const results = new Map(args.map(build => [build, []]));
 try {
 for(let run=0;run<runs;run++) for (const build of args) {
 const out = results.get(build);
-const child=spawn(process.execPath,[join(resolve(build), 'share/kodiff/kodiff.js'),'--browser'],{cwd:W,env:{PATH:W+':/usr/bin:/bin',HOME:W},stdio:['pipe','pipe','pipe']});
+const child=spawn(join(resolve(build), 'bin/kodiff'),['--ko-browser'],{cwd:W,env:{PATH:W+':'+dirname(process.execPath)+':/usr/bin:/bin',HOME:W},stdio:['pipe','pipe','pipe']});
 let browser;
 try {
 child.stdin.end(patch);child.stderr.pipe(process.stderr);
