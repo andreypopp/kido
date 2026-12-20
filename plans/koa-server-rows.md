@@ -299,6 +299,15 @@ rows between the scope's last cut under the feed's start and that
 start. So a wide append costs a quiet topic nothing on the host,
 and only a client that shows or holds the run pays for it.
 
+A `rows` record names, in one list, each scope whose history
+changed, with one tagged case: the scope is gone (a merge); it is
+reopened (the client drops its rows under the given start and loads
+them again); it is stale (the client asks for the top); or the
+feed's own start moved. The `rows` request and its answer are
+tagged `page` or `top`. The waiting rows and the cards come from
+the state, stand at a list's end in every scope and are not cuts; a
+history answer never removes them.
+
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
 two projections. The destination of a move and the target of a
@@ -384,7 +393,8 @@ The stage's `verify` mode runs the plain projection beside these
 and fails on a difference; the parity check turns it on.
 
 With these (3b-1, in shadow) the resets are 0.18 to 0.88 times
-today's. Three misses remain, and they gate unit 4. A flush that
+today's. Three misses remained after 3b-1; 3b-2 closed them, and every
+budget holds on the ten copied sessions. A flush that
 changes no list costs up to 1.5 ms with 73 topics: such a flush
 must cost in proportion to the change, so only the scopes of the
 turn's topics have a work entry, and no pass visits every scope. A
