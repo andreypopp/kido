@@ -247,8 +247,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       case 'run': return ctx.folds.get(runFold(row.owner)) === true;
       case 'bash': return ctx.folds.get('bash:' + row.seq) !== false;
       case 'card': return ctx.folds.get('live-bash:' + row.id) !== false;
-      case 'notice': { const kind = store.items.get(row.seq)?.kind;
-        return (kind === 'summary' || kind === 'digest') && ctx.folds.get('notice:' + row.seq) === true; }
       default: return false;
     }
   };

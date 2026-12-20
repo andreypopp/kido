@@ -941,8 +941,9 @@ with the session and view as the logical identity of a run; it is
 never a cache key across epochs.
 
 A `digest` replaces a completed compaction or branch summary: its
-first line (`lead`) without the body. A digest is a notice, not an
-opener, and an embedded summary comes with the run that holds it.
+first line (`lead`) without the body. A digest is a quiet notice,
+so it is a step of a run, and its body comes with the run that holds
+it.
 
 While a turn runs, the feed sends its open work full: the
 working chip's steps and `openWork` read the full sources. A stretch seals
@@ -1072,7 +1073,13 @@ A run is page presentation, not a feed record. It groups consecutive
 thinking, output, tool, agent and job steps between visible prose or
 user messages, or the compact stretches that hold such steps
 ("Compact work and digests"); in a root, a post is the prose ("Topics", "The agent's
-posts"). A notice joins an existing run but does not open one.
+posts"). A quiet notice (a compaction or branch summary or digest,
+an info notice or Koa's own note) is a step: it joins a run or opens
+one, so it never splits work, and shows when the run opens (the
+user's rule). A warning, an error and a command's result join only
+a run that already holds work; else they stay rows, so a failed
+compaction after a summary is not hidden in the summary's run.
+A run of only quiet notices has the line of a moment-only run.
 Whitespace-only text and hidden metadata do not split a run. An
 output or thinking block with no text (a model that sends only its
 encrypted reasoning, or an empty text after its last post) shows while
@@ -1146,8 +1153,8 @@ also not in its title or accessible label: the folded run does not
 have them.
 
 A sealed run's steps load when the reader opens it, through one
-detail reader (`koa/page/transcript/engine.ts`) for the two
-disclosures: a run and a standalone digest. See "Lazy folded runs"
+detail reader (`koa/page/transcript/engine.ts`); a digest is a step
+of its run and loads with it. See "Lazy folded runs"
 in `app/design/koa2/NOTES.md`. A click is a pending intent, not an
 open state: the row keeps its whole folded look and height, with no
 dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
@@ -1157,8 +1164,7 @@ are measured, anchored and placed in one engine frame, from the
 reader's position at that frame, not at the click; a follower holds
 the clicked row, not the new bottom. On failure the row stays
 folded, the mark is in the error ink, and the run line gets
-" · did not load" (only the words in the error ink); a digest's
-first line reads "did not load" until a load succeeds. The next
+" · did not load" (only the words in the error ink). The next
 click retries. The reader coalesces refs that are
 missing or in flight, keeps answers by their immutable address
 (epoch, seq, revision, part) through a collapse and a remount, drops

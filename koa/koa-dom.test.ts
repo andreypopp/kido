@@ -1093,7 +1093,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,mergePostBuckets})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,mergePostBuckets})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(stepsSource + '\n({stepInfo,stepParts,toolArgs,agentBody,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export \{[^}]*\} from .*;\n/gm, '').replace(/^export /gm, '');
@@ -2273,11 +2273,12 @@ test('a live subagent notice enters its unfiltered projection', async () => {
   evaluate('renderDirty()');
   assert.equal(evaluate('transcript.view.items.has(0) && !!rowOf(0)'),true);
 });
-test('single topic notices after assistant text stay standalone after reset before state', async () => {
+test('quiet notices after assistant text open one folded run after reset before state', async () => {
   const app=await page(),evaluate=app.repl();
-  evaluate(`apply({type:'reset',epoch:'odd',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'Question',images:[],attachments:[]},{kind:'assistant',seq:1,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Thinking'},{type:'text',text:'Answer'}]},...[2,3,4].map(seq=>({kind:'notify',seq,revision:0,at:1,final:true,level:'info',text:{text:'Notice '+seq,cut:0}})),{kind:'summary',seq:5,revision:0,at:1,final:true,source:'compaction',text:'Summary'}]});apply({...state,type:'state',view:{id:'root',type:'root',path:[]},sessionId:'s',life:{type:'ready'}});renderDirty()`);
+  evaluate(`apply({type:'reset',epoch:'odd',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'Question',images:[],attachments:[]},{kind:'assistant',seq:1,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Thinking'},{type:'text',text:'Answer'}]},...[2,3,4].map(seq=>({kind:'notify',seq,revision:0,at:1000*seq,final:true,level:'info',text:{text:'Notice '+seq,cut:0}})),{kind:'summary',seq:5,revision:0,at:1,final:true,source:'compaction',text:'Summary'}]});apply({...state,type:'state',view:{id:'root',type:'root',path:[]},sessionId:'s',life:{type:'ready'}});renderDirty()`);
   assert.equal(evaluate('transcript.view.items.size'),6);
-  assert.equal(evaluate("element('items').querySelectorAll('*').filter(node=>node.classList.contains('nrow')).length"),4);
+  assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='run').map(row=>row.steps.length).join(',')"),'1,4');
+  assert.equal(evaluate("runAt(2).firstElementChild.getAttribute('aria-label')"),'Worked for 1s');
 });
 test('a long compaction notice keeps its disclosure and opens the complete summary',async()=>{
   const app=await page(),evaluate=app.repl();
@@ -4252,7 +4253,7 @@ test('a folded digest miss and whole export do not request raw details', async (
   assert.deepEqual(requests.map(({ type, query, refs }) => ({ type, query, refs })), [
     { type: 'find', query: 'absent', refs: [{ seq: 1, revision: 1 }] }, { type: 'copy', query: undefined, refs: [{ seq: 1, revision: 1 }] },
   ]);
-  assert.equal(evaluate(`transcript.rowEl('n1').textContent.includes('Body from history.')`), false);
+  assert.equal(evaluate(`transcript.rowEl('r1').textContent.includes('Body from history.')`), false);
 });
 
 test('worked run lines span intervals and format rounded durations', async () => {
@@ -4401,7 +4402,7 @@ test('text suffixes and another tool patch retain completed agent and tool DOM',
 
 
 
-test('notices join an open run but do not open one after prose', async () => {
+test('warnings and errors join work and a quiet notice opens a run after prose', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const tool=id=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks,error='')=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:error?'error':'stop',error,blocks});
@@ -4416,14 +4417,14 @@ test('notices join an open run but do not open one after prose', async () => {
     put(reply(3,[{type:'text',text:'Done'}]));
     put({seq:4,at:4,kind:'notice',final:true,customType:'note',from:'worker',text:'Lone notice'});
     put(reply(5,[tool('third')]));
-    const standalone=!!rowOf(4).querySelector('.nrow'), next=runOwnerOf({kind:'block',seq:5,index:0});
-    return [steps,marks.summary.parentElement.getAttribute('title'),find.folds,find.step,copied.includes('Careful'),standalone,next,!!transcript.store.items.get(1),transcript.store.items.get(2)?.error,body.folds];
+    const next=transcript.view.rows.find(row=>row.key==='r4').steps.map(sourceKey);
+    return [steps,marks.summary.parentElement.getAttribute('title'),find.folds,find.step,copied.includes('Careful'),next,!!transcript.store.items.get(1),transcript.store.items.get(2)?.error,body.folds];
   })()`);
   const value = JSON.parse(JSON.stringify(result));
   assert.deepEqual(value[0].map((step: string[]) => step[0]), ['block','notice','block','notice']);
   assert.deepEqual(value[0].filter((step: string[]) => step[0] === 'notice').map((step: string[]) => step.slice(1)), [['notice warning','Careful'],['notice error ko-run-error','Reply failed']]);
   assert.equal(value[1], null, 'the folded line has no tool or notice title');
-  assert.deepEqual(value.slice(2), [['run:0:item'],'1:item',true,true,{kind:'item',seq:5},true,'Reply failed',['run:0:item','1:item']]);
+  assert.deepEqual(value.slice(2), [['run:0:item'],'1:item',true,['4:item','5:0'],true,'Reply failed',['run:0:item','1:item']]);
 });
 
 
@@ -4445,20 +4446,21 @@ test('notice rendering follows ownership when a history gap is filled and replac
   const app = await page();
   const result = app.run(`(()=>{
     const notice={seq:1,at:1,kind:'notice',final:true,customType:'note',from:'worker',text:'Note'},reply=blocks=>({seq:0,at:0,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks});
-    put(notice); const before=!!rowOf(1).querySelector('.nrow');
-    put(reply([{type:'thinking',text:'Plan'}])); const joined=!rowsOf(1).some(row=>row.querySelector('.nrow'))&&transcript.view.rows.some(row=>row.kind==='run'&&row.steps.some(step=>step.seq===1));
-    put(reply([{type:'text',text:'Done'}])); const after=!!rowOf(1).querySelector('.nrow');
+    const owner=()=>runOwnerOf({kind:'item',seq:1})?.seq;
+    put(notice); const before=owner();
+    put(reply([{type:'thinking',text:'Plan'}])); const joined=owner();
+    put(reply([{type:'text',text:'Done'}])); const after=owner();
     return [before,joined,after];
   })()`);
-  assert.deepEqual(Array.from(result), [true,true,true]);
+  assert.deepEqual(Array.from(result), [1,0,1]);
 });
 
-test('changing a step into a notice invalidates followers without an earlier run', async () => {
+test('changing a step into a warning invalidates followers without an earlier run', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const report=seq=>({seq,at:seq,kind:'agent',final:true,direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
     put(report(0)); put(report(1));
-    put({seq:0,at:0,kind:'notice',final:true,customType:'note',from:'worker',text:'Note'});
+    put({seq:0,at:0,kind:'notify',final:true,level:'warning',text:{text:'Warning',cut:0}});
     renderDirty();return [runOwnerOf({kind:'item',seq:0}),runOwnerOf({kind:"item",seq:1})];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,{kind:'item',seq:1}]);
@@ -4530,13 +4532,14 @@ test('agent body changes render fresh final Markdown without a retained prose me
     header.onkeydown({target:label,key:'Enter',preventDefault(){throw Error('Link Enter was intercepted');}});
     const entered=view.classList.contains('ko-run-open');
     agentStep({...card,text:{text:'Use \`code\`',cut:0},outcome:{ok:false,failure:'refused',message:'No'}},0,'agent:0',slots);
-    const fallback=put({seq:1,at:0,kind:'notice',final:true,customType:'other',from:'',text:'## **Ready**\\nSecond line'});
-    [clicked,entered,transcript.ctx.texts.size,fallback.children[0].className,fallback.children[0].children[0].children[0].textContent,fallback.children[0].children[0].children[1].tagName];
+    put({seq:1,at:0,kind:'notice',final:true,customType:'other',from:'',text:'## **Ready**\\nSecond line'});
+    const note=runMarks.get(openRun(runAt(1))).steps[0];
+    [clicked,entered,transcript.ctx.texts.size,note.label.textContent];
   `);
   assert.match(html.join(''), /<strong>Review<\/strong>/);
   assert.match(html.join(''), /<code>code<\/code>/);
   assert.match(html.join(''), /<strong>Ready<\/strong>/);
-  assert.deepEqual(Array.from(result), [true, true, 0, 'nrow', '', 'TIME']);
+  assert.deepEqual(Array.from(result), [true, true, 0, 'Ready']);
 });
 
 test('agent steps join runs and keep their final Markdown body without success metadata', async () => {
@@ -5462,7 +5465,6 @@ test('every transcript fold holds the clicked header in following and reader win
   const cards = [
     `runMarks.get(run([${step("{type:'tool',id:'spawn',name:'spawn',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:{direction:'out',to:{name:'worker'},text:{text:'task',cut:0},call:{tool:'spawn',fork:false}}}")}])).steps[0].child`,
     agent('message'), agent('report'),
-    `noticeRow(transcript.ctx,{key:'toggle',at:0,name:'compacted',content:{type:'summary',lead:'compacted',text:'head\\n\\nbody'}})`,
     `commandRun(transcript.ctx,{command:'echo ok',result:{output:{text:'ok',cut:0},exit:0}},'toggle').view`,
     `(()=>{const item={kind:'job',seq:0,at:0,final:true,job:{id:'job',name:'job',log:'/tmp/job'},event:{type:'stream',batch:{text:'echo ok',cut:0},omitted:0,cut:false}},view=run([{kind:'job',key:'toggle',item}]);return runMarks.get(view).steps[0].child})()`,
     `runMarks.get(run([${step(tool)}])).steps[0].child`,
@@ -5589,8 +5591,10 @@ test('a restored position survives the entry animation of an unfinished reply', 
 test('replacing a running compaction with its summary keeps the reader anchor offset', async () => {
   const page = await flowPage();
   page.extra.set(1, 40);
-  page.open([page.text(0), { seq: 1, revision: 1, at: 1, final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } }, ...Array.from({ length: 9 }, (_, index) => page.text(index + 2))]);
+  const prose = Array.from({ length: 9 }, (_, index) => page.text(index + 2));
+  page.open([page.text(0), { seq: 1, revision: 1, at: 1, final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } }, ...prose]);
   page.settle();
+  assert.equal(page.evaluate('keysOf(1)[0]'), 'n1');
   const anchorSeq = 5;
   page.evaluate("transcript.navigate({key:keysOf(5)[0],seq:5,offset:-30});frame()");
   page.settle();
@@ -5600,6 +5604,10 @@ test('replacing a running compaction with its summary keeps the reader anchor of
   page.deliver({ type: 'item', item: { seq: 1, revision: 2, at: 11, final: true, kind: 'summary', source: 'compaction', text: 'Saved context' } });
   page.settle();
   assert.equal(page.offset(anchorSeq), anchor);
+  const folded = () => page.evaluate("JSON.stringify(transcript.view.rows.filter(row=>row.kind==='run').map(row=>[row.key,row.steps]))");
+  assert.equal(folded(), '[["r1",[{"kind":"item","seq":1}]]]');
+  page.open([page.text(0), { seq: 1, revision: 2, at: 11, final: true, kind: 'digest', source: 'compaction', lead: 'Saved context' }, ...prose]);
+  assert.equal(folded(), '[["r1",[{"kind":"item","seq":1}]]]');
 });
 
 test('scrolling coalesces location writes and retries a refused write', async () => {

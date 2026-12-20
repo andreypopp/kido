@@ -126,7 +126,6 @@ export function selectTopicRows<T extends Placed & { seq: number }>(items: Itera
     return place === 'own' || place === 'wide' && (first >= 0 && at >= first || since !== undefined && item.seq >= since);
   });
 }
-const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'digest' || item.kind === 'command';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };
 export function combine(a: Summary, b: Summary): Summary {
   const span = a.span && b.span ? { start: Math.min(a.span.start, b.span.start), end: Math.max(a.span.end, b.span.end) } : a.span ?? b.span;
@@ -180,7 +179,7 @@ export function summarize(item: (seq: number) => WireItem | undefined, sources: 
   return summary;
 }
 
-type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
+type RunPart = { kind: 'step' | 'aside' | 'notice'; source: Source } | { kind: 'boundary' };
 export function shownInTopic(item: WireAssistant, topic: TopicId | ReadonlySet<TopicId>): WireAssistant;
 export function shownInTopic(item: FullItem, topic: TopicId | ReadonlySet<TopicId>): FullItem;
 export function shownInTopic(item: WireItem, topic: TopicId | ReadonlySet<TopicId>): WireItem;
@@ -225,7 +224,10 @@ function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart>
       return;
     }
     case 'agent': case 'job': yield { kind: 'step', source: { kind: 'item', seq: item.seq } }; return;
-    default: yield item && isRunNotice(item) ? { kind: 'notice', source: { kind: 'item', seq: item.seq } } : { kind: 'boundary' };
+    case 'summary': case 'digest': case 'notice': yield { kind: 'aside', source: { kind: 'item', seq: item.seq } }; return;
+    case 'notify': yield { kind: item.level === 'info' ? 'aside' : 'notice', source: { kind: 'item', seq: item.seq } }; return;
+    case 'command': yield { kind: 'notice', source: { kind: 'item', seq: item.seq } }; return;
+    default: yield { kind: 'boundary' };
   }
 }
 export const runParts = (item: WireItem | undefined): RunPart[] => [...parts(item)];
@@ -265,19 +267,17 @@ export function openWork(items: readonly WireItem[], from: number, closedAt?: nu
 }
 export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, filing?: Filing, open: ReadonlySet<string> = new Set()): Runs {
   const owners = new Map<string, Source>(), trailing = new Map<number, Source>(), order: (Source | undefined)[] = [];
-  let tail: Source | undefined;
+  let tail: { owner: Source; hasStep: boolean } | undefined;
   for (const item of list) {
     if (breaks.has(item.seq)) tail = undefined;
     for (const part of runParts(item)) {
-      if (part.kind !== 'boundary' && open.has(sourceKey(part.source))) {
-        if (part.kind === 'step') { owners.set(sourceKey(part.source), tail ?? part.source); tail ??= part.source; }
-        continue;
-      }
-      order.push(part.kind === 'boundary' ? undefined : part.source);
-      if (part.kind === 'boundary') { tail = undefined; continue; }
-      if (part.kind === 'notice' && !tail) continue;
-      const owner = tail ?? part.source;
-      owners.set(sourceKey(part.source), owner); tail = owner;
+      if (part.kind === 'boundary') { order.push(undefined); tail = undefined; continue; }
+      const key = sourceKey(part.source), opened = open.has(key);
+      if (opened && part.kind !== 'step') continue;
+      if (part.kind === 'notice' && !tail?.hasStep) { tail = undefined; continue; }
+      if (!opened) order.push(part.source);
+      tail = { owner: tail?.owner ?? part.source, hasStep: part.kind === 'step' || !!tail?.hasStep };
+      owners.set(key, tail.owner);
     }
   }
   if (filing) {

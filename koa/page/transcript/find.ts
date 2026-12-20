@@ -3,13 +3,13 @@ import { runParts, sourceKey, type Source } from '../../runs.ts';
 import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD, markdownPlain } from '../markdown.ts';
-import { decoration, refKey, runKey, sourceRef, textKey, type Row } from './rows.ts';
+import { decoration, refKey, runKey, textKey, type Row } from './rows.ts';
 import type { Transcript } from './engine.ts';
 
 type Match = { segment: number; start: number };
 type Location = { type: 'wire'; seq: number } | { type: 'row'; row: Row; segments: Segment[] };
 type Search = { query: string; backwards: boolean; started: boolean; loadedFrom: number | undefined; cursor: { key: string; offset: number } | undefined };
-type Referenced = { row: Row; ref: Ref; at: number };
+type Referenced = { row: Extract<Row, { kind: 'run' }>; ref: Ref; at: number };
 export type FindAnswer = { index: number; count: number; loading: boolean } | { cancelled: true } | null;
 type Cached = { item: WireItem; view: unknown; segments: Segment[]; needle?: string; starts?: number[][] };
 
@@ -124,21 +124,16 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     collapseAt(match, needle, backwards, segments, location);
     return true;
   }
-  const references = (view: Transcript['view']): Referenced[] => view.rows.flatMap<Referenced>((row, at) => {
-    if (row.kind === 'run') return row.refs.map(ref => ({ row, ref, at }));
-    const item = row.kind === 'notice' && !row.warning ? transcript.ctx.item(row.seq) : undefined;
-    if (item?.kind !== 'digest') return [];
-    const ref = sourceRef(item, { kind: 'item', seq: item.seq });
-    return ref ? [{ row, ref, at }] : [];
-  });
+  const references = (view: Transcript['view']): Referenced[] => view.rows.flatMap((row, at) =>
+    row.kind === 'run' ? row.refs.map(ref => ({ row, ref, at })) : []);
   const detailSegments = ({ row, ref }: Referenced) => (transcript.ctx.details(ref) ?? []).flatMap(raw => {
     const item = transcript.ctx.show(raw), ctx = context();
     const offset = ref.part ?? 0;
-    const owners = row.kind === 'run' ? new Map(runParts(item).flatMap(part => {
+    const owners = new Map(runParts(item).flatMap(part => {
       if (part.kind === 'boundary') return [];
       const source = part.source;
       return [[sourceKey(source.kind === 'block' ? { ...source, index: source.index + offset } : source), row.owner]];
-    })) : ctx.owners;
+    }));
     return findSegments(item, { ...ctx, owners, open: undefined }, offset);
   });
   const joined = (parts: readonly { seq?: number; text: string }[]) => parts.map((part, at) =>
@@ -209,7 +204,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       if (part.type === 'local') { hit = part.match; location = { type: 'wire', seq: part.seq }; }
       else if (part.type === 'send') { hit = part.hits[left]; location = { type: 'row', row: part.row, segments: part.segments }; }
       else {
-        await transcript.ctx.load(part.row.kind === 'run' ? part.row.refs : [part.ref]);
+        await transcript.ctx.load(part.row.refs);
         if (!alive()) return { cancelled: true };
         const segments = detailSegments(part);
         location = { type: 'row', row: part.row, segments };

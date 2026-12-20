@@ -1,5 +1,5 @@
 import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
-  isInput, runParts, summarize,
+  isInput, firstRunPart, runParts, summarize,
   type Source } from '../../runs.ts';
 import { noticeOf } from '../steps.ts';
 import { through, type Bash, type Ref, type State, type Summary, type QueuedPrompt, type WireItem } from '../../koa-records.ts';
@@ -276,7 +276,9 @@ export function project(input: Projection): View {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
     const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
-    if (summary.span && last && at !== undefined) {
+    if (summary.span && sources.every(source => source.kind === 'item' && firstRunPart(items.get(source.seq))?.kind === 'aside')) {
+      summary.span = { start: summary.span.start, end: summary.span.start };
+    } else if (summary.span && last && at !== undefined) {
       summary.span = { ...summary.span };
       const filed = sources.findLast(source => filing.segments.has(source.seq));
       const segment = filed && filing.segments.get(filed.seq);
@@ -337,7 +339,11 @@ export function project(input: Projection): View {
       if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
     } else if (item.kind === 'agent' || item.kind === 'job') { addRun({ kind: 'item', seq }); }
     else if (item.kind === 'bash') push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
-    else if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+    else {
+      const part = firstRunPart(item);
+      if (part?.kind === 'aside') addRun(part.source);
+      else if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+    }
     if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
   }

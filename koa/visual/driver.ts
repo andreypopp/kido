@@ -4293,8 +4293,12 @@ echo release
                 await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent==='compacting'")
                 await capture(prefix + "compacting")
                 await advance()
-                await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compacted'))")
-                await webviewJS(web, "(()=>{Array.from(document.querySelectorAll('.nrow')).find(node=>node.textContent.includes('compacted')).querySelector('.ko-run-line').click();return true})()")
+                await webviewUntil(web, `(()=>{
+                    const run=document.querySelector('#items [data-key="r3"] .transcript-run');
+                    const line=run?.querySelector(':scope > .ko-run-line');
+                    if(line?.getAttribute('aria-expanded')==='false')line.click();
+                    return Array.from(run?.querySelectorAll('.step .notice')??[]).some(node=>node.textContent.includes('compacted'));
+                })()`)
                 await capture(prefix + "compacted-open")
                 await advance()
                 await submit("/compact")

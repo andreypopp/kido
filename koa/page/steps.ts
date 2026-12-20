@@ -1,9 +1,9 @@
 import { markdownLine } from '../markdown-line.ts';
 import type { TopicId } from '../records.ts';
 import { failedJob } from '../runs.ts';
-import type { AgentCall, Block, Ref, WireAssistant, WireItem } from '../koa-records.ts';
+import type { AgentCall, Block, WireAssistant, WireItem } from '../koa-records.ts';
 
-export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'digest'; lead: string; ref: Ref } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
+export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
 export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
   switch (item.kind) {
@@ -11,8 +11,6 @@ export function noticeOf(item: WireItem): NoticeData | undefined {
     case 'notify': return { ...base, name: 'notify', level: item.level === 'info' ? undefined : item.level, content: { type: 'text', text: item.text.text } };
     case 'notice': return { ...base, name: 'note', content: { type: 'markdown', text: item.text } };
     case 'work': return 'error' in item && item.error ? { ...base, name: 'error', level: 'error', content: { type: 'text', text: item.error } } : undefined;
-    case 'digest': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'digest', lead: item.lead,
-      ref: { seq: item.seq, revision: item.revision } } };
     case 'summary': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'summary', lead: item.source === 'branch' ? 'branch' : 'compacted', text: item.text } };
     case 'command': return { ...base, name: 'command', level: item.result.type === 'compaction' && item.result.state.type === 'failed' ? 'error' : undefined, content: { type: 'command', seq: item.seq, result: item.result } };
     default: return undefined;
@@ -26,7 +24,6 @@ export function sessionFields(result: Extract<Extract<WireItem, { kind: 'command
 export function noticeText(row: NoticeData): string {
   const content = row.content;
   if (content.type === 'text' || content.type === 'markdown') return content.text;
-  if (content.type === 'digest') return row.name + ' · ' + content.lead;
   if (content.type === 'summary') return content.lead + ' · ' + content.text;
   const result = content.result;
   switch (result.type) {
