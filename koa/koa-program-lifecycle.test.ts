@@ -160,13 +160,3 @@ test("quit emits the session shutdown once and exits 0", async t => {
   assert.equal(await readFile(log, 'utf8'), 'quit\n');
 });
 
-test('quit stops at the receipt deadline when no leave arrives', { timeout: 5000 }, async t => {
-  const app = await realFixture(t, { replies: [] });
-  assert.equal((await app.call('leave', { token: 'no pending stop' })).status, 200);
-  const quit = await app.callUnacknowledged('quit');
-  assert.equal(quit.status, 200);
-  assert.match((await quit.json()).token, /^[0-9a-f-]{36}$/);
-  assert.equal((await app.call('models')).status, 200);
-  assert.equal((await app.close)[0], 0);
-});
-

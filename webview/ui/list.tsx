@@ -1,4 +1,5 @@
 import { Fragment, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { scrollRow } from './scroll-row.ts';
 import { listKey, type From } from './list-key.ts';
 export function List<T>(props: { rows: readonly T[]; marked: number; from: From; label: string; row(row: T, marked: boolean): ReactNode; group?(row: T, index: number): string | undefined; onMark(index: number): void; onChoose(index: number): void }): ReactNode {
   const id = useId();
@@ -20,10 +21,7 @@ export function List<T>(props: { rows: readonly T[]; marked: number; from: From;
       scroll = scroll.parentElement;
     }
     if (!scroll || scroll === owner.body || scroll === owner.documentElement) return;
-    const bounds = scroll.getBoundingClientRect(), selected = row.getBoundingClientRect();
-    const top = bounds.top + scroll.clientTop, bottom = top + scroll.clientHeight;
-    if (selected.top < top) scroll.scrollTop += selected.top - top;
-    else if (selected.bottom > bottom) scroll.scrollTop += selected.bottom - bottom;
+    scrollRow(row, scroll);
   }, [props.marked, props.rows, valid]);
   return <div ref={ref} className={`ko-list ko-list-from-${props.from}`} role="listbox" tabIndex={0} aria-label={props.label} aria-activedescendant={valid ? `${id}-${props.marked}` : undefined} onKeyDown={event => {
     if (event.key === 'Enter' && valid) { event.preventDefault(); props.onChoose(props.marked); return; }

@@ -55,7 +55,7 @@ export function TopicTitle(props: Title): ReactNode {
   if (props.type === 'inbox') {
     const popup = props.popup;
     return popup ? <div className="ko-topic-carrier"><div className="ko-topics-line ko-agent-title">
-      <span className="ko-inbox-chevron"><button type="button" aria-label="Topics" aria-haspopup="dialog" aria-expanded={popup.expanded}
+      <span className="ko-inbox-chevron"><button type="button" tabIndex={-1} aria-label="Topics" aria-haspopup="dialog" aria-expanded={popup.expanded}
         onClick={event => popup.open(event.currentTarget, event.currentTarget.closest<HTMLElement>('.ko-agent-title') ?? event.currentTarget)}>
         <span className="ko-topic-back"><TopicChevron /></span></button></span>{caption}
     </div></div> : <div className="ko-topics-line ko-agent-title">{caption}</div>;
@@ -64,7 +64,7 @@ export function TopicTitle(props: Title): ReactNode {
   const archive = props.onArchive && <TopicArchive row={row} onArchive={props.onArchive} />;
   const topic = <span className="ko-topics-line-name" title={name}>{name}</span>;
   return <div ref={line} className="ko-topics-line ko-topic-title" data-topic-colour={row.type === 'listed' ? row.colour : 'new'} data-agent-hidden={agentText === null || undefined} data-archive-hidden={hideArchive || undefined}>
-    <a className="ko-topic-inbox" href={props.inboxHref ?? '?topic=all'} tabIndex={0} aria-label="Inbox" title="Inbox" onClick={event => {
+    <a className="ko-topic-inbox" href={props.inboxHref ?? '?topic=all'} tabIndex={-1} aria-label="Inbox" title="Inbox" onClick={event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault(); props.onInbox();
     }}><span className="ko-topic-back"><TopicChevron /></span>
@@ -73,7 +73,7 @@ export function TopicTitle(props: Title): ReactNode {
     <span ref={fullTopic} className="ko-topic-title-probe" aria-hidden="true">{name}</span>
     <span ref={minimumTopic} className="ko-topic-title-probe ko-topic-title-min" aria-hidden="true" />
     <div className="ko-topic-title-main">
-      {popup ? <button type="button" className="ko-topics-line-open" tabIndex={0} aria-haspopup="dialog" aria-expanded={popup.expanded ?? false}
+      {popup ? <button type="button" className="ko-topics-line-open" tabIndex={-1} aria-haspopup="dialog" aria-expanded={popup.expanded ?? false}
         onClick={event => popup.open(event.currentTarget, line.current ?? event.currentTarget)}>{topic}<TopicChevron /></button> : topic}
       {archive}{popup?.marks}
     </div>

@@ -119,7 +119,6 @@ export function mountAttachments(changed: () => void, refusal: () => 'command' |
     return true;
   };
   document.addEventListener('drop', drop);
-  document.addEventListener('paste', paste);
   document.addEventListener('dragenter', event => { if (event.dataTransfer?.types.includes('Files')) hovering(dropTarget(event, false)); });
   document.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); hovering(dropTarget(event, false)); } });
   document.addEventListener('dragleave', event => {

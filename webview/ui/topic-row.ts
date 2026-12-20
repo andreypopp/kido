@@ -1,7 +1,21 @@
+import { listKey } from './list-key.ts';
+
 type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicCurrent = string | { child: string; owner?: string };
 export type TopicRow = { type: 'provisional'; id: string } | { type: 'listed'; id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
+export const archiveControl = Symbol();
+export type TopicStop = string | typeof archiveControl;
+export function initialTopicMark(current: TopicCurrent, stops: readonly TopicStop[]): TopicStop | undefined {
+  const shown = typeof current === 'string' ? current : current.owner;
+  return shown !== undefined && stops.includes(shown) ? shown : stops[0];
+}
+export function nextTopicMark(stops: readonly TopicStop[], marked: TopicStop | undefined, key: string): TopicStop | undefined {
+  const at = marked === undefined ? 0 : stops.indexOf(marked);
+  if (key === 'Delete' || key === 'Backspace') return stops[at + 1] ?? stops[at - 1];
+  const next = listKey(key, at, stops.length, 'top');
+  return next === undefined ? undefined : stops[next];
+}
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 const KID_LIMIT = 6;
 export function kidFold(kids: readonly TopicKid[]): number {
@@ -14,7 +28,7 @@ export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: n
 type TopicMark = { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayAndMonth = (date: Date) => date.getDate() + ' ' + months[date.getMonth()];
-const localDay = (at: number) => { const date = new Date(at); return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(); };
+export const localDay = (at: number) => { const date = new Date(at); return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(); };
 export function topicActivityOrder<T>(rows: readonly T[], timestamp: (row: T) => number | undefined, now = new Date()): T[] {
   const today = localDay(now.getTime());
   return rows.map(row => ({ row, at: timestamp(row) })).sort((a, b) => {
@@ -41,18 +55,23 @@ export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
   return { type: 'time', text: today || !row.archived ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : dayAndMonth(at) };
 }
-export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | undefined): TopicRow[] {
-  const places = new Map(held?.map((id, index) => [id, index]));
-  const known: TopicRow[] = [], provisional: TopicRow[] = [], active: TopicRow[] = [], archived: TopicRow[] = [];
-  for (const row of rows) {
-    if (places.has(row.id)) known.push(row);
-    else if (held && row.type === 'provisional') provisional.push(row);
-    else if (row.type === 'listed' && row.archived) archived.push(row);
-    else active.push(row);
+export function joinTopicDays<T extends { day?: number; at?: number }>(held: readonly T[], joining: readonly T[], restored: (entry: T) => boolean, now: Date): T[] {
+  const ordered = [...held], today = localDay(now.getTime());
+  for (const entry of [...joining.filter(restored), ...joining.filter(entry => !restored(entry))]) {
+    const { day, at } = entry;
+    if (day === undefined) continue;
+    const last = ordered.findLastIndex(other => other.day === day);
+    let index = last + 1;
+    if (last < 0) {
+      index = ordered.findIndex(other => other.day !== undefined && other.day !== today && (day === today || other.day < day));
+      if (index < 0) index = ordered.length;
+    } else if (restored(entry) && at !== undefined) {
+      const older = ordered.findIndex(other => other.day === day && (other.at === undefined || other.at < at));
+      if (older >= 0) index = older;
+    }
+    ordered.splice(index, 0, entry);
   }
-  known.sort((a, b) => (places.get(a.id) ?? 0) - (places.get(b.id) ?? 0));
-  const end = known.findLastIndex(row => row.type === 'provisional' || !row.archived) + 1;
-  return [...provisional, ...known.slice(0, end), ...active, ...known.slice(end), ...archived];
+  return ordered;
 }
 type OrderedTopic = { row: TopicRow; day?: number; at?: number };
 export function createTopicOrder() {
@@ -65,18 +84,29 @@ export function createTopicOrder() {
       const held = holds.size > 0 || liveOrder !== undefined;
       if (!held || !dateNow) dateNow = now;
       const prior = held ? new Map(ordered.map(entry => [entry.row.id, entry])) : undefined;
+      const restored = (id: string) => {
+        const old = prior?.get(id)?.row;
+        return old?.type === 'listed' && old.archived;
+      };
       const entries = new Map<string, OrderedTopic>();
       for (const row of rows) {
-        const day = topicDay(row, now), old = prior?.get(row.id), at = row.type === 'listed' ? row.at : undefined;
-        entries.set(row.id, old && day !== old.day ? { ...old, row } : { row, day, at });
+        const day = topicDay(row, dateNow), old = prior?.get(row.id), at = row.type === 'listed' ? row.at : undefined;
+        const joins = day !== undefined && (old?.row.type === 'provisional' || restored(row.id));
+        entries.set(row.id, old && day !== old.day && !joins ? { ...old, row } : { row, day, at });
       }
-      const baseline = [...rows.filter(row => row.type === 'provisional'),
-        ...topicActivityOrder(rows.filter(row => row.type === 'listed' && !row.archived), row => row.type === 'listed' ? row.at : undefined, dateNow),
-        ...rows.filter(row => row.type === 'listed' && row.archived)];
-      const order = liveOrder ?? (held ? ordered.map(entry => entry.row.id) : undefined);
-      ordered = topicOrder(baseline, order).flatMap(row => {
-        const entry = entries.get(row.id); return entry ? [entry] : [];
+      const remaining = new Map(entries);
+      const known = (liveOrder ?? (held ? ordered.map(entry => entry.row.id) : [])).flatMap(id => {
+        const entry = remaining.get(id);
+        if (!entry || liveOrder === undefined && entry.day !== undefined && entry.row.type === 'listed' && !entry.row.archived && restored(id)) return [];
+        remaining.delete(id);
+        return [entry];
       });
+      const added = [...remaining.values()];
+      const live = topicActivityOrder(added.filter(({ row }) => row.type === 'listed' && !row.archived), entry => entry.at, dateNow);
+      const end = known.findLastIndex(entry => entry.day !== undefined || entry.row.type === 'provisional') + 1;
+      ordered = [...added.filter(({ row }) => row.type === 'provisional'),
+        ...(held ? joinTopicDays(known.slice(0, end), live, entry => restored(entry.row.id), dateNow) : live),
+        ...known.slice(end), ...added.filter(({ row }) => row.type === 'listed' && row.archived)];
       const keep = holds.size ? folded : undefined;
       const hidden = ordered.filter(({ row }) => row.type === 'listed' && row.archived).slice(keep ? 0 : 5).filter(({ row }) =>
         row.type === 'listed' && !keep?.has(row.id) && row.id !== current && row.id !== marked && row.id !== editing && row.unread === 0);

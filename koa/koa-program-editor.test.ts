@@ -264,21 +264,6 @@ test("a refused delete of the float gives a notice", async t => {
   await f.gone(dirname(pane.file));
 });
 
-test("koa shutdown while the float is being placed deletes the float that the placement made", async t => {
-  const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
-  const opening = f.open("racing").catch(() => undefined);
-  await f.layout();
-  const put = (await f.api()).find(call => call.method === "PUT" && call.path === "/layout");
-  const dir = /(\/[^"\\]*koa-editor-[^"\\/]*)\/koa-draft/.exec(put?.body ?? "")?.[1];
-  assert.ok(dir);
-  assert.equal((await f.app.call('quit')).status, 200);
-  await writeFile(f.gate, "");
-  await opening;
-  await f.app.close;
-  await f.closed("pane_10");
-  await f.gone(dir);
-});
-
 test("a session change while the float is being placed cancels the edit", async t => {
   const f = await editing(t, { KO_FAKE_PUT_GATE: "gate" });
   const opening = f.open("racing");

@@ -9,8 +9,11 @@ import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
 import { markdown } from "../markdown.ts";
-import type { Agents, AgentRow, DraftEditorState, EditorOpen, FileOpen, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
-import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
+import { label, type Agents, type AgentRow, type Failure, type State } from "../records.ts";
+import { RpcError, TransportError, url } from "ko:app";
+import { agents, editorAck, editorOpen, editorStatus, events, fileOpen, filePreview, patch, quit, review, send, state } from "../kodiff.ts";
+import "./page.css";
+import { add, closeDecision, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
 import type { CommentActions, Draft } from "./comments.ts";
 import { binding, bindings, isControlC, keyGroups, draftLocation, type Mode, type Action } from "./keys.ts";
 import { move, cursorFile, type Cursor } from "./rows.ts";
@@ -25,17 +28,14 @@ declare global {
 
 let accepted: State;
 let queue = Promise.resolve();
-function serialize(action: () => Promise<void>) { queue = queue.then(action).catch(error => toast(String(error))); }
+function serialize(action: () => void | Promise<void>) { queue = queue.then(action).catch(error => toast(String(error))); }
 let applyReview = () => {};
 let updateReviewControls = () => {};
 function mutate(operation: (review: Review) => Review) {
   serialize(async () => {
-    const review = operation(accepted.review);
-    const response = await fetch("/review", { method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ revision: accepted.revision, review }) });
-    if (!response.ok && response.status !== 409) throw Error(`kodiff: review ${response.status}`);
-    const answer: ReviewAnswer = await response.json();
-    accepted = { ...accepted, revision: answer.revision, review: answer.review ?? review };
+    const next = operation(accepted.review);
+    const answer = await review(accepted.revision, next);
+    accepted = { ...accepted, revision: answer.revision, review: answer.type === "stale" ? answer.review : next };
     applyReview();
   });
 }
@@ -101,23 +101,20 @@ const treeSurface = element("tree-surface");
 const dialogNode = element("tree-dialog");
 if (!(dialogNode instanceof HTMLDialogElement)) throw Error("Missing tree dialog");
 const treeDialog = dialogNode;
-const quit = () => { void fetch("/quit", { method: "POST" }); };
-function label(source: Source): string {
-  return source.type === "stdin" ? "patch from stdin" : source.label;
-}
+const quitPage = () => { void quit().catch(error => toast(String(error))); };
 function showFailure(source: string, failure: Failure) {
   element("body").hidden = true;
   sidebar.hidden = true;
   host.hidden = true;
   treeSurface.hidden = true;
   element("failure").hidden = false;
-  flushSync(() => createRoot(element("failure")).render(createElement(FailurePage, { source, failure, close: quit })));
+  flushSync(() => createRoot(element("failure")).render(createElement(FailurePage, { source, failure, close: quitPage })));
 }
 window.addEventListener("keydown", event => {
   if (isControlC(event)) event.preventDefault();
 }, { capture: true });
-const state: State = await fetch("/state").then(response => response.json());
-accepted = state;
+const loadedState = await state();
+accepted = loadedState;
 let mode: Mode = { type: "diff" };
 function markKeyOwner() {
   const owner = !document.hasFocus() ? undefined : mode.type === "diff" ? "diff"
@@ -211,28 +208,26 @@ function setFileFolded(index: number, collapsed: boolean) {
   else foldedFiles.delete(index);
   diff?.setFolded(foldedFiles);
 }
-if (state.input.type === "failed") showFailure(state.input.label, state.input.failure);
+if (loadedState.input.type === "failed") showFailure(loadedState.input.label, loadedState.input.failure);
 else {
-  const source = state.input.source;
+  const source = loadedState.input.source;
   const bridge: { focus?(pane: string): void; preview?(url: string, rect: DOMRect): void } | undefined = Reflect.get(window, "ko");
-  const editorBridge = state.editor && bridge?.focus ? bridge : undefined;
+  const editorBridge = loadedState.editor && bridge?.focus ? bridge : undefined;
   const availableBindings = editorBridge ? bindings : bindings.filter(entry => entry.action.type !== "external_editor");
-  const patch = await fetch("/patch").then(response => response.text());
+  const patchText = await (await patch()).text();
   const folded = foldedFiles;
   let tree: ReturnType<typeof createTree> | undefined;
   try {
-    diff = createView(host, element("diff-head"), patch, source, appearance(), metrics, setFileFolded, index => tree?.selectFile(index), cursor => {
+    diff = createView(host, element("diff-head"), patchText, source, appearance(), metrics, setFileFolded, index => tree?.selectFile(index), cursor => {
       if (mode.type === "composer") return;
       setMode({ type: "diff" });
       diff?.setCursor(cursor, false);
       host.focus({ preventScroll: true });
     }, actions, source.type === "git" && editorBridge?.preview ? (entry, line, anchor) => {
       void (async () => {
-        const response = await fetch("/file/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ entry, line }) });
-        if (!response.ok) throw Error("The file is not available.");
-        const action: FileOpen = await response.json();
+        const action = await fileOpen(entry, line);
         if (action.type === "opened") editorBridge.focus?.(action.pane);
-        else if (action.type === "preview") editorBridge.preview?.(new URL(action.url, location.href).href, anchor);
+        else if (action.type === "preview") editorBridge.preview?.(new URL(url(filePreview, action.token), location.href).href, anchor);
         else toast(action.message);
       })().catch(error => toast(error instanceof Error ? error.message : String(error)));
     } : undefined);
@@ -274,7 +269,7 @@ else {
     let agentList: Agents | undefined;
     let pending = false;
     let message: string | undefined;
-    let closeUntil = 0;
+    let closeUntil: number | undefined;
     const footerNode = element("sidebar").querySelector("footer");
     if (!footerNode) throw Error("Missing review footer");
     const footer = footerNode;
@@ -283,6 +278,17 @@ else {
     let opener: HTMLElement = host;
     let menuRows: ({ type: "agent"; agent: AgentRow } | { type: "copy" })[] = [];
     const unsent = () => accepted.review.comments.filter(comment => !comment.sent);
+    function requestClose() {
+      serialize(() => {
+        const draft = mode.type === "composer" && mode.text.length > 0;
+        const count = unsent().length, now = performance.now();
+        const decision = closeDecision(now, closeUntil, draft || count > 0);
+        if (decision.type === "close") { quitPage(); return; }
+        closeUntil = decision.deadline;
+        toast(draft ? "The comment is not saved. Close again discards it."
+          : `${count} ${count === 1 ? "comment is" : "comments are"} not sent. q again closes.`, undefined, decision.deadline - now);
+      });
+    }
     const chosen = () => {
       const list = agentList;
       return list?.type === "agents" ? list.rows.find(row => row.target === accepted.review.agent)
@@ -330,7 +336,7 @@ else {
           } : undefined,
           toast: presentation === "hidden-closed" ? undefined : toastMessage,
           onComments: toggleComments, onLayout: layout => mutate(review => ({ ...review, layout })),
-          onWrap: () => mutate(review => ({ ...review, wrap: !review.wrap })), onSend: () => send(),
+          onWrap: () => mutate(review => ({ ...review, wrap: !review.wrap })), onSend: () => deliver(),
           onMenu: () => { if (mode.type === "send_menu") closeMenu(); else void openMenu(); },
         }));
         surfaceRoot.render(presentation === "hidden-closed" ? createElement(Toast, { message: toastMessage }) : null);
@@ -338,7 +344,7 @@ else {
     }
     updateReviewControls = updateControls;
     renderToast = updateControls;
-    async function refreshAgents() { agentList = await fetch("/agents").then(response => response.json()); updateControls(); }
+    async function refreshAgents() { agentList = await agents(); updateControls(); }
     function copy() {
       const text = message;
       if (text === undefined) { toast("The comment context is not ready."); return; }
@@ -352,7 +358,7 @@ else {
       toast(copied ? "Copied" : "Could not copy the review.", undefined, 2000);
     }
     function closeMenu() { restoreFocus(opener); updateControls(); }
-    function send(target = chosen()?.target) {
+    function deliver(target = chosen()?.target) {
       if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
       backToDiff();
       pending = true; updateControls();
@@ -362,20 +368,21 @@ else {
         try {
           await view.prepareReview(snapshot);
           const text = markdown(source, files, comments, view.loaded);
-          const response = await fetch("/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision, target, text, comments: ids }) });
-          if (response.status === 409) {
-            const answer: ReviewAnswer = await response.json(); accepted = { ...accepted, revision: answer.revision, review: answer.review ?? accepted.review }; applyReview();
+          const args = [revision, target, text, ids] as const;
+          const result = new TextEncoder().encode(JSON.stringify(args)).length > 1024 * 1024 ? { type: "too_large" } as const : await send(...args);
+          if (result.type === "stale") {
+            accepted = { ...accepted, revision: result.revision, review: result.review }; applyReview();
             toast("The review changed. Check it before sending."); return;
           }
-          if (!response.ok) throw Error(`Send failed: ${response.status}`);
-          const result: Sent = await response.json();
           if (result.type === "sent") {
-            accepted = await fetch("/state").then(response => response.json()); applyReview();
+            accepted = await state(); applyReview();
             toast(`Sent ${ids.length} ${ids.length === 1 ? "comment" : "comments"} to @${(agentList?.type === "agents" ? agentList.rows.find(row => row.target === target)?.title : target)?.replace(/^@/, "")}`, undefined, 4000);
           } else if (result.type === "too_large") toast("The review exceeds 1 MiB; it was not sent.", { label: "Copy", run: copy });
-          else if (result.type === "refused") toast(result.message, { label: "Retry", run: () => send(target) });
+          else if (result.type === "refused") toast(result.message, { label: "Retry", run: () => deliver(target) });
           else toast(result.message, { label: "Copy", run: copy });
-        } catch { toast("The review may have arrived; not resent.", { label: "Copy", run: copy }); }
+        } catch (error) {
+          toast(error instanceof RpcError ? error.message : "The review may have arrived; not resent.", { label: "Copy", run: copy });
+        }
         finally { pending = false; updateControls(); }
       });
     }
@@ -383,7 +390,7 @@ else {
       const row = menuRows[index]; if (!row) return;
       closeMenu();
       if (row.type === "copy") copy();
-      else { mutate(review => ({ ...review, agent: row.agent.target })); send(row.agent.target); }
+      else { mutate(review => ({ ...review, agent: row.agent.target })); deliver(row.agent.target); }
     }
     function markMenu(marked: number) {
       if (mode.type !== "send_menu") return;
@@ -435,22 +442,21 @@ else {
       resize();
       window.dispatchEvent(new Event("kodiff-review"));
     };
-    const events = new EventSource("/events");
-    const storedEditor = state.editor && `kodiff-editor:${state.editor.pane}`;
+    const storedEditor = loadedState.editor && `kodiff-editor:${loadedState.editor.pane}`;
     let readingEditor = false, editorChanged = false, postingEditor = false, restoringEditor = false;
     function updateEditor(draft: Draft) {
       if (storedEditor) try {
         if (draft.editor.type === "local") localStorage.removeItem(storedEditor);
-        else localStorage.setItem(storedEditor, JSON.stringify({ run: state.editor?.run, draft }));
+        else localStorage.setItem(storedEditor, JSON.stringify({ run: loadedState.editor?.run, draft }));
       } catch {}
       view.updateComposer();
       markKeyOwner();
     }
-    async function editorRequest(url: string, method: "GET" | "DELETE") {
+    async function editorRequest<T extends { type: string }>(request: (opener: string, signal?: AbortSignal) => Promise<T>, opener: string) {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const response = await fetch(url, { method, signal: AbortSignal.timeout(3000) });
-          if (response.ok) return response;
+          const result = await request(opener, AbortSignal.timeout(3000));
+          if (result.type !== "busy") return result;
         } catch {}
         if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)));
       }
@@ -460,10 +466,9 @@ else {
       if (readingEditor) { editorChanged = true; return; }
       if (postingEditor || restoringEditor || mode.type !== "composer" || mode.editor.type === "local") return;
       const draft = mode, target = mode.editor;
-      const url = `/editor?opener=${encodeURIComponent(target.opener)}`;
       readingEditor = true;
       try {
-        const result: DraftEditorState = await (await editorRequest(url, "GET")).json();
+        const result = await editorRequest(editorStatus, target.opener);
         if (mode !== draft || draft.editor !== target) return;
         if (result.type === "editing") {
           if (result.pane) draft.editor = { type: "editing", opener: target.opener, pane: result.pane };
@@ -473,7 +478,7 @@ else {
         if (result.type === "finished") {
           if (result.result.type === "changed") replaceDraftText(draft, result.result.text);
           updateEditor(draft);
-          await editorRequest(url, "DELETE");
+          await editorRequest(editorAck, target.opener);
           if (mode !== draft || draft.editor !== target) return;
           if (result.result.type === "failed") toast(result.result.message);
         }
@@ -499,33 +504,41 @@ else {
       draft.editor = { type: "opening", opener };
       updateEditor(draft);
       try {
-        const response = await fetch("/editor", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ opener, text: draft.text }), signal: AbortSignal.timeout(10000) });
-        if (!response.ok && response.status !== 409) throw Error("The draft editor did not answer.");
-        const result: EditorOpen = response.status === 409 ? { type: "refused", message: "The draft editor is busy." } : await response.json();
+        const result = await editorOpen(opener, draft.text, AbortSignal.timeout(10000));
         if (mode !== draft) return;
         if (result.type === "opened") {
           draft.editor = { type: "editing", opener, pane: result.pane };
           editorBridge.focus(result.pane);
         } else {
           draft.editor = { type: "local" };
-          toast(result.message);
+          toast(result.type === "busy" ? "The draft editor is busy." : result.message);
         }
         updateEditor(draft);
       } catch (error) {
         toast(error instanceof Error ? error.message : String(error));
       } finally { postingEditor = false; void readEditor(); }
     }
-    if (editorBridge) events.addEventListener("editor", () => { void readEditor(); });
-    events.addEventListener("review", event => {
-      const revision = Number(event.data);
-      if (revision <= accepted.revision) return;
-      serialize(async () => {
-        if (revision <= accepted.revision) return;
-        const next: State = await fetch("/state").then(response => response.json());
-        if (next.revision <= accepted.revision) return;
-        accepted = next; applyReview();
-      });
-    });
+    void (async () => {
+      for (;;) {
+        try {
+          for await (const event of events()) {
+            if (event.type === "close") requestClose();
+            if (event.type === "editor" && editorBridge) void readEditor();
+            if (event.type !== "review" || event.revision <= accepted.revision) continue;
+            serialize(async () => {
+              if (event.revision <= accepted.revision) return;
+              const next = await state();
+              if (next.revision <= accepted.revision) return;
+              accepted = next; applyReview();
+            });
+          }
+          return;
+        } catch (error) {
+          if (!(error instanceof TransportError) || error.cause.type !== "failed") throw error;
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      }
+    })().catch(error => toast(String(error)));
     function resize() {
       const width = document.body.clientWidth;
       const layout = width < widths.stacked * metrics.px ? "stacked" : accepted.review.layout;
@@ -569,7 +582,7 @@ else {
       try {
         const raw = localStorage.getItem(storedEditor);
         const saved: { run: string; draft: Draft } | undefined = raw ? JSON.parse(raw) : undefined;
-        if (saved && (saved.run !== state.editor?.run || saved.draft.editor.type === "local")) localStorage.removeItem(storedEditor);
+        if (saved && (saved.run !== loadedState.editor?.run || saved.draft.editor.type === "local")) localStorage.removeItem(storedEditor);
         else if (saved) {
           const { draft } = saved;
           const { file } = draftLocation(draft, accepted.review.comments);
@@ -778,10 +791,7 @@ else {
             card.scrollTop = 0;
           }
           break;
-        case "quit":
-          if (!unsent().length || performance.now() < closeUntil) quit();
-          else { closeUntil = performance.now() + 3000; toast(`${unsent().length} ${unsent().length === 1 ? "comment is" : "comments are"} not sent. q again closes.`, undefined, 3000); }
-          break;
+        case "quit": requestClose(); break;
         case "submit": actions.submit(); break;
         case "external_editor": void openEditor(); break;
         case "tab": tab(false); break;

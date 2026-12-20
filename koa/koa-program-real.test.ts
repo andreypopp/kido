@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFile, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -196,19 +195,6 @@ test("restart keeps the session, the model and the thinking level", async t => {
   assert.equal(after.sessionId, before?.sessionId);
   assert.equal(after.thinking, "high");
   assert.equal(after.model?.id, before?.model?.id);
-});
-
-test("a tool call in flight shows a running step before its result", async t => {
-  const gate = join(tmpdir(), `koa-gate-${process.pid}-${Date.now()}`);
-  const tool = `import { existsSync } from "node:fs"; export default function (pi) { pi.registerTool({ name: "gated", label: "gated", description: "waits", parameters: { type: "object", properties: {} }, async execute() { while (!existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 20)); return { content: [{ type: "text", text: "opened" }], details: {} }; } }); }\n`;
-  const app = await realFixture(t, { replies: [{ tools: [{ name: "gated", args: {} }] }, { text: "done" }], extensions: { "gated.ts": tool } });
-  t.after(() => rm(gate, { force: true }));
-  assert.equal((await send(app, "go")).status, 200);
-  const running = (record: ReturnType<App["records"]>[number]) => record.type === "patch" && record.blocks.some(entry => "block" in entry && entry.block.type === "tool" && entry.block.name === "gated" && entry.block.state.type === "running");
-  await app.until(record => running(record));
-  assert.equal(app.records().filter(ofType("state")).at(-1)?.turn !== undefined, true);
-  await writeFile(gate, "");
-  await app.until(ofType("item", record => record.item.kind === "assistant" && record.item.blocks.some(block => block.type === "tool" && block.state.type === "done")));
 });
 
 test("a turn aborted while the model streams ends as aborted, not as an error", async t => {

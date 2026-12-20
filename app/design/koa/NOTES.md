@@ -35,6 +35,7 @@ question controls, is approved but not built yet.
 | Sessions inside the page | `sessions.html` | "Sessions inside the page" |
 | Markdown in a thinking step | `thinking.html` | "Markdown inside a thinking step" |
 | The foot at narrow widths | `foot.html` | "The foot at narrow widths" |
+| The keyboard's mark: accent lines on rows, widget and popup | `keynav/*.png` (captures of the real page) | "The keyboard's mark" |
 
 `working.html` holds the five working-state variants from which the
 user chose; the foot of `composer.html` replaced the chosen one.
@@ -139,8 +140,9 @@ An agent card splits a run as a text does.
 - Placeholder "Message koa…"; while koa works, "Steer koa…"; during a
   drag, "Drop to attach"; after pi exits, "pi has exited".
 - **While the agent works** the field stays editable and its border
-  rests; the foot's state dot breathes. Escape anywhere on the page
-  aborts; a second Escape clears the field.
+  rests; the foot's state dot breathes. Control-C anywhere on the
+  page stops it; Escape neither stops work nor clears the field
+  (user, 2026-12-20).
 - **While the C-g editor is open** the foot's state cell (15ch) reads
   "Editing…"; the editor's name goes to the cell's tooltip, "Editing in
   nvim". The cell has no wider form, so the name is never cut.
@@ -267,7 +269,8 @@ abort (`aborted 23s`).
 
 Everything works without a mouse. Command keys go to Kido first. In
 the page: ↩ sends or steers, ⇧↩ newline, ⌥↩ queues a follow-up,
-⎋ aborts (twice: clears the field), ⌃D in an empty field quits koa; in a dialog ↑↓ ↩ ⎋ as above, ⌃↩
+⌃C stops the run (⎋ never stops work and never clears the field,
+user 2026-12-20), ⌃D in an empty field quits koa; in a dialog ↑↓ ↩ ⎋ as above, ⌃↩
 submits an editor, and ⎋ cancels the dialog, not the run; ↑↓ ↩ ⎋
 inside a picker; ↩ on the exit card starts pi again. Tab moves from
 the field to the dialog's controls, the queue's button, and the
@@ -971,16 +974,17 @@ font.
 
 **Cancel, and a busy pi.** While a command runs and pi is idle, the
 field stays in `!` mode with the text cleared, placeholder "running…
-⎋ cancels", state cell "running Ns" with the breathing dot; Return
-sends nothing, Escape cancels (pi's `abort_bash`), typing starts the
+⌃C cancels", state cell "running Ns" with the breathing dot; Return
+sends nothing, Control-C cancels (pi's `abort_bash`; Escape never
+stops work, user 2026-12-20), typing starts the
 next message. While pi works, a `!` message runs at once, as pi 1.5.0
 does (only the session record waits for the turn's end): its line is
 appended at the end of the transcript, under the streaming reply, and
 streams there while the reply goes on above it; the state cell stays
 "working Ns" (the turn is the session's state; the command's spinner
 says it runs); the field returns to the working placeholder "Steer
-koa…". Escape then cancels the command first (`abort_bash`); a second
-Escape aborts the turn.
+koa…". Control-C then cancels the command first (`abort_bash`); a
+second Control-C aborts the turn.
 
 **Tab completes, from bash** (user, 2026-11-10: Tab only, bash
 only, where the command runs). Tab asks bash for the completions of
@@ -1508,7 +1512,7 @@ queue".
 - Gone: the "N queued · take back" footer and the mono `steer` /
   `follow-up` tags. Option-Up still takes every entry back into the
   draft, as today (the only keyboard path; a per-entry take-back is
-  not in this proposal). Escape's stop keeps its take-back-then-abort.
+  not in this proposal). The stop (Control-C) keeps its take-back-then-abort.
 - Open for the user: should a click on a queued block's text take
   that one entry back into the composer for editing? Recommended
   yes, as a later step; not drawn.
@@ -2184,8 +2188,8 @@ CSS px.
   (`cursor: pointer`, the whole line), as today; folded, the command
   is followed by the output's line count in the faint terminal
   .8em ("· 42 lines"), so the fold is visible; a fold is the user's
-  and is forgotten at a reset (C4). Keys: Escape cancels a running
-  command, as today.
+  and is forgotten at a reset (C4). Keys: Control-C cancels a running
+  command.
 
 ## Agent messages and jobs are steps of the run (user, 2026-11-20, spec; steps.html section 2)
 
@@ -2360,3 +2364,127 @@ in `koa/page/page.css`. Use `--send-slide-ease` only for this slide.
 - A second send, a scroll input or a view switch ends the slide at
   once, at the landed state.
 - Reduce Motion moves nothing.
+
+## The keyboard's mark (user, 2026-12-20)
+
+For koa's keyboard navigation (docs/design-koa.md, "Keyboard
+navigation"). The user's rule: the
+keyboard's place is marked with the accent line, everywhere. No fill
+marks it. The captures in `keynav/` are the real page (a replay in
+headless WebKit) with the rule below injected as CSS; each has
+`-light` and `-dark`. `A` is `linear-gradient(var(--accent),
+var(--accent))`.
+
+**A marked row of the transcript** has CursorRow's two lines: 1 px
+of the accent at its top and at its bottom, inside its box. Nothing
+else changes: no fill, no box, no padding, no text colour, no bar
+that the row does not have at rest.
+
+- The box. A user message and a waiting prompt (`.user`, also in the
+  Inbox): the band's own box. A text row of the agent (also an Inbox
+  preview row): the box of a band, `inset: calc(-1 * var(--s-3))
+  calc(-1 * var(--side))`, so from the pane's left edge to the
+  measure's right edge, 6 design px above and below the text.
+- The lines are one `::after` of the row (no row kind uses it):
+  `content: ""; position: absolute; inset: <the box>; pointer-events:
+  none; background: A top / 100% 1px no-repeat, A bottom / 100% 1px
+  no-repeat, <the two held lines>`.
+- **A row taller than the view keeps its lines in the view.** The
+  same `::after` has two more layers with `background-attachment:
+  fixed`, which the row's box clips: `A 0 calc(var(--ko-inset-top,
+  0px) + var(--h-title)) / 100% 1px no-repeat fixed` (the first
+  pixel under the head; `--h-path` in a subagent's view) and `A 0
+  calc(100% - var(--dock-h, 0px) - var(--mark-foot, 0px)) / 100% 1px
+  no-repeat fixed` (the last pixel above the dock). `--mark-foot` is
+  `var(--work-slot)` under `body:has(#latest.show, #work:not([hidden]))`
+  and 0 otherwise, because Latest and the work line cover that
+  slot. A held line shows only where the row crosses that edge, so a
+  row that is whole in the view has only its own two lines. No
+  script. `lines-tall-top-in`, `lines-tall-both-out`,
+  `lines-tall-bottom-in`, `lines-narrow-tall-both-out`.
+- A waiting prompt's "×" does not show: no key removes it.
+- The row's class is `ko-transcript-marked`. It is set only while
+  `#items` has the focus and the page has the focus; a mark that is
+  only data shows nothing. No transition.
+- `alt-lines-chat-user`, `alt-lines-chat-text`,
+  `alt-lines-chat-waiting`,
+  `alt-lines-inbox-row` (the names are from the choice; the user
+  approved these).
+
+Not checked: the held lines in Kido.app's web view (the captures are
+headless WebKit on macOS), and during the send slide, where a
+transform on the rows makes a fixed background scroll with its row.
+The slide ends in the landed state, and a mark and a send do not
+occur together.
+
+**A marked composer** (user, 2026-12-20, with the hint). A composer is a
+stop of row mode, and its mark is the same two accent lines. The
+band's bar and the caret say composer mode; the lines say row mode.
+The two never show together.
+
+| | Composer mode | Marked |
+| --- | --- | --- |
+| Main composer | the bar at the left, the caret | two lines, no bar, no caret, `↩` |
+| Reply row | the full bar, the topic's tint, text in the text colour, the caret | two lines, the look at rest (short pale bar, no tint, secondary text), `↩` |
+
+- The main composer, in a chat and in the Inbox: the lines are at
+  the top and the bottom of the band, over its whole width, so the
+  foot is inside them. `#field:focus { outline: 0 }` and
+  `.koa-dock > .ko-band:has(#field:focus)::after { content: "";
+  position: absolute; inset: 0; pointer-events: none; box-shadow:
+  inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent) }`. The
+  band has `ko-band-bar-none`. The tint, the placeholder, a draft in
+  the text colour, the chips and the foot do not change; nothing is
+  dimmed. The lines are the accent also where the bar is the topic's
+  colour or, in the Inbox, the secondary tone.
+- A reply row: the row's `::after` of the rule above, with `inset: 0
+  calc(-1 * var(--side))`, the box of the field at rest. The field
+  stays at rest: the mark does not open the editor, so a draft shows
+  as one cut line in the secondary tone.
+- The key hint: a faint `↩` at the right end of the first line, in
+  the type of the question's key (`.koa-key`: `--fs-small` on
+  `--lh-ui`, the code font, the faint tone). It shows only on a
+  marked composer, never on a marked message, where Return has
+  another meaning or none. Main composer: `#field:focus { position:
+  relative }` and `#field:focus::after { content: "↩"; position:
+  absolute; inset: var(--s-3) 0 auto auto; padding-inline-start:
+  var(--s-4); background: <the band's tint> }`, the shape of "Drop
+  to attach", so a long first line goes under it and no text moves.
+  Reply row: `.ko-transcript-marked > .ko-reply::after { content:
+  "↩"; position: absolute; inset-inline-end: var(--side) }`, in the
+  time column, on the times' right edge.
+- Captures, each light and dark: `composer-chat-empty-focused`,
+  `composer-chat-empty-marked`, `composer-chat-draft-focused`,
+  `composer-chat-draft-marked`, `composer-inbox-focused`,
+  `composer-inbox-marked`, `reply-rest-focused`,
+  `reply-rest-marked`, `reply-draft-focused`, `reply-draft-marked`.
+- The hint is the user's choice (2026-12-20): in row mode typing
+  does nothing, and the glyph says which key writes.
+
+**The band.** While a row or the widget has the mark, the dock's
+band has no bar (`ko-band-bar-none`) and is not dimmed: the tint,
+the placeholder and the foot stay. Every capture but `rest` shows
+it; `rest` is the same chat with the draft active.
+
+**The widget, wide and popup.** The mark is the two accent lines of
+`.ko-row[aria-selected]`, with the word "archive" or "restore" in
+the slot. The list gets no focus ring. The pointer's state stays
+different: the word only.
+
+- The shown row's tint (its `::before`) covers the lines but for
+  4 px at each end (`fault-widget-focused`), and the mark now starts
+  on that row. So a marked shown row draws its lines above the tint,
+  in both forms: `.ko-topic-current.ko-topic-marked:not(.ko-topic-all)::after
+  { content: ""; position: absolute; inset: 0; box-shadow: inset 0
+  1px 0 var(--accent), inset 0 -1px 0 var(--accent); pointer-events:
+  none }`. `widget-focused`, `widget-moved`.
+- The popup of the narrow form takes the lines too, by the user's
+  rule; its marked fill goes for topic rows: `.ko-popup
+  .ko-topic[aria-selected="true"] { border-radius: 0; background:
+  none; box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0
+  var(--accent) }`. `lines-narrow-popup` (the mark where Tab puts
+  it), `lines-narrow-popup-moved` (after one Down).
+- The exception (user, 2026-12-20): the completion popup and the
+  pickers keep the marked fill. The accent-line rule covers the
+  marks of keyboard focus. A menu where the pointer and the keyboard
+  share one selection keeps the fill.

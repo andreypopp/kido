@@ -2,7 +2,7 @@ import { FOLD, markdown, type Tail } from '../markdown.ts';
 import { unitsOf } from '../reveal.ts';
 import { annotations } from '../annotations.ts';
 import { pathToken } from '../../path-token.ts';
-import { disclosure, inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
+import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { indexedProse, type Row } from './rows.ts';
 import type { WireItem } from '../../koa-records.ts';
 import { dateLabel } from '../../../webview/ui/topic-row.ts';
@@ -154,8 +154,7 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement, colu
   }
   let container: Element = message;
   for (;;) {
-    const first = [...container.childNodes].find(child => child !== time && (child instanceof HTMLElement
-      ? !child.classList.contains('ko-trailing-mark') : !!child.textContent?.trim()));
+    const first = [...container.childNodes].find(child => child !== time && (child instanceof HTMLElement || !!child.textContent?.trim()));
     if (!(first instanceof HTMLElement)) break;
     switch (first.tagName) {
       case 'BLOCKQUOTE': case 'UL': case 'OL': case 'LI':
@@ -189,8 +188,6 @@ export function timestamp(at: number, today = new Date(), kind: 'message' | 'ses
 
 export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView {
   const el = node('div', undefined, 'assistant'), inbox = inboxRow(ctx, el);
-  let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
-  let reader: ReturnType<typeof disclosure> | undefined;
   return {
     el,
     update(next) {
@@ -201,33 +198,10 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       if (!item || text === undefined) return;
       const final = item.final || item.kind === 'assistant' && row.index < item.blocks.length - 1;
       const message = prose(ctx, key, text, final, ctx.annotations(row.seq, row.index), 'assistant');
-      shown?.mark?.remove();
       const earlier = item.kind === 'assistant' ? item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())
         : item.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text' && part.index < row.index);
       if (row.preview) message.querySelector('.message-time')?.remove();
       else if (!earlier) messageTime(message, item.at);
-      message.classList.toggle('ko-trailing-post', !!row.trail);
-      message.classList.toggle('ko-trailing-open', !!row.trail?.open);
-      let mark = shown?.mark;
-      if (row.trail) {
-        const open = row.trail.open;
-        if (!mark) {
-          const target = node('button', '›', 'ko-run-mark ko-trailing-mark');
-          mark = target;
-          target.setAttribute('aria-label', 'Show trailing work');
-          reader = disclosure(ctx, target, target, () => row.trail?.refs ?? [], () => ctx.trailing(row.seq, true), state => {
-            if (state === 'error') ctx.trailing(row.seq, false);
-            target.setAttribute('aria-label', state === 'error' ? 'Did not load. Click to try again.' : 'Show trailing work');
-          });
-        }
-        mark.setAttribute('aria-expanded', String(open));
-        const target = mark;
-        queueMicrotask(() => { if (target.isConnected) reader?.update(row.trail?.kept === true); });
-        mark.onclick = () => { if (open) ctx.toggle(target, () => ctx.trailing(row.seq, false));
-          else if (reader?.start() === false) ctx.trailing(row.seq, false); };
-        if (message.firstChild !== mark) message.prepend(mark);
-      } else { reader?.cancel(); reader = undefined; mark?.remove(); }
-      shown = { message, mark: row.trail ? mark : undefined };
       if (el.firstChild !== message) el.replaceChildren(message);
       if (row.preview && !earlier) messageTime(el, item.at, true);
       else el.querySelector(':scope>.message-time')?.remove();
@@ -237,6 +211,6 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       inbox.paint(row, message);
     },
     measure: inbox.measure,
-    dispose() { reader?.cancel(); },
+    dispose() {},
   };
 }

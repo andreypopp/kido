@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readKoCalls } from "../testdata/ko.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { boxes, harness, ready, routeInput, source } from "./harness.ts";
+import { routeRpc, boxes, harness, ready, routeInput, source } from "./harness.ts";
+import { rpcRoute, rpcPath } from "../testdata/rpc.ts";
 import { js } from "../../koa/visual/capture.ts";
 import type { Page } from "playwright";
 import { initial, type Review } from "../review.ts";
@@ -48,9 +49,9 @@ try {
     { name: "file paths open the native editor and preview", bridge: "window.ko={focus:pane=>window.openedPane=pane,preview:(url,rect)=>window.openedPreview={url,width:rect.width}}", async run(page) {
       const requests: { entry: number; line?: number }[] = [];
       const binary = source.entries.findIndex((entry: { binary?: unknown }) => entry.binary);
-      await page.route('**/file/open', route => {
-        const body = route.request().postDataJSON(); requests.push(body);
-        return route.fulfill({ json: body.entry === binary ? { type: 'preview', url: '/file/preview?token=test' } : { type: 'opened', pane: 'pane_12' } });
+      await routeRpc(page, 'fileOpen', (route, [entry, line]) => {
+        requests.push({ entry: Number(entry), ...(line === undefined ? {} : { line: Number(line) }) });
+        return route.fulfill({ json: entry === binary ? { type: 'preview', token: 'test' } : { type: 'opened', pane: 'pane_12' } });
       });
       await routerLine(page);
       const current = page.locator('.fh[data-file="4"] .path');
@@ -67,7 +68,7 @@ try {
       assert.deepEqual(requests[0], { entry: source.entries.findIndex((entry: { path: string }) => entry.path === 'ko_server/src/router.rs'), line });
       await page.locator('file-tree-container').locator('[data-item-path="app/design/kodiff/main.png"]').click();
       await page.locator('.fh .path').filter({ hasText: 'main.png' }).click();
-      await page.waitForFunction("window.openedPreview?.url.endsWith('/file/preview?token=test') && window.openedPreview.width>0");
+      await page.waitForFunction(`window.openedPreview?.width>0 && (()=>{const url=new URL(window.openedPreview.url);return url.pathname===${JSON.stringify(rpcPath('filePreview'))}&&url.searchParams.get('a')==='[\"test\"]'})()`);
       assert.deepEqual(requests[1], { entry: binary });
     } },
     { name: "marks follow diff and composer key ownership", async run(page) {
@@ -98,10 +99,16 @@ try {
       await editor.waitFor();
       await editor.fill('Please check');
       await page.locator('#diff').focus();
-      const quote = await js<string>(page, `(()=>{const row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-additions] [data-line]')])[0];const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT),first=walker.nextNode();let last=first;for(let next=walker.nextNode();next;next=walker.nextNode())last=next;getSelection().setBaseAndExtent(first,0,last,last.length);return row.textContent})()`);
+      await page.waitForFunction("(()=>{const stats=window.kodiff.pool.getStats();return stats.readyWorkers>0&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
+      const quote = await js<string>(page, `new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('No quote selection reported')),5000);
+        const row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-additions] [data-line]')])[0];
+        const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT),first=walker.nextNode();let last=first;
+        for(let next=walker.nextNode();next;next=walker.nextNode())last=next;
+        window.__koComposer=state=>{window.composerState=state.type;if(state.type==='quote'){clearTimeout(timer);const text=row.textContent;window.__koQuoteSelection();resolve(text)}};
+        getSelection().setBaseAndExtent(first,0,last,last.length);
+      })`);
       assert.ok(quote.length > 0);
-      await page.waitForFunction("window.composerState==='quote'");
-      await js(page, 'window.__koQuoteSelection()');
       assert.equal(await editor.inputValue(), `Please check\n\n> ${quote}\n\n`);
       assert.equal(await js(page, "document.activeElement===document.querySelector('.composer textarea')"), true);
       await page.waitForFunction("window.composerState==='focus'");
@@ -113,7 +120,7 @@ try {
       const draft = page.getByRole('textbox', { name: 'Comment for the agent' });
       await draft.fill('Draft before');
       let sends = 0;
-      page.on('request', request => { if (request.url().endsWith('/send')) sends++; });
+      page.on('request', request => { if (new URL(request.url()).pathname === rpcPath('send')) sends++; });
       await draft.press('Control+g');
       await page.waitForFunction("window.editorFocus?.length===1 && document.querySelector('.composer textarea').readOnly");
       await draft.press('Control+g');
@@ -133,7 +140,7 @@ try {
         await writeFile(join(run.scratch, 'editor-exit'), '0');
         const deadline = Date.now() + 3000;
         for (;;) {
-          const result = await (await restored.request.get(run.url + 'editor?opener=' + opener)).json();
+          const result = await run.call("editorStatus", [opener]).then(async response => JSON.parse(await response.text()));
           if (result.type === 'finished') break;
           if (Date.now() >= deadline) assert.fail(JSON.stringify(result));
           await new Promise(resolve => setTimeout(resolve, 10));
@@ -153,7 +160,7 @@ try {
       { id: 'note', file: 0, place: { type: 'file' }, text: 'Unsent comment' },
     ] }, async run(page) {
       let quits = 0;
-      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      await routeRpc(page, 'quit', route => { quits++; return route.fulfill({ status: 204 }); });
       const diff = page.locator('#diff');
       const editor = page.getByRole('textbox', { name: 'Comment for the agent' });
       const keys = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
@@ -196,16 +203,16 @@ try {
     } },
     { name: "unit 1 Control-C before state and on a scrollable failure", async run(page) {
       let quits = 0;
-      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      await routeRpc(page, 'quit', route => { quits++; return route.fulfill({ status: 204 }); });
       await page.setViewportSize({ width: 440, height: 240 });
       const state = Promise.withResolvers<void>();
-      await page.route('**/state', async route => {
+      await routeRpc(page, 'state', async route => {
         await state.promise;
         await route.fulfill({ json: { input: { type: 'failed', label: 'HEAD', failure: {
           type: 'git', message: Array.from({ length: 60 }, (_, i) => `Git error line ${i + 1}`).join('\n'),
         } }, review: initial, revision: 0 } });
       });
-      const requested = page.waitForRequest(request => request.url().endsWith('/state'));
+      const requested = page.waitForRequest(rpcRoute("state"));
       try {
         await page.reload({ waitUntil: 'commit' });
         await requested;
@@ -225,7 +232,7 @@ try {
       await page.waitForFunction("document.querySelector('#failure button').getBoundingClientRect().bottom <= innerHeight");
       assert.ok(await failure.evaluate(element => element.scrollTop) > 0);
       assert.equal(quits, 0);
-      const closed = page.waitForResponse(response => response.url().endsWith('/quit'));
+      const closed = page.waitForResponse(rpcRoute("quit"));
       await close.click();
       assert.equal((await closed).status(), 204);
       assert.equal(quits, 1);
@@ -452,9 +459,9 @@ try {
         await page.locator('.composer-label').waitFor();
         assert.equal(await page.locator('.composer-label').textContent(), `Lines ${Math.min(4,4+direction)}–${Math.max(4,4+direction)}`);
         await page.getByRole('textbox', {name:'Comment for the agent'}).fill('range');
-        const saved = page.waitForRequest(request => request.url().endsWith('/review') && request.postDataJSON().review.comments.length > 0);
+        const saved = page.waitForRequest(request => new URL(request.url()).pathname === rpcPath('review') && request.postDataJSON()[1].comments.length > 0);
         await page.keyboard.press('Meta+Enter');
-        assert.deepEqual((await saved).postDataJSON().review.comments[0].place,
+        assert.deepEqual((await saved).postDataJSON()[1].comments[0].place,
           {type:'lines', side:'old', first:Math.min(4,4+direction), last:Math.max(4,4+direction)});
       },
     }))),
@@ -618,18 +625,18 @@ try {
     { name: "saving an older draft keeps a newer composer", async run(page) {
       let release = () => {};
       const gate = new Promise<void>(resolve=>{release=resolve});
-      await page.route("**/review", async route=>{await gate;await route.fallback()});
+      await routeRpc(page, "review", async route=>{await gate;await route.fallback()});
       const header = page.locator('.fh[data-file="4"]');
       await header.getByRole('button',{name:'Comment on file'}).click();
       const input = page.getByRole('textbox',{name:'Comment for the agent'});
       await input.fill('Draft A');
-      const request = page.waitForRequest(request=>request.url().endsWith('/review')&&request.method()==='PUT');
+      const request = page.waitForRequest(request=>new URL(request.url()).pathname === rpcPath('review')&&request.method()==='POST');
       await input.press('Meta+Enter');
       await request;
       try {
         await header.getByRole('button',{name:'Comment on file'}).click();
         await input.fill('Draft B remains');
-        const response = page.waitForResponse(response=>response.url().endsWith('/review'));
+        const response = page.waitForResponse(rpcRoute("review"));
         release();await response;
         await page.locator('.comment-band').filter({hasText:'Draft A'}).waitFor();
         await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
@@ -742,10 +749,9 @@ try {
       await page.keyboard.press("j");
       await page.waitForFunction("document.getElementById('cursor-description').textContent.endsWith('unchanged lines')");
     } },
-    { name: "rejected comment PUT restores its origin line", async run(page) {
+    { name: "rejected comment save restores its origin line", async run(page) {
       await routerLine(page);
-      await page.route("**/review", route => route.request().method() === "PUT"
-        ? route.fulfill({ status: 503 }) : route.fallback());
+      await routeRpc(page, "review", route => route.fulfill({ status: 503 }));
       await page.keyboard.press("J");
       await page.keyboard.press("j");
       await page.waitForFunction("document.getElementById('cursor-description').textContent.startsWith('new, 1,')");
@@ -754,7 +760,7 @@ try {
       const editor = page.getByRole("textbox", { name: "Comment for the agent" });
       await editor.fill("Rejected comment");
       await page.keyboard.press("Meta+Enter");
-      await page.waitForFunction("document.getElementById('toast').textContent.includes('503')");
+      await page.waitForFunction("document.getElementById('toast').textContent.includes('RPC request failed')");
       await page.waitForFunction("window.kodiff.view.getRenderedItems().length>0");
       assert.equal(await page.locator("#cursor-description").textContent(), origin);
       assert.equal(await page.locator(".comment-band").count(), 0);
@@ -762,7 +768,7 @@ try {
     { name: "rapid movement and compose never run typed letters as commands", async run(page) {
       await routerLine(page);
       let quits = 0;
-      page.on("request", request => { if (request.url().endsWith("/quit")) quits++; });
+      page.on("request", request => { if (new URL(request.url()).pathname === rpcPath("quit")) quits++; });
       const intents = await js<{ missing: boolean; prevented: boolean[] }>(page, `(()=>{
         const host=document.getElementById('diff');host.focus();
         const press=key=>{const event=new KeyboardEvent('keydown',{key,bubbles:true,composed:true,cancelable:true});
@@ -802,11 +808,9 @@ try {
 `).join(""), async run(page) {
       await page.keyboard.press("G");
       await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
-      await Promise.all([
-        page.waitForResponse(response => response.url().includes('/file?entry=39')),
-        page.keyboard.press("Enter"),
-      ]);
+      await page.keyboard.press("Enter");
       await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='39'
+        &&item.instance.getDiffForSearch()?.isPartial===false
         &&item.element.shadowRoot.querySelector('[data-column-number="101"]'))`);
       await js(page, "window.retainedDiff=window.kodiff.view.getRenderedItems().find(item=>item.id==='39').instance");
       await page.keyboard.press("g");
@@ -970,7 +974,7 @@ try {
     const context = await run.browser.newContext({ viewport: { width: 1100, height: 820 }, colorScheme: "light" });
     const page = await context.newPage();
     await page.addInitScript(regression.bridge ?? "window.ko={}"); await routeInput(page, { type: "diff", source }, regression.patch, regression.review);
-    await page.route("**/quit", route => route.fulfill({ status: 204 }));
+    await routeRpc(page, "quit", route => route.fulfill({ status: 204 }));
     await page.goto(run.url); await ready(page);
     try { await regression.run(page); process.stdout.write(`PASS ${regression.name}\n`); }
     catch (error) {
@@ -1082,8 +1086,8 @@ try {
     await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
     assert.equal(await js(page, "document.getElementById('toast').textContent"), "");
     let quit = false;
-    await page.route("**/quit", route => { quit = true; return route.fulfill({ status: 204 }); });
-    const response = page.waitForResponse(response => response.url().endsWith("/quit"));
+    await routeRpc(page, "quit", route => { quit = true; return route.fulfill({ status: 204 }); });
+    const response = page.waitForResponse(rpcRoute("quit"));
     await page.keyboard.press("q");
     await page.getByRole("status").filter({ hasText: "comments are not sent" }).waitFor();
     await page.keyboard.press("q"); await response; assert.equal(quit, true);

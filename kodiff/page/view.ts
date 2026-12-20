@@ -11,6 +11,8 @@ import { initial, cutRange, type Review, type Comment, type Place, type Region }
 import { createComments, type Draft, type CommentActions } from "./comments.ts";
 import { textButton } from "./slotted.ts";
 import type { Contents, Source } from "../records.ts";
+import { url } from "ko:app";
+import { file, worker } from "../kodiff.ts";
 import { first, normalize, move, same, cursorFile, type Cursor, type Context, type Motion } from "./rows.ts";
 import { draftLocation } from "./keys.ts";
 import { createFind } from "./find.ts";
@@ -81,9 +83,9 @@ export function createView(
     if (ready) return Promise.resolve(ready);
     let pending = loading.get(index);
     if (!pending) {
-      pending = fetch(`/file?entry=${files[index].entry}`).then(async response => {
-        if (!response.ok) throw Error(`kodiff: no contents for entry ${index}`);
-        const contents: Contents = await response.json(); loaded.set(index, contents); regions.delete(index); return contents;
+      pending = file(files[index].entry).then(contents => {
+        if (!contents) throw Error(`kodiff: no contents for entry ${index}`);
+        loaded.set(index, contents); regions.delete(index); return contents;
       });
       loading.set(index, pending);
     }
@@ -514,7 +516,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
   };
   const pool = new WorkerPoolManager({
-    workerFactory: () => new Worker(new URL("./worker.js", location.href), { type: "module" }),
+    workerFactory: () => new Worker(url(worker), { type: "module" }),
   }, { preferredHighlighter: "shiki-js", theme: options.theme,
     tokenizeMaxLineLength: options.tokenizeMaxLineLength, maxLineDiffLength: options.maxLineDiffLength });
   const view = new CodeView<Annotation>(options, pool);

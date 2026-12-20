@@ -3383,7 +3383,10 @@ once, also on an empty server. The intent belongs to that window. Closing
 it before its model drops the intent, and a later ordinary open does not
 make a session. The tab strip's plus and Command-T add a window after
 that session's current window, made from its source pane, with an
-`add_window` edit, and select it from the resulting layout. The
+`add_window` edit, and select it from the resulting layout. A user
+selection made while the edit is in flight wins: the window is still
+made, but not selected (`WindowOwner.create`; the same holds for a
+new session). The
 source pane is the pane that this client selected when the session's
 current window is the client's, else that window's `focus`: another
 client can move the document's focus. File → New Agent

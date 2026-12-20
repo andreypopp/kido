@@ -9,7 +9,7 @@ type Rows = { direct: Order; segments: Order };
 type Chat = { own: Rows; replies: Order };
 type Facts = { kind: Item['kind']; topic?: TopicId; role: Role; counted: boolean; startsRun: boolean; reply?: number; activity?: number; postAt?: number };
 type Entry = Facts & { segment?: Filed; replies?: Set<number> };
-type Filed = { segment: Segment; members: number[]; counted: Order; topics: Set<TopicId>; folded: Set<number>; replies: Set<number> };
+type Filed = { segment: Segment; members: number[]; counted: Order; topics: Set<TopicId>; replies: Set<number> };
 export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   let pending: Map<Order, Map<number, number>> | undefined;
   const visitMember = metrics && (() => { metrics.members++; });
@@ -21,7 +21,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   } }) : [];
   const chats = new Map<TopicId, Chat>();
   const byTopic = new Map<TopicId, Set<number>>(), byOwner = new Map<TopicId, Set<Filed>>();
-  const segments = new Map<Segment, Filed>();
+  const segments = new Map<Segment, Filed>(), folded = new Map<number, Filed>();
   const activity = new Map<TopicId, Order>(), maxima = new Map<TopicId, number>();
   const inputs = order(), wide = rows(), all = rows();
   let frontier = startFiling(new Set());
@@ -87,7 +87,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   const getSegment = (segment: Segment) => {
     let value = segments.get(segment);
     if (!value) {
-      value = { segment, members: [], counted: order(), topics: new Set(segmentTopics(segment)), folded: new Set(), replies: new Set() };
+      value = { segment, members: [], counted: order(), topics: new Set(segmentTopics(segment)), replies: new Set() };
       segments.set(segment, value);
       link(byOwner, allOwner(undefined, segment), value, true);
     }
@@ -132,6 +132,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     segmentPostings(filed, false);
     link(byOwner, allOwner(undefined, filed.segment), filed, false);
     segments.delete(filed.segment);
+    if (filed.segment.end.type === 'posts') for (const post of filed.segment.end.messages) if (folded.get(post.seq) === filed) folded.delete(post.seq);
     for (const reply of filed.replies) {
       write(all.direct, reply, undefined);
       for (const id of filed.topics) write(chat(id).replies, reply, undefined);
@@ -139,9 +140,15 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   };
   const step = (state: ReturnType<typeof startFiling>, seq: number, entry: Entry, closing = false) => {
     if (metrics) metrics.steps++;
-    fileStep(state, { seq, topic: entry.topic }, entry.role, addMember, changedSegment, (segment, tail, members, post) => {
+    fileStep(state, { seq, topic: entry.topic }, entry.role, addMember, (segment, previousOwner, owner, topic) => {
+      changedSegment(segment, previousOwner, owner, topic);
+      if (entry.role.type === 'post' && segment.tailFrom !== undefined) folded.set(seq, getSegment(segment));
+    }, (segment, tail, members) => {
       clearSegment(getSegment(tail));
-      getSegment(segment).folded.add(post.seq);
+      if (segment.tailFrom === members[0] && segment.end.type === 'posts') {
+        const filed = getSegment(segment);
+        for (const post of segment.end.messages) folded.set(post.seq, filed);
+      }
       for (const seq of members) addMember(segment, seq);
     }, closing);
     if (closing) return;
@@ -280,7 +287,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
       if (entry.startsRun && filed?.segment.tailFrom !== undefined && cut >= filed.segment.tailFrom && filed.segment.end.type === 'posts') {
         const post = filed.segment.end.messages[filed.segment.end.messages.length - 1];
         const selected = topic === undefined ? live(post.topic) : post.topic === topic;
-        if (post.seq < end && selected && filed.folded.has(post.seq)) cut = post.seq;
+        if (post.seq < end && selected && filed.segment.span && post.seq < filed.segment.span.last.seq) cut = post.seq;
       }
     }
     const trimWide = topic !== undefined && !primary;
@@ -295,8 +302,9 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     let firstRetained = Infinity;
     const add = (seq: number) => {
       firstRetained = Math.min(firstRetained, seq); answer.add(seq);
-      const entry = entries[seq];
+      const entry = entries[seq], tail = folded.get(seq);
       if (entry.segment && (topic === undefined || entry.role.type === 'work')) retained.add(entry.segment);
+      if (tail) retained.add(tail);
     };
     for (const source of streams) {
       const start = source.rows === wide && trimWide ? ownStart ?? end : Math.max(cut, source.start);

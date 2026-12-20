@@ -53,23 +53,32 @@ function Topics(): ReactNode {
   const [rows, setRows] = useState(() => [...topicRows, ...archiveRows]);
   const [current, setCurrent] = useState('docs');
   const [anchor, setAnchor] = useState<Anchor>();
-  const narrow = useRef<HTMLDivElement>(null);
+  const narrow = useRef<HTMLDivElement>(null), wide = useRef<HTMLDivElement>(null), chat = useRef<HTMLDivElement>(null);
+  const [walking, setWalking] = useState(false);
   const open = anchor !== undefined;
   useLayoutEffect(() => {
     if (!open) return;
     const pane = narrow.current;
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
-    return () => pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    return () => { if (pane?.ownerDocument.activeElement === pane?.ownerDocument.body) pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }); };
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList order={order} rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList order={order} rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); chat.current?.focus({ preventScroll: true }); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;
   const colour = rows.find(row => row.id === current)?.colour ?? 'new';
-  return <section className="ko-catalogue-topics" data-component="topics-list">
-    <div className="ko-catalogue-topics-wide">{list('wide')}</div>
+  return <section className="ko-catalogue-topics" data-component="topics-list" onFocus={event => setWalking(event.target.getAttribute('role') === 'listbox')}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setWalking(false); }} onKeyDown={event => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+      if (event.target === chat.current && event.key === 'Tab') {
+        event.preventDefault(); wide.current?.querySelector<HTMLElement>('[role=listbox]')?.focus({ preventScroll: true });
+      } else if (event.target instanceof HTMLElement && event.target.getAttribute('role') === 'listbox' && (event.key === 'Tab' || event.key === 'Escape')) {
+        event.preventDefault(); setAnchor(undefined); chat.current?.focus({ preventScroll: true });
+      }
+    }}>
+    <div ref={wide} className="ko-catalogue-topics-wide">{list('wide')}</div>
     <div ref={narrow} className="ko-catalogue-topics-narrow">{list('narrow')}{anchor && <Popup anchor={anchor} label="Topics" kind="topics" onClose={() => setAnchor(undefined)}><div className="ko-catalogue-topics-wide">{list('wide')}</div></Popup>}</div>
-    <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><Band tint="neutral" bar="accent" width="measure">The composer in that topic.</Band></div>
+    <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><div ref={chat} tabIndex={0}><Band tint="neutral" bar={walking ? 'none' : 'accent'} width="measure">The composer in that topic.</Band></div></div>
   </section>;
 }
 function InboxWidget(): ReactNode {

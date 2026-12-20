@@ -31,8 +31,9 @@ who writes an app is
 [webview/app/README.md](../webview/app/README.md).
 
 koa runs on the runtime (docs/design-koa.md); "koa's measured
-slice" holds the measurement of its feed. kodiff does not use the
-runtime; its port is plans/node-app.md.
+slice" holds the measurement of its feed. kodiff runs on it too, as
+a plain app with one process for each pane (docs/design-kodiff.md,
+"Program and page").
 
 ## The pieces
 
@@ -339,6 +340,21 @@ VAR is in the host's key and in its environment; `PATH` and ko's
 pane identity variables are refused. `--ko-host-file=PATH` names a
 server module that may read the process's facts on purpose, for the
 whole host. Both flags are in the slot's key.
+
+`--ko-plugin=PATH` (`build`, `check` and `run`; it can repeat) is
+the one build hook. PATH is a module whose default export is one
+esbuild plugin; the CLI resolves it against the working directory.
+The plugins go first, in the order of the flags, in the browser
+bundle only: the server bundle never sees them. A plugin can set
+`initialOptions`, such as `minify`. The paths are in the slot's key,
+and each plugin file is an input of the stamp, so a changed plugin
+is a miss; a warm start does not load a plugin. Under watch, a
+changed plugin file restarts the watch process fresh, because Node
+caches a loaded module. A file that the plugin imports is not an
+input. kodiff uses the hook for module replacements inside
+`node_modules`, `minify` and its bundle guards (docs/design-kodiff.md,
+"Development and checks"). The runtime has no configuration file on
+purpose; a plugin flag keeps the build a fact of the command line.
 
 ## Run and the cache
 

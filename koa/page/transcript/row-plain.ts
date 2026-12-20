@@ -210,7 +210,8 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         const chevron = node('span', undefined, 'ko-inbox-chevron'), menu = node('button');
         const icon = node('span', undefined, 'ko-topic-chevron'), hang = node('span', undefined, 'ko-topic-back');
         icon.setAttribute('aria-hidden', 'true'); hang.append(icon);
-        menu.setAttribute('aria-label', 'Topics'); menu.setAttribute('aria-haspopup', 'dialog'); menu.setAttribute('aria-expanded', 'false'); menu.tabIndex = 0;
+        menu.tabIndex = -1;
+        menu.setAttribute('aria-label', 'Topics'); menu.setAttribute('aria-haspopup', 'dialog'); menu.setAttribute('aria-expanded', 'false');
         menu.append(hang); chevron.append(menu);
         menu.onclick = () => ctx.host.openInboxTopics(menu);
         button.replaceChildren(node('span', name, 'ko-thread-name'));
@@ -220,14 +221,16 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         if (archive) {
           const label = archive.archived ? 'Restore' : 'Archive';
           const action = node('button', label.toLowerCase(), 'ko-topic-act ko-title-act');
-          action.type = 'button'; action.tabIndex = 0; action.setAttribute('aria-label', label + ' ' + name);
+          action.type = 'button'; action.tabIndex = -1; action.setAttribute('aria-label', label + ' ' + name);
           action.onclick = event => { event.stopPropagation(); ctx.host.archiveTopic(topic, !archive.archived, event.detail === 0); };
           title.append(action);
         }
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }
-      case 'reply': ctx.host.reply(el, row); return true;
+      case 'reply':
+        el.setAttribute('aria-label', 'Reply to ' + ctx.host.topicName(row.topic));
+        ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
       case 'log': return false;
       case 'ending': return false;

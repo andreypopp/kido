@@ -5,7 +5,7 @@ export async function readKoCalls(directory: string): Promise<{ args: string[]; 
   return (await readFile(join(directory, "ko-calls.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
 }
 
-export async function fakeKo(directory: string) {
+export async function fakeKo(directory: string, surface?: "page") {
   const listing = (id: string, title: string, state: string) => ({ id, title, parent: id === "pane_9" ? "pane_1" : undefined,
     status: { kind: { type: "host", pane: { type: "koa_agent", session: "kido", status: { state: { type: state } } } } } });
   const candidates = ["kido-main", "reviewer", "docs", "ios"].map((title, index) => ({ target: { pane: `pane_${index + 1}`, record: "" }, title, session: "session_1", window: index < 2 ? "window_1" : "window_2" }));
@@ -15,13 +15,34 @@ export async function fakeKo(directory: string) {
   ], floats: [{ pane: "pane_9", x: 8, y: 4, cols: 120, rows: 45, cell_px: { width: 8, height: 16 } }] }, { state: "closed", id: "session_2", name: "stopped", windows: ["saved window"] }] }, panes: [listing("pane_9", "kodiff", "idle"), ...candidates.map((candidate, index) => listing(candidate.target.pane, candidate.title, ["running", "idle", "idle", "waiting"][index])),
     {id:"pane_10",title:"program report",status:{kind:{type:"host",pane:{type:"program",report:{state:{type:"running"},since:1}}}}},
     {id:"pane_11",title:"program without report",status:{kind:{type:"host",pane:{type:"program"}}}}] };
-  await writeFile(join(directory, "ko-plan.json"), JSON.stringify({ candidates, layout, pane: layout.panes[0], sends: [{ type: "sent" }] }));
+  await writeFile(join(directory, "ko-plan.json"), JSON.stringify({ candidates, layout, pane: layout.panes[0], sends: [{ type: "sent" }], surface }));
   await writeFile(join(directory, "ko"), `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
 const root = __dirname;
 const plan = JSON.parse(fs.readFileSync(path.join(root, 'ko-plan.json')));
 const args = process.argv.slice(2);
+if (plan.surface === 'page' && args.length === 4 && args.slice(0, 3).join(' ') === 'webview serve --socket') {
+ fs.writeFileSync(path.join(root, 'webview-socket'), args[3]);
+ process.stdout.write(JSON.stringify({ type: 'surface', surface: { type: 'page', page: { path: '/' } } }) + '\\n');
+ process.stdout.write(JSON.stringify({ type: 'supported', supported: true }) + '\\n');
+ process.stdin.resume();
+ return;
+}
+if (plan.surface === 'page' && args.join(' ') === 'api --stream /panes/pane_9/messages') {
+ const lines = require('node:readline').createInterface({ input: process.stdin });
+ lines.on('line', input => fs.appendFileSync(path.join(root, 'message-answers'), input + '\\n'));
+ const messages = path.join(root, 'messages');
+ let sent = 0;
+ const watch = fs.watch(messages, () => deliver());
+ function deliver() {
+  const list = fs.readFileSync(messages, 'utf8').trim().split('\\n').filter(Boolean);
+  while (sent < list.length) process.stdout.write(list[sent++] + '\\n');
+ }
+ deliver();
+ lines.once('close', () => watch.close());
+ return;
+}
 if (JSON.stringify(args) === JSON.stringify(['api','--stream','/client'])) {
  process.stdin.once('data', data => {
   const hello = JSON.parse(data.toString());
@@ -31,6 +52,7 @@ if (JSON.stringify(args) === JSON.stringify(['api','--stream','/client'])) {
   const timer = setInterval(() => {
    if (!fs.existsSync(gate)) return;
    const action = fs.readFileSync(gate, 'utf8');
+   if (action !== 'dock' && action !== 'remove' && !/^\\d+$/.test(action)) return;
    fs.unlinkSync(gate);
    if (action === 'dock' || action === 'remove') {
     const windows = action === 'dock' ? [{ tree: { children: [{ pane: 'pane_9' }, { pane: 'pane_12' }] } }] : [];
@@ -63,6 +85,13 @@ process.stdin.on('end', () => {
  }
  else if (route === '/layout') process.stdout.write(JSON.stringify(plan.layout));
  else if (route === '/panes/pane_9') process.stdout.write(JSON.stringify(plan.pane));
+ else if (plan.surface === 'page' && args.join(' ') === 'api -X POST --input - /panes/pane_9/status') {
+  const { title } = JSON.parse(input);
+  if (typeof title !== 'string' || !title || Buffer.byteLength(title) > 192 || /\\p{Cc}/u.test(title)) {
+   process.stderr.write('Invalid status title'); process.exitCode = 99; return;
+  }
+  process.stdout.write('{}');
+ }
  else if (route === '/panes/pane_12' && args.includes('DELETE')) process.stdout.write('{}');
  else if (JSON.stringify(args) === JSON.stringify(['api','-X','POST','--input','-','/prompt'])) {
   let body;

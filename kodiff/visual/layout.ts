@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { harness, routeInput, ready, source } from "./harness.ts";
+import { routeRpc, harness, routeInput, ready, source } from "./harness.ts";
+import { rpcRoute } from "../testdata/rpc.ts";
 import { js } from "../../koa/visual/capture.ts";
 import type { Failure } from "../records.ts";
 import { initial } from "../review.ts";
@@ -135,7 +136,7 @@ try {
   unavailable.on("pageerror", error => { pageErrors.push(error.message); });
   unavailable.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await routeInput(unavailable, { type: "diff", source });
-  await unavailable.route("**/file?*", route => route.fulfill({ status: 404 }));
+  await routeRpc(unavailable, "file", route => route.fulfill({ json: null }));
   await unavailable.goto(run.url); await ready(unavailable);
   await unavailable.waitForFunction("window.kodiff.view.getRenderedItems().some(item=>item.item.fileDiff.name==='ko_server/src/router.rs')");
   const rejected = unavailable.waitForEvent("console", { predicate: message => message.type() === "error" && message.text().includes("kodiff: no contents for entry 4") });
@@ -143,7 +144,7 @@ try {
   await rejected;
   assert.deepEqual(pageErrors, []);
   assert.equal(consoleErrors.filter(message => message.includes("kodiff: no contents for entry 4")).length, 1);
-  assert.ok(consoleErrors.every(message => message.includes("kodiff: no contents for entry 4") || message === "Failed to load resource: the server responded with a status of 404 (Not Found)"), JSON.stringify(consoleErrors));
+  assert.equal(consoleErrors.length, 1);
   assert.equal(await js(unavailable, "window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').fileDiff.isPartial"), true);
   assert.equal(await js(unavailable, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs').element.shadowRoot.querySelector('[data-line=\"107\"]')===null"), true);
   await unavailable.close(); process.stdout.write("PASS unavailable file: no expansion or page error\n");
@@ -165,7 +166,7 @@ try {
     const page = await run.browser.newPage({ colorScheme: "light" });
     await routeInput(page, { type: "failed", label: "test source", failure });
     let method = "";
-    await page.route("**/quit", route => { method = route.request().method(); return route.fulfill({ status: 204 }); });
+    await routeRpc(page, "quit", route => { method = route.request().method(); return route.fulfill({ status: 204 }); });
     await page.goto(run.url); await ready(page);
     const titles = { empty: "No changes", bad_range: "git could not read the range", no_repository: "Not a git repository", not_a_patch: "The input is not a patch", too_large: "The patch is too large", git: "git could not read the diff" };
     assert.equal(await page.locator(".full h2").textContent(), titles[failure.type]);
@@ -179,7 +180,7 @@ try {
     if (failure.type === "no_repository") assert.equal(await page.locator(".full p code").first().textContent(), "/tmp/scratch");
     assert.equal(await page.locator(".full pre").count(), "message" in failure ? 1 : 0);
     if ("message" in failure) assert.equal(await page.locator(".full pre").textContent(), failure.message);
-    const request = page.waitForRequest("**/quit");
+    const request = page.waitForRequest(rpcRoute("quit"));
     await page.getByRole("button", { name: "Close", exact: true }).click(); await request;
     assert.equal(method, "POST");
     await page.close(); process.stdout.write(`PASS failure: ${failure.type}\n`);

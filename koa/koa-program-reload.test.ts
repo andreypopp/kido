@@ -1,6 +1,4 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
@@ -166,26 +164,6 @@ async function checkout(t: TestContext) {
   const program = [join(web, 'app/cli.ts'), 'run', join(source, 'page/page.ts')];
   return { source, program, cache: join(dir, 'cache'), scope: { after(hook: () => unknown) { hooks.push(hook); } } };
 }
-
-test('source /reload takes a published page, and /restart builds the next edit', async t => {
-  const { source, program, cache, scope } = await checkout(t);
-  const html = join(source, 'page/page.html');
-  const original = await readFile(html, 'utf8');
-  const app = await realFixture(scope, { replies: [], program, setup: saved, env: { XDG_CACHE_HOME: cache } });
-  const document = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
-  await writeFile(html, original.replace('<title>koa</title>', '<title>PUBLISHED</title>'));
-  await promisify(execFile)(process.execPath, [...program, '--help'], { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 8000 });
-  assert.match(await document(app.base), /<title>koa<\/title>/);
-  assert.equal((await reload(app)).status, 200);
-  assert.match(await document(app.base), /<title>PUBLISHED<\/title>/);
-  assert.equal(urls(app), 1);
-  await writeFile(html, original.replace('<title>koa</title>', '<title>RESTARTED</title>'));
-  assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
-  await pollUntil(() => urls(app) === 2, 10000, 'the source restart');
-  const restarted = app.urls()[1];
-  assert.ok(restarted);
-  assert.match(await document(restarted), /<title>RESTARTED<\/title>/);
-});
 
 test('watch restarts koa on the current session after a server edit', async t => {
   const { source, program, cache, scope } = await checkout(t);

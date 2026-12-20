@@ -102,7 +102,6 @@ export type Ctx = {
   previewExpanded(key: string): boolean;
   expandPreview(key: string): void;
   toggle(line: HTMLElement, change: () => void): void;
-  trailing(post: number, open: boolean): void;
   tails: Set<HTMLElement>;
   removals: Map<string, Promise<boolean>>;
   schedule(): void;

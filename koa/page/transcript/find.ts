@@ -51,8 +51,6 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
   const context = () => ({
     owners: transcript.view.owners, fold: FOLD, cwd: deps.cwd(), topicName: deps.topicName,
     open: (source: Source) => transcript.view.open.has(sourceKey(source)),
-    hiddenRun: (source: Source) => source.kind === 'item' && !transcript.view.index.has(runKey(source)) && transcript.view.rows.some(row =>
-      row.kind === 'text' && row.seq === source.seq && row.trail),
   });
   const items = () => [...transcript.view.items.keys()].flatMap(seq => { const item = transcript.ctx.item(seq); return item ? [item] : []; });
   function cached(item: WireItem) {
@@ -141,7 +139,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       const source = part.source;
       return [[sourceKey(source.kind === 'block' ? { ...source, index: source.index + offset } : source), row.owner]];
     })) : ctx.owners;
-    return findSegments(item, { ...ctx, owners, open: undefined, hiddenRun: undefined }, offset);
+    return findSegments(item, { ...ctx, owners, open: undefined }, offset);
   });
   const joined = (parts: readonly { seq?: number; text: string }[]) => parts.map((part, at) =>
     (at === 0 ? '' : part.seq !== undefined && part.seq === parts[at - 1].seq ? '\n' : '\n\n') + part.text).join('');
@@ -240,7 +238,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       const view = transcript.view, referenced = references(view).filter(({ ref, at }) => {
         const details = transcript.ctx.details(ref);
         if (!details) return true;
-        for (const raw of details) for (const part of exportParts(transcript.ctx.show(raw), { ...context(), open: undefined, hiddenRun: undefined })) {
+        for (const raw of details) for (const part of exportParts(transcript.ctx.show(raw), { ...context(), open: undefined })) {
           if (part.text) parts.push({ seq: raw.seq, text: part.text, at });
         }
         return false;

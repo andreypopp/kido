@@ -23,6 +23,7 @@ import { referenceWindow } from './testdata/reference-window.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './page/transcript/store.ts';
+import { project } from './page/transcript/rows.ts';
 const { foldTopics: fold, stepTopics: step } = await import('./koa-topics.ts');
 const { foldTopics: referenceFold, stepTopics: referenceStep } = await import('./testdata/reference-topics.ts');
 
@@ -1563,7 +1564,7 @@ test('a report whose topic is not listed keeps its turn in its topic once that t
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'kid', session: 's1' }, body: 'kid done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 3 }, 'end');
   const post = (call: string, topic: TopicId, at: number) => { stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } }); view.post(call, topic, 'Answer', at); };
   view.message({ ...assistant('private work'), timestamp: 4 }, 'end');
-  const shows = (topic: TopicId) => project(view.page(99, topic).items, topic).map(row => row.seq);
+  const shows = (topic: TopicId) => projectTopic(view.page(99, topic).items, topic).map(row => row.seq);
   assert.deepEqual([shows(B), shows(C)], [[1, 2, 4], [0, 4]]);
   compareWindows(view, topics, [A, B, C]);
   view.message({ role: 'user', content: 'next', timestamp: 5 }, 'end');
@@ -1571,7 +1572,7 @@ test('a report whose topic is not listed keeps its turn in its topic once that t
   assert.deepEqual([shows(A), shows(B)], [[3, 4, 5, 6], [1, 2]]);
   compareWindows(view, topics, [A, B, C]);
 });
-const project = (items: readonly WireItem[], topic: TopicId) => selectTopicRows(items, () => undefined, topic);
+const projectTopic = (items: readonly WireItem[], topic: TopicId) => selectTopicRows(items, () => undefined, topic);
 
 test('open work is wide until a new input files it with the start and joined topics', () => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
@@ -1626,14 +1627,14 @@ for (const mode of ['starts', 'joins', 'post', 'sparse', 'merge'] as const) test
   } else append({ role: 'user', content: 'next A', timestamp: 8 });
   const check = () => {
     const all: WireItem[] = view.page(99, 'all').items;
-    const loaded = (topic: TopicId) => project(view.page(99, topic).items, topic);
+    const loaded = (topic: TopicId) => projectTopic(view.page(99, topic).items, topic);
     const hasWork = (rows: WireItem[]) => rows.some(row => row.at === 7);
     if (mode === 'sparse') {
       assert.deepEqual(view.items().filter(item => item.kind === 'agent').map(item => item.starts), [true, undefined]);
       for (const topic of [A, B]) {
         const page = view.page(99, topic).items;
         assert.ok(page.length < all.length);
-        assert.deepEqual(project(page, topic).map(row => row.seq), project(all, topic).map(row => row.seq));
+        assert.deepEqual(projectTopic(page, topic).map(row => row.seq), projectTopic(all, topic).map(row => row.seq));
       }
     } else if (mode === 'merge') {
       assert.deepEqual(view.turnTopics().map(row => row.topic), [A]);
@@ -1669,6 +1670,51 @@ test('history windows keep the completed trailing work and its run owner across 
     assert.equal(page.from, topic === 'all' ? 0 : 1); assert.equal(page.more, false);
     assert.deepEqual(selectTopicRows(page.items, () => undefined, B).map(item => item.seq), [1, 2, 3, 4]);
   }
+});
+test('a topic page ending at a post includes its tail-only work', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  const made: SessionEntry = { type: 'custom', id: 'made', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } };
+  const call = { ...assistant(''), timestamp: 2, stopReason: 'toolUse' as const,
+    content: [{ type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic, message: 'Ready' } }] };
+  const result = { role: 'toolResult' as const, toolCallId: 'post', toolName: 'post_message', timestamp: 3, isError: false,
+    content: [{ type: 'text' as const, text: 'Posted' }] };
+  const tail = { ...assistant(''), timestamp: 4, content: [{ type: 'thinking' as const, thinking: 'Check the notes' }] };
+  const entries: SessionEntry[] = [made,
+    { type: 'message', id: 'call', parentId: 'made', timestamp: new Date(2).toISOString(), message: call },
+    { type: 'custom', id: 'post', parentId: 'call', timestamp: new Date(2).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic, at: 2 } },
+    { type: 'message', id: 'result', parentId: 'post', timestamp: new Date(3).toISOString(), message: result },
+    { type: 'message', id: 'tail', parentId: 'result', timestamp: new Date(4).toISOString(), message: tail },
+  ];
+  const topics = foldTopics(entries);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message(call, 'end'); view.post('post', topic, 'Ready', 2); view.message(result, 'end'); view.message(tail, 'end');
+  for (const phase of ['live', 'rebuild']) {
+    if (phase === 'rebuild') view.rebuild(entries, 'session');
+    const { items, from } = view.page(2, topic);
+    assert.deepEqual(items.map((row: WireItem) => row.seq), [0, 1, 2], `${phase}: the post page includes its completed tail`);
+    const { rows } = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic },
+      first: true, covered: from, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false });
+    assert.deepEqual(rows.map(row => row.kind), ['run', 'text', 'ending'], phase);
+    assert.deepEqual(rows.find(row => row.kind === 'run')?.steps.map(step => step.seq), [2], phase);
+  }
+});
+test('a topic page ending at the first closing post includes the joined tail', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: 'made' + index, parentId: null,
+    timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  for (const [seq, topic] of [A, B].entries()) {
+    const call = 'post' + seq, at = seq + 2;
+    stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } });
+    view.post(call, topic, 'Ready', at);
+  }
+  view.message({ ...assistant(''), timestamp: 4, content: [{ type: 'thinking', thinking: 'Check the notes' }] }, 'end');
+  const { items, from } = view.page(1, A);
+  assert.deepEqual(items.map((item: WireItem) => item.seq), [0, 1, 2], 'the first post page includes the joined tail');
+  const { rows, owners } = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic: A },
+    first: true, covered: from, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false });
+  assert.deepEqual(rows.map(row => [row.kind, row.seq]), [['run', 0], ['text', 0], ['ending', undefined]]);
+  assert.deepEqual(owners.get('2:item'), { kind: 'item', seq: 0 });
 });
 test('a page that ends between work and its closing post still holds that post', t => {
   const A = parseTopicId('aaaaaaaa'), C = parseTopicId('cccccccc'); assert.ok(A && C);

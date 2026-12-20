@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { initial, add, edit, remove, restore, markViewed, markSent, cutRange, type Comment, type Region } from "./review.ts";
-import { reviewPut } from "./records.ts";
+import { validReview } from "./records.ts";
 import { selectionRegions, makeFiles } from "./page/files.ts";
 import { parsePatchFiles } from "@pierre/diffs";
 
@@ -63,12 +63,9 @@ test("zero-count hunks retain unchanged gap pairs on both sides", () => {
     { type: "hunk", rows: [{ old: 6 }, { new: 5 }] },
   ]);
 });
-test("review request rejects invalid records", () => {
-  assert.deepEqual(reviewPut({ revision: 0, review: initial }), { revision: 0, review: initial });
-  assert.equal(reviewPut({ revision: 0, review: { ...initial, wrap: false } })?.review.wrap, false);
-  for (const tree of ["column", "hidden"]) assert.equal(reviewPut({ revision: 0, review: { ...initial, tree } })?.review.tree, tree);
-  for (const tree of [undefined, false, "overlay"]) assert.equal(reviewPut({ revision: 0, review: { ...initial, tree } }), undefined);
-  assert.equal(reviewPut({ revision: 0, review: { ...initial, wrap: "false" } }), undefined);
-  assert.equal(reviewPut({ revision: 0, review: { comments: [], viewed: [], layout: "split" } }), undefined);
-  for (const value of [null, [], { revision: -1, review: initial }, { revision: 0, review: { ...initial, viewed: [1, 1] } }, { revision: 0, review: { ...initial, layout: "other" } }, { revision: 0, review: { ...initial, comments: [{ id: "a", file: 0, text: "A", place: { type: "lines", side: "old", first: 2, last: 1 } }] } }]) assert.equal(reviewPut(value), undefined);
+test("review validation rejects an invalid revision, duplicate viewed files and reversed lines", () => {
+  assert.equal(validReview(0, initial), true);
+  assert.equal(validReview(-1, initial), false);
+  assert.equal(validReview(0, { ...initial, viewed: [1, 1] }), false);
+  assert.equal(validReview(0, { ...initial, comments: [{ id: "a", file: 0, text: "A", place: { type: "lines", side: "old", first: 2, last: 1 } }] }), false);
 });

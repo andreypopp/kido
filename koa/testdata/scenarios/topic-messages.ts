@@ -1,5 +1,5 @@
 import type { Scenarios } from '../scenario.ts';
-import { next } from '../scenario.ts';
+import { expect, next, same } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';
 import type { WireItem, PageRecord } from '../../koa-records.ts';
 import { parseTopicId } from '../../records.ts';
@@ -9,6 +9,37 @@ if (!A || !B) throw Error('Invalid fixture topics');
 const at = 1794177120000;
 const text = 'The **topic messages** page is ready.\n\n- Posts stay in their own chat.\n- Output stays in the run.\n\n```ts\n' + Array.from({ length: 19 }, (_, i) => `const line${i} = ${i};`).join('\n') + '\n```';
 export const scenarios: Scenarios = {
+  KeyboardNav: dir => {
+    const state = { ...stateIdle(dir), first: A, topics: [{ id: A, name: 'Page', colour: 0 as const, archived: false, at }, { id: B, name: 'Checks', colour: 1 as const, archived: false, at }],
+      bash: [{ id: 'keynav-work', command: 'make check', excludeFromContext: false, started: at, phase: 'running' as const, topic: A, output: { text: '', cut: 0 } }] };
+    const items: WireItem[] = Array.from({ length: 60 }, (_, seq) => {
+      const base = { seq, topic: A, revision: 0, at: at + seq, final: true };
+      return seq % 2 ? { ...base, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Post ' + seq }] }
+        : { ...base, kind: 'user', text: 'Prompt ' + seq, images: [], attachments: [] };
+    });
+    const more = ['cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff', '00000000', '11111111', '22222222'].flatMap((raw, index) => {
+      const id = parseTopicId(raw);
+      return id ? [{ id, name: 'Thread ' + index, colour: 2 as const, archived: false, at: at + 1 - index }] : [];
+    });
+    const user = (topic: typeof A, seq: number): WireItem => ({ topic, seq, revision: 0, at, final: true, kind: 'user', text: 'Prompt ' + seq, images: [], attachments: [] });
+    const inboxState = { ...state, bash: [], topics: [...state.topics.map(topic => topic.id === B ? { ...topic, archived: true } : topic), ...more] };
+    const unread: WireItem = { kind: 'assistant', seq: 60, revision: 0, topic: A, at: at + 60, final: true, post: { call: 'keynav-unread' },
+      stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Unread message in the Inbox.' }] };
+    const above = more[0];
+    return { open: [state, { type: 'reset', epoch: 'keyboard-nav', more: false, items }], steps: [
+      expect({ on: { fn: 'history' }, reply: { json: { entries: ['prior prompt'] } } }),
+      expect({ on: { fn: 'complete' }, reply: { json: { type: 'prompt', from: 0, to: 2, options: ['first', 'second', 'third']
+        .map(label => ({ kind: 'file', label, insert: '@' + label })) } } }),
+      expect({ on: { fn: 'complete' }, reply: { json: { type: 'shell', from: 1, to: 3, common: '', more: 0,
+        options: [{ label: 'echo', insert: 'echo' }] } } }),
+      expect({ on: { fn: 'topicsArchive', body: value => same(value, { view: state.view.id, sessionId: state.sessionId, topic: B, archived: true }) }, reply: { json: {} },
+        after: [{ ...state, topics: state.topics.map(topic => topic.id === B ? { ...topic, archived: true } : topic) }] }),
+      next([inboxState, { type: 'reset', epoch: 'keyboard-nav-inbox', more: false, items: [...items, unread, ...more.map((topic, index) => user(topic.id, 61 + index))] },
+        { type: 'unread', epoch: 'keyboard-nav-inbox', topics: [{ topic: A, count: 1, first: 60, at }] }]),
+      next([{ type: 'item', item: { ...unread, seq: 68, topic: above.id, at: at + 68, post: { call: 'keynav-growth' },
+        blocks: [{ type: 'text', text: 'New message in the thread above.' }] } }]),
+    ], files: {} };
+  },
   TopicOrder: dir => {
     const C = parseTopicId('cccccccc'); if (!C) throw Error('Invalid fixture topic');
     const state = { ...stateIdle(dir), first: A, topics: [A, B, C].map((id, index) => ({ id, name: ['Page', 'Checks', 'Other'][index], colour: index === 0 ? 0 as const : 1 as const, archived: false, at: 300 - index * 100 })) };

@@ -677,14 +677,14 @@ page binds each request to the view and the session of the state
 that it shows when it sends (`sessionOf` in `koa/koa-records.ts`), so a
 later switch does not redirect it. Process and root
 session commands remain root-only. A job view refuses agent actions;
-Escape does not abort the job owner's turn.
+no key in it aborts the job owner's turn.
 
 The page prevents every plain Control-C keydown, so in Kido.app the
-key never reaches koa as an interrupt (koa quits on SIGINT). Where
-Escape would stop work, Control-C stops it the same way: a running
-`!` command first, then the turn, each only in the chat that shows
-it ("Topics", "The page"). When nothing runs, Control-C does
-nothing; it does not clear a draft as a second Escape does.
+key never reaches koa as an interrupt (koa quits on SIGINT).
+Control-C is the one stop key: a running `!` command first, then
+the turn, each only in the chat that shows it ("Topics", "The
+page"). Escape never stops work and never clears a draft, in any
+state (user decision). When nothing runs, Control-C does nothing.
 
 The page keeps drafts by target and scroll positions by view, and
 in the root view by selection ("Topics"), with session
@@ -1118,11 +1118,11 @@ also not in its title or accessible label: the folded run does not
 have them.
 
 A sealed run's steps load when the reader opens it, through one
-detail reader (`koa/page/transcript/engine.ts`) for the three
-disclosures: a run, a standalone digest and a post that opens its
-trailing run. See "Lazy folded runs" in `app/design/koa2/NOTES.md`.
-A click is a pending intent, not an open state: the row keeps its
-whole folded look and height, with no dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
+detail reader (`koa/page/transcript/engine.ts`) for the two
+disclosures: a run and a standalone digest. See "Lazy folded runs"
+in `app/design/koa2/NOTES.md`. A click is a pending intent, not an
+open state: the row keeps its whole folded look and height, with no
+dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
 at 35% opacity). A second click cancels the open and keeps a
 successful answer. On success the mark turns, and the steps mount,
 are measured, anchored and placed in one engine frame, from the
@@ -1130,9 +1130,8 @@ reader's position at that frame, not at the click; a follower holds
 the clicked row, not the new bottom. On failure the row stays
 folded, the mark is in the error ink, and the run line gets
 " · did not load" (only the words in the error ink); a digest's
-first line reads "did not load" until a load succeeds, and a post
-shows only the red mark, labelled "Did not load. Click to try
-again." The next click retries. The reader coalesces refs that are
+first line reads "did not load" until a load succeeds. The next
+click retries. The reader coalesces refs that are
 missing or in flight, keeps answers by their immutable address
 (epoch, seq, revision, part) through a collapse and a remount, drops
 them at an epoch or view change and for a revised ref, and checks
@@ -1549,7 +1548,10 @@ holds the field's screen top instead, within the scroll range: the
 rows above go up and the place where the user types stays (design
 decision); then the anchor is captured again from the content. With
 no focus, or with the field out of view, the rows above stay and the
-field goes down. koa writes a reader's position only for a layout
+field goes down. While the transcript has the keyboard's mark and
+the marked row is at least partly in view, the marked row is the
+anchor in place of the first row in the view, so the same rule
+holds the marked row ("Keyboard navigation"). koa writes a reader's position only for a layout
 change and for an instant placement (a restore, a navigation, a
 fold toggle). A fold toggle holds its header at the same screen
 position. A scrollbar jump into unmounted
@@ -1753,7 +1755,9 @@ Transcript selections copy Markdown as `text/plain` and filtered HTML as
 `text/html`. Partial selections convert the selected DOM to Markdown.
 The copy excludes question controls, timestamps, topic and thread chips,
 buttons, the new-messages line and run-widget chrome; step content stays.
-Cmd-O quotes the same Markdown in the composer but sends nothing. In a job view, Kido's prompt palette
+Cmd-O quotes the same Markdown in the composer but sends nothing.
+With no selection, copy and Cmd-O take the marked row ("Keyboard
+navigation"). In a job view, Kido's prompt palette
 receives the selection and preselects the job's owner. The native
 bridge contract stays in [design-app.md](design-app.md#webview-panes).
 
@@ -1802,8 +1806,15 @@ both, so `!` mode, which drops the language, has neither.
 
 Prompt history comes from the session transcript, including user
 shell commands, when browsing begins. It is not a second saved
-history. Completion and IME keep their arrow keys. Editing leaves
-history browsing; moving past its newest entry restores the draft.
+history. Up and Down browse it (user decision). In a draft of
+several lines Up first moves the caret one line up; on the first
+visual line it moves the caret to the line's start and then starts
+the history. Down acts only while the history is browsed; else it
+moves the caret one line down. An open completion and IME keep
+their arrow keys. Control-P and Control-N are CodeMirror's own
+line moves on macOS, with no history and no completion move (user
+decision). Editing leaves history browsing; moving past its newest
+entry restores the draft.
 
 The dock is one band of the component library (`koa/page/dock.tsx`).
 Above it, out of flow and on the chat's paper, stand the Latest row,
@@ -1832,9 +1843,12 @@ code-font text (`esc`, `↩`, `⌃↩`). When pi exits, the band shows the
 exit (`koa/page/exit.tsx`) with its main action first.
 
 The composer takes focus only when the document has focus and no
-page control owns it. Printable keys outside a field route there.
-The band's accent bar indicates where typing goes, not simply which
-DOM element has focus. While an editor (Ctrl-G) owns the draft, the
+page control owns it. A printable key with the focus on the body
+routes there; in row mode or with the focus in the widget it does
+nothing ("Keyboard navigation"). The band's accent bar indicates
+where typing goes, not simply which DOM element has focus, so it
+shows in composer mode, also with the focus on the body, and not in
+row mode or in the widget. While an editor (Ctrl-G) owns the draft, the
 band's content is at 45% once, with no bar and no word; the editor's
 name is its tooltip, and a click goes to the editor's pane. The
 alert line shows three lines at most, with the whole text as its
@@ -1860,8 +1874,8 @@ topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
 
 A prompt sent while working uses pi's prompt method with streaming
-behavior. This still lets extension commands run. Escape takes back
-queued user text before aborting, so queued work cannot start after
+behavior. This still lets extension commands run. The stop takes
+back queued user text before it aborts, so queued work cannot start after
 the abort. The abort request names its target, a command or a turn. pi's
 `clearQueue` discards custom agent messages with the user text, so
 `clearPrompts` (`koa/koa-agents.ts`) reads the entries that were not
@@ -1883,8 +1897,9 @@ A leading `!` runs a user shell command, not a model prompt or a
 background job. The double form excludes it from model context.
 `runBash` in `koa/koa-agents.ts` emits user_bash first, so routed
 operations can handle it without a host fallback. Only one such
-command runs at a time; it has no product deadline. Escape cancels
-it before aborting the agent turn, in the chat that shows it.
+command runs at a time; it has no product deadline. Control-C
+cancels it before it aborts the agent turn, in the chat that shows
+it.
 Attachments are refused. The command belongs to the topic in which
 it was typed ("Topics", "Rows").
 
@@ -1920,6 +1935,193 @@ goes below it. pi does not keep the execution id in its
 bash message, so a finished row is not joined to its card: the swap
 loses a fold or an inner scroll position of the card, and a
 finished command shows its exit status but no duration.
+
+### Keyboard navigation
+
+The chat column (the Inbox, a topic's chat, a subagent's view) is in
+one of two modes, and the DOM focus says which, so no variable
+repeats it (user decision):
+
+- **Composer mode**: an editor has the focus, the main composer's or
+  a reply field's. The body with the focus, after a click in the
+  chat, is the main composer for every key: a printable key and a
+  paste go to it, Return sends, Up and Down focus it and browse its
+  history, and Escape leaves it to row mode. Only Home, End, Page Up
+  and Page Down scroll from the body. The page does not move the
+  focus to the editor after a click, because that drops the click's
+  text selection.
+- **Row mode**: one row has the mark. Either `#items` has the focus
+  and a message row or a reply row has the mark, or the main
+  composer's host `#field` has the focus and the main composer is
+  the marked row. A mark exists exactly while one of the two has the
+  focus, so a mark never shows while an editor or the body has the
+  focus. Only Escape enters row mode; a click sets no mark.
+
+The topics widget is a region of its own, beside the two modes
+("Tab"). A job view has no composer and keeps its native keys.
+
+The mark of the rows is data of the engine
+(`koa/page/transcript/engine.ts`): a row key and a seq, the shape of
+the reader's anchor. It is not the DOM focus of a row, because a row
+leaves the DOM when it leaves the window, and the DOM gives the
+engine only heights. `#items` is a `group` with the label
+"Transcript" and gets `tabindex="-1"` and `aria-activedescendant`
+only while it holds the mark; a message stop and a reply row get an
+id, and a reply row the name "Reply to TOPIC". `#field` gets
+`tabindex="-1"`, `role="group"` and the label "Message koa, Return
+edits" (in the Inbox, "New topic, Return edits") only while it is
+the marked row, so the real focus makes a screen reader say it.
+WebKit gives the accessibility focus to the active descendant of a
+focused group, so VoiceOver reads a marked row with its own links
+and headings. This is read from WebKit's source; VoiceOver itself
+is checked by hand in Kido.app. A `pointerdown` in the chat clears the mark. A window
+blur keeps the mode, and a window that gets the focus again gives
+it back to the mark, else to the main composer. The mark shows only
+while the page has the focus. No focus call scrolls; the engine is
+the one scroll owner.
+
+**Stops** (`koa/page/transcript/mark.ts`): a user's message (also a
+waiting prompt and the local row of a send), a text row of the
+agent, each reply row of the Inbox, and the main composer. A run, a
+`!` command, a notice, the "new messages" line, a title and the
+ending slot are no stops (user decision). An agent message whose
+text is split by work is one stop for each text row. The main
+composer is the last stop of a chat and the first stop of the Inbox;
+it is the dock or the Inbox's first row, not a row of the list.
+
+**Composer mode keys.**
+
+- Escape closes an open completion; else it leaves to row mode with
+  the mark on that composer's own row: the main composer marks
+  `#field`, a reply field marks its reply row. Escape changes no
+  draft and stops no work (user decisions).
+- Return sends; only an editor sends.
+- Up and Down browse the prompt history ("Composer, commands and
+  queue"); they never leave the composer.
+- Tab completes, else goes to the widget ("Tab").
+
+**Row mode keys.**
+
+- Up and Down move the mark one stop in row order. A move writes
+  the scroll position only when the new stop is not whole in the
+  view, and then by the smallest distance: the stop's top to the
+  lead, or its bottom to the view's bottom edge. In a chat that edge
+  is the dock's top less the work slot, always, so a stop never
+  lands under Latest or the work line, and the last stop of a
+  following view is whole; in the Inbox the slot is 0 and the lead
+  is the lower edge of the stuck thread title. A stop that is taller
+  than the view scrolls first: each key shows its next part, the
+  view's height less two lines, until its end is in view, and only
+  then moves the mark. The walk returns a landing (an anchor and an
+  alignment: `lead`, `end` or `anchor`), and the page sends the
+  existing `navigate` input, so the engine still makes the one write
+  and the scroll state corrects an `end` landing when a measurement
+  replaces an estimate. A move has no glide.
+- With the marked row wholly out of the view, an arrow takes a stop
+  from the view. From the marked main composer, the arrow toward
+  the rows does the same: the last stop that is whole in the view
+  (in the Inbox the first), else one that is partly in view, else
+  the nearest one beyond the view. The arrow away from the rows
+  does nothing there.
+- At the edge next to the main composer (Down on the last stop of a
+  chat, Up on the first stop of the Inbox) the mark goes to the main
+  composer and does not enter it. In a chat this is input down, so
+  the view follows again when its end is in view.
+- Home and End mark the first and the last stop. In a chat, Home is
+  the first loaded message at the lead and End is the main composer,
+  which follows. In the Inbox, Home is the new-topic composer and End
+  the last stop, with the smallest move.
+- Return on the main composer or a reply row enters that composer,
+  with the caret where it was; on a marked row wholly out of the
+  view, also the Inbox's composer, it does nothing. On a message of the Inbox that is in
+  view it shows the message's topic, where the composer has the
+  focus. On a message of a chat it does nothing (user decision).
+  Return never sends.
+- Escape gives the focus to the main composer, from both forms, so
+  Escape and Escape again is a round trip.
+- A printable key and a paste do nothing; no key of row mode reaches
+  a composer. Space, Shift-Space, Page Up and Page Down scroll the
+  view by a page and keep the mark. The page prevents them and
+  scrolls itself, because WebKit sends a native Space's text input
+  to the composer's editor before the focus leaves `#items`. A page
+  is the visible rows' height less two lines and sends one input: in
+  a chat a page down that reaches the end follows (`latest`), any
+  other page is a `navigate` landing, and at an edge nothing.
+- Cmd-O (Control-O in a browser) with no selection quotes a marked
+  message's Markdown into the composer, and the page reports `quote`
+  to the app while a message is marked. Copy with a collapsed
+  selection copies a marked message as Markdown and HTML, through
+  the export of a selection. The page cancels `beforecopy` in that
+  case, which is WebKit's signal to enable the Copy menu item, so
+  Kido.app's Copy needs no app change. A marked composer has no
+  quote or copy.
+- Option-Up, Control-C, Control-G and Control-Tab act as in the
+  composer. Tab goes to the widget.
+
+The keys of the controls inside a row (links, paths, code copy,
+reply options, thumbnails, "show more") stay pointer keys.
+
+**The hold.** A marked message row is the reader's anchor while it
+is at least partly in view ("The scroll contract"), so a history
+page, a growing row or a fold above it does not move it on the
+screen (user decision). A reply row is never an anchor; a marked
+reply row has the hold of a focused reply field. The marked main
+composer needs no hold. With the mark out of view, the anchor is
+the first row in the view, as without a mark. The Inbox keeps its
+held order, so a new thread joins the end and never enters above
+the mark.
+
+**Lost rows.** A row's key names its source, so a stream, a history
+page, a regroup and the delivery of a waiting prompt (its key
+`s<send id>` stays) keep the mark. When the key is gone, the mark
+goes to the first stop at or after its seq. A row with no seq
+borrows the seq of the nearest numbered row before it, or has none
+when no numbered row is before it, and then the mark goes to the
+first stop after that point, or after the view's start. With no
+stop, the focus returns to the main composer. A switch of
+selection, view or session and a reset of another epoch clear the
+mark. A mark reads nothing: the read rule applies only to what the
+view shows.
+
+**Returns to the Inbox's composer.** Every keyboard move of the
+focus or the mark to the new-topic composer, also Up, Down, a paste
+or a printable key on the body, lands the view at the
+top only when the composer's row is not whole in the view, so the
+focus is never in a field that the user cannot see, and a return
+does not move a view that shows the field.
+
+**Tab.** The chat column and the widget are koa's two Tab stops,
+from both modes (user decision). In the composer, the first match wins: in `!` mode Tab
+completes; an open completion takes Tab; when a completion is
+possible or pending (the caret is in a token that prompt completion
+reads, `fileToken` or `slashToken` in `koa/token.ts`, or a request
+is open), Tab does nothing, so a fast Tab after a typed `@` never
+leaves; else Tab and Shift-Tab focus the widget. The test is the
+text, not the timing. From row mode, Tab goes to the widget and
+clears the mark. From the widget, Tab, Shift-Tab and Escape return
+to the main composer. In the narrow form Tab opens the topics popup with its
+list focused. In a job view, which has no composer, Tab moves
+between the widget and the page. While a dialog, a picker, the
+session picker or the lightbox is open, Tab keeps its meaning
+there. The title's link, chevron and archive control are no Tab
+stops (user decision); the widget has their actions.
+
+**Escape**, the first match wins: the lightbox; a dialog, a picker,
+the session picker or the rename field, each with its own Escape;
+an open completion; the topics popup or the path popup, which close;
+the widget or row mode, which give the focus to the main composer;
+else composer mode, which leaves to row mode with the mark on that
+composer. Escape never stops work and never clears the draft (user
+decision). Kido.app's find
+bar is native, so its Escape never reaches the page, and a find
+navigation does not set the mark.
+
+The designer's notes (`app/design/koa/NOTES.md`, "The keyboard's
+mark") give the look: the keyboard's mark is the accent lines
+everywhere, and a menu whose pointer and keyboard share one
+selection keeps its fill. A marked composer has the two lines, no
+bar and no caret, and a faint `↩` (user decision), so it differs at
+a glance from a composer that has the focus.
 
 ### The work line
 
@@ -2408,10 +2610,11 @@ model").
   joins the last closed segment before that post as its last steps,
   in time order, and shows where that segment shows; the run's time
   runs from its first step to its last. Work between two posts keeps its own
-  segments. A turn whose only work is that tail has no run row: the
-  post opens it (`trailingRun`), and find and copy reach it only
-  while it is open; a tail with an error always shows its row. While
-  the turn runs, the tail is the open segment below the post.
+  segments. A turn whose only work is that tail gets its own run row
+  before the last post of the segment that the chat shows, where the
+  row of a turn with earlier work stands; the post stays a plain
+  message (user decision). While the turn
+  runs, the tail is the open segment below the post.
   `Segment.tailFrom` and `Filing.folded` record the join, and
   `Segment.span` is the whole work of a joined segment, which
   `segmentContext` gives whole to the host's window.
@@ -2445,8 +2648,10 @@ rows gives the host's answer. Such a row does not move the cursor of
 its own topic, is never appended and never unread, and does not count
 for the page's `more` or its next cursor. The Inbox does not page
 its history: one `items` call with `inbox` fills each thread ("The
-page" under "Topics"). A restore, a new live topic, a merge or a
-move opens the affected coverage again from the reset's boundary. The reset's window starts at
+page" under "Topics"). A page that holds a post also holds the
+work of the tail that joined that post's segment, so the run row
+before the post shows also when the post ends the page. A restore,
+a new live topic, a merge or a move opens the affected coverage again from the reset's boundary. The reset's window starts at
 the message that starts its lowest segment. A topic's page ends at its hundredth counted
 message and holds its messages and the work filed to it. When a
 message ends the open segment, its work leaves every other chat:
@@ -2993,8 +3198,8 @@ A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new
 topic of the Inbox's composer, or a child view. A topic's chat and
 its thread's reply field share its one draft, so there are never two
-writable copies. The fields are pointer stops, and the composer
-stays the one Tab stop. A field at rest is a static row that shows
+writable copies. The fields are stops of row mode and no Tab stops
+("Keyboard navigation"). A field at rest is a static row that shows
 "Reply" or the draft; one inline editor exists and moves into the
 field that takes the focus (user decision), so a reply row is never
 moved in the DOM. A focused field keeps its row through a stream and
@@ -3113,10 +3318,28 @@ during a hold joins the end of its group, except for a provisional
 topic, which takes the first live slot. When the hold ends the list
 takes koa's order at once, with no animation. Control-Tab and
 Control-Shift-Tab walk the Inbox and the live topics in the order
-that the list shows, from the bottom composer or a reply field; the
-focus goes to the bottom composer, which is koa's only Tab stop, and
-koa gives the focus back to the composer of the destination after
-each action of the widget.
+that the list shows, from the bottom composer, a reply field or a
+mark; the focus goes to the bottom composer of the destination. A
+walk skips archived topics and wraps. koa gives the focus back to
+the composer after a pointer action of the widget and after a show.
+
+The list is a listbox with `aria-activedescendant`, and Tab reaches
+it ("Keyboard navigation"). At a keyboard focus its mark starts on
+the row of the shown view; in a child's view, on the child's topic
+(`initialTopicMark` in `webview/ui/topic-row.ts`). Up, Down, Home
+and End move the mark and do not wrap (`nextTopicMark`), and the
+list scrolls a marked row into view by the smallest distance. An
+arrow key shows nothing, because a show applies its read rule.
+Return shows the marked topic and gives the focus to its composer
+(user decision). F2 renames. Delete and Backspace archive or
+restore; after a keyboard archive the focus stays in the list and
+the mark goes to the next row, so several topics archive in a
+series. A keyboard rename or archive passes `source: 'keyboard'`,
+and only an action with no source returns the focus. The rows of
+subagents and jobs are no stops (user decision), and a printable key
+does nothing. Control-Tab is the fast walk that shows each topic;
+Tab with the arrows reaches every row, also archived ones, and shows
+nothing until Return.
 
 The list shows the first five archived topics in its order and folds
 the rest under a "show N more" row; open, it ends with "show less".
@@ -3134,8 +3357,9 @@ toggles; a drag that rests on "show N more" for 600 ms opens it.
 The designer's notes (`app/design/koa2/NOTES.md`) give the look.
 
 The work line and a dialog of the agent show in every chat while
-the session works (`state.turn`). Escape and the stop act in every
-chat, in this order: a running `!` command that shows there; else,
+the session works (`state.turn`). Control-C stops in every chat,
+from every region (Escape never stops, user decision), in this
+order: a running `!` command that shows there; else,
 while the session works, the stop of the run, which gives the queued
 prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt

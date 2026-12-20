@@ -372,20 +372,17 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
 
 export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
   const el = node('div');
-  const run = runView(ctx, runFold(row.owner), () => { if (row.trailing) ctx.trailing(row.seq, ctx.folds.get(runFold(row.owner)) === true);
-    else self.update(row, false); }, () => row.refs);
+  const run = runView(ctx, runFold(row.owner), () => self.update(row, false), () => row.refs);
   el.append(run.view);
-  let expandedTrail = false;
   const self: RowView = {
     el,
     update(next, relayout) {
       if (next.kind !== 'run') return;
       row = next;
       el.dataset.seq = String(row.seq);
-      if (!ctx.folds.get(runFold(row.owner))) expandedTrail = false;
       run.patch(row.summary, () => {
         const seen = new Set<string>();
-        const steps = row.steps.flatMap(source => {
+        return row.steps.flatMap(source => {
           const ref = sourceRef(ctx.item(source.seq), source);
           if (!ref) return stepsOf(seq => ctx.item(seq), [source]);
           const key = refKey(ref);
@@ -396,11 +393,6 @@ export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
             return stepsOf(() => item, runParts(item).flatMap(part => part.kind === 'boundary' ? [] : [part.source]), ref.part);
           });
         });
-        if (row.trailing && !expandedTrail) {
-          for (const step of steps) ctx.folds.set(step.key, true);
-          expandedTrail = true;
-        }
-        return steps;
       }, relayout);
       ctx.mark(el);
     },

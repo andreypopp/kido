@@ -36,7 +36,7 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
           { key: 'count', content: job.count },
           { key: 'action', content: <TextButton kind="danger" onClick={actions.job}>Stop</TextButton> },
         ]} /></div> : null));
-  const draftSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.draft); };
+  const draftSlot = (node: HTMLDivElement | null) => { if (node && slots.draft.parentElement !== node) node.append(slots.draft); };
   const attachmentSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.attachments); };
   const questionSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.question); };
   const exitSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.exit); };

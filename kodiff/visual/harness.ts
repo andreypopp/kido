@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeKo } from "../testdata/ko.ts";
 import { repository, patchContents } from "../testdata/repository.ts";
-import { webkit, type Page } from "playwright";
+import { webkit, type Page, type Route } from "playwright";
+import assert from "node:assert/strict";
+import { build, readState, rpc, rpcMethod, rpcRoute } from "../testdata/rpc.ts";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { parsePatchFiles } from "@pierre/diffs";
 import type { Input } from "../records.ts";
@@ -20,8 +22,8 @@ export async function harness(fixture: Parameters<typeof repository>[2] = "stand
   const env = { KO_PANE: "pane_9", PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   const directory = join(scratch, "repo");
   await repository(directory, env, fixture);
-  const program = fileURLToPath(new URL("../../build/kodiff/share/kodiff/kodiff.js", import.meta.url));
-  const child = spawn(process.execPath, [program, "--browser", "HEAD"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
+  const program = fileURLToPath(new URL("../../build/kodiff/bin/kodiff", import.meta.url));
+  const child = spawn(program, ["--ko-browser", "HEAD"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "", errors = "";
   child.stderr.on("data", bytes => { errors += bytes; });
   const url = await deadline("program URL", 10, new Promise<string>((resolve, reject) => {
@@ -29,29 +31,38 @@ export async function harness(fixture: Parameters<typeof repository>[2] = "stand
     child.once("exit", code => reject(Error(`program exit ${code}: ${errors}`))); child.once("error", reject);
   }));
   const browser = await webkit.launch();
-  return { browser, url, scratch, async close() {
+  return { browser, url, scratch, state: () => readState(rpc(url, "state")), call: (name: string, args?: unknown[]) => rpc(url, name, args), async close() {
     await browser.close();
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGTERM"); await deadline("program exit", 5, exited); }
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } };
 }
+export function routeRpc<A extends unknown[]>(page: Page, name: string, answer: (route: Route, args: A) => void | Promise<void>) {
+  return page.route(rpcRoute(name), route => {
+    const request = route.request(), method = rpcMethod(name), query = new URL(request.url()).searchParams;
+    assert.equal(request.method(), method, `RPC method for ${name}`);
+    assert.equal(method === "POST" ? request.headers()["x-app-build"] : query.get("b"), build, `RPC build for ${name}`);
+    const args: A = method === "POST" ? request.postDataJSON() : JSON.parse(query.get("a") ?? "null");
+    assert.equal(Array.isArray(args), true, `RPC arguments for ${name}`);
+    return answer(route, args);
+  });
+}
 export async function routeInput(page: Page, input: Input, patch = mockup, review: Review = initial) {
   let revision = 0;
-  await page.route("**/state", async route => {
-    const { editor } = await (await route.fetch()).json();
+  await routeRpc(page, "state", async route => {
+    const { editor } = await readState(route.fetch());
     return route.fulfill({ json: { input, review, revision, editor } });
   });
-  await page.route("**/review", route => {
-    const body = route.request().postDataJSON();
-    review = body.review; revision += 1;
-    return route.fulfill({ json: { revision } });
+  await routeRpc(page, "review", (route, [at, next]: [number, Review]) => {
+    if (at !== revision) return route.fulfill({ json: { type: "stale", revision, review } });
+    review = next; revision += 1;
+    return route.fulfill({ json: { type: "saved", revision } });
   });
-  await page.route("**/patch", route => route.fulfill({ contentType: "text/plain", body: patch }));
+  await routeRpc(page, "patch", route => route.fulfill({ contentType: "text/plain", body: patch }));
   const files = parsePatchFiles(patch, { throwOnError: false }).flatMap(patch => patch.files);
-  await page.route("**/file?*", route => {
-    const file = files[Number(new URL(route.request().url()).searchParams.get("entry"))];
-    if (!file) return route.fulfill({ status: 404 });
-    return route.fulfill({ json: patchContents(file, false) });
+  await routeRpc(page, "file", (route, [entry]) => {
+    const file = files[Number(entry)];
+    return route.fulfill({ json: file ? patchContents(file, false) : null });
   });
 }
 export async function boxes(page: Page, selectors: string[], root = "document"): Promise<{ x: number; y: number; width: number; height: number }[]> {

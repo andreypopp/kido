@@ -1,169 +1,149 @@
-import { randomUUID } from "node:crypto";
-import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
-import { initial, markSent } from "./review.ts";
-import { editorOpener, editorRequest, fileOpenRequest, reviewPut, sendRequest } from "./records.ts";
-import { agents } from "./agents.ts";
-import { draftEditor, fileEditor } from "./editor.ts";
-import { readFile } from "node:fs/promises";
-import { webview } from "../webview/index.ts";
-import { readGit, contents, type GitInput } from "./git.ts";
-import type { Input } from "./records.ts";
+"use server";
 
-const usage = "Usage: kodiff [--browser] [RANGE] [-- PATH...]\n";
-let browser = false, range: string | undefined, paths: string[] = [];
-const args = process.argv.slice(2);
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i];
-  if (arg === "--") { paths = args.slice(i + 1); break; }
-  if (arg === "--help") { process.stdout.write(usage); process.exit(0); }
-  if (arg === "--browser" && !browser) { browser = true; continue; }
-  if (arg.startsWith("-") || range !== undefined) { process.stderr.write(usage); process.exit(124); }
-  range = arg;
-}
-let data: GitInput;
-if (range !== undefined || process.stdin.isTTY) data = await readGit(process.cwd(), range, paths);
-else {
-  if (paths.length) { process.stderr.write(usage); process.exit(124); }
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of process.stdin) { bytes += chunk.length; if (bytes <= 64 * 1024 * 1024) chunks.push(chunk); else chunks.length = 0; }
-  const patch = bytes <= 64 * 1024 * 1024 ? Buffer.concat(chunks).toString() : undefined;
-  const input: Input = bytes > 64 * 1024 * 1024
-    ? { type: "failed", label: "patch from stdin", failure: { type: "too_large", bytes } }
-    : bytes === 0 ? { type: "failed", label: "patch from stdin", failure: { type: "empty" } }
-    : !/^diff --git |^--- .+\r?\n\+\+\+ /m.test(patch ?? "") ? { type: "failed", label: "patch from stdin", failure: { type: "not_a_patch", message: "No file header in patch" } }
-    : { type: "diff", source: { type: "stdin" } };
-  data = { input, patch, files: [] };
-}
-const root = new URL(".", import.meta.url);
-const checkout = import.meta.url.endsWith(".ts");
-const assets = checkout ? await (await import(new URL("bundle.ts", root).href)).pageBundle() : undefined;
-const html = await readFile(new URL(checkout ? "page/page.html" : "page.html", root), "utf8");
-const script = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.js")).text : await readFile(new URL("page.js", root), "utf8");
-const style = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.css")).text : await readFile(new URL("page.css", root), "utf8");
-const worker = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("worker.js")).text : await readFile(new URL("worker.js", root), "utf8");
-const document = `${html}<style>${style}</style><script type="module">${script.replaceAll("</script", "<\\/script")}</script>`;
-const pane = process.env.KO_PANE;
-const editorAccess = pane && /^pane_[a-z0-9]+$/i.test(pane) && !process.env.KO_RUNTIME ? { pane, run: randomUUID() } : undefined;
-const agent = agents(pane, editorAccess?.pane);
-const files = fileEditor(agent);
-let sending = false;
-let review = initial, revision = 0;
-const subscribers = new Set<ServerResponse>();
-const editorEvent = "event: editor\ndata: {}\n\n";
-const editor = draftEditor(agent, editorAccess?.pane, process.cwd(), () => {
-  for (const response of subscribers) response.write(editorEvent);
-});
-function broadcast() { for (const response of subscribers) response.write(`event: review\ndata: ${revision}\n\n`); }
-async function json(request: IncomingMessage, limit: number): Promise<unknown> {
-  try {
-    const chunks: Buffer[] = []; let bytes = 0;
-    for await (const chunk of request) { bytes += chunk.length; if (bytes > limit) return; chunks.push(chunk); }
-    return JSON.parse(Buffer.concat(chunks).toString());
-  } catch { return; }
-}
-const server = createServer(async (request, response) => {
-  const url = new URL(request.url ?? "/", "http://kodiff");
-  if (request.method === "GET" && url.pathname === "/") {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(document);
-  } else if (request.method === "GET" && url.pathname === "/worker.js") {
-    response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
-    response.end(worker);
-  } else if (request.method === "GET" && url.pathname === "/state") {
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ input: data.input, review, revision, editor: editorAccess }));
-  } else if (request.method === "GET" && url.pathname === "/events") {
-    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    response.flushHeaders();
-    subscribers.add(response);
-    response.write(`event: review\ndata: ${revision}\n\n` + editorEvent);
-    response.on("close", () => subscribers.delete(response));
-  } else if (request.method === "PUT" && url.pathname === "/review") {
-    const body = reviewPut(await json(request, 1024 * 1024));
-    if (!body) { response.writeHead(400); response.end(); return; }
-    const stale = body.revision !== revision;
-    if (!stale) { review = body.review; revision += 1; }
-    response.writeHead(stale ? 409 : 200, { "content-type": "application/json" });
-    response.end(JSON.stringify(stale ? { revision, review } : { revision }));
-    broadcast();
-  } else if (url.pathname === "/editor" && editorAccess) {
-    if (request.method === "POST") {
-      const body = editorRequest(await json(request, 1024 * 1024));
-      if (!body) { response.writeHead(400); response.end(); return; }
-      const result = await editor.open(body.opener, body.text);
-      response.writeHead(result.type === "busy" ? 409 : 200, { "content-type": "application/json" });
-      response.end(JSON.stringify(result));
-    } else {
-      const opener = url.searchParams.get("opener");
-      if (!editorOpener(opener)) { response.writeHead(400); response.end(); return; }
-      if (request.method === "GET") {
-        const result = editor.status(opener);
-        response.writeHead(result.type === "busy" ? 409 : 200, { "content-type": "application/json" });
-        response.end(JSON.stringify(result));
-      } else {
-        response.writeHead(request.method === "DELETE" ? editor.acknowledge(opener) ? 204 : 409 : 405);
-        response.end();
-      }
+import { randomUUID } from "node:crypto";
+import { onInit, RpcError, UsageError } from "ko:app";
+import { closeDecision, initial, markSent } from "./review.ts";
+import type { Review } from "./review.ts";
+import { label, validOpener, validFileOpen, validReview, validSend } from "./records.ts";
+import type { Agents, Contents, DraftEditorState, EditorOpen, Event, FileOpen, Input, ReviewAnswer, Sent, State } from "./records.ts";
+import { agentAccess } from "./agents.ts";
+import { draftEditor, fileEditor } from "./editor.ts";
+import { readGit, contents, type GitInput } from "./git.ts";
+import workerText from "../build/kodiff-worker/worker.txt" with { type: "text" };
+
+let data: Omit<GitInput, "patch"> & { patch?: Blob }, env: NodeJS.ProcessEnv, stop: () => void;
+const workerBlob = new Blob([workerText], { type: "text/javascript" });
+let editorAccess: State["editor"], agent: ReturnType<typeof agentAccess>;
+let files: ReturnType<typeof fileEditor>, editor: ReturnType<typeof draftEditor>;
+let current = initial, revision = 0, editorRevision = 0, closeRevision = 0, sending = false, stopping = false;
+let closeUntil: number | undefined;
+const subscribers = new Set<() => void>();
+function broadcast() { for (const wake of subscribers) wake(); }
+
+onInit({ positionals: [{ name: "args", type: "rest", help: "[RANGE] [-- PATH...]" }] }, async (_, ctx) => {
+  const end = ctx.argv.indexOf("--");
+  const ranges = end < 0 ? ctx.argv : ctx.argv.slice(0, end);
+  if (ranges.length > 1) throw new UsageError("Expected at most one range");
+  const [range] = ranges;
+  const paths = end < 0 ? [] : ctx.argv.slice(end + 1);
+  env = ctx.env;
+  let inputData: GitInput;
+  if (range !== undefined || ctx.view.surface?.type === "page" || process.stdin.isTTY) inputData = await readGit(ctx.cwd, range, paths, env);
+  else {
+    if (paths.length) throw new UsageError("Paths cannot be used with a patch from stdin");
+    const chunks: Buffer[] = [];
+    const limit = 64 * 1024 * 1024;
+    let bytes = 0;
+    for await (const chunk of process.stdin) { bytes += chunk.length; if (bytes <= limit) chunks.push(chunk); else chunks.length = 0; }
+    const patch = bytes <= limit ? Buffer.concat(chunks).toString() : undefined;
+    const input: Input = bytes > limit
+      ? { type: "failed", label: "patch from stdin", failure: { type: "too_large", bytes } }
+      : bytes === 0 ? { type: "failed", label: "patch from stdin", failure: { type: "empty" } }
+      : !/^diff --git |^--- .+\r?\n\+\+\+ /m.test(patch ?? "") ? { type: "failed", label: "patch from stdin", failure: { type: "not_a_patch", message: "No file header in patch" } }
+      : { type: "diff", source: { type: "stdin" } };
+    inputData = { input, patch, files: [] };
+  }
+  const { input, patch, files: entries } = inputData;
+  data = { input, files: entries, patch: input.type === "diff" ? new Blob([patch ?? ""], { type: "text/plain" }) : undefined };
+  const pane = env.KO_PANE;
+  editorAccess = pane && /^pane_[a-z0-9]+$/i.test(pane) && !env.KO_RUNTIME ? { pane, run: randomUUID() } : undefined;
+  agent = agentAccess(pane, editorAccess?.pane);
+  files = fileEditor(agent, env);
+  editor = draftEditor(agent, editorAccess?.pane, ctx.cwd, env, () => { editorRevision++; broadcast(); });
+  stop = () => ctx.stop("user");
+  if (ctx.tty) {
+    ctx.write("\x1b]0;kodiff\x1b\\");
+    if (!ctx.view.supported) ctx.write("kodiff: waiting for a client with webview support\n");
+  }
+  function close() {
+    if (subscribers.size) {
+      closeUntil = undefined;
+      closeRevision++;
+      broadcast();
+      return;
     }
-  } else if (request.method === "GET" && url.pathname === "/agents") {
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(await agent.list()));
-  } else if (request.method === "POST" && url.pathname === "/send") {
-    const body = sendRequest(await json(request, 2 * 1024 * 1024));
-    if (!body) { response.writeHead(400); response.end(); return; }
-    response.setHeader("content-type", "application/json");
-    if (body.revision !== revision) { response.writeHead(409); response.end(JSON.stringify({ revision, review })); return; }
-    if (sending) { response.end(JSON.stringify({ type: "refused", message: "A send is already pending." })); return; }
-    const ids = new Set(body.comments);
-    const snapshot = review.comments.filter(comment => ids.has(comment.id) && !comment.sent).map(({ id, text }) => ({ id, text }));
-    if (snapshot.length !== body.comments.length) { response.writeHead(400); response.end(); return; }
-    sending = true;
-    try {
-      const result = await agent.send(body.target, body.text);
-      if (result.type === "sent") {
-        review = markSent(review, snapshot, { at: result.at, target: body.target, title: result.title }); revision += 1; broadcast();
-        response.end(JSON.stringify({ type: "sent", at: result.at, revision }));
-      } else response.end(JSON.stringify(result));
-    } finally { sending = false; }
-  } else if (request.method === "GET" && url.pathname === "/patch") {
-    if (data.input.type === "failed") { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-    response.end(data.patch);
-  } else if (request.method === "POST" && url.pathname === "/file/open") {
-    const body = fileOpenRequest(await json(request, 1024));
-    if (!body) { response.writeHead(400); response.end(); return; }
-    const source = data.input.type === "diff" && data.input.source.type === "git" ? data.input.source : undefined;
-    const entry = source?.entries[body.entry];
-    if (!source || !entry || !editorAccess) { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(await files.open(source.directory, entry.path, body.line)));
-  } else if (request.method === "GET" && url.pathname === "/file/preview") {
-    const token = url.searchParams.get("token");
-    const file = token ? await files.preview(token) : undefined;
-    if (!file) { response.writeHead(404); response.end(); return; }
-    const name = encodeURIComponent(file.name).replace(/[!'()*]/g, char => "%" + char.charCodeAt(0).toString(16));
-    response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": `inline; filename*=UTF-8''${name}` });
-    response.end(file.bytes);
-  } else if (request.method === "GET" && url.pathname === "/file") {
-    const entry = url.searchParams.get("entry");
-    const file = entry !== null && /^\d+$/.test(entry) && Number.isSafeInteger(Number(entry)) ? await contents(data, Number(entry)) : undefined;
-    if (!file) { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(file));
-  } else if (request.method === "POST" && url.pathname === "/quit") {
-    response.writeHead(204); response.end(); void quit();
-  } else { response.writeHead(404); response.end(); }
+    const decision = closeDecision(performance.now(), closeUntil, current.comments.some(comment => !comment.sent));
+    if (decision.type === "close") stop();
+    else closeUntil = decision.deadline;
+  }
+  if (ctx.view.surface?.type === "page") {
+    ctx.view.on("close", close);
+    const source = input.type === "failed" ? input.label : label(input.source);
+    const title = new TextDecoder().decode(Buffer.from(`kodiff: ${source.replace(/\p{Cc}/gu, "")}`).subarray(0, 192), { stream: true });
+    await ctx.view.status({ app: "kodiff", state: "idle", closeable: true, title });
+  }
+  return { async stop() { ctx.view.off("close", close); stopping = true; broadcast(); await editor.cancel(); } };
 });
-const view = await webview(server, { target: browser ? "browser" : "pane" });
-if (!view) {
-  process.stderr.write("kodiff: run it in a Kido pane, or pass --browser\n");
-  process.exit(1);
+
+export async function worker(): Promise<Blob> { return workerBlob; }
+export async function state(): Promise<State> { return { input: data.input, review: current, revision, editor: editorAccess }; }
+export async function* events(signal?: AbortSignal): AsyncGenerator<Event> {
+  let seenReview: number | undefined, seenEditor: number | undefined, seenClose = closeRevision;
+  let pending = Promise.withResolvers<void>();
+  const wake = () => pending.resolve();
+  subscribers.add(wake);
+  signal?.addEventListener("abort", wake, { once: true });
+  try {
+    while (!stopping && !signal?.aborted) {
+      if (seenReview !== revision) { seenReview = revision; yield { type: "review", revision }; }
+      else if (seenEditor !== editorRevision) { seenEditor = editorRevision; yield { type: "editor" }; }
+      else if (seenClose < closeRevision) { seenClose++; yield { type: "close" }; }
+      else { await pending.promise; pending = Promise.withResolvers<void>(); }
+    }
+  } finally { subscribers.delete(wake); signal?.removeEventListener("abort", wake); }
 }
-let closing = false;
-async function quit(): Promise<void> { closing = true; for (const response of subscribers) response.end(); subscribers.clear(); await editor.cancel(); await view?.close(); process.exit(0); }
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void quit(); });
-if (view.url) process.stdout.write(`${view.url}\n`);
-if (view.supported) await view.show().catch(error => { if (!closing) throw error; });
-else process.stdout.write("kodiff: waiting for a client with webview support\n");
-view.on("supported", supported => { if (supported && !view.shown) void view.show().catch(error => { if (!closing) throw error; }); });
+export async function review(at: number, next: Review): Promise<ReviewAnswer> {
+  if (!validReview(at, next)) throw new RpcError("Invalid review");
+  if (at !== revision) return { type: "stale", revision, review: current };
+  current = next; revision++; broadcast();
+  return { type: "saved", revision };
+}
+export async function agents(): Promise<Agents> { return agent.list(); }
+export async function send(at: number, target: string, text: string, comments: string[]): Promise<Sent> {
+  if (!validSend(at, target, comments)) throw new RpcError("Invalid send");
+  if (at !== revision) return { type: "stale", revision, review: current };
+  if (sending) return { type: "refused", message: "A send is already pending." };
+  const ids = new Set(comments);
+  const snapshot = current.comments.filter(comment => ids.has(comment.id) && !comment.sent).map(({ id, text }) => ({ id, text }));
+  if (snapshot.length !== comments.length) throw new RpcError("Comments are not available to send");
+  sending = true;
+  try {
+    const result = await agent.send(target, text);
+    if (result.type !== "sent") return result;
+    current = markSent(current, snapshot, { at: result.at, target, title: result.title }); revision++; broadcast();
+    return { type: "sent" };
+  } finally { sending = false; }
+}
+export async function patch(): Promise<Blob> {
+  if (!data.patch) throw new RpcError("No patch");
+  return data.patch;
+}
+export async function file(entry: number): Promise<Contents | null> {
+  return validFileOpen(entry) ? await contents(data, entry, env) ?? null : null;
+}
+export async function fileOpen(entry: number, line?: number): Promise<FileOpen> {
+  if (!validFileOpen(entry, line)) throw new RpcError("Invalid file or line");
+  const source = data.input.type === "diff" && data.input.source.type === "git" ? data.input.source : undefined;
+  const item = source?.entries[entry];
+  if (!source || !item || !editorAccess) throw new RpcError("File is not available");
+  return files.open(source.directory, item.path, line);
+}
+export async function filePreview(token: string): Promise<File> {
+  const item = await files.preview(token);
+  if (!item) throw new RpcError("Preview is not available");
+  return new File([item.bytes], item.name);
+}
+function editorFor(opener: string) {
+  if (!editorAccess || !validOpener(opener)) throw new RpcError("Invalid editor opener");
+  return editor;
+}
+export async function editorOpen(opener: string, text: string, _signal?: AbortSignal): Promise<EditorOpen | { type: "busy" }> {
+  return editorFor(opener).open(opener, text);
+}
+export async function editorStatus(opener: string, _signal?: AbortSignal): Promise<DraftEditorState | { type: "busy" }> {
+  return editorFor(opener).status(opener);
+}
+export async function editorAck(opener: string, _signal?: AbortSignal): Promise<{ type: "acknowledged" } | { type: "busy" }> {
+  return { type: editorFor(opener).acknowledge(opener) ? "acknowledged" : "busy" };
+}
+export async function quit(): Promise<void> { setImmediate(stop); }

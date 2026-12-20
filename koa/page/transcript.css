@@ -1,10 +1,6 @@
 #scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--line-color) transparent}
 #transcript{overflow:clip;display:flow-root;position:relative;max-width:var(--measure);margin:0;padding:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px)) var(--side) var(--dock-h,96px);font:var(--fs-ui)/var(--lh-ui) var(--prose)}
 .msg{margin:0}
-.ko-trailing-post{position:relative}
-.ko-trailing-mark{top:0;padding:0;border:0;background:none;opacity:0;cursor:pointer}
-.ko-trailing-post:hover>.ko-trailing-mark,.ko-trailing-open>.ko-trailing-mark,.ko-trailing-mark.ko-load-error{opacity:1}
-.ko-trailing-open>.ko-trailing-mark{transform:rotate(90deg)}
 #items .ko-unread{position:absolute;left:0;right:0;top:0;transform:translateY(-50%);margin:0;padding-inline:0}
 .ko-prose{position:relative}
 .user.ko-band{margin-inline:calc(var(--side) * -1);color:var(--ko-fg);display:flow-root}
@@ -27,6 +23,31 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 #items{position:relative}
 #items>.row{position:absolute;left:0;right:0;display:flow-root}
 #items>.row>*{margin-block:0}
+#items:focus{outline:0}
+body:has(#latest.show, #work:not([hidden])){--mark-foot:var(--work-slot)}
+body.viewing #items{--mark-head:var(--h-path)}
+#items > .row.ko-transcript-marked::after {
+  --mark-line: linear-gradient(var(--accent),var(--accent));
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--s-3)) calc(-1 * var(--side));
+  pointer-events: none;
+  background:
+    var(--mark-line) top / 100% 1px no-repeat,
+    var(--mark-line) bottom / 100% 1px no-repeat,
+    var(--mark-line) 0 calc(var(--ko-inset-top,0px) + var(--mark-head,var(--h-title))) / 100% 1px no-repeat fixed,
+    var(--mark-line) 0 calc(100% - var(--dock-h,0px) - var(--mark-foot,0px)) / 100% 1px no-repeat fixed;
+}
+#items > .row.user.ko-transcript-marked::after{inset:0}
+#items > .row.ko-transcript-marked:has(> .ko-reply)::after{inset:0 calc(-1 * var(--side))}
+.ko-transcript-marked > .ko-reply::after {
+  content: "↩";
+  position: absolute;
+  inset-inline-end: var(--side);
+  font: var(--fs-small)/var(--lh-ui) var(--code);
+  color: var(--faint-text);
+  pointer-events: none;
+}
 @property --send-slide-left{syntax:'<number>';inherits:true;initial-value:0}
 #items[data-send-slide=tail]>.row{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-glide)))}
 #items[data-send-slide=tail]>.row.send-tail{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-distance)))}

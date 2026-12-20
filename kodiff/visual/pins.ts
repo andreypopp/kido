@@ -1,7 +1,8 @@
 import { writeFile, readFile } from "node:fs/promises";
 import type { Page } from "playwright";
-import type { State } from "../records.ts";
-import { boxes, harness, routeInput, source } from "./harness.ts";
+
+import { routeRpc, boxes, harness, routeInput, source } from "./harness.ts";
+import { rpcRoute, rpcPath } from "../testdata/rpc.ts";
 import assert from "node:assert/strict";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { js } from "../../koa/visual/capture.ts";
@@ -26,7 +27,7 @@ async function pin(name: string, fixture: "production" | "instrumented", task: (
   if (only.length && !only.some(filter => name.includes(filter))) return;
   const production = fixture === "production";
   const page = await launched.newPage({ viewport: { width: 1200, height: 800 }, colorScheme: "light" });
-  const snapshot: State = await page.request.get(url + "state").then(response => response.json());
+  const snapshot = await run.state();
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
@@ -53,9 +54,9 @@ async function pin(name: string, fixture: "production" | "instrumented", task: (
         }
       };
     })()`);
-    await page.route("**/*", async route => {
+    await page.route(url, async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(), ...(["/", "/worker.js"].includes(new URL(route.request().url()).pathname) ? { "content-security-policy": csp } : {}) } });
+      await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": csp } });
     });
     await setup?.(page);
     await page.goto(url);
@@ -73,8 +74,8 @@ async function pin(name: string, fixture: "production" | "instrumented", task: (
     await writeFile(`../build/kodiff/failure-${name.replaceAll(/[^a-z0-9]+/g, "-")}.json`, JSON.stringify(await js(page, `({tree:[...document.querySelector("file-tree-container")?.shadowRoot?.querySelectorAll("[data-item-path]")??[]].map(n=>({path:n.dataset.itemPath,tabindex:n.getAttribute("tabindex"),focused:n.hasAttribute("data-item-focused")})),lines:window.kodiff.view.getRenderedItems().slice(0,1).map(item=>[...item.element.shadowRoot.querySelectorAll("[data-line]")].map(n=>n.dataset.line))})`), null, 2));
     results.push({ name, result: "FAIL", evidence: `${error instanceof Error ? error.message : String(error)}; stage: ${await js(page, "window.kodiff?.pinStage ?? 'unmarked'")}; page errors: ${pageErrors.join('; ')}` });
   } finally {
-    const current: State = await page.request.get(url + "state").then(response => response.json());
-    if (JSON.stringify(current.review) !== JSON.stringify(snapshot.review)) await page.request.put(url + "review", { data: { revision: current.revision, review: snapshot.review } });
+    const current = await run.state();
+    if (JSON.stringify(current.review) !== JSON.stringify(snapshot.review)) await run.call("review", [current.revision, snapshot.review]);
     await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close();
   }
   process.stdout.write(`${JSON.stringify(results.at(-1))}\n`);
@@ -210,7 +211,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
   });
   await pin("toast keeps its action visible without moving the page", "production", async page => {
     const message = 'Delivery refused: '.repeat(60).trimEnd();
-    await page.route('**/send', route => route.fulfill({ json: { type: 'refused', message } }));
+    await routeRpc(page, 'send', route => route.fulfill({ json: { type: 'refused', message } }));
     await page.locator('.fh').filter({ hasText: 'src/block.ts' }).getByRole('button', { name: 'Comment on file' }).click();
     await page.getByRole('textbox', { name: 'Comment for the agent' }).fill('Toast layout');
     await page.keyboard.press('Meta+Enter');
@@ -252,7 +253,17 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     const gate = new Promise<void>(resolve => { release = resolve; });
     let requested = () => {};
     const request = new Promise<void>(resolve => { requested = resolve; });
-    await page.route('**/file?*', async route => { requested(); await gate; await route.continue(); });
+    await routeRpc(page, 'file', async route => { requested(); await gate; await route.continue(); });
+    await js(page, `new Promise((resolve,reject)=>{
+      const { view, pool }=window.kodiff;
+      const deadline=performance.now()+5000;
+      let previous;
+      const check=()=>{const stats=pool.getStats(),scroll=view.getScrollTop();
+        if(stats.readyWorkers&&!stats.queuedTasks&&!stats.activeTasks&&!stats.busyWorkers&&scroll===previous)resolve(true);
+        else if(performance.now()>=deadline)reject(Error('Hunk anchor did not settle'));
+        else{previous=scroll;requestAnimationFrame(check);}};
+      requestAnimationFrame(check);
+    })`);
     const lineNumber = await js<number>(page, `Number(${root}.querySelector('[data-additions] [data-line]')?.dataset.line)`);
     const row = () => js<{y:number}>(page, `(()=>{const root=${root},line=root.querySelector('[data-additions] [data-line="${lineNumber}"]');return {y:line.getBoundingClientRect().y,scroll:window.kodiff.view.getScrollTop(),rows:[...root.querySelectorAll('[data-additions] [data-content] > *')].map(node=>({line:node.dataset.line,separator:node.dataset.separator,y:node.getBoundingClientRect().y,height:node.getBoundingClientRect().height}))}})()`);
     const before = await row();
@@ -268,7 +279,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
       await js(page, 'new Promise(resolve=>requestAnimationFrame(resolve))');
       const hydrated = await row();
       assert.equal(hydrated.y, before.y, `hunk stays anchored after hydration: ${JSON.stringify({ lineNumber, before, hydrated })}`);
-    } finally { release(); await page.unroute('**/file?*'); }
+    } finally { release(); await page.unroute(rpcRoute('file')); }
     return {lineNumber, y:before.y};
   });
   await pin("middle gap grows below its anchor", "production", async page => {
@@ -352,15 +363,15 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), scroll, 'first row inside the keyboard margin band does not scroll');
     await js(page, '(()=>{window.kodiff.recording=false})()');
     return {frames:frames.length};
-  }, async page => {
-    const state: State = await page.request.get(url+"state").then(response=>response.json());
+  }, async () => {
+    const state = await run.state();
     if(state.input.type!=='diff' || state.input.source.type!=='git')throw Error('git fixture required');
-    const response = await page.request.put(url+"review",{data:{revision:state.revision,review:{...state.review,comments:[
+    const response = await run.call("review", [state.revision, { ...state.review, comments: [
       ...state.review.comments,
       {id:'anchor-prefix',file:0,place:{type:'file'},text:Array(35).fill('Before the anchor').join('\n')},
       {id:'anchor-suffix',file:state.input.source.entries.length-1,place:{type:'file'},text:Array(50).fill('After the anchor').join('\n')},
-    ]}}});
-    assert.ok(response.ok(),'seed a review with scroll range on both sides of the anchor');
+    ] }]);
+    assert.equal(JSON.parse(await response.text()).type, "saved", "seed a review with scroll range on both sides of the anchor");
   });
   for (const pressed of [false, true]) await pin(`gutter hover survives late worker tokens${pressed ? " during press" : ""}`, "instrumented", async page => {
     await until(page, "window.kodiffWorkerEvidence.pending.length > 0");
@@ -537,8 +548,8 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
       assert.deepEqual(await page.locator(".full code").allTextContents(), ["<directory>", "git diff | kodiff"]);
       assert.equal(await page.locator(".full pre").textContent(), "<git error>");
       let quits = 0;
-      await page.route("**/quit", route => { quits++; return route.fulfill({ status: 204 }); });
-      const request = page.waitForRequest("**/quit");
+      await routeRpc(page, "quit", route => { quits++; return route.fulfill({ status: 204 }); });
+      const request = page.waitForRequest(rpcRoute("quit"));
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await request;
       assert.equal(quits, 1);
@@ -549,7 +560,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     } finally { await page.close(); }
   }
   await pin("Shiki JS tokens under ko CSP without eval", "instrumented", async page => {
-    assert.ok(await js<boolean>(page, "window.kodiffWorkerEvidence.urls.some(url=>new URL(url,location.href).pathname==='/worker.js')"), "same-origin highlighting worker starts");
+    assert.ok(await js<boolean>(page, `window.kodiffWorkerEvidence.urls.some(url=>new URL(url,location.href).pathname===${JSON.stringify(rpcPath("worker"))})`), "same-origin highlighting worker starts");
     await until(page, "window.kodiffWorkerEvidence.replies.some(reply=>reply.type==='success'&&reply.requestType==='diff'&&reply.result.code)");
     const values = [];
     for (const appearance of ["light", "dark"]) {

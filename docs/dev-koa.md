@@ -300,7 +300,11 @@ The layers for a topic rule:
   baseline) and `InboxPopupToggle` and `InboxTopicPopupToggle` (the
   popup's toggles and their glyph's ink) and `ArchiveTitleBaselines`
   (the archive label on the name's baseline) and `InboxTopicOrder`
-  (the Inbox in the widget's order). The list's
+  (the Inbox in the widget's order) and `KeyboardNav` (the
+  keyboard's mark, the widget and the popup after Tab, with geometry
+  checks: no scroll at an entry or a move between visible rows, a
+  stop that lands on the dock's edge, a marked row that holds its
+  screen top). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
 

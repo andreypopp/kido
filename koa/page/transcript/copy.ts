@@ -1,8 +1,8 @@
 import { leaves } from './find.ts';
 import type { Transcript } from './engine.ts';
 
-const selectionExcluded = ['button', 'time', '.ko-option-set', '.message-time', '.ko-time', '.ko-run-mark', '.outcome', '.post-name', '.new-messages',
-  '.transcript-run>.ko-run-line'].join(', ');
+const selectionExcluded = ['button', 'time', '.ko-option-set', '.message-time', '.ko-time', '.ko-run-mark', '.waiting-mode', '.outcome',
+  '.post-name', '.new-messages', '.transcript-run>.ko-run-line'].join(', ');
 export function selectionMarkdown(root: Node): string {
   const render = (part: Node): string => {
     if (part.nodeType === 3 || !(part instanceof Element) || part.tagName === '#text') return part.textContent ?? '';
@@ -70,17 +70,24 @@ export function createCopy(transcript: Transcript, deps: { items(): HTMLElement;
     const to = last ?? (first !== undefined && list.compareDocumentPosition(range.endContainer) & 4 ? keys[keys.length - 1] : undefined);
     return from === undefined || to === undefined ? undefined : [from, to];
   }
-  function selected(selection: Selection | null) {
+  function selected(selection: Selection | null): selection is Selection {
     const prompt = deps.prompt(), items = deps.items();
     return !!selection && !selection.isCollapsed && !prompt.contains(selection.anchorNode) && !prompt.contains(selection.focusNode) && (whole()
       || items.contains(selection.anchorNode) && items.contains(selection.focusNode));
   }
-  function content(selection: Selection) {
-    const fragment = selection.getRangeAt(0).cloneContents();
-    const host = document.createElement('div'); host.append(fragment);
-    for (const child of host.querySelectorAll('*')) if (child.matches(selectionExcluded)) child.remove();
+  function content(selection: Selection | null) {
+    const range = selected(selection) ? selection : undefined;
+    const host = document.createElement('div');
+    if (range) host.append(range.getRangeAt(0).cloneContents());
+    else {
+      if (selection && !selection.isCollapsed) return;
+      const row = transcript.copyMarkedRow();
+      if (!row) return;
+      host.append(...row.childNodes);
+    }
+    for (const child of host.querySelectorAll(selectionExcluded)) child.remove();
     for (const option of host.querySelectorAll('.ko-option')) option.replaceWith(...Array.from(option.childNodes));
-    return { text: whole() ? deps.text() : selectionMarkdown(host), html: host.innerHTML };
+    return { text: range && whole() ? deps.text() : selectionMarkdown(host), html: host.innerHTML, selection: range };
   }
   return { whole, pinned, selected, content };
 }

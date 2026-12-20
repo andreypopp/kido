@@ -14,15 +14,17 @@ key map. This file does not repeat them. It holds the program's
 semantics, the decisions and the reasons for them. The record shapes
 are in `kodiff/records.ts` and `kodiff/review.ts`.
 
-kodiff uses the webview SDK (`webview/index.ts`; design-koa.md, "The
-webview SDK") in terminal webview mode: a user or an agent types it in
-a shell. It is not a page pane, and Kido.app has no command that
-opens it ("Later").
+kodiff is an app of the `ko:app` runtime (design-node-app.md,
+webview/app/README.md): the runtime owns the HTTP server, the
+document, the command line, the view, the signals and the launcher.
+A user or an agent types `kodiff` in a shell, and its page shows over
+the terminal; the same program is also the program of a page pane
+("The page pane"). Kido.app has no command that opens it ("Later").
 
 ## Ownership
 
-The program (`kodiff/kodiff.ts`) owns the input, git, the review and
-the ko calls. It has no npm runtime dependency. The page
+The program (`kodiff/kodiff.ts`, the one server module) owns the
+input, git, the review and the ko calls. It has no npm runtime dependency. The page
 (`kodiff/page/`) parses the patch, renders it and owns the view state
 and the composer's text. The page writes patch text, paths and
 comment text only as text nodes.
@@ -60,23 +62,32 @@ one path twice. The page orders the files once, at its start, with
 the tree library's `prepareFileTreeInput`, so the diff, the tree,
 the movement keys and the sent Markdown share one order; a path that
 occurs again gets ` (2)`. Each file keeps its index in the patch
-as `entry`, which is the one index that `/file` takes.
+as `entry`, which is the one index that `file()` takes.
 
 ## Command line and input
 
-`kodiff --help` prints the usage. `RANGE` is one argument; a value
-that starts with `-` and a second `RANGE` are usage errors, which
-exit 124. `-- PATH...` limits a git diff and is a usage error for a
-patch from stdin.
+`kodiff --help` is the runtime's usage text (user). The one
+positional is `[RANGE] [-- PATH...]`. A word that starts with `-` is
+the runtime's unknown option and a second `RANGE` is a usage error;
+both exit 124. `-- PATH...` limits a git diff and is a usage error
+for a patch from stdin.
 
-| Arguments | stdin | Input |
-| --- | --- | --- |
-| `RANGE` | any | git; stdin is not read |
-| none | not a terminal | the patch from stdin, read to its end |
-| none | a terminal | git: the uncommitted changes with the untracked files |
+The input depends on the arguments, on stdin and on the surface that
+the view reports:
 
-The program reads stdin before it starts the view, so a pane program
-with no terminal on stdin (an agent's tool call) passes `RANGE`.
+| Surface | Arguments | stdin | Input |
+| --- | --- | --- | --- |
+| any | `RANGE` | any | git; stdin is not read |
+| page | none | the lifetime pipe | git: the working tree |
+| terminal, browser | none | not a terminal | the patch from stdin, read to its end |
+| terminal, browser | none | a terminal | git: the uncommitted changes with the untracked files |
+
+A page pane never reads stdin, because its stdin is the lifetime pipe
+that the SDK follows (design-webview.md, "Page panes"). The init
+reads the input before it returns, and the runtime holds the page's
+first call until then; so a terminal pane program with no terminal
+on stdin (an agent's tool call) passes `RANGE`. With a slow pipe on
+stdin the page shows with no diff until the input ends.
 
 The range follows git's syntax: `A..B` is `git diff A B`, `A...B`
 is from the merge base to B, and one revision `A` is the change of
@@ -97,19 +108,17 @@ paths are relative to the root. One `--raw --numstat -z` call of the
 same range gives the entries: paths, the two sides, the binary mark.
 The program does not parse patch text for them.
 
-In a pane, the program shows the page when the SDK reports support,
-and again on each later `supported: true`. While no client supports
-webviews, it prints one notice and continues to serve. With no view
-at all it prints `kodiff: run it in a Kido pane, or pass --browser`
-and exits 1. `--browser` uses the SDK's browser target and prints the
-URL. `SIGINT`, `SIGTERM`, `SIGHUP` and the page's Close close the
-view and exit 0. An input failure does not end the program: the page
-shows it.
-
-`kodiff/bin/kodiff` refuses a Node older than 24, sets the terminal
-title and runs `kodiff.ts` from a checkout or the bundled
-`share/kodiff/kodiff.js` of an install, both relative to its own
-path.
+The view is the runtime's: in a terminal pane the page shows over
+the terminal; outside a pane, or with `--ko-browser`, kodiff opens
+the system browser and prints the URL (user; `--browser` is gone
+with no alias). In a terminal, the init writes the title `kodiff`
+and, when no client supports webviews at the start, the notice
+`kodiff: waiting
+for a client with webview support`. The signals and the end of the
+view are the runtime's; `q` and the page's Close call `quit()`,
+which stops the program with exit 0. An input failure does not end
+the program: the page shows it. An uncaught exception is the
+runtime's: the stack and exit 1.
 
 ## Failures
 
@@ -127,28 +136,83 @@ none, and a missing git is the failure `git`.
 
 ## Program and page
 
-`kodiff/kodiff.ts` serves the routes; `kodiff/records.ts` holds their
-records and validates each request body. One document holds the
-page's script and style inline, as koa's does (design-koa.md, "One
-document, one process"). `/worker.js` is the highlighter's worker,
-served from the page's own origin ("Performance").
+The exports of `kodiff/kodiff.ts` are the server functions, which the
+page imports; `kodiff/records.ts` holds their result types and one
+value-rule function for each request (unique comment ids and viewed
+indexes, the line ranges, the opener's length, a send with at least
+one comment). The types give a request's shape, as for koa
+(design-koa.md, "Requests and delivery"): the build checks the
+signatures, and nothing checks the shape at run time
+(design-node-app.md, "Transport"). A refusal with no
+answer is a thrown `RpcError`; an answer that the page acts on is a
+case of the result: `stale`, `busy`, or `null` for a file with no
+contents. `patch()`, `worker()` and `filePreview()` are byte calls,
+so the 64 MiB of a patch cross with no JSON encoding; `events()` is a
+stream.
+
+**One process for each pane.** kodiff is a plain app, not a shared
+host (user): a patch on stdin needs the stdin of the pane's own
+process, a bare Node process is small next to koa's pi, and each
+review stays in its own process. So the state is in module variables
+of `kodiff/kodiff.ts`. A move to a shared host must first pass the
+runtime's process check.
 
 **The review has a revision.** The page sends the whole review after
-each change, with the revision that it loaded. The program stores it
-and increases the revision. A stale revision gets 409 with the
-current review, which the page takes. After each `PUT /review` the
-program sends a `review` event on `/events`, and each other page
-loads `/state`. Thus a page that loads again and a second client of
-the same pane show the same review. The composer's text is page state
+each change with `review(revision, review)`, with the revision that
+it loaded. The program stores it and increases the revision. A stale
+revision gets the case `stale` with the current review, which the
+page takes. After each change the program yields a `review` event on
+the `events()` stream, and each other page loads `state()`. Thus a
+page that loads again and a second client of the same pane show the
+same review. The stream's first values are the present revision and
+`editor`. The runtime never reconnects a stream, so the page opens it
+again 1 s after a transport failure; the first values bring it up to
+date. The stop hook ends every stream. The composer's text is page state
 and is lost with its page, except a draft that an editor float holds
 ("The composer's habits").
 
-**`/file` serves only the entries of the diff**, by index: a side
+**`file()` serves only the entries of the diff**, by index: a side
 from its blob, or, for the new side of a working-tree diff, from the
 file under the repository root. The page never names a path or an
 object id. A binary entry, a side over 4 MiB and a patch from stdin
-get 404, so a patch from stdin shows "N unchanged lines" with no
+get `null`, so a patch from stdin shows "N unchanged lines" with no
 Show.
+
+### The page pane
+
+A page pane of kodiff is the same program with the surface `page`.
+Only there, the init sets the root status record: `app: "kodiff"`,
+`state: "idle"`, `closeable: true` and the title `kodiff: ` with the
+source's label, such as `kodiff: working tree` (user; the pane's kind
+is `Program`, design-program-status.md). The title loses its control
+characters and is cut to the 192 bytes that ko permits, so a long
+range cannot end the init; the page shows the whole label. A
+terminal pane gets no
+record. The init registers the SDK's `close` listener before the
+status call.
+
+**A close holds what can be lost** (user). With a page on the
+`events()` stream, the program yields `close` and the page decides,
+as for `q`: with nothing to lose it calls `quit()`; with comments
+that are not sent it shows the `q` toast, and with a composer that
+has text it shows `The comment is not saved. Close again discards
+it.`; a second close or `q` in the 3 s window closes. With no page on
+the stream, the program decides from the review: with no comment
+that is not sent it stops, else it arms 3 s itself and a second close
+stops it. Force Close stays the app's (design-app.md, "Closing a page
+pane"). Two clients of one pane each decide; a page with nothing to
+lose closes the pane of a page with text. The page decides after its
+queued review writes, so a comment whose save is in flight holds the
+close.
+
+The end of stdin, the lifetime pipe, is the runtime's: it stops the
+program, and the stop hook runs. The editor floats and the file links
+work as in a terminal pane: the float's parent is `KO_PANE`, and the
+nearest agent is the pane's parent. kodiff sets no location, so a
+restored page pane starts its command again and shows the diff of
+that moment with an empty review. A page pane of kodiff needs
+`Command::Page` with an absolute path and Node on the server's
+`PATH` until `Command::Webview` (plans/node-app.md).
 
 ## The review
 
@@ -172,7 +236,7 @@ Show.
   crosses to the other side takes the anchor side's line of the
   pointer's row. `review.cutRange` holds the rule; `page/files.ts`
   holds the one pairing of rows, which the cursor reuses for `h` and
-  `l`. A comment on opened context takes its quoted text from `/file`,
+  `l`. A comment on opened context takes its quoted text from `file()`,
   also after a page reload.
 - A file starts folded when it is deleted, has more than 400 changed
   lines, or is a lock file (the list in `page/files.ts`). Folded is
@@ -226,7 +290,7 @@ list is unavailable and the menu has Copy only.
   session's floats after every window. A pane that floats in its
   session is in no window, so the Send menu has no "This window"
   group then, and every agent stands under its session's name.
-- The page loads `/agents` at its start and each time the Send menu
+- The page calls `agents()` at its start and each time the Send menu
   opens. kodiff does not follow the layout between those times.
 - **Send** mints one message id and sends once, never again by
   itself. Exit 0 is `sent`: the program marks only the comments that
@@ -238,8 +302,12 @@ list is unavailable and the menu has Copy only.
   `unavailable`) is `uncertain`: the page shows "may have arrived;
   not resent" and Copy, because a paste target has no deduplication
   and a repeat could type the review twice.
-- A stale revision in `/send` gets 409 and sends nothing; a `/send`
-  while another runs is `refused` and starts no `ko`. The page takes
+- A stale revision in `send()` gets the case `stale` and sends
+  nothing; a `send()` while another runs is `refused` and starts no
+  `ko`. The runtime refuses arguments over 1 MiB in the page, so the
+  page measures them first and shows the `too_large` toast with no
+  call; the program's check of ko's body stays. A `send()` that fails
+  in the transport is `uncertain`, as a lost reply is. The page takes
   the text, the ids and the revision from one review in its queue of
   writes, so a pending edit is in the message or not named in it.
 - Copy writes the clipboard in the key's or the click's gesture,
@@ -678,13 +746,13 @@ require of a copy.
     editor that exits 0 replaces the draft; it never saves or sends.
     The page names itself with an `opener` token, which it keeps with
     the draft and its target in `localStorage` under the pane, with the
-    program's run id from `/state`. A new web view of the same pane
+    program's run id from `state()`. A new web view of the same pane
     and run (a reload, or Kido releasing the page) restores the draft,
     shows and focuses it, and only then takes the result; a record of
     another run is dropped. A request with an uncertain end keeps the
     opener and is retried within a bound. The program holds the
     editor's state (idle, editing, finished) until that opener
-    acknowledges the result; another opener gets 409. The program
+    acknowledges the result; another opener gets the case `busy`. The program
     follows the float through `ko api --stream /client` and removes
     its float and its private draft directory; `q` waits for that.
   - A file header's path is a link, shown only on hover. It opens
@@ -698,7 +766,11 @@ require of a copy.
   the word is its label. A pending send has no mark of its own: the
   disabled button is the mark.
 - **Close.** `q` with comments that are not sent arms a 3 s deadline;
-  a second `q` that is not a key repeat closes. The Send button does
+  a second `q` that is not a key repeat closes. `q` ends the program
+  in both surfaces: the terminal comes back, or the page pane goes.
+  The stop hook cancels the draft editor, which removes the float and
+  the draft directory. A close of a page pane follows "The page
+  pane". The Send button does
   nothing while the composer is open.
 
 ## Performance
@@ -709,15 +781,19 @@ require of a copy.
   with more than 20,000 lines in its hunks, a language outside the
   list, and a line over 1,000 characters are plain text.
 - Highlighting runs in the diff library's worker pool, with its
-  default size, when a file comes into view (user). The program serves
-  `/worker.js` from the page's origin, so ko's CSP permits the worker
-  unchanged; the page resolves the grammars and sends them to the
+  default size, when a file comes into view (user). The runtime serves
+  no raw path and the proxy's CSP permits a worker only from the
+  page's origin, not from a `blob:` URL, so the worker's text is in
+  the server bundle and the byte call `worker()` returns it; the page
+  makes each worker from `url(worker)`. WebKit starts it under the
+  byte call's own `sandbox` policy, because the worker evaluates no
+  code; the page resolves the grammars and sends them to the
   workers, so the worker bundle holds none. Until its tokens arrive,
   a row shows plain text with the diff colours. If no worker starts,
   the library highlights on the main thread. A token result replaces
   all rows of a file, so the page finishes a click whose control the
   replacement interrupted.
-- `/file` is asked once for each file that needs it: the page caches
+- `file()` is called once for each file that needs it: the page caches
   the contents by file.
 
 Measured in WebKit on a made patch of 2,000 files (12.6 MB), with
@@ -728,7 +804,10 @@ and no step over 50 ms; the page is at that edge for scroll, so a
 change is measured against the build before it. A view of only
 folded headers (2,000 deleted files) takes about 500 ms to the first
 rows and about 118 ms for a page of scroll, over the target; it is
-an open item. On the main thread, Shiki took
+an open item. The port to `ko:app`, with `file()` as JSON through
+the dispatcher and the patch as a byte call, stayed inside the noise
+(first rows 379 ms before, 356 ms after; the largest `j`, scroll and
+`J` steps within 2 ms). On the main thread, Shiki took
 570 ms of the start and up to 205 ms of a scroll into new files,
 which is the reason for the pool. A browser check cannot show that a
 pane on `ko://` starts a worker, so the Kido.app test
@@ -738,11 +817,36 @@ pane and waits for tokens from a ready worker with no fallback.
 
 ## Development and checks
 
-The layout is koa's (dev-koa.md): `kodiff/Makefile` builds
-`build/kodiff/` (`bin/kodiff` and `share/kodiff/`: `kodiff.js`, the
-page files, `worker.js`, `NOTICES.md`), and `make -C kodiff install
-PREFIX=...` installs it. The install has no `node_modules`. From a
-checkout, `node kodiff/kodiff.ts` bundles the page in memory. The
+`make -C kodiff build` runs `koapp build page/page.ts --out
+../build/kodiff --name kodiff --ko-plugin=bundle.ts`
+(design-node-app.md, "The build"), after the worker. `build/kodiff/`
+holds the runtime's launcher `bin/kodiff`, which has the Node gate,
+and `share/kodiff/`: the document, `server.js` with its map,
+`build.json` and `NOTICES.md`. `make -C kodiff install PREFIX=...`
+installs it: it stages the new `share/kodiff`, moves the old one
+aside, moves the new one in and restores the old one when that
+fails; the install has no
+`node_modules`. A running kodiff holds its document and worker in
+memory, so an upgrade does not break it, and kodiff has no reload or
+restart. From a checkout, `kodiff/bin/kodiff` is the checkout
+launcher, as `koa/koa`: it runs `make -s deps worker` and then
+`koapp run` with the plugin flag, so `--ko-watch` works there.
+
+The page bundle needs what `koapp` does not do itself, so
+`kodiff/bundle.ts` is its `--ko-plugin`: its `onResolve` hooks
+replace modules inside `node_modules` (the grammars, the themes, the
+WASM engines and the highlight backends that the page does not use),
+it sets `minify`, and its `onEnd` refuses a page script over 3.6 MB,
+the diff library's React adapter and a second React, and writes the
+metafile to the path that `KODIFF_PAGE_META` names. The worker has
+other replacements (no grammars), so `kodiff/scripts/worker.ts` is its
+own esbuild run with the same hooks: it writes
+`build/kodiff-worker/worker.txt` and refuses a worker that imports,
+holds a disabled backend or evaluates code. The server module
+imports that file as text; `make -C kodiff worker` is a dependency of
+the build, the type check and the checkout launcher.
+`kodiff/scripts/build.ts` writes `NOTICES.md` from the two
+metafiles. The
 targets are `typecheck`, `lint` (koa's `koa/scripts/lint.py`, whose
 globs take `kodiff/`), `test` (`FILE=` for one file), `check`, `page`
 and `visual`. The checks use local fixtures, loopback HTTP and a fake
@@ -750,13 +854,19 @@ and `visual`. The checks use local fixtures, loopback HTTP and a fake
 Playwright's WebKit) downloads.
 
 - **Unit tests** (`*.test.ts`, `node --test`) cover the pure modules,
-  and `kodiff.test.ts` runs the built program with `--browser`, an
-  `open` stub and the fake `ko` of `kodiff/testdata/ko.ts`, which
-  records its calls and answers from a plan. A repository for the
+  and `kodiff.test.ts` runs the built launcher with `--ko-browser`,
+  an `open` stub and the fake `ko` of `kodiff/testdata/ko.ts`, which
+  records its calls and answers from a plan, and calls the server
+  functions over the wire through `kodiff/testdata/rpc.ts`, which
+  reads the build identity from `build.json`. The fake's `webview
+  serve` reports a surface, so the page pane's cases (the status
+  record, stdin not read, the close) run with no app. A repository for the
   git cases is made under `/tmp` by `kodiff/testdata/repository.ts`.
 - **Page checks** (`make -C kodiff page`, the stage `kodiff-page`)
   run the real page and the real libraries in Playwright's WebKit
-  against the real program. They read the DOM through the shadow
+  against the real program. A check that fakes an answer fulfils a
+  server function by name in the wire's form (`routeRpc` in
+  `kodiff/visual/harness.ts`). They read the DOM through the shadow
   roots and check the DOM, the interactions and the layout rules of
   the pins, the composer and the key card. The size rules run at
   11, 13 and 19.5 px: one gutter in a file, no row at a fractional
@@ -795,7 +905,12 @@ Playwright's WebKit) downloads.
   not a stage of `make verify`.
 - The `ts` stage runs `make -C kodiff typecheck test`, and the app's
   `ko-test` stage builds kodiff for the worker test.
-  `scripts/checks.sh` selects these stages for `kodiff/`. CI installs
+  `scripts/checks.sh` selects these stages for `kodiff/`, and
+  `kodiff-page` also for `webview/app/`, because the runtime is part
+  of kodiff's program. Two Kido.app tests in
+  `app/KoTests/WebviewPaneTests.swift` run the built kodiff: in a
+  terminal pane, and as a page pane of a repository with one
+  untracked file; each waits for tokens from a ready worker. CI installs
   kodiff and runs the installed `kodiff --help`.
 
 kodiff signals only its own children: a `ko api` call at its
@@ -813,9 +928,7 @@ mechanics). The formula depends on Node only: not on git
 
 ## Later
 
-- **A page pane** (plans/webview-panes.md): kodiff then needs a root
-  status record with the source as its title, the SDK's close event
-  with the "comments are not sent" question, and an argument in each
-  launch, because stdin is the lifetime pipe. A Kido.app command that
-  opens kodiff for a pane's directory is a new design.
+- A Kido.app command that opens kodiff as a page pane for a pane's
+  directory is a new design; it needs `Command::Webview`
+  (plans/node-app.md).
 - A refresh of the diff with comments that follow their lines.

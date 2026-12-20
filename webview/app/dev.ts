@@ -30,12 +30,15 @@ export async function watchRun(o: RunInput, args: string[],
   const script = `(${devOverlay.toString()})(__APP_BUILD__);\n`;
   let baseline = Date.now();
   let state: State | undefined;
+  let plugins: string;
   let builtGeneration = 0;
   const entry = resolve(o.root, o.entry);
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
   const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs.map(({ path }) => path), ...config.declarations];
   const { candidateHtml } = o;
-  const updateInputs = [candidateHtml, join(o.root, "tsconfig.json")];
+  const updateInputs = [candidateHtml, join(o.root, "tsconfig.json"), ...o.plugins];
+  const pluginHash = async () => JSON.stringify(await Promise.all(o.plugins.map(path =>
+    readFile(path).then(data => documentHash([data]), () => null))));
   async function build() {
     const html = await stat(candidateHtml).then(() => candidateHtml, () => undefined);
     const app = { ...options, html };
@@ -85,6 +88,10 @@ export async function watchRun(o: RunInput, args: string[],
   async function rebuild(built: number) {
     const started = Date.now();
     try {
+      if (plugins !== await pluginHash()) {
+        prepareAppRestart("fresh")();
+        return;
+      }
       const { assembled, newer } = await build();
       const added = watcher.update([...inputs(newer), ...updateInputs], "replace");
       if (await inputsChanged(added, started, false)) watcher.changed();
@@ -92,7 +99,7 @@ export async function watchRun(o: RunInput, args: string[],
         const restart = prepareAppRestart("prepared");
         if (checking) { checking.stop.abort(); await checking.task; }
         await writeApp(dir, assembled, { type: "app" });
-        await writeFile(saved, JSON.stringify(newer));
+        await writeFile(saved, JSON.stringify({ state: newer, plugins }));
         await utimes(saved, started / 1000, started / 1000);
         restart();
         return;
@@ -111,10 +118,11 @@ export async function watchRun(o: RunInput, args: string[],
   try {
     let files: string[];
     if (prepared) {
-      state = JSON.parse(await readFile(saved, "utf8")) as State;
+      ({ state, plugins } = JSON.parse(await readFile(saved, "utf8")) as { state: State; plugins: string });
       baseline = (await stat(saved)).mtimeMs;
       files = inputs(state);
     } else {
+      plugins = await pluginHash();
       try {
         const { assembled, newer } = await build();
         await mkdir(dir, { recursive: true });
@@ -148,7 +156,7 @@ export async function watchRun(o: RunInput, args: string[],
       register({}, { type: "placeholder", build, watching }, pathToFileURL(html));
     }
     await start(args, state ? "app" : "placeholder");
-    if (await inputsChanged(files, baseline, Boolean(state)) || await inputsChanged(updateInputs, baseline, false)) watcher.changed();
+    if (await inputsChanged(files, baseline, Boolean(state)) || await inputsChanged(updateInputs, baseline, false) || plugins !== await pluginHash()) watcher.changed();
   } catch (error) {
     watcher.close();
     runtime.close();

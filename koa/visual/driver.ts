@@ -65,26 +65,17 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   const web = await context.start(browser, 'lazy-runs', short ? 'Short' : 'Scrolled', context.replayRoot(), { width: 900, height: 900 }, [epoch]);
   const row = (n: number) => `#items>[data-seq="${n}"]`;
   const parent = row(seq) + '.row', prior = `#items>[data-key="u${seq - 1}"]`;
-  const run = parent + ' .transcript-run>.ko-run-line', digest = row(seq + 3) + ' .ko-run-line', post = row(seq + 5) + ' .ko-trailing-mark';
+  const run = parent + ' .transcript-run>.ko-run-line', digest = row(seq + 3) + ' .ko-run-line', post = row(seq + 5) + ' .transcript-run>.ko-run-line';
   await context.until(web, `!!document.querySelector(${JSON.stringify(run)})`);
   await ready(web);
   if (!short) await js(web, `(()=>{const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop-=100;s.dispatchEvent(new Event('scroll'));return true})()`);
   const frames = () => js(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
   await frames();
-  const checkFailure = async (label: 'failed' | 'failed-post-only') => {
+  const checkFailure = async (selector: string) => {
     if (!short) return;
     for (const theme of ['light', 'dark'] as const) {
       await context.setTheme(theme);
-      if (label === 'failed-post-only') {
-        const box = requireValue(await web.locator(row(seq + 5)).boundingBox({ timeout: 5000 }));
-        const x = Math.max(0, box.x - 32), y = Math.max(0, box.y - 5), width = Math.min(540, 900 - x), height = Math.min(box.height + 10, 900 - y);
-        const mark = web.locator(post), bounds = requireValue(await mark.boundingBox());
-        equal(await mark.getAttribute('aria-label'), 'Did not load. Click to try again.');
-        equal(await mark.evaluate(el => getComputedStyle(el).opacity), '1', 'A failed post mark stays visible at rest');
-        require(bounds.x >= x && bounds.y >= y && bounds.x + bounds.width <= x + width && bounds.y + bounds.height <= y + height,
-          'The review crop contains the post mark');
-        context.log('Lazy post mark ' + theme + ': ' + JSON.stringify({ ...bounds, cropX: bounds.x - x, cropY: bounds.y - y }));
-      } else await web.locator(run).evaluate(line => {
+      await web.locator(selector).evaluate(line => {
         const summary = line.querySelector('.ko-run-summary'), words = summary?.querySelector('.ko-load-error');
         if (!summary || !words || getComputedStyle(words).color === getComputedStyle(summary).color
           || !words.parentElement || getComputedStyle(words.parentElement).color !== getComputedStyle(summary).color) throw Error('The run separator uses the line ink');
@@ -93,14 +84,14 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
     await context.setTheme('light');
   };
   const click = (selector: string) => js(web, `(()=>{document.querySelector(${JSON.stringify(selector)}).click();return true})()`);
-  const sample = async (selector: string, above = prior, body = "run?.querySelectorAll('.step').length??0", height = '0') => {
-    await js(web, `(()=>{const samples=window.runFrames=[];window.samplingRun=true;const sample=()=>{if(!samplingRun||window.runFrames!==samples)return;const line=document.querySelector(${JSON.stringify(selector)}),prior=document.querySelector(${JSON.stringify(above)}),run=line?.closest('.ko-run');const header=line?.closest('.ko-trailing-post')??line;samples.push([prior?.getBoundingClientRect().top??null,header?.getBoundingClientRect().top??null,line?.getAttribute('aria-expanded'),${body},lazyEpoch,${height}]);requestAnimationFrame(sample)};sample();return true})()`);
+  const sample = async (selector: string, above = prior, body = "run?.querySelectorAll('.step').length??0") => {
+    await js(web, `(()=>{const samples=window.runFrames=[];window.samplingRun=true;const sample=()=>{if(!samplingRun||window.runFrames!==samples)return;const line=document.querySelector(${JSON.stringify(selector)}),prior=document.querySelector(${JSON.stringify(above)}),run=line?.closest('.ko-run');samples.push([prior?.getBoundingClientRect().top??null,line?.getBoundingClientRect().top??null,line?.getAttribute('aria-expanded'),${body},lazyEpoch]);requestAnimationFrame(sample)};sample();return true})()`);
   };
-  const stop = async (steps: number, allowFirstOpen = false, precedingMayMove = false, allowReset = false) => {
+  const stop = async (steps: number, allowFirstOpen = false, allowReset = false) => {
     await frames();
-    const values = await web.evaluate<Array<[number | null, number | null, string | null, number, string, number]>>('samplingRun=false;runFrames');
+    const values = await web.evaluate<Array<[number | null, number | null, string | null, number, string]>>('samplingRun=false;runFrames');
     require(values.length >= 2, 'The interval includes painted frames');
-    let first = values[0], committed = false, previous = allowFirstOpen, postTop = 0;
+    let first = values[0], committed = false, previous = allowFirstOpen;
     for (const frame of values) {
       if (allowReset && frame[4] !== values[0][4]) {
         require(frame[3] === 0 && frame[2] !== 'true', 'A replacement epoch never shows the old details'); continue;
@@ -108,15 +99,8 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
       if (frame[4] !== first[4]) { first = frame; previous = false; }
       require(frame[0] !== null && first[0] !== null && frame[1] !== null && first[1] !== null,
         'Both rows remain mounted in every applicable frame: ' + JSON.stringify(frame));
-      if (!precedingMayMove || frame[2] !== 'true' || short) near(frame[0], first[0], 1,
-        'The preceding row does not move while waiting: ' + JSON.stringify([first, frame]));
-      if (!precedingMayMove || frame[2] !== 'true' || !short) near(frame[1], first[1], 1, 'The disclosure line holds: ' + JSON.stringify([first, frame]));
-      else {
-        require(frame[5] > 0, 'The complete trailing body has a height');
-        near(frame[1] - first[1], frame[5], 1, 'The post moves by the complete trailing body height and row gap');
-        if (committed) near(frame[1], postTop, 1, 'The post moves only once');
-        else postTop = frame[1];
-      }
+      near(frame[0], first[0], 1, 'The preceding row holds: ' + JSON.stringify([first, frame]));
+      near(frame[1], first[1], 1, 'The disclosure line holds: ' + JSON.stringify([first, frame]));
       if (frame[2] === 'true') { equal(frame[3], previous ? first[3] : steps, 'Every expanded frame has the whole body'); committed ||= !previous; }
       else { previous = false; equal(frame[3], 0, 'No details are mounted in a folded frame'); require(!committed, 'Expansion commits once'); }
     }
@@ -138,7 +122,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   const breathe = (selector: string) => context.until(web, `!!document.querySelector(${JSON.stringify(selector)})?.closest('.row')?.querySelector('.ko-load-breathe')`);
   await sample(run); await click(run); await waiting('run-failed'); await breathe(run);
   await release('run-failed');
-  await context.until(web, "document.querySelector('#items').textContent.includes('did not load')"); await stop(0); await checkFailure('failed');
+  await context.until(web, "document.querySelector('#items').textContent.includes('did not load')"); await stop(0); await checkFailure(run);
   await sample(run); await click(run); await waiting('run-retry'); await breathe(run); await release('run-retry');
   await context.until(web, `document.querySelector(${JSON.stringify(run)})?.getAttribute('aria-expanded')==='true'`); await stop(2);
   await sample(run); await advanceReplay(web); await waiting('run-obsolete'); await breathe(run);
@@ -151,17 +135,15 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await context.until(web, `document.querySelector(${JSON.stringify(row(seq + 3))})?.textContent.includes('The full summary stays available.')`); await stop(2);
   await click(digest); await frames();
   await sample(post, `#items>[data-key="u${seq + 4}"]`); await click(post); await waiting('post-failed'); await breathe(post); await release('post-failed');
-  await context.until(web, `document.querySelector(${JSON.stringify(post)})?.classList.contains('ko-load-error')`); await stop(0); await checkFailure('failed-post-only');
-  const trail = JSON.stringify(row(seq + 5) + ' .transcript-run');
-  await sample(post, `#items>[data-key="u${seq + 4}"]`, `document.querySelectorAll(${JSON.stringify(row(seq + 5) + ' .transcript-run .step')}).length`,
-    `document.querySelector(${trail}) ? document.querySelector(${trail}).closest('#items>.row').getBoundingClientRect().height + parseFloat(getComputedStyle(document.querySelector('#gauge')).paddingBottom) : 0`);
+  await context.until(web, `document.querySelector(${JSON.stringify(post)})?.textContent.includes('did not load')`); await stop(0); await checkFailure(post);
+  await sample(post, `#items>[data-key="u${seq + 4}"]`);
   await click(post); await waiting('post-retry'); await breathe(post); await release('post-retry');
-  await context.until(web, `document.querySelector(${JSON.stringify(row(seq + 5) + ' .transcript-run')})?.textContent.includes('PASS')`); await stop(2, false, true);
+  await context.until(web, `document.querySelector(${JSON.stringify(post)})?.getAttribute('aria-expanded')==='true'`); await stop(2);
   await click(post); await frames();
   await click(run); await frames(); await advanceReplay(web); await frames();
   await sample(run); await click(run); await waiting('run-stale'); await advanceReplay(web);
   await context.until(web, `lazyEpoch==='other'&&document.querySelector(${JSON.stringify(run)})?.getAttribute('aria-expanded')==='false'`);
-  await stop(0, false, false, true);
+  await stop(0, false, true);
   await sample(run); await release('run-stale'); await stop(0);
   return;
 }
@@ -1634,7 +1616,7 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     const hit = requireValue(await link.boundingBox());
     equal([hit.x, hit.y, hit.height], [0, 0, 40], form + ': the hit area starts at the pane edge and fills the unchanged title height');
     equal(await link.getAttribute('title'), 'Inbox');
-    equal(await link.getAttribute('tabindex'), '0');
+    equal(await link.getAttribute('tabindex'), '-1');
     await capture(form + '-short');
     await arrow.hover();
     equal(await agent.evaluate(node => getComputedStyle(node).textDecorationLine), 'none');
@@ -1664,9 +1646,12 @@ if (['InboxBreadcrumb', 'TranscriptArchive', 'TranscriptArchiveTouch', 'TopicChe
     require(space.visible && space.gap >= space.gapToken - .5, form + ': the right marks stay visible beyond the topic');
     await capture(form + '-long');
     if (form === 'narrow') {
-      await link.focus(); await web.keyboard.press('Tab');
-      equal(await js(web, "document.activeElement?.classList.contains('ko-topics-line-open')"), true, 'Tab goes from the Inbox link to the title control');
-      await web.locator('#prompt .cm-content').focus();
+      equal(await link.getAttribute('tabindex'), '-1');
+      equal(await web.locator('#topics .ko-topics-line-open').getAttribute('tabindex'), '-1');
+      await web.locator('#prompt .cm-content').press('Tab');
+      await context.until(web, `document.activeElement.matches('#topics .ko-popup [role="listbox"]')`);
+      await web.keyboard.press('Shift+Tab');
+      await context.until(web, `document.activeElement.matches('#prompt .cm-content')&&!document.querySelector('#topics .ko-popup')`);
       await web.setViewportSize({ width: 275, height: 800 });
       await context.until(web, "document.querySelector('#topics .ko-header-agent')?.textContent==='@Buil…'");
       equal(await agent.textContent(), '@Buil…', 'At minimum width, @ is followed by four name characters');
@@ -1816,9 +1801,9 @@ if (context.fixture === 'TopicsWidget') {
     await web.locator('#topics .ko-topic[data-topic-colour="1"] .ko-topic-name').hover(); await capture('hover-active');
     await web.locator('#topics .ko-topic-archived .ko-topic-name').first().hover(); await capture('hover-archived');
     await web.mouse.move(700,500);
-    await web.locator('#topics .ko-topics').dispatchEvent('keydown', { key: 'ArrowDown', bubbles: true });
+    await web.locator('#prompt .cm-content').press('Tab'); await web.keyboard.press('ArrowDown');
     await context.until(web, '!!document.querySelector("#topics .ko-topic-marked")'); await capture('marked');
-    await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
+    await web.keyboard.press('Escape');
   }
   const boxes = () => js(web,"JSON.stringify({top:document.querySelector('#scroll').scrollTop,rows:Array.from(document.querySelectorAll('#items .user,#items .assistant')).map(row=>{const r=row.getBoundingClientRect();return [row.dataset.seq,r.top,r.height]})})");
   await web.setViewportSize({width:1080,height:240});await context.until(web,"(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()");await ready(web);
@@ -1835,9 +1820,9 @@ if (context.fixture === 'TopicsWidget') {
     const heading = web.locator('#topics .ko-topic-all');
     await heading.hover(); await capture('heading-hover');
     await web.mouse.move(700,500);
-    await web.locator('#topics .ko-topics').dispatchEvent('keydown', { key: 'Home', bubbles: true });
+    await web.locator('#prompt .cm-content').press('Tab'); await web.keyboard.press('Home');
     await heading.and(web.locator('[aria-selected=true]')).waitFor(); await capture('heading-marked');
-    await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
+    await web.keyboard.press('Tab');
   }
   equal(await js(web, "document.querySelector('#dock').parentElement.id==='transcript'"), true, 'Inbox keeps the composer in flow');
   await web.route('**/@rpc/koa-api/sessionsList', async route => { await route.fulfill({ json: { rows: [] } }); });
@@ -1872,6 +1857,193 @@ if (context.fixture === 'TopicsWidget') {
   await web.keyboard.press('Escape');await context.until(web,"!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true);
   await web.locator(topicPopupButton).click();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
+}
+if (context.fixture === 'KeyboardNav') {
+  const web = await context.start(browser, 'topic-messages', 'KeyboardNav', context.replayRoot(), { width: 1080, height: 600 }, []);
+  await web.locator('#topics .ko-topic').filter({ hasText: 'Page' }).click();
+  await context.until(web, `!!document.querySelector('#items>[data-seq="59"]')`);
+  await ready(web);
+  const prompt = web.locator('#prompt .cm-content'), mark = '#items .ko-transcript-marked';
+  const scroll = () => js<number>(web, "document.querySelector('#scroll').scrollTop");
+  const setScroll = async (target: number) => { await js(web, `document.querySelector('#scroll').scrollTop=${target}`); await ready(web); };
+  const marked = (seq: number) => context.until(web, `document.querySelector('${mark}')?.dataset.seq==='${seq}'`);
+  await prompt.press('Control+p'); equal(await js(web, 'window.composer.text()'), '', 'Control-P does not recall history');
+  await prompt.press('ArrowUp'); await context.until(web, "document.querySelector('#prompt .cm-content').textContent==='prior prompt'");
+  await prompt.press('ArrowDown'); await context.until(web, "window.composer.text()===''");
+  await js(web, "(window.composer.insert('@f'),document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true})))");
+  equal(await js(web, "document.activeElement.matches('#prompt .cm-content')"), true, 'A possible completion keeps Tab in the composer');
+  const option = (name: string) => context.until(web, `document.querySelector('.koa-complete [aria-selected=true]')?.textContent==='${name}'`);
+  await option('first'); await prompt.press('ArrowDown'); await option('second');
+  await prompt.press('ArrowUp'); await option('first');
+  await prompt.press('Escape');
+  equal(await js(web, "document.activeElement.matches('#prompt .cm-content')"), true, 'Escape closes completion without marking the composer');
+  await js(web, "window.composer.setText('!ec')"); await prompt.press('Tab');
+  await context.until(web, "window.composer.text()==='!echo'&&document.activeElement.matches('#prompt .cm-content')");
+  await js(web, "window.composer.setText('first\\nsecond')"); await prompt.press('Shift+ArrowUp');
+  require(await js(web, 'window.composer.selection().head!==window.composer.selection().anchor'), 'Shift-Up extends the selection');
+  await js(web, "window.composer.setText('first\\nsecond')"); await prompt.press('ArrowUp');
+  equal(await js(web, "document.activeElement.closest('#prompt')!==null&&window.composer.selection().head<=5"), true, 'Up within the draft moves the caret');
+  await js(web, "window.composer.setText('')");
+  await context.until(web, `Math.abs(parseFloat(document.body.style.getPropertyValue('--dock-h'))-document.querySelector('#dock').getBoundingClientRect().height)<.5`);
+  await ready(web);
+  const end = await scroll();
+  const endBoxes = await js(web, `(()=>{const box=selector=>{const el=document.querySelector(selector);const rect=el?.getBoundingClientRect();return rect?[rect.top,rect.bottom]:null};return ['#items>[data-seq="59"]','#tail-slot','#scroll','#dock','#work','.koa-work-line'].map(box)})()`);
+  const mainRow = () => context.until(web, `document.activeElement.id==='field'`);
+  const capture = async (name: string) => {
+    const clock = await web.evaluateHandle(() => Date.now);
+    try {
+      if (await web.locator('#work').isVisible()) {
+        await web.evaluate(() => { Date.now = () => 1794177130000; });
+        await context.until(web, "document.querySelector('#work .koa-work-time')?.textContent==='10s'");
+      }
+      for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaKeyboardNav()'); }
+    } finally {
+      await web.evaluate(now => { Date.now = now; }, clock);
+      await clock.dispose();
+    }
+  };
+  await capture('composer-chat-empty-focused');
+  await prompt.press('Escape'); await mainRow(); await capture('composer-chat-empty-marked'); await web.keyboard.press('ArrowUp');
+  await context.until(web, `!!document.querySelector('${mark}')`);
+  equal(await web.locator(mark).getAttribute('data-seq'), '59', `Entry marks the last message: ${JSON.stringify(endBoxes)}`);
+  equal(await scroll(), end, 'Entry does not move the view');
+  const keyState = () => js(web, "[document.activeElement?.id,window.composer.text()]");
+  const testChatKeys = async () => {
+    const before = await keyState();
+    await web.keyboard.press('Space'); await web.keyboard.press('x');
+    equal(await keyState(), before, 'Space and a letter do not type on a chat mark');
+    await web.keyboard.press('Shift+Space');
+    await context.until(web, `document.querySelector('#scroll').scrollTop < ${end}`);
+    equal(await keyState(), before, 'Shift-Space keeps the chat mark');
+    await setScroll(end);
+  };
+  await testChatKeys(); await marked(59);
+  await web.keyboard.press('ArrowDown'); await mainRow(); await ready(web);
+  equal(await scroll(), end, 'The last message moves to the marked composer without scrolling');
+  await testChatKeys(); await mainRow();
+  await web.keyboard.press('Enter');
+  equal(await js(web, "document.activeElement.matches('#prompt .cm-content')"), true, 'Return enters the main composer');
+  await prompt.press('Escape'); await web.keyboard.press('ArrowUp'); await marked(59);
+  await web.keyboard.press('ArrowUp'); await marked(58);
+  equal(await scroll(), end, 'A move between visible rows does not scroll');
+  equal(await web.locator('#dock .ko-band-bar-accent').count(), 0, 'No draft bar while a mark shows');
+  const top = () => js<number>(web, `document.querySelector('${mark}').getBoundingClientRect().top`);
+  const before = await top();
+  await js(web, `(()=>{const row=document.querySelector('#items>[data-seq="57"]');row.style.minHeight=(row.offsetHeight+45)+'px'})()`);
+  await context.until(web, "document.querySelector('#scroll').scrollTop > " + end);
+  await ready(web); equal(await top(), before, 'Growth above the mark keeps its screen top');
+  const held = await scroll(); await setScroll(0);
+  await context.until(web, `!document.querySelector('${mark}')&&!document.querySelector('#items>[data-seq="58"]')`);
+  await setScroll(held); await marked(58); await ready(web);
+  const workEdge = "document.querySelector('#work:not([hidden]) .koa-work-line').getBoundingClientRect().top";
+  const overflow = await js<number>(web, `document.querySelector('#items>[data-seq="59"]').getBoundingClientRect().bottom-(${workEdge})`);
+  await setScroll(await scroll() + overflow - 5);
+  await web.keyboard.press('ArrowDown'); await marked(59);
+  const gap = await js<number>(web, `document.querySelector('${mark}').getBoundingClientRect().bottom-(${workEdge})`);
+  require(gap <= 1, `The stop ends above the work line: ${gap}px`);
+  context.captured.add('geometry');
+  const copied = await js(web, `(()=>{const clipboardData=new DataTransfer();
+    const event=new ClipboardEvent('copy',{clipboardData,bubbles:true,cancelable:true});document.activeElement.dispatchEvent(event);
+    return [event.defaultPrevented,clipboardData.getData('text/plain'),clipboardData.getData('text/html').includes('<p>Post 59</p>')];})()`);
+  equal(copied, [true, 'Post 59', true], 'Copy exports the marked row as Markdown and HTML');
+  await capture('post'); await web.keyboard.press('ArrowUp'); await marked(58); await capture('user');
+  await web.keyboard.press('x'); await marked(58);
+  equal(await js(web, 'window.composer.text()'), '', 'Typing on a mark does not change the draft');
+  await web.keyboard.press('Escape'); await web.keyboard.press('x');
+  equal(await js(web, 'window.composer.text()'), 'x', 'Typing resumes after Escape');
+  await capture('composer-chat-draft-focused'); await prompt.press('Escape'); await mainRow(); await capture('composer-chat-draft-marked');
+  await web.keyboard.press('Enter'); await prompt.press('Tab');
+  const list = (narrow: boolean) => context.until(web, `document.activeElement.matches('${narrow ? '#topics .ko-popup' : '#topics'} [role=listbox]')`);
+  const topicMark = (name: string) => context.until(web, `document.activeElement.querySelector('.ko-topic-marked .ko-topic-name')?.textContent===${JSON.stringify(name)}`);
+  await list(false); await topicMark('Page'); await capture('widget');
+  await web.keyboard.press('ArrowDown'); await topicMark('Checks');
+  equal(await js(web, "document.querySelector('#topics .ko-topic-current .ko-topic-name').textContent"), 'Page', 'Arrows do not show topics');
+  await web.keyboard.press('Enter');
+  await context.until(web, `document.activeElement.matches('#prompt .cm-content')&&document.querySelector('#topics .ko-topic-current .ko-topic-name').textContent==='Checks'`);
+  await web.setViewportSize({ width: 480, height: 600 });
+  await context.until(web, "document.querySelector('#topics')?.dataset.form==='narrow'");
+  await prompt.press('Shift+Tab'); await list(true); await topicMark('Checks'); await capture('popup');
+  await web.keyboard.press('Backspace'); await topicMark('Page');
+  await context.until(web, `!!document.querySelector('#topics .ko-topic-archived.ko-topic-current')`);
+  await list(true);
+  await web.keyboard.press('Tab');
+  await context.until(web, `document.activeElement.matches('#prompt .cm-content')&&!document.querySelector('#topics .ko-popup')`);
+  await web.setViewportSize({ width: 1080, height: 600 });
+  await context.until(web, "document.querySelector('#topics').dataset.form==='wide'");
+  const next = () => js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await next();
+  await context.until(web, "document.querySelector('#topics').textContent.includes('Thread 6')");
+  await prompt.press('Tab'); await list(false); await web.keyboard.press('Home'); await web.keyboard.press('Enter');
+  await context.until(web, "document.querySelector('#dock').dataset.selection==='all'");
+  await context.until(web, `document.querySelector('#items>[data-seq="60"]')?.dataset.preview==='unread'`);
+  await ready(web);
+  const composerAtTop = () => context.until(web, `document.activeElement.matches('#prompt .cm-content')&&document.querySelector('#scroll').scrollTop===0`);
+  const enterInboxRows = async () => { await prompt.press('Escape'); await mainRow(); await web.keyboard.press('ArrowDown'); await marked(61); };
+  const inboxTop = await scroll(); await capture('composer-inbox-focused');
+  await prompt.press('Escape'); await mainRow(); await capture('composer-inbox-marked');
+  await web.keyboard.press('ArrowDown'); await marked(61);
+  const noTyping = async () => {
+    const before = await keyState(), from = await scroll();
+    await web.keyboard.press('Space');
+    await context.until(web, `document.querySelector('#scroll').scrollTop > ${from}`);
+    equal(await keyState(), before, 'Space scrolls without transferring focus or typing');
+    await web.keyboard.press('x'); equal(await keyState(), before, 'A letter does not type in row mode');
+    await setScroll(inboxTop);
+  };
+  await noTyping(); await marked(61);
+  equal(await scroll(), inboxTop, 'Entering the Inbox rows leaves the view in place');
+  const dockAt = await js<number>(web, "document.querySelector('#dock').getBoundingClientRect().top");
+  const lead = await js<number>(web, "parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop)");
+  const whole = inboxTop + Math.max(0, dockAt - lead - 2);
+  await setScroll(whole); await web.keyboard.press('ArrowUp');
+  await mainRow();
+  equal(await web.locator(mark).count(), 0, 'Up on the first row transfers the mark to the Inbox composer');
+  await web.keyboard.press('Enter');
+  await context.until(web, `document.activeElement.matches('#prompt .cm-content')`);
+  equal(await scroll(), whole, 'Up with the composer whole leaves its position unchanged');
+  await enterInboxRows(); await setScroll(inboxTop + dockAt + 5); await web.keyboard.press('ArrowUp'); await mainRow();
+  await web.keyboard.press('Enter'); await composerAtTop();
+  await enterInboxRows(); await web.keyboard.press('ArrowDown'); await web.keyboard.press('ArrowDown'); await marked(58); await capture('inbox-user');
+  await web.keyboard.press('ArrowDown'); await marked(60); await capture('inbox-unread');
+  const replyMark = (topic: string) => context.until(web, `document.querySelector('${mark}')?.dataset.key==='reply:${topic}'`);
+  await web.keyboard.press('ArrowDown'); await replyMark(A);
+  const replyTop = await top();
+  const oldY = await js(web, `document.querySelector('${mark}').style.top`);
+  await next();
+  await context.until(web, `document.querySelector('#items').textContent.includes('New message in the thread above')&&document.querySelector('${mark}')?.style.top!==${JSON.stringify(oldY)}`);
+  await ready(web);
+  const drift = await top() - replyTop;
+  require(Math.abs(drift) <= 1, `A new message in an Inbox thread above the mark keeps its screen top (${drift}px)`);
+  equal(await js(web, `document.querySelector('#items>[data-seq="60"]').dataset.preview`), 'unread', 'A marked Inbox preview stays unread');
+  await setScroll(240); await web.keyboard.press('Escape'); await composerAtTop();
+  for (const key of ['Escape', 'Tab', 'Shift+Tab']) {
+    await enterInboxRows(); await setScroll(240);
+    await web.keyboard.press('Tab'); await list(false);
+    await web.keyboard.press(key); await composerAtTop();
+  }
+  const reply = web.locator(`#items>[data-key="reply:${A}"] .ko-reply`);
+  await reply.click(); await capture('reply-rest-focused');
+  await web.keyboard.press('Escape'); await replyMark(A); await capture('reply-rest-marked');
+  await noTyping(); await replyMark(A);
+  await web.keyboard.press('Enter'); await web.keyboard.type('Reply draft'); await capture('reply-draft-focused');
+  await web.keyboard.press('Escape'); await replyMark(A); await capture('reply-draft-marked');
+  await web.keyboard.press('ArrowUp'); await marked(60);
+  await web.keyboard.press('Escape');
+  await prompt.press('Escape'); await mainRow(); await noTyping(); await mainRow();
+  await web.keyboard.press('End'); await replyMark('22222222');
+  await setScroll(0); await web.keyboard.press('Enter');
+  equal(await js(web, "document.querySelector('#dock').dataset.selection"), 'all', 'Return does not show the topic when the mark is out of view');
+  const belowTitle = () => js<number>(web, `document.querySelector('${mark}').getBoundingClientRect().top-document.querySelector('#items .ko-topic-stuck .ko-topic-group').getBoundingClientRect().bottom`);
+  await web.keyboard.press('Home'); await mainRow();
+  await web.keyboard.press('ArrowDown'); await marked(61); await ready(web);
+  await web.keyboard.press('End'); await replyMark('22222222'); await ready(web);
+  await web.keyboard.press('ArrowUp'); await marked(67);
+  const above = await js<number>(web, `document.querySelector('#items>[data-seq="66"]').getBoundingClientRect().top`);
+  await setScroll(await scroll() + above - 5);
+  await web.keyboard.press('ArrowUp'); await replyMark('11111111');
+  await web.keyboard.press('ArrowUp'); await marked(66); await ready(web);
+  require(await belowTitle() >= -.5, 'Up uncovers a short marked message beneath the stuck title');
+  return;
 }
 if (context.fixture === 'TopicOrder') {
   const initial = `history.replaceState({scroll:{positions:[]},topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
@@ -1924,12 +2096,9 @@ if (context.fixture === 'TopicMessages') {
   await resetTrailing('work'); await openRun();
   await web.locator('.step .ko-run-line').filter({ hasText: 'output' }).click();
   await cropTrailing('trailing-work');
-  await resetTrailing('only'); await web.mouse.move(1000, 800); await cropTrailing('trailing-rest');
-  await web.locator('.ko-trailing-post').hover(); await cropTrailing('trailing-hover');
-  await web.locator('.ko-trailing-mark').click();
-  await context.until(web, "!!document.querySelector('.output-body')");
-  equal(await web.locator('.output-body').isVisible(), true, 'Opening the post mark also opens the output step');
-  await cropTrailing('trailing-open');
+  await resetTrailing('only'); await web.mouse.move(1000, 800);
+  await context.until(web, "document.querySelector('#items>[data-key=\"r1\"] .ko-run-line')?.getAttribute('aria-expanded')==='false'");
+  await cropTrailing('trailing-rest');
   await resetTrailing('running');
   await context.until(web, "!document.querySelector('#items>[data-seq=\"3\"]')&&document.querySelector('.koa-work-name')?.textContent==='output'");
   await cropTrailing('trailing-running');
@@ -4102,6 +4271,9 @@ echo release
                 equal(await webviewJS(web, "!document.querySelector('#sessions').hidden&&document.querySelector('#picker').hidden"), true, 'Escape closes the foot picker before Sessions')
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').blur();document.body.focus();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'s',bubbles:true,cancelable:true}));return true})()")
                 equal(await webviewJS(web, "window.composer.text()==='s'&&document.activeElement===document.querySelector('.cm-content')"), true, 'Typing from the path row returns to the composer')
+                await webviewJS(web, "window.composer.setText('s',{anchor:0,head:0})");
+                await web.keyboard.press('Control+p'); await web.keyboard.press('Control+n');
+                equal(await webviewJS(web, "window.composer.text()"), 's', 'History keys keep the session search text');
                 await web.keyboard.press('Escape')
                 equal(await webviewJS(web, "JSON.stringify({top:document.querySelector('#scroll').scrollTop,memory:history.state?.scroll})===window.sessionScroll&&!window.sessionRequests.some(path=>path.includes('/prompt')||path.includes('/history'))"), true, 'Search keys neither send, recall history nor move the transcript')
                 await web.setViewportSize({width, height:260})
@@ -4560,7 +4732,7 @@ echo release
             equal(codeBreaks, JSON.stringify(['~~~\na\n\n~~~','    code\n','a `code\n`','!echo first\n']), 'Code uses single newlines')
             const behavior = await webviewJS(web, `(()=>{
               const input=document.querySelector('#prompt .cm-content');
-              const key=(key,shiftKey=false,metaKey=false)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,shiftKey,metaKey,bubbles:true,cancelable:true}));
+              const key=(key,shiftKey=false,metaKey=false,ctrlKey=false)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,shiftKey,metaKey,ctrlKey,bubbles:true,cancelable:true}));
               const check=(text,keys)=>{window.composer.setText(text);window.composer.focus();for(const [name,shift] of keys)key(name,shift);return window.composer.text()};
               const results={
                 paragraph:check('first',[['Enter',true]]),
@@ -4702,11 +4874,8 @@ echo release
                 await key("Escape")
                 await webviewUntil(web, "!document.querySelector('.koa-complete')&&window.composer.text()==='/re'")
                 await key("Escape")
-                const escapedOnce = await webviewJS(web, "window.composer.text()")
-                equal(escapedOnce, "/re")
                 await key("Escape")
-                const escapedTwice = await webviewJS(web, "window.composer.text()")
-                equal(escapedTwice, "")
+                equal(await webviewJS(web, "window.composer.text()"), "/re", "Two Escapes outside completion keep the draft")
                 await resize(height)
                 await show("", "@si")
                 await key("Escape")

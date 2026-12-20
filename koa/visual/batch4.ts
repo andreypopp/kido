@@ -120,8 +120,11 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await order(), held, 'The keyboard mark holds the order');
           await press('Reverse');
           await web.keyboard.press('Delete');
+          require((await marked())[0]?.startsWith('Topic c'), 'Archive advances to the next topic');
           await web.keyboard.press('Delete');
-          equal(await events(), ['archive:b:true', 'archive:b:false'], 'The mark stays on its topic when the row moves');
+          equal(await events(), ['archive:b:true', 'archive:c:true'], 'Repeated keys archive successive topics');
+          await web.keyboard.press('ArrowUp'); await web.keyboard.press('ArrowUp');
+          require((await marked())[0]?.startsWith('Topic b'), 'The held order keeps the archived topic reachable');
           await press('Remove b');
           equal(await marked(), [], 'A removed topic has no mark');
           await web.keyboard.press('Enter');
@@ -138,7 +141,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await web.keyboard.press('ArrowDown');
           require((await marked())[0]?.startsWith('Topic c'), 'The mark is on the waiting topic');
           await web.keyboard.press('Delete');
-          equal((await events()).at(-1), 'archive:c:true', 'The key archives a waiting topic');
+          equal((await events()).at(-1), 'archive:c:false', 'The key restores a waiting topic');
         } else if (scenario === 'topics-rename') {
           await list.focus();
           await web.keyboard.press('ArrowDown');

@@ -1,7 +1,11 @@
 export type Side = "old" | "new";
 export type Place = { type: "file" } | { type: "lines"; side: Side; first: number; last: number };
-export type Delivery = { at: number; target: string; title: string };
+type Delivery = { at: number; target: string; title: string };
 export type Comment = { id: string; file: number; place: Place; text: string; sent?: Delivery };
+export function closeDecision(now: number, deadline: number | undefined, canLose: boolean): { type: "close" } | { type: "confirm"; deadline: number } {
+  return !canLose || (deadline !== undefined && now < deadline) ? { type: "close" } : { type: "confirm", deadline: now + 3000 };
+}
+
 export type Review = { comments: Comment[]; viewed: number[]; layout: "split" | "stacked"; wrap: boolean; tree: "column" | "hidden"; agent?: string };
 export const initial: Review = { comments: [], viewed: [], layout: "split", wrap: true, tree: "column" };
 export function add(review: Review, comment: Comment): Review { return { ...review, comments: [...review.comments, comment] }; }

@@ -7,7 +7,7 @@ import type { TopicId } from '../records.ts';
 import type { WireItem } from '../koa-records.ts';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string; block?: number; notice?: true };
-type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean; open?(source: Source): boolean };
+type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; open?(source: Source): boolean };
 
 const ownerOf = (context: FindContext, source: Source) => context.owners.get(sourceKey(source)) ?? source;
 
@@ -28,7 +28,6 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, at: numbe
   if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
   if (context.open?.({ kind: 'block', seq: item.seq, index })) return [];
   const owner = ownerOf(context, { kind: 'block', seq: item.seq, index });
-  if (context.hiddenRun?.(owner)) return [];
   const run = 'run:' + sourceKey(owner), folds = [run, key];
   const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step, context.topicName);
   if (block.type === 'tool' && block.agent) return [...plainSegments(info.label, run), ...proseSegments(context, agentBody(block.agent), key, folds)];
@@ -41,8 +40,8 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, at: numbe
 
 export function findSegments(item: WireItem, context: FindContext, offset = 0): Segment[] {
   if (item.kind === 'digest') return [];
-  const itemOwner = context.owners.get(sourceKey({ kind: 'item', seq: item.seq })), open = !!context.open?.({ kind: 'item', seq: item.seq });
-  if (itemOwner && context.hiddenRun?.(itemOwner) || open && item.kind !== 'assistant') return [];
+  const source: Source = { kind: 'item', seq: item.seq }, open = context.open?.(source), itemOwner = context.owners.get(sourceKey(source));
+  if (open && item.kind !== 'assistant') return [];
   const notice = open || item.kind === 'work' && itemOwner ? undefined : noticeOf(item), owner = notice && itemOwner;
   let noticeSegments: Segment[] = [];
   if (notice) {

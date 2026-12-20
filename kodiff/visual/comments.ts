@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
-import { boxes, harness, ready } from "./harness.ts";
+import { routeRpc, boxes, harness, ready } from "./harness.ts";
+import { rpcRoute } from "../testdata/rpc.ts";
 import type { Page } from "playwright";
 import type { Place } from "../review.ts";
+
 import { js } from "../../koa/visual/capture.ts";
 
 const run = await harness();
+
 const errors: string[] = [];
 const warnings: string[] = [];
 async function until(page: Page, predicate: string) {
   await page.waitForFunction(predicate, undefined, { timeout: 5000 });
 }
 async function saved(page: Page, count: number) {
-  await page.waitForFunction(async count => JSON.parse(await fetch("/state").then(response => response.text())).review.comments.length === count, count);
+  await page.waitForFunction("count => window.savedCommentCount().then(saved => saved === count)", count);
 }
 async function seam(page: Page) {
   const borders = await js<{ gutter: number[]; composer: number[] }>(page, "(()=>{const g=window.kodiff.view.getRenderedItems().flatMap(i=>[...i.element.shadowRoot.querySelectorAll('[data-kodiff-composer]')])[0],c=document.querySelector('.composer');const box=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return [r.y,r.bottom,parseFloat(s.borderTopWidth),parseFloat(s.borderBottomWidth)]};return {gutter:box(g),composer:box(c)}})()");
@@ -21,7 +24,7 @@ async function seam(page: Page) {
 async function submitPlace(page: Page, expected: Place) {
   const textarea = page.getByRole("textbox", { name: "Comment for the agent" });
   await textarea.fill("Selection check"); await textarea.press("Meta+Enter"); await saved(page, 2);
-  assert.deepEqual(await js<Place>(page, "fetch('/state').then(r=>r.json()).then(s=>s.review.comments.at(-1).place)"), expected);
+  assert.deepEqual((await run.state()).review.comments.at(-1)?.place, expected);
   await page.locator('.comment-band').filter({hasText:'Selection check'}).waitFor();
   const row=await js<number[]>(page,"(()=>{const band=[...document.querySelectorAll('.comment-band')].find(band=>band.querySelector('.comment-text').textContent==='Selection check');return ['.comment-text','.comment-controls'].map(selector=>band.querySelector(selector).getBoundingClientRect().top)})()");
   assert.equal(row[0],row[1],'comment controls share the first text row at 1100');
@@ -31,6 +34,7 @@ async function submitPlace(page: Page, expected: Place) {
 }
 try {
   const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  await page.exposeFunction("savedCommentCount", async () => (await run.state()).review.comments.length);
   page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
   page.on("pageerror", error => { if (!error.message.includes("ResizeObserver loop")) errors.push(error.message); });
   await page.goto(run.url); await ready(page);
@@ -120,7 +124,7 @@ try {
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
   await until(page, "document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true' && document.querySelector('textarea')?.value==='File comment'");
   await textarea.press("Meta+Enter"); await saved(page, 1);
-  const fileIndex = await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.review.comments[0].file)");
+  const fileIndex = (await run.state()).review.comments[0].file;
   await until(second, "window.kodiff.items.some(item=>item.annotations?.some(a=>a.metadata.content.type==='comment'&&a.metadata.content.comment.text==='File comment'))");
   await js(second, `window.kodiff.view.scrollTo({type:'item',id:'${fileIndex}',align:'start'})`);
   await second.getByText("File comment", { exact: true }).waitFor();
@@ -135,7 +139,7 @@ try {
   await header.locator('.fold').click();
   assert.equal(await header.getByRole("checkbox").isChecked(), true);
   await page.getByText(/· 1 viewed/).waitFor();
-  const viewedFile = await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.review.viewed[0])");
+  const viewedFile = (await run.state()).review.viewed[0];
   await js(page, `window.kodiff.tree.scrollToPath(window.kodiff.files[${viewedFile}].path)`);
   await until(page, `document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path='+JSON.stringify(window.kodiff.files[${viewedFile}].path)+'] [data-item-section=content]')!=null`);
   const opacity = await js<string>(page, `(()=>{const path=window.kodiff.files[${viewedFile}].path;return getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path='+JSON.stringify(path)+'] [data-item-section=content]')).opacity})()`);
@@ -146,7 +150,9 @@ try {
   await page.getByRole("button", { name: "Stacked", exact: true }).click();
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='src/block.ts').id,align:'start'})");
   await until(page, `${root}?.querySelector('[data-unified]')!=null`);
-  await js(page, `fetch('/state').then(r=>r.json()).then(s=>fetch('/review',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({revision:s.revision,review:{...s.review,comments:[...s.review.comments,{id:'old-context',file:window.kodiff.files.find(f=>f.path==='src/block.ts').index,place:{type:'lines',side:'old',first:53,last:53},text:'Old context'}]}})}))`);
+  const before = await run.state();
+  const file = await js<number>(page, "window.kodiff.files.find(f=>f.path==='src/block.ts').index");
+  await run.call("review", [before.revision, { ...before.review, comments: [...before.review.comments, { id: "old-context", file, place: { type: "lines", side: "old", first: 53, last: 53 }, text: "Old context" }] }]);
   await until(page, `${root}.querySelector('[data-column-number="55"][data-kodiff-comment]')!=null`);
   await js(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(0,'up',5)");
   await until(page, `${root}.querySelector('[data-column-number="1"]')!=null`);
@@ -154,18 +160,18 @@ try {
   await page.locator('[data-unified] [data-utility-button]').first().click();
   await textarea.fill("Expanded context"); await textarea.press("Meta+Enter"); await saved(page, 3);
   process.stdout.write("PASS comments old context bars and shown gap comments\n");
-  await second.route("**/events", route => route.fulfill({ contentType: "text/event-stream", body: "" }));
+  await routeRpc(second, "events", route => route.fulfill({ contentType: "text/event-stream", body: "event: end\ndata:\n\n" }));
   await second.reload(); await ready(second);
-  const oldRevision = await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.revision)");
+  const oldRevision = (await run.state()).revision;
   await page.getByRole("button", { name: "Split", exact: true }).click();
   await until(page, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')==='true'");
-  const conflict = second.waitForResponse(response => response.url().endsWith("/review"));
+  const conflict = second.waitForResponse(rpcRoute("review"));
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
-  assert.equal((await conflict).status(), 409);
+  assert.equal((await (await conflict).json()).type, "stale");
   await until(second, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')==='true'");
-  assert.equal(await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.revision)"), oldRevision + 1);
-  process.stdout.write("PASS comments stale page takes 409 without replay\n");
-  await second.unroute("**/events"); await second.reload(); await ready(second);
+  assert.equal((await run.state()).revision, oldRevision + 1);
+  process.stdout.write("PASS comments stale page takes current review without replay\n");
+  await second.unroute(rpcRoute("events")); await second.reload(); await ready(second);
   await js(second, `window.kodiff.view.scrollTo({type:'item',id:'${fileIndex}',align:'start'})`);
   await until(second, `${root}!=null`);
   await js(second, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(0,'up',5)");
@@ -175,6 +181,7 @@ try {
   await js(page, "document.querySelector('.composer textarea').setSelectionRange(3,8)");
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
   await until(page, "document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true'");
+  await textarea.waitFor();
   assert.deepEqual(await js<(string | number | boolean)[]>(page, "(()=>{const t=document.querySelector('.composer textarea');return [document.activeElement===t,t.value,t.selectionStart,t.selectionEnd]})()"), [true, "Keep this local draft", 3, 8]);
   await page.getByRole("textbox", { name: "Filter files" }).focus();
   await second.locator(".comment-band").filter({ hasText: "Expanded context" }).getByRole("button", { name: "Delete", exact: true }).click();
