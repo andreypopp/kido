@@ -171,9 +171,11 @@ client reads an item.
   post, and its annotations.
 - `run`: the summary (`span` or `elapsed`, `failed`, `aborted`), the
   send ids of its steps, and `parts` in display order. A part is a
-  `Ref` to sealed work (the details load later) or a ready `Step` of
-  work that is not sealed yet. So the bytes equal today's: full
-  while live, compact after the seal.
+  `Ref` (the details load later) or a ready `Step`. A step of
+  sealed work or of any final item is a ref; only a step that is
+  not final is ready. A final item that is never sealed, such as an
+  agent's message with no topic, would else repeat its whole text
+  in the run of every topic that shows it.
 - `notice`: the ready notice (`NoticeData` of today), with the ref
   of a digest.
 - `bash` and `card`: a `!` command's row and its card.
