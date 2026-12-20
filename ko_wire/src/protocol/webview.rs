@@ -1,5 +1,5 @@
 use super::RequestTarget;
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeMap};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Page {
@@ -45,6 +45,11 @@ impl TryFrom<String> for PagePath {
     type Error = String;
     fn try_from(path: String) -> Result<Self, Self::Error> {
         ko_pane_wire::frame::OwnedWebviewPath::try_from(path).map(Self)
+    }
+}
+impl From<PagePath> for ko_pane_wire::frame::OwnedWebviewPath {
+    fn from(path: PagePath) -> Self {
+        path.0
     }
 }
 impl From<PagePath> for String {
@@ -271,6 +276,47 @@ pub enum ServeOut {
         req: u64,
         code: CloseCode,
         reason: CloseReason,
+    },
+}
+
+pub const ATTACH_LINE_MAX: usize = 1 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttachStub {
+    Attach {
+        args: Vec<String>,
+        cwd: String,
+        env: BTreeMap<String, String>,
+    },
+    Surface {
+        surface: super::Surface,
+    },
+    Supported {
+        supported: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttachHost {
+    Socket {
+        path: String,
+    },
+    Show {
+        path: PagePath,
+    },
+    Hide {},
+    Output {
+        data: String,
+    },
+    Exit {
+        code: u8,
+        message: String,
+    },
+    Restart {
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
     },
 }
 

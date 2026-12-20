@@ -1,3 +1,5 @@
+mod app_host;
+
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -84,6 +86,7 @@ fn main() -> std::io::Result<()> {
         return mismatch_server(dir);
     }
     match name_of(&program) {
+        "ko-app-host" => return app_host::run(&program, &args),
         "container" | "podman" => {
             let log = std::env::var_os("KO_FAKE_ENGINE_LOG")
                 .ok_or_else(|| std::io::Error::other("no engine log"))?;

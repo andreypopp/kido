@@ -716,6 +716,7 @@ dependencies = [
  "ko_wire",
  "libc",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

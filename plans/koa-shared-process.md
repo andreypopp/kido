@@ -384,6 +384,21 @@ The top-level session's planner made these while the user was away:
 - Unit 1 adds the pane's facts as fields of the init's context
   (`env`, `cwd`, `tty`, `write`). The `own` or `attached` union is
   unit 3's, where its second case is made.
+- An init can declare environment variables (`take`) that the
+  runtime removes before it serves and gives only to that init.
+- A server function finds its tree through the signal of its call:
+  `onInit` returns an accessor that takes the signal. No
+  `AsyncLocalStorage` is used.
+- `koapp run` never attaches: a source tree and the watch are their
+  own process, and `--ko-shared` only turns on the check there. So
+  a koa from a checkout stays one process for each pane.
+- The app's part of the key is the hash of the server bundle, so a
+  build that changes only the page keeps its host.
+- The host's heap limit is half of the physical memory.
+- `--ko-host-file=PATH` names a file of the server graph that may
+  read process facts. The check cannot find module-level state.
+- A synchronous `exit` hook of a tree replaces an app's own
+  `process.on("exit")`.
 
 ## What does not change
 

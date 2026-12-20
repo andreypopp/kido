@@ -140,10 +140,7 @@ pub fn remote_dir(
     if let Some(dir) = chosen {
         return RemoteDir { dir, base: None };
     }
-    let base = match xdg_runtime_dir.filter(|dir| dir.starts_with('/')) {
-        Some(xdg) => Path::new(xdg).join("ko-rt"),
-        None => PathBuf::from(format!("/tmp/ko-rt-{uid}")),
-    };
+    let base = user_dir("ko-rt", xdg_runtime_dir, uid);
     RemoteDir {
         dir: base.join(tag.to_string()),
         base: Some(base),
@@ -177,15 +174,17 @@ impl fmt::Display for PrepareError {
     }
 }
 
-fn private_dir(dir: &Path) -> Result<(), PrepareError> {
-    let private = fs::symlink_metadata(dir).is_ok_and(|meta| {
-        meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == ko_sys::sock::uid()
-    });
-    if private {
-        Ok(())
-    } else {
-        Err(PrepareError::NotPrivate(dir.to_path_buf()))
+pub(crate) fn user_dir(name: &str, xdg_runtime_dir: Option<&str>, uid: u32) -> PathBuf {
+    match xdg_runtime_dir.filter(|dir| dir.starts_with('/')) {
+        Some(xdg) => Path::new(xdg).join(name),
+        None => PathBuf::from(format!("/tmp/{name}-{uid}")),
     }
+}
+
+pub(crate) fn private_dir(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|meta| {
+        meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == ko_sys::sock::uid()
+    })
 }
 
 pub fn prepare(remote: &RemoteDir) -> Result<(), PrepareError> {
@@ -194,10 +193,11 @@ pub fn prepare(remote: &RemoteDir) -> Result<(), PrepareError> {
         .mode(0o700)
         .create(&remote.dir)
         .map_err(|error| PrepareError::Create(remote.dir.clone(), error))?;
-    if let Some(base) = &remote.base {
-        private_dir(base)?;
+    for dir in remote.base.iter().chain(std::iter::once(&remote.dir)) {
+        if !private_dir(dir) {
+            return Err(PrepareError::NotPrivate(dir.clone()));
+        }
     }
-    private_dir(&remote.dir)?;
     let clear = |error| PrepareError::Clear(remote.dir.clone(), error);
     for entry in fs::read_dir(&remote.dir).map_err(clear)? {
         let name = entry.map_err(clear)?.file_name();

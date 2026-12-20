@@ -4,14 +4,16 @@ version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+ko_wire = { path = "../ko_wire" }
+serde_json.workspace = true
+
 [dev-dependencies]
 httparse.workspace = true
 ko_pane_wire = { path = "../ko_pane_wire" }
 ko_sys = { path = "../ko_sys", features = ["e2e"] }
-ko_wire = { path = "../ko_wire" }
 ko_vt = { path = "../ko_vt" }
 miniz_oxide.workspace = true
-serde_json.workspace = true
 tungstenite.workspace = true
 
 [[bin]]

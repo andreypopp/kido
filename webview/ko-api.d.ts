@@ -580,6 +580,51 @@ export interface components {
         };
         /** @description an argv that starts with an absolute program path */
         Argv: string[];
+        AttachHost: {
+            path: string;
+            /** @constant */
+            type: "socket";
+        } | {
+            path: components["schemas"]["WebviewPath"];
+            /** @constant */
+            type: "show";
+        } | {
+            /** @constant */
+            type: "hide";
+        } | {
+            data: string;
+            /** @constant */
+            type: "output";
+        } | {
+            code: number;
+            message: string;
+            /** @constant */
+            type: "exit";
+        } | {
+            args: string[];
+            env: {
+                [key: string]: string;
+            };
+            /** @constant */
+            type: "restart";
+        };
+        AttachStub: {
+            args: string[];
+            cwd: string;
+            env: {
+                [key: string]: string;
+            };
+            /** @constant */
+            type: "attach";
+        } | {
+            surface: components["schemas"]["Surface"];
+            /** @constant */
+            type: "surface";
+        } | {
+            supported: boolean;
+            /** @constant */
+            type: "supported";
+        };
         /** @enum {string} */
         Axis: "h" | "v";
         Base64: string;

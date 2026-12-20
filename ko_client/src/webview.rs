@@ -6,11 +6,11 @@ use std::io;
 use std::ops::Range;
 use std::os::fd::BorrowedFd;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::wire::exchange::Exchange;
-use ko_sys::event::{Events, Interest, Mode, Poll, Token};
+use ko_sys::event::{Events, Interest, Mode, Poll, Timer, Token};
 use ko_wire::api::Route;
 use ko_wire::http::{self, response};
 use ko_wire::protocol::Method;
@@ -406,7 +406,7 @@ fn command(
     requests: &mut Vec<Request>,
     path: &Path,
     message: ServeOut,
-    status: fn(ServeOut) -> io::Result<()>,
+    status: &mut dyn FnMut(ServeOut) -> io::Result<()>,
 ) -> io::Result<()> {
     let (req, kind, target, headers) = match message {
         ServeOut::Request {
@@ -555,55 +555,80 @@ fn receive(poll: &mut Poll, server: &mut Link, request: &mut Request) -> io::Res
     Ok(request.upstream.closing() && request.upstream.drained())
 }
 
-pub fn serve(
-    dir: &Path,
-    caller: Caller,
-    path: &Path,
-    stdin: BorrowedFd<'_>,
-    status: fn(ServeOut) -> io::Result<()>,
-) -> io::Result<()> {
-    let pane = caller.pane;
-    let route = Route::WebviewServe { id: pane };
-    let mut server = match api::stream(dir, Some(caller), &route) {
-        Ok(Ok(link)) => link,
-        Ok(Err(response)) => {
-            return Err(io::Error::other(api::describe(
-                dir,
-                api::response_error(&response),
-            )));
-        }
-        Err(api::Error::Server(failure)) => {
-            return Err(io::Error::other(api::describe(
-                dir,
-                api::ReplyError::Server(failure),
-            )));
-        }
-        Err(api::Error::Websocket | api::Error::NotWebsocket) => {
-            return Err(invalid("not a WebSocket route"));
-        }
-    };
-    let mut poll = Poll::new();
-    let source = server.watch(&mut poll)?;
-    let input = poll.watch(stdin, Interest::Read);
-    let timer = poll.timer();
-    let mut events = Events::default();
-    let mut requests: Vec<Request> = Vec::new();
-    loop {
+#[derive(Debug)]
+pub struct Serve {
+    server: Link,
+    source: Token,
+    timer: Timer,
+    requests: Vec<Request>,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum Step {
+    Open,
+    Ended,
+}
+
+impl Serve {
+    pub fn open(poll: &mut Poll, dir: &Path, caller: Caller, path: &Path) -> io::Result<Self> {
+        let pane = caller.pane;
+        let route = Route::WebviewServe { id: pane };
+        let mut server = match api::stream(dir, Some(caller), &route) {
+            Ok(Ok(link)) => link,
+            Ok(Err(response)) => {
+                return Err(io::Error::other(api::describe(
+                    dir,
+                    api::response_error(&response),
+                )));
+            }
+            Err(api::Error::Server(failure)) => {
+                return Err(io::Error::other(api::describe(
+                    dir,
+                    api::ReplyError::Server(failure),
+                )));
+            }
+            Err(api::Error::Websocket | api::Error::NotWebsocket) => {
+                return Err(invalid("not a WebSocket route"));
+            }
+        };
+        let source = server.watch(poll)?;
+        Ok(Self {
+            server,
+            source,
+            timer: poll.timer(),
+            requests: Vec::new(),
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn before(
+        &mut self,
+        poll: &mut Poll,
+        status: &mut dyn FnMut(ServeOut) -> io::Result<()>,
+    ) -> io::Result<Step> {
+        let Self {
+            server,
+            timer,
+            requests,
+            path,
+            ..
+        } = self;
         server.begin_turn();
-        for request in &mut requests {
+        for request in &mut *requests {
             request.upstream.begin_turn();
         }
         if !requests.iter().any(|request| request.upstream.backed_up()) {
             loop {
-                let message = match server.next(&mut poll, Instant::now())? {
+                let message = match server.next(poll, Instant::now())? {
                     Next::Text(text) => protocol::decode(text.as_bytes())
                         .map_err(|error| invalid(error.to_string()))?,
                     Next::Binary(bytes) => ServeOut::decode_binary(&bytes)
                         .map_err(|error| invalid(error.to_string()))?,
                     Next::Wait => break,
-                    Next::Shutdown | Next::Closed | Next::Gone => return Ok(()),
+                    Next::Shutdown | Next::Closed | Next::Gone => return Ok(Step::Ended),
                 };
-                command(&mut poll, &mut server, &mut requests, path, message, status)?;
+                command(poll, server, requests, path, message, status)?;
                 if requests.iter().any(|request| request.upstream.backed_up()) {
                     break;
                 }
@@ -611,39 +636,94 @@ pub fn serve(
         }
         let mut at = 0;
         while at < requests.len() {
-            if requests[at].upstream.flush(&mut poll).is_err() {
+            if requests[at].upstream.flush(poll).is_err() {
                 if !requests[at].upstream.reported() {
-                    failed(&mut server, &requests[at], AbortReason::Program)?;
+                    failed(server, &requests[at], AbortReason::Program)?;
                 }
-                remove(&mut poll, &mut requests, at);
+                remove(poll, requests, at);
                 continue;
             }
-            if receive(&mut poll, &mut server, &mut requests[at])? {
-                remove(&mut poll, &mut requests, at);
+            if receive(poll, server, &mut requests[at])? {
+                remove(poll, requests, at);
             } else {
                 at = at.saturating_add(1);
             }
         }
-        server.settle(&mut poll)?;
+        server.settle(poll)?;
         server.interest(
-            &mut poll,
+            poll,
             !requests.iter().any(|request| request.upstream.backed_up()),
         );
         let mut deadline = None;
-        for request in &requests {
-            request.upstream.interest(&mut poll, !server.backed_up());
+        for request in &*requests {
+            request.upstream.interest(poll, !server.backed_up());
             if let Some(next) = request.upstream.deadline() {
                 deadline = Some(deadline.map_or(next, |old: Instant| old.min(next)));
             }
         }
         if let Some(deadline) = deadline {
             poll.start(
-                timer,
+                *timer,
                 deadline.saturating_duration_since(Instant::now()),
                 None,
             )?;
         } else {
-            poll.stop(timer);
+            poll.stop(*timer);
+        }
+        Ok(Step::Open)
+    }
+
+    pub fn close(self, poll: &mut Poll) {
+        poll.unwatch(self.source);
+        poll.free(self.timer);
+        for request in self.requests {
+            request.upstream.dispose(poll);
+        }
+    }
+
+    pub fn after(&mut self, poll: &mut Poll, events: &Events) -> io::Result<()> {
+        let Self {
+            server,
+            source,
+            requests,
+            ..
+        } = self;
+        for ready in events.ready() {
+            let ready = poll.wants(*ready);
+            if ready.token == *source {
+                server.settle(poll)?;
+            }
+        }
+        let now = Instant::now();
+        let mut at = 0;
+        while at < requests.len() {
+            if requests[at].upstream.expired(poll, now).unwrap_or(true) {
+                if !requests[at].upstream.closing() {
+                    failed(server, &requests[at], AbortReason::Program)?;
+                }
+                remove(poll, requests, at);
+            } else {
+                at = at.saturating_add(1);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn serve(
+    dir: &Path,
+    caller: Caller,
+    path: &Path,
+    stdin: BorrowedFd<'_>,
+    mut status: fn(ServeOut) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut poll = Poll::new();
+    let mut serve = Serve::open(&mut poll, dir, caller, path)?;
+    let input = poll.watch(stdin, Interest::Read);
+    let mut events = Events::default();
+    loop {
+        if matches!(serve.before(&mut poll, &mut status)?, Step::Ended) {
+            return Ok(());
         }
         poll.turn(Mode::Wait, &mut events)?;
         for ready in events.ready() {
@@ -654,25 +734,7 @@ pub fn serve(
                     return Ok(());
                 }
             }
-            if ready.token == source {
-                server.settle(&mut poll)?;
-            }
         }
-        let now = Instant::now();
-        let mut at = 0;
-        while at < requests.len() {
-            if requests[at]
-                .upstream
-                .expired(&mut poll, now)
-                .unwrap_or(true)
-            {
-                if !requests[at].upstream.closing() {
-                    failed(&mut server, &requests[at], AbortReason::Program)?;
-                }
-                remove(&mut poll, &mut requests, at);
-            } else {
-                at = at.saturating_add(1);
-            }
-        }
+        serve.after(&mut poll, &events)?;
     }
 }
