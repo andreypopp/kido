@@ -5,6 +5,7 @@ import { List } from './list.tsx';
 import { Overlay } from './overlay.tsx';
 import { Band } from './band.tsx';
 import { Chip } from './chip.tsx';
+import { Pill } from './pill.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
@@ -108,6 +109,7 @@ function Theme(): ReactNode {
   }} /></span>;
 }
 function Parts(): ReactNode {
+  const [detail, setDetail] = useState<HTMLButtonElement>();
   const [scope, setScope] = useState<'folder' | 'all'>('folder');
   const [marked, setMarked] = useState(0);
   const [shown, setShown] = useState(false);
@@ -254,6 +256,14 @@ function Parts(): ReactNode {
       <Chip icon="▫" name="NOTES.md" detail="31 KB" tone="rest" onRemove={() => {}} />
       <Chip icon="▫" name="core.dump" detail="too large" tone="error" onRemove={() => {}} />
       <Chip icon="▫" name="trace.zip" detail={<span className="ko-dots"><span /><span /><span /></span>} tone="rest" onRemove={() => {}} />
+    </section>
+    <h2>Pill</h2>
+    <section className="ko-catalogue-row" data-component="pill">
+      <Pill label="Latest" onClick={() => {}}>↓ Latest</Pill>
+      <div className="ko-catalogue-above">
+        <Pill label="Details" expanded={!!detail} onClick={button => setDetail(detail ? undefined : button)}>Details</Pill>
+        {detail && <Popup anchor="above" label="Details" opener={detail} onClose={() => setDetail(undefined)}>Activity</Popup>}
+      </div>
     </section>
     <h2>LineField</h2>
     <section className="ko-catalogue-fields" data-component="line-field">

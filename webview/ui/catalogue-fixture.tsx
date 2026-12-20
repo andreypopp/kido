@@ -5,6 +5,7 @@ import { Popup, type Anchor } from './popup.tsx';
 import { List } from './list.tsx';
 import { Overlay } from './overlay.tsx';
 import { Chip } from './chip.tsx';
+import { Pill } from './pill.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
@@ -87,6 +88,7 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
       case 'text-button': content = <><TextButton kind="rest" disabled={active} onClick={() => action('rest')}>Rest</TextButton><TextButton kind="main" onClick={() => action('main')}>Main</TextButton><TextButton kind="danger" onClick={() => action('danger')}>Danger</TextButton><TextButton kind="rest" disabled onClick={() => action('off')}>Off</TextButton></>; break;
       case 'toggle-words': content = <ToggleWords words={[{ value: 'folder', label: 'Folder' }, { value: 'all', label: 'All' }]} value={active ? 'all' : 'folder'} onChange={action} />; break;
       case 'chip': content = <Chip icon="▫" name="image.png" detail="12 KB" tone={active ? 'error' : 'rest'} onOpen={() => action('open')} onRemove={() => action('remove')} />; break;
+      case 'pill': content = <Pill label="Details" expanded={active} onClick={button => action(button.getAttribute('aria-label') ?? '')}><span>Details</span><span>1s</span></Pill>; break;
       case 'path-row': content = <PathRow crumbs={[{ label: 'Parent', onClick: () => action('parent') }, { label: 'Current', onClick: () => action('current') }]} />; break;
       case 'line-field': content = <LineField label="Answer" value={value} state={active ? 'error' : 'rest'} onChange={value => { setValue(value); action('edit:' + value); }} />; break;
       case 'foot-cells': content = <FootCells cells={[{ key: 'fixed', width: 80, content: active ? 'longer' : 'short' }, { key: 'other', width: 40, content: 'next' }, { key: 'last', content: 'last' }]} />; break;

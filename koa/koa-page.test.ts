@@ -827,13 +827,28 @@ test('the composer foot has no status cell and the job foot has its dot and word
   const compiled = await build({
     stdin: { contents: `
       import { mountDock } from './page/dock.tsx';
+      import { WorkChip, LatestChip } from './page/work-chip.tsx';
+      import { jsx } from 'react/jsx-runtime';
+      import { createRoot } from 'react-dom/client';
       const job = {};
       const host = {ownerDocument:{createElement:()=>job}};
       const render = mountDock(host, {}, {});
-      render({view:'root',draftOff:false,picking:undefined,sessions:undefined,bar:'none',latest:undefined,cwd:['',''],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[]},job:undefined,alert:'',drop:false,editing:undefined});
+      render({view:'root',draftOff:false,picking:undefined,sessions:undefined,bar:'none',chips:undefined,cwd:['',''],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[]},job:undefined,alert:'',drop:false,editing:undefined});
       const composer = host.html;
       render.job({word:'running',tone:'rest',dot:true,time:'1s',count:'863 B',act:'Stop'});
-      globalThis.markup = {composer,job:job.html};
+      const chip = {};
+      const chipRoot = createRoot(chip);
+      const topics = ['Same', 'Same', 'Third', 'Fourth'].map((name, id) => ({ id: 'id' + id, name, colour: String(id) }));
+      const props = { since: 0, steps: () => [{ name: 'bash', summary: 'hidden command' }] };
+      const work = (data, expanded) => {
+        chipRoot.render(jsx(WorkChip, { work: { ...props, ...data }, time: '5s', expanded, onToggle() {} }));
+        return chip.html;
+      };
+      const many = work({ type: 'turn', topics }, true);
+      const none = work({ type: 'command', topics: [] }, false);
+      const compaction = work({ type: 'compaction' }, false);
+      chipRoot.render(jsx(LatestChip, { unread: 12, onClick() {} }));
+      globalThis.markup = {composer,job:job.html,many,none,compaction,latest:chip.html};
     `, resolveDir: root },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
     alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
@@ -845,12 +860,19 @@ test('the composer foot has no status cell and the job foot has its dot and word
       }));
     } }],
   });
-  const result: { composer: string; job: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
+  const result: { composer: string; job: string; many: string; none: string; compaction: string; latest: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
   assert.doesNotMatch(result.composer, /data-cell="(?:status|state)"|koa-job-state|ko-dot/);
   assert.match(result.composer, /id="model-cell"/);
   assert.match(result.job, /class="ko-dot ko-dot-running"/);
   assert.match(result.job, /running<\/span>/);
   assert.match(result.job, /863 B/);
+  assert.match(result.many, /aria-label="Working on Same, Same, Third, Fourth, 5s" aria-expanded="true"/);
+  assert.match(result.many, /data-topic-colour="0">Same<.*data-topic-colour="1">Same<.*koa-chip-more">\+2</);
+  assert.doesNotMatch(result.many, /data-topic-colour="[23]"|hidden command|koa-work-step/);
+  assert.match(result.none, /aria-label="Working, 5s" aria-expanded="false"/);
+  assert.doesNotMatch(result.none, /koa-chip-topics/);
+  assert.match(result.compaction, /koa-chip-word">compacting</);
+  assert.match(result.latest, /aria-label="12 new messages".*class="ko-count">12<\/span> new/);
 });
 
 test('only the transcript permits elastic overscroll without scroll chaining', async () => {

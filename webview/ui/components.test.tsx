@@ -11,6 +11,7 @@ import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
 import { Page } from './page.tsx';
 import { PathRow } from './path-row.tsx';
+import { Pill } from './pill.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
@@ -45,6 +46,12 @@ test('component markup reports controls, labels and all semantic states', () => 
     assert.match(markup, new RegExp('ko-chip-' + tone));
     assert.match(markup, /aria-label="Remove image.png"/);
     assert.equal((markup.match(/<button/g) ?? []).length, onOpen ? 2 : 1);
+  }
+  for (const expanded of [undefined, false, true]) {
+    const markup = renderToStaticMarkup(<Pill label="Activity" expanded={expanded} onClick={noop}><span>Details</span></Pill>);
+    assert.match(markup, /^<button[^>]*type="button"[^>]*class="ko-pill"[^>]*tabindex="-1"[^>]*aria-label="Activity"/);
+    assert.equal(markup.match(/aria-expanded="([^"]+)"/)?.[1], expanded === undefined ? undefined : String(expanded));
+    assert.match(markup, /<span>Details<\/span><\/button>$/);
   }
   for (const state of ['rest', 'error'] as const) {
     const markup = renderToStaticMarkup(<LineField label="Answer" value="text" state={state} onChange={noop} />);
