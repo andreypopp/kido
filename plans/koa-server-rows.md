@@ -406,9 +406,16 @@ and the request of `editorPath`. The types that leave the wire
 in unit 3, and `State` is split on `view.type`, a nested tag: unit
 3 decides its form for the phone.
 
-The hash of `hello` is its field `schema`: the SHA-256, in hex, of
-the bytes of `koa/openapi.json`, which the host imports as text.
-The Swift generator writes the same hash as a constant.
+The hash of `hello` is its field `schema`. `koapp schema` writes it
+as the document's `info.version`: the SHA-256, in hex, of the
+document's `paths` and `components` as it writes them. The host
+imports `koa/openapi.json` as JSON and reads that field; the Swift
+generator writes the same value as a constant.
+
+The walker reaches only the types of the signatures. The data of an
+`RpcError` (`Refusal`) is in no signature, so unit 1 leaves it out.
+Unit 3 adds it for the phone: an exported type of a server module
+is a component.
 
 ## The phone
 
