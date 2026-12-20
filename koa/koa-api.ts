@@ -1,9 +1,9 @@
 "use server";
 
-import './koa-main.ts';
+
 
 import type { Upload } from '../webview/app/types.ts';
-import { program, run, runPicker } from './koa-program.ts';
+import { program, run, runPicker } from './koa-main.ts';
 import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 

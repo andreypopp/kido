@@ -3,9 +3,33 @@ import { spawn, type SpawnOptionsWithStdioTuple } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import type { components } from "../ko-api.d.ts";
+
+type Stub = components["schemas"]["AttachStub"];
+type Host = components["schemas"]["AttachHost"];
+
+export function stub(t: { after(hook: () => void): void }, socket: string, facts: Omit<Extract<Stub, { type: "attach" }>, "type">) {
+  const conn = connect(socket);
+  t.after(() => { conn.destroy(); });
+  const closed = once(conn, "close");
+  void closed.catch(() => {});
+  const lines = createInterface({ input: conn })[Symbol.asyncIterator]();
+  const send = (record: Stub) => conn.write(JSON.stringify(record) + "\n");
+  const read = async (): Promise<Host | undefined> => {
+    const timeout = new AbortController();
+    try {
+      return await Promise.race([lines.next().then(result => result.done ? undefined : JSON.parse(result.value)),
+        setTimeout(5000, undefined, { signal: timeout.signal }).then(() => { throw Error(`No record for stub ${facts.pid}`); })]);
+    } finally { timeout.abort(); }
+  };
+  send({ type: "attach", ...facts });
+  return { closed, close: () => conn.end(), read, send };
+}
 
 export async function scratch(t: TestContext) {
   const build = join(import.meta.dirname, "build");

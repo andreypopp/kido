@@ -279,6 +279,13 @@ pub enum ServeOut {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServeStatus {
+    Surface { surface: super::Surface },
+    Supported { supported: bool },
+}
+
 pub const ATTACH_LINE_MAX: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -288,13 +295,10 @@ pub enum AttachStub {
         args: Vec<String>,
         cwd: String,
         env: BTreeMap<String, String>,
+        pid: u32,
     },
-    Surface {
-        surface: super::Surface,
-    },
-    Supported {
-        supported: bool,
-    },
+    #[serde(untagged)]
+    Status(ServeStatus),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

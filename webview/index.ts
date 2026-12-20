@@ -5,14 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createServer, request, STATUS_CODES, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import type { Readable } from "node:stream";
 import type { Socket } from "node:net";
 import type { components } from "./ko-api.d.ts";
 
 export type Surface = components["schemas"]["Surface"];
 type RootSet = Extract<components["schemas"]["StatusReport"], { type: "set" }>;
 export type RootStatus = RootSet extends infer T ? T extends RootSet ? Omit<T, "id" | "type"> : never : never;
-type StatusLine = Extract<components["schemas"]["ServeOut"], { type: "surface" | "supported" }>;
+type StatusLine = components["schemas"]["ServeStatus"];
 export type Remote = {
   serve(socket: string): void;
   onStatus(listener: (line: StatusLine) => void): void;
@@ -20,7 +19,7 @@ export type Remote = {
   show(path: string): void;
   hide(): void;
 };
-type Options = { ko?: string; target?: "pane" | "browser" | Remote; timeoutMs?: number; env?: NodeJS.ProcessEnv; lifetime?: Readable };
+type Options = { ko?: string; target?: "pane" | "browser" | Remote; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string };
 
 export type Webview = {
   readonly url?: string;
@@ -52,6 +51,7 @@ export function webview(server: Server, options: Options & { target: "browser" }
 export function webview(server: Server, options?: Options): Promise<Webview | null>;
 export async function webview(server: Server, options: Options = {}): Promise<Webview | null> {
   const env = options.env ?? process.env;
+  const { cwd } = options;
   const timeoutMs = options.timeoutMs === undefined ? 5000 : options.timeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw new Error("timeoutMs must be a positive timer duration");
   const dir = mkdtempSync(join(tmpdir(), "kido-webview-"));
@@ -98,17 +98,17 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   const transport = options.target === "browser"
     ? { kind: "browser" as const, listener: Object.assign(createServer(), { httpAllowHalfOpen: true }), sockets: new Set<Socket>(), responses: new Set<ServerResponse>(), url: "" }
     : typeof options.target === "object" ? { kind: "remote" as const, remote: options.target }
-    : { kind: "pane" as const, lifetime: options.lifetime ?? process.stdin, restart: undefined as ReturnType<typeof setTimeout> | undefined };
+    : { kind: "pane" as const, restart: undefined as ReturnType<typeof setTimeout> | undefined };
   const ko = options.ko ?? "ko";
   let supported = transport.kind === "browser";
   let surface: Surface | undefined;
   let ended = false;
   const end = () => { if (!ended && !closed) { ended = true; events.emit("end"); } };
   const consume = () => {};
-  const watchLifetime = (lifetime: Readable) => {
-    lifetime.on("data", consume);
-    lifetime.once("end", end);
-    if (lifetime.readableEnded) end();
+  const watchLifetime = () => {
+    process.stdin.on("data", consume);
+    process.stdin.once("end", end);
+    if (process.stdin.readableEnded) end();
   };
   let shown: { path: string | undefined } | undefined;
   let closed = false;
@@ -124,7 +124,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       if (value.surface?.type !== "terminal" && value.surface?.type !== "page") return false;
       const first = surface === undefined;
       surface = value.surface;
-      if (transport.kind === "pane" && first && surface.type === "page") watchLifetime(transport.lifetime);
+      if (transport.kind === "pane" && first && surface.type === "page") watchLifetime();
       return false;
     }
     if (!surface || value?.type !== "supported" || typeof value.supported !== "boolean") return false;
@@ -136,7 +136,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     return () => clearTimeout(timer);
   };
   const command = (executable: string, args: string[], stdio: "ignore" | ["ignore", "inherit", "pipe"] | ["pipe", "ignore", "pipe"], budget = timeoutMs, input?: string) => new Promise<void>((resolve, reject) => {
-    const child = spawn(executable, args, { stdio, env });
+    const child = spawn(executable, args, { stdio, env, cwd });
     const stderr = stderrTail(child);
     child.stdin?.on("error", () => {});
     if (input !== undefined) child.stdin?.end(input);
@@ -165,7 +165,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   const openInbox = () => {
     if (closed) throw new Error("webview is closed");
     if (transport.kind === "browser" || inbox || inboxRestart) return;
-    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"], env });
+    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"], env, cwd });
     inbox = child;
     own(child, "bridge", () => { void stop(child); });
     child.stdin.on("error", () => {});
@@ -208,8 +208,8 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     rmSync(dir, { recursive: true, force: true });
     live.delete(dir);
     if (transport.kind === "pane") {
-      transport.lifetime.off("data", consume); transport.lifetime.off("end", end);
-      if (surface?.type === "page") transport.lifetime.pause();
+      process.stdin.off("data", consume); process.stdin.off("end", end);
+      if (surface?.type === "page") process.stdin.pause();
     }
     events.removeAllListeners();
   };
@@ -311,7 +311,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     const pane = transport;
     const start = (initial: boolean) => new Promise<boolean>((resolve, reject) => {
       if (closed) { resolve(false); return; }
-      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe", env });
+      const bridge = spawn(ko, ["webview", "serve", "--socket", socketPath], { stdio: "pipe", env, cwd });
       let ready = false, ended = false;
       let failure: Error | undefined;
       const stderr = stderrTail(bridge);

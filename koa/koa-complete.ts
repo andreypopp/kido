@@ -91,8 +91,8 @@ function fuzzyFilter<T>(items: readonly T[], query: string, getText: (item: T) =
   return results.sort((a, b) => a.score - b.score);
 }
 
-export function findFd(override: string | undefined, agentDir: string, path: string): string | undefined {
-  return override !== undefined ? which(override, '') : which(join(agentDir, 'bin/fd'), '') ?? which('fd', path);
+export function findFd(override: string | undefined, agentDir: string, path: string, cwd: string): string | undefined {
+  return override !== undefined ? which(override, '', cwd) : which(join(agentDir, 'bin/fd'), '', cwd) ?? which('fd', path, cwd);
 }
 
 export function output(command: string, args: string[], env: NodeJS.ProcessEnv, signal: AbortSignal, cwd?: string): Promise<Buffer | undefined> {

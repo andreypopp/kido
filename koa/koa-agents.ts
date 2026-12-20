@@ -11,7 +11,7 @@ import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
 import { createPublisher, deriveRecords, jobRecord, liveRecords } from "./koa-status.ts";
-import { findOnPath } from "./runtime-exec.ts";
+import { which } from "./koa-child.ts";
 import { type Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
@@ -40,7 +40,7 @@ function uiContext(sdk: Sdk, dialogs: Dialogs): ExtensionUIContext {
 export type HostFacts = { env: NodeJS.ProcessEnv; cwd: string; pane: string | null; ko: string | null; insideKo: boolean; runtime: string | undefined; place: JobPlace };
 
 export function hostFacts(env: NodeJS.ProcessEnv, cwd: string): HostFacts {
-  const ko = findOnPath("ko", env.PATH ?? "");
+  const ko = which("ko", env.PATH ?? "", cwd) ?? null;
   const name = env.SSH_CONNECTION ? hostname() : "";
   return { env, cwd, pane: env.KO_PANE || null, ko, insideKo: !!env.KO_SOCKET && ko !== null, runtime: env.KO_RUNTIME || undefined, place: name ? { type: "remote", host: name } : process.platform === "darwin" ? { type: "mac" } : { type: "machine" } };
 }
@@ -110,6 +110,7 @@ export type AgentHost = {
   readonly jobs: Jobs;
   deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
   extension: Extension | undefined;
+  exit: (() => void) | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
   scope(): Scoped[];
@@ -130,6 +131,7 @@ export type Tree = {
   retry(agent: Agent): Promise<void>;
   stop(agent: Agent, cause: AgentEnd): Promise<void>;
   dispose(): Promise<void>;
+  exit(): void;
   openInbox(): void;
   freeze(): () => void;
   start(selection: RootStart): Promise<void>;
@@ -232,10 +234,10 @@ export function clearPrompts(session: AgentSession, taken: ReadonlySet<PiMessage
   }
 }
 
-let queuePatched = false;
+const patched = new WeakSet<object>();
 function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent").AgentSession) {
-  if (queuePatched) return;
   const prototype = AgentSession.prototype;
+  if (patched.has(prototype)) return;
   // pi's public steer and followUp methods can queue without calling _queuePrompt.
   for (const [mode, key] of [['steer', '_queueSteer'], ['followUp', '_queueFollowUp']] as const) {
     const enqueue: unknown = Object.getOwnPropertyDescriptor(prototype, key)?.value;
@@ -260,7 +262,7 @@ function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent
     }
     return result;
   } });
-  queuePatched = true;
+  patched.add(prototype);
 }
 
 function childSessionDir(agentDir: string, cwd: string): string {
@@ -277,7 +279,6 @@ export function createTree(options: TreeOptions): Tree {
   const { sdk, facts } = options;
   const { pi } = sdk;
   patchQueue(pi.AgentSession);
-  if (facts.env.PI_OFFLINE) facts.env.PI_SKIP_VERSION_CHECK = "1";
   const { agentDir } = options;
   const dir = options.sessionDirectory;
   let records: ReturnType<typeof createPublisher>;
@@ -445,7 +446,7 @@ export function createTree(options: TreeOptions): Tree {
       facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { env: facts.env, changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
-      } }), extension: undefined,
+      } }), extension: undefined, exit: undefined,
       deliver(delivery, sent, outcome) {
         const target = agent();
         if (!target.runtime) { outcome?.("refused"); return; }
@@ -621,7 +622,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const root: Agent = makeAgent(undefined, undefined, "", facts.cwd, undefined);
-  records = createPublisher({ env: facts.env, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(root, budget, bytes) });
+  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
@@ -673,6 +674,11 @@ export function createTree(options: TreeOptions): Tree {
     },
     newSession: () => replace(root, "new", () => root.runtime?.newSession() ?? Promise.reject(new Error("the agent is not started"))),
     switchSession: file => replace(root, "resume", () => root.runtime?.switchSession(file) ?? Promise.reject(new Error("the agent is not started"))),
+    exit() {
+      for (const agent of all()) agent.host.jobs.registry.exit();
+      if (facts.ko) records.exit(facts.ko);
+      root.host.exit?.();
+    },
     async dispose() {
       ended = true;
       inbox?.close();
@@ -684,7 +690,6 @@ export function createTree(options: TreeOptions): Tree {
       }
       await records.drain();
       records.close();
-      process.off("exit", onExit);
     },
   };
   const instantiateRoot = async (selection: RootStart) => {
@@ -696,11 +701,6 @@ export function createTree(options: TreeOptions): Tree {
     }
     await instantiate(root, sessionManager, { kind: "root" });
   };
-  const onExit = () => {
-    for (const agent of all()) agent.host.jobs.registry.exit();
-    if (facts.ko) records.exit(facts.ko);
-  };
-  process.on("exit", onExit);
   return tree;
 }
 

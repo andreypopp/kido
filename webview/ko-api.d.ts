@@ -615,17 +615,10 @@ export interface components {
             env: {
                 [key: string]: string;
             };
+            pid: number;
             /** @constant */
             type: "attach";
-        } | {
-            surface: components["schemas"]["Surface"];
-            /** @constant */
-            type: "surface";
-        } | {
-            supported: boolean;
-            /** @constant */
-            type: "supported";
-        };
+        } | components["schemas"]["ServeStatus"];
         /** @enum {string} */
         Axis: "h" | "v";
         Base64: string;
@@ -1825,6 +1818,15 @@ export interface components {
             req: number;
             /** @constant */
             type: "close";
+        };
+        ServeStatus: {
+            surface: components["schemas"]["Surface"];
+            /** @constant */
+            type: "surface";
+        } | {
+            supported: boolean;
+            /** @constant */
+            type: "supported";
         };
         /** @description The reply of a running server: its version, and the instance that changes at each start. */
         ServerVersion: {

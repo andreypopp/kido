@@ -1,12 +1,12 @@
 import type { BashOperations, ExtensionAPI, ExtensionContext, ExtensionToolContext, FindOperations, GrepToolDetails, GrepToolInput, LsOperations, ReadOperations, ToolDefinition, WriteOperations } from "@earendil-works/pi-coding-agent";
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
 import { messageTopic, topicLabel, allTopics, userCount } from './koa-topics.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
-import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiArgs, KO_TIMEOUT_MS, type Reply, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
+import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiCallSync, KO_TIMEOUT_MS, type Reply, type CommandEnv, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
 import { dirname, delimiter, extname, join, posix, resolve } from "node:path";
 import { Type } from "typebox";
@@ -29,10 +29,6 @@ const ENTRY_ENDED = "koa.ended";
 
 type SendKind = Api["SendKind"];
 
-
-const apiCallSync = (env: NodeJS.ProcessEnv, method: string, path: string, body: unknown): void => {
-  spawnSync("ko", apiArgs(method, path, body), { env, timeout: 1000, input: JSON.stringify(body), stdio: ["pipe", "ignore", "ignore"] });
-};
 
 const apiBody = (reply: Reply): string | undefined => ("error" in reply || reply.status !== 200 ? undefined : reply.body);
 
@@ -60,8 +56,8 @@ function isRuntimeInfo(value: unknown): value is Api["RuntimeInfo"] {
   return isRecord(value) && typeof value.name === "string" && Array.isArray(value.paths) && (value.koa === "host" || value.koa === "runtime") && isRecord(value.state);
 }
 
-async function fetchRuntime(env: NodeJS.ProcessEnv, name: string): Promise<Api["RuntimeInfo"] | { error: string }> {
-  const answer = await apiCall(env, "GET", `/runtimes/${name}`);
+async function fetchRuntime(host: CommandEnv, name: string): Promise<Api["RuntimeInfo"] | { error: string }> {
+  const answer = await apiCall(host, "GET", `/runtimes/${name}`);
   const info = apiJson(answer);
   return isRuntimeInfo(info) ? info : { error: apiError(answer).message };
 }
@@ -72,8 +68,8 @@ function isErrorKind(value: unknown): value is Api["Error"]["kind"] {
   return typeof value === "string" && ERROR_KINDS.includes(value);
 }
 
-async function listPanesResult(env: NodeJS.ProcessEnv, timeoutMs = KO_TIMEOUT_MS): Promise<{ ok: boolean; panes: PaneInfo[] }> {
-  const body = apiBody(await apiCall(env, "GET", "/layout", undefined, timeoutMs));
+async function listPanesResult(host: CommandEnv, timeoutMs = KO_TIMEOUT_MS): Promise<{ ok: boolean; panes: PaneInfo[] }> {
+  const body = apiBody(await apiCall(host, "GET", "/layout", undefined, timeoutMs));
   if (body === undefined) return { ok: false, panes: [] };
   try {
     const layout: Api["LayoutPanes"] = JSON.parse(body);
@@ -306,7 +302,11 @@ function stopJob(job: Job, end: JobEnd = { type: "stopped" }): void {
 }
 
 async function waitJobs(jobs: Job[], env: NodeJS.ProcessEnv): Promise<boolean> {
-  await Promise.race([Promise.all(jobs.map((job) => job.closed)), sleep(2 * jobKillMs(env))]);
+  if (!jobs.length) return true;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 2 * jobKillMs(env)); });
+  try { await Promise.race([Promise.all(jobs.map(job => job.closed)), deadline]); }
+  finally { clearTimeout(timer); }
   return jobs.every((job) => job.state.type === "ended");
 }
 
@@ -816,7 +816,7 @@ async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Promise<st
   delete env.GIT_DIR;
   delete env.GIT_COMMON_DIR;
   delete env.GIT_WORK_TREE;
-  const result = await runCommand("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: 1000, env });
+  const result = await runCommand("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: 1000, env, cwd });
   if (!result.ok) return undefined;
   try { return realpathSync(result.out.trim()); } catch { return undefined; }
 }
@@ -1137,11 +1137,11 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const drainVars = async (): Promise<void> => {
     for (;;) {
       const next = [...wantedVars].find(([key, value]) => written.get(key) !== JSON.stringify(value));
-      if (!next || varsStopped) return;
+      if (!next || varsStopped || host.self.stopping) return;
       const [key, value] = next;
-      const reply = await apiCall(env, "PUT", varPath(key), value, 2000);
+      const reply = await apiCall(host.facts, "PUT", varPath(key), value, 2000);
       if ("error" in reply || reply.status >= 500) {
-        if (!varRetry && !varsStopped) {
+        if (!varRetry && !varsStopped && !host.self.stopping) {
           varRetry = setTimeout(() => { varRetry = undefined; void flushVars(); }, 1000);
           varRetry.unref();
         }
@@ -1161,7 +1161,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   };
 
   const writeVars = async (entries: Array<[string, unknown]>): Promise<void> => {
-    if (!pane || host.self.parent || varsStopped) return;
+    if (!pane || host.self.parent || varsStopped || host.self.stopping) return;
     for (const [key, value] of entries) wantedVars.set(key, value);
     await flushVars();
   };
@@ -1175,14 +1175,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const unsetVars = async (): Promise<void> => {
     if (!pane || !ownSessionId) return;
     for (const key of varKeys()) written.delete(key);
-    await apiCall(env, "DELETE", varsPath(), unsetVarsBody(), 2000);
+    await apiCall(host.facts, "DELETE", varsPath(), unsetVarsBody(), 2000);
   };
 
   // An uncaught crash exits without session_shutdown, so this runs at exit and
   // leaves a killed process (SIGKILL, SIGTERM) with the variables still set.
   const unsetVarsSync = (): void => {
     if (!pane || !ownSessionId) return;
-    apiCallSync(env, "DELETE", varsPath(), unsetVarsBody());
+    apiCallSync(host.facts, "DELETE", varsPath(), unsetVarsBody());
   };
 
   // ---- the registry: custom entries of the own session ----
@@ -1404,7 +1404,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const layout = async (maxAgeMs: number): Promise<{ ok: boolean; panes: PaneInfo[] }> => {
     if (!host.facts.insideKo) return { ok: true, panes: [] };
     if (layoutRead && Date.now() - layoutRead.at < maxAgeMs) return layoutRead.value;
-    const value = await listPanesResult(env);
+    const value = await listPanesResult(host.facts);
     if (value.ok) layoutRead = { at: Date.now(), value };
     return value;
   };
@@ -1528,7 +1528,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const postOnce = async (target: string, kind: SendKind, text: string, id: string, data?: unknown): Promise<SendOutcome> => {
     const body: Api["SendMessage"] = { id, kind, text, ...(data === undefined ? {} : { data }) };
-    const answer = await apiCall(env, "POST", `/panes/${target}/messages`, body);
+    const answer = await apiCall(host.facts, "POST", `/panes/${target}/messages`, body);
     const posted = apiJson(answer);
     if (isPosted(posted)) return posted;
     const failure = apiError(answer);
@@ -1787,6 +1787,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         const settings = pi.getSettings();
         return executeBash(createBashToolDefinition(context.cwd, {
           operations: handoff(localExec), shellPath: settings.shellPath, commandPrefix: settings.shellCommandPrefix,
+          spawnHook({ env: session, ...context }) {
+            const shellEnv = getShellEnv(getAgentDir(), env);
+            for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"]) {
+              if (session[key] === undefined) delete shellEnv[key];
+              else shellEnv[key] = session[key];
+            }
+            return { ...context, env: shellEnv };
+          },
         }), id, params, signal, onUpdate, context);
       },
     });
@@ -1937,7 +1945,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       session: plan.koSession,
       ...(plan.task ? { vars: { [VAR_TASK]: taskVar(plan.task) } } : {}),
     };
-    const answer = await apiCall(env, "POST", "/panes", body, envMs(env, "KO_SPAWN_TIMEOUT_MS", 5000));
+    const answer = await apiCall(host.facts, "POST", "/panes", body, envMs(env, "KO_SPAWN_TIMEOUT_MS", 5000));
     const placement = apiJson(answer);
     return isPlacement(placement) ? { placement } : { error: apiError(answer).message };
   };
@@ -1999,14 +2007,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const deliverTask = async (): Promise<void> => {
     if (!pane || !isRoot()) return;
-    const { ok, panes } = await listPanesResult(env);
+    const { ok, panes } = await listPanesResult(host.facts);
     if (startupCancelled || !ok) return;
     const task = panes.find((p) => p.pane === pane)?.task;
     if (!isRecord(task)) return;
     const text = str(task.text);
     const from = isRecord(task.from) ? task.from : {};
     if (text.trim()) deliverAgentMessage({ name: str(from.name) || str(from.session) || "another agent", ...(typeof from.session === "string" ? { session: from.session } : {}), ...(typeof from.pane === "string" ? { pane: from.pane } : {}) }, "sibling", text, false);
-    if (!startupCancelled) await apiCall(env, "DELETE", varPath(VAR_TASK));
+    if (!startupCancelled) await apiCall(host.facts, "DELETE", varPath(VAR_TASK));
   };
 
   pi.on("input", (event) => {
@@ -2288,7 +2296,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         if (runtime !== host.facts.runtime) return refuse(`this agent runs inside runtime ${host.facts.runtime}; its children run there too`);
       } else if (runtime) {
         if (!ko) return refuse("ko is not on PATH");
-        const info = await fetchRuntime(env, runtime);
+        const info = await fetchRuntime(host.facts, runtime);
         if ("error" in info) return refuse(info.error);
         runtimeInfo = info;
         childRuntime = { name: info.name, mode: info.koa === "runtime" ? "inside" : "routed" };
@@ -2404,7 +2412,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         const request = await sendIntent(paneOf(target), "stop", "");
         if (request.state !== "acked" && request.state !== "refused") requestFailure = "message" in request ? request.message : request.state;
       }
-      const stopped = await apiCall(env, "POST", `/panes/${paneOf(target)}/stop`, { wait_ms: params.force ? 0 : STOP_WAIT_MS } satisfies Api["StopPane"], STOP_CALL_MS);
+      const stopped = await apiCall(host.facts, "POST", `/panes/${paneOf(target)}/stop`, { wait_ms: params.force ? 0 : STOP_WAIT_MS } satisfies Api["StopPane"], STOP_CALL_MS);
       if ("error" in stopped || stopped.status !== 200) {
         const failure = apiError(stopped);
         if (failure.kind === "not_found") return reply(`${name} had already ended: its pane was removed`);
@@ -2542,7 +2550,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   };
 
   pi.on("user_bash", async () => {
-    if (!routed) return undefined;
+    if (!routed) return { operations: localExec };
     const r = await liveRouted(undefined);
     const operations = bashOperations(r);
     return { operations: { exec: (command, _hostCwd, options) => operations.exec(command, r.cwd, options) } };
@@ -2604,7 +2612,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       ctx.ui?.notify(message, "error");
     };
     if (!ko) return refuse(`runtime ${name}: ko is not on PATH`);
-    const info = await fetchRuntime(env, name);
+    const info = await fetchRuntime(host.facts, name);
     if ("error" in info) return refuse(info.error);
     if (info.koa === "runtime") return refuse(`runtime ${name} runs koa inside it: start koa in a pane of that runtime`);
     const found = mapHostPath(info.paths, ctx.cwd) ?? info.cwd;
@@ -2661,14 +2669,16 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     registry = newRegistry();
     pane = host.facts.pane;
     recordsPeers = !host.self.parent && !host.facts.runtime;
-    if (isRoot()) process.on("exit", unsetVarsSync);
+    if (isRoot()) host.exit = unsetVarsSync;
     written.clear();
     ending = { kind: "ended", text: "" };
     settled = true;
     turnEndedByControl = false;
     userReply = 'none';
 
+    const stopped = () => startupCancelled || host.self.stopping || session !== ctx;
     await startRouted(ctx);
+    if (stopped()) return;
     completionReady = true;
     active = !!(ctx.hasUI && ownSessionId && ko && pane);
     varsStopped = false;
@@ -2677,7 +2687,9 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
         [VAR_SESSION, ownSessionId ?? ""],
         [VAR_NAME, pi.getSessionName() ?? ""],
       ]);
+      if (stopped()) return;
       await markRouted();
+      if (stopped()) return;
       startPeerClient();
     }
     host.jobs.registry.session = ownSessionId ?? "";
@@ -2792,7 +2804,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       await waitJobs([...host.jobs.registry.jobs.values()], host.jobs.registry.env);
       if (active && isRoot()) await unsetVars();
     }
-    process.off("exit", unsetVarsSync);
+    host.exit = undefined;
     await host.records.drain();
     host.extension = undefined;
     active = false;

@@ -240,7 +240,7 @@
         ]
       },
       "AttachStub": {
-        "oneOf": [
+        "anyOf": [
           {
             "properties": {
               "args": {
@@ -258,6 +258,10 @@
                 },
                 "type": "object"
               },
+              "pid": {
+                "minimum": 0,
+                "type": "integer"
+              },
               "type": {
                 "const": "attach",
                 "type": "string"
@@ -267,41 +271,13 @@
               "type",
               "args",
               "cwd",
-              "env"
+              "env",
+              "pid"
             ],
             "type": "object"
           },
           {
-            "properties": {
-              "surface": {
-                "$ref": "#/components/schemas/Surface"
-              },
-              "type": {
-                "const": "surface",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "surface"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "supported": {
-                "type": "boolean"
-              },
-              "type": {
-                "const": "supported",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "supported"
-            ],
-            "type": "object"
+            "$ref": "#/components/schemas/ServeStatus"
           }
         ]
       },
@@ -4703,6 +4679,42 @@
               "req",
               "code",
               "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ServeStatus": {
+        "oneOf": [
+          {
+            "properties": {
+              "surface": {
+                "$ref": "#/components/schemas/Surface"
+              },
+              "type": {
+                "const": "surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "surface"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "supported": {
+                "type": "boolean"
+              },
+              "type": {
+                "const": "supported",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "supported"
             ],
             "type": "object"
           }

@@ -183,6 +183,12 @@ export async function fresh(app: { base: string }, t: After) {
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
+export async function apiCalls(path: string) {
+  return (await readFile(path, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).flatMap(line => {
+    const call: unknown = JSON.parse(line);
+    return isApiCall(call) ? [call] : [];
+  });
+}
 export const postTool = (topic: string, message: string) => ({ name: 'post_message', args: { topic, message } });
 export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
 
@@ -232,7 +238,7 @@ export async function realFixture(t: After, options: Real) {
   };
   const acks = async () => (await readFile(join(dir, "acks.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { type: string; id: string } => JSON.parse(line));
   const statusRevisions = async () => (await readFile(join(dir, "status-revisions.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { pane: string; status: components["schemas"]["ProgramStatus"] } => JSON.parse(line));
-  return { ...app, provider, dir, cwd, sessions, agentDir, feed, acks, statusRevisions, apiCalls: async () => (await readFile(join(dir, "api-log"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).flatMap(line => { const call: unknown = JSON.parse(line); return isApiCall(call) ? [call] : []; }) };
+  return { ...app, provider, dir, cwd, sessions, agentDir, feed, acks, statusRevisions, apiCalls: () => apiCalls(join(dir, "api-log")) };
 }
 
 export async function writeSession(cwd: string, sessions: string, turns: number, name: string) {

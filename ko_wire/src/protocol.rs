@@ -3343,7 +3343,7 @@ mod tests {
             r#"{"seq":2,"id":"abcdefgh","from":{"type":"user"},"kind":"user","text":"x","record":"agents/kid"}"#,
         );
         same::<webview::AttachStub>(
-            r#"{"type":"attach","args":["x"],"cwd":"/tmp","env":{"MARK":"y"}}"#,
+            r#"{"type":"attach","args":["x"],"cwd":"/tmp","env":{"MARK":"y"},"pid":42}"#,
         );
         same::<webview::AttachStub>(
             r#"{"type":"surface","surface":{"type":"page","serving":true,"page":{"path":"/p"}}}"#,

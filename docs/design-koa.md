@@ -34,10 +34,25 @@ It imports the runtime by relative path, as koa's other modules do,
 because koa's tests run the sources outside the build.
 `koa/koa-agents.ts` owns the tree. Each agent has a pi
 `AgentSessionRuntime`, its own services and extension instance, and
-one view from `koa/koa-view.ts`. The process shares one
-`ModelRuntime`, so credentials and model discovery have one owner.
+one view from `koa/koa-view.ts`. A tree has one `ModelRuntime`, so
+credentials and model discovery have one owner for each pane.
 A subagent is not a pane or a child process. A background command is
 a job, not an agent. A top-level spawn is a separate koa pane.
+
+An installed koa is a shared app of `ko:app` (design-node-app.md,
+"The shared host"): the koa panes of one ko session are trees of one
+host process, keyed by the build and by `PI_CODING_AGENT_DIR` and
+`PI_OFFLINE`, which pi reads from the process. A tree is one pane's
+root, subagents, jobs, inbox, status publisher, feeds, identity,
+launch directory and environment, and it reads them from the init's
+context, never from `process`. The host shares only what Node
+shares: pi's modules and their npm dependencies, the compile cache,
+the served page and the loop. Module-level state of koa is host
+state on purpose (the feeds' owners, so a page swap reaches every
+pane; the completion cap; the loop sampler). Two trees of one host
+are peers through ko only. Browser mode, the watch, a checkout's
+`koa/koa` and a koa outside a pane are their own process, a host
+with one tree.
 
 The host mediates inside the process. ko mediates between panes.
 Neither the extension nor the host reads ko's state directory or
@@ -47,7 +62,13 @@ with types from `webview/ko-api.d.ts`; the webview SDK uses
 
 This shared process gives one extension-loading path and one event
 path. The accepted cost is a shared failure domain: an uncaught
-exception can end every agent in the pane. koa has no terminal UI.
+exception, memory exhaustion or a loop that does not return ends or
+stops every agent of the ko session, and their panes go. No watchdog
+exists. Each tree has its own instances of the extensions, so an
+extension that keeps state outside its instance (a fixed file, a
+port, a global) meets itself, and pi's own helpers and every
+extension that read `process.env` or `process.cwd()` get the host's
+values. koa has no terminal UI.
 A client without webviews gets a notice on stdout while koa continues
 to serve. Outside a ko pane, use browser mode. A plain `pi` is not
 this harness; its classification belongs to the status model.
@@ -238,9 +259,13 @@ is held by closures that new code cannot adopt. A hand-over of that
 state as data would be a migration path from an older program.
 
 `/restart` is the only process replacement. It does not check
-identity or idleness. It ends running work and replaces koa on the
-root session file when one exists, or on the original startup
-arguments otherwise.
+identity or idleness and asks for no confirmation. It replaces the
+host: it ends the running work of every tree of the ko session, and
+each pane starts again on its root session file when one exists, or
+on its original startup arguments otherwise. All of them meet in one
+new host with the new build and a fresh heap. `/reload` acts only on
+the caller's tree; its page step is the host's, so a page swap
+reloads every pane's page.
 
 The new process comes from the runtime's `restart()`
 (design-node-app.md, "Run and the cache"). An installed koa runs the
@@ -249,8 +274,9 @@ bundle, so a `brew upgrade` or a `make install` takes effect. A koa
 from a checkout (`koa/koa`) runs `koapp run` again with the page and
 the flags of its cache stamp, which builds on a miss, so a program
 edit takes effect. koa does not ask a login shell: the new process
-inherits koa's environment, so a lookup on that same `PATH` finds
-the program that a later `koa` in it would run. A host pane got
+inherits the tree's environment, so a lookup on that same `PATH`
+finds the program that a later `koa` in it would run; for an attached
+tree the stub runs it. A host pane got
 that `PATH` from the login shell at its start (design.md, "Starting
 a koa agent"), and a koa in a runtime has the runtime's `PATH`,
 where the host's login files do not apply. koa calls `restart()` in
@@ -273,11 +299,12 @@ edit under `--ko-watch` keeps the root's session.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its restart arguments; a child retries from its
-spawn plan. An uncaught exception writes to stderr, tries to set the
-pane's close policy to keep, and exits with status 1. The close
-policy is set only when stdout is a terminal: a page pane has no
-close choice, and its client shows the stack from the exit's output
-notice. Reported provider or extension errors do not take that crash
+spawn plan. An uncaught exception is the runtime's: it writes the
+stack and exits with status 1. In its own process koa's `fault` hook
+first tries to set the pane's close policy to keep, only when stdout
+is a terminal: a page pane has no close choice, and its client shows
+the stack from the exit's output notice. In a host every stub ends
+with the tail of the host's log, so each pane shows the stack. Reported provider or extension errors do not take that crash
 path.
 
 Shutdown cancels dialogs and disposes runtimes deepest first before
@@ -295,7 +322,10 @@ Signals to koa's own helper groups go through `signalChild` in
 `koa/koa-child.ts`; job signals have their separate owner below.
 In a page pane the end of stdin (the SDK's `end`) runs the same
 `quit`, so a removed pane or a crashed server ends koa and its jobs'
-groups.
+groups. For an attached tree the end of its stub's connection is that
+end; the tree's teardown removes the pane's variables and replaces
+its record subtrees with empty ones, and the host continues. The
+synchronous cleanup at a process exit is the init's `exit` hook.
 Temporary image and upload stores are removed on normal shutdown.
 An uncatchable termination can leave them for host temporary-file
 cleanup.
@@ -311,6 +341,14 @@ published to npm. A page program gives `webview(server)` an ordinary
 closing. It listens on a private Unix socket before it starts the
 bridge, so the app cannot load a document before its server is ready.
 HTTP stacks and WebSocket upgrades can use this same server.
+
+The option `env` gives the environment of the SDK's `ko` commands,
+with the process's as default. A third target, `Remote`,
+lets another process run the bridge: the SDK gives it the private
+socket after it listens, takes the status lines from it, and its
+`onEnd` is the lifetime; show and hide go to it, with no TTY check.
+`ko:app`'s host uses it for an attached tree (design-node-app.md,
+"The shared host").
 
 For the pane target, ko determines pane identity. The SDK does not
 infer it from environment variables. A missing ko executable or the
@@ -506,6 +544,22 @@ one process: a later `hello` with another id, after a `/restart`,
 reloads the page. The build identity of the runtime ties a page to
 one build: a call or stream of another build gets `reload`. Both
 are reload boundaries, not support for old record formats.
+
+**One host for each ko session.** A koa process has a fixed cost of
+about 175 MiB before its own data (pi's SDK, the extensions and V8's
+young generation), and a further idle agent in the same process
+costs less than 1 MiB. So the koa panes of a ko session share one
+host, and a pane's program is a stub of about 2.4 MiB. Measured
+with 7 idle panes in one session (physical footprint): 197 MiB
+shared against 2358 MiB with one process for each pane. The heap of
+a busy tree and the `claude` children of pi-claude-bridge stay. The
+host's scope is the ko session, not the server, so a fault ends the
+agents of one session only. A typed `koa` attaches too. A loop
+delay budget for 7 working trees is in dev-koa.md, "Measurement".
+Rejected: `--max-semi-space-size` (66 MiB for each process, more
+scavenges); a startup snapshot (the restored heap is private to
+each process); worker threads (each isolate evaluates pi again,
+about 5%); a containment of each tree.
 
 `koa/koa` runs koa from a checkout through `koapp run`; under
 `--ko-watch` a page edit reaches the running koa at once, and
@@ -3617,7 +3671,11 @@ fallback for a mismatched API.
 New Agent needs a matching pair: ko starts koa as a page pane and
 reads its route root and its serve stream's surface line, so ko,
 Kido.app and koa release together when that boundary changes, and
-users upgrade both before New Agent.
+users upgrade both before New Agent. The launcher of an installed koa
+runs `ko webview attach`, and koa has no fallback for a ko without
+it, so ko, Kido.app, koa and kow's pins release together with this
+feature. After an install, a new pane gets a new host; an old host
+serves its trees until they end or until `/restart`.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place with `/reload`; a changed koa

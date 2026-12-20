@@ -8,13 +8,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ko_sys::pid::Pid;
+use ko_sys::retry::retry;
 use ko_sys::signal::Signal;
 use ko_wire::local::{self, Dir};
 
-fn remove_stale(socket: &Path, error: &io::Error) -> io::Result<()> {
+pub fn remove_stale(socket: &Path, error: &io::Error) -> io::Result<()> {
     if error.kind() != io::ErrorKind::ConnectionRefused {
         return Ok(());
     }
@@ -56,31 +57,35 @@ fn started(pid: Pid) -> Option<Arc<AtomicBool>> {
 const LAUNCH_LOCK: &str = "launch.lock";
 const BIND_LOCK: &str = "bind.lock";
 
-fn lock(dir: &Path, name: &str, patience: Patience) -> io::Result<File> {
+pub fn lock(path: &Path, deadline: Instant, interval: Duration) -> io::Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(dir.join(name))?;
-    let deadline = Instant::now() + patience.deadline;
+        .open(path)?;
     loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(patience.retry);
-            }
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "launch lock"));
-            }
-            Err(TryLockError::Error(error)) => return Err(error),
+        if retry(|| match lock.try_lock() {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
+        })? {
+            return Ok(lock);
         }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "launch lock"));
+        }
+        std::thread::sleep(interval);
     }
 }
 
 pub fn bind(dir: &Path, socket: &Path, patience: Patience) -> io::Result<UnixListener> {
-    let _lock = lock(dir, BIND_LOCK, patience)?;
+    let _lock = lock(
+        &dir.join(BIND_LOCK),
+        Instant::now() + patience.deadline,
+        patience.retry,
+    )?;
     if let Err(error) = connect(socket, patience, None) {
         remove_stale(socket, &error)?;
     }
@@ -106,7 +111,12 @@ pub fn attach(
         Err(error) if absent(&error) => {}
         Err(error) => return Err(message(error)),
     }
-    let _held = lock(dir, LAUNCH_LOCK, patience).map_err(message)?;
+    let _held = lock(
+        &dir.join(LAUNCH_LOCK),
+        Instant::now() + patience.deadline,
+        patience.retry,
+    )
+    .map_err(message)?;
     match connect(&socket, patience, None) {
         Ok(stream) => return Ok((socket, stream)),
         Err(error) if absent(&error) => {}
@@ -185,7 +195,12 @@ fn unload_if_dead(dir: &Path, patience: Patience) -> Result<(), String> {
     if !dir.is_dir() {
         return Ok(());
     }
-    let _held = lock(dir, LAUNCH_LOCK, patience).map_err(message)?;
+    let _held = lock(
+        &dir.join(LAUNCH_LOCK),
+        Instant::now() + patience.deadline,
+        patience.retry,
+    )
+    .map_err(message)?;
     match connect(&dir.join("socket"), patience, None) {
         Ok(_) => Ok(()),
         Err(error) if absent(&error) => {
@@ -312,7 +327,12 @@ mod tests {
     fn a_missing_socket_binds_and_a_held_lock_is_waited_for_until_the_deadline() {
         let dir = scratch("lock");
         let socket = dir.join("socket");
-        let held = lock(&dir, BIND_LOCK, PATIENCE).unwrap();
+        let held = lock(
+            &dir.join(BIND_LOCK),
+            Instant::now() + PATIENCE.deadline,
+            PATIENCE.retry,
+        )
+        .unwrap();
         let short = Patience {
             deadline: Duration::from_millis(50),
             retry: Duration::from_millis(10),

@@ -391,10 +391,11 @@ export async function writeApp(dir: string, { build, server, document, code, ser
 export async function installApp({ out, name, shared }: { out: string; name: string; shared?: BuildFlags["shared"] }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
-  const nodeChecks = `if ! command -v node >/dev/null 2>&1; then
+  const nodeOnPath = `if ! command -v node >/dev/null 2>&1; then
   echo '${name}: node 24 or later is required on this host; none found on PATH' >&2
   exit 127
-fi
+fi`;
+  const nodeChecks = `${nodeOnPath}
 if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'; then
   echo "${name}: node 24 or later is required on this host; found $(node --version)" >&2
   exit 127
@@ -405,17 +406,20 @@ ${shared ? `check_node() {
 ${nodeChecks}
 }
 own() { check_node; exec node --enable-source-maps "$share/server.js" "$@"; }
+case "\${1-}" in
+  --ko-host=?*)
+    ${nodeOnPath}
+    heap="$(node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("${name}: node 24 or later is required on this host; found " + process.version); process.exit(127); } console.log(Math.floor(require("os").totalmem()/2097152))')" || exit "$?"
+    exec node --max-old-space-size="$heap" --enable-source-maps "$share/server.js" "$@" ;;
+esac
 for a do
   case $a in
     --) break ;;
     --ko-browser) own "$@" ;;
-    --ko-host=*)
-      check_node
-      exec node --max-old-space-size="$(node -p 'Math.floor(require("os").totalmem()/2097152)')" --enable-source-maps "$share/server.js" "$@" ;;
   esac
 done
 [ -n "\${KO_PANE-}" ] && command -v ko >/dev/null 2>&1 || own "$@"
-exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}" --program ${name} -- "$@"` : `${nodeChecks}
+exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `${nodeChecks}
 exec node --enable-source-maps "$share/server.js" "$@"`}
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);
@@ -475,7 +479,7 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
   const checkedInputs = o.shared ? serverInputs.flatMap(({ path, kind }) => {
     const name = relative(o.root, path);
     return kind === "app" && /\.[cm]?[jt]sx?$/.test(path) && !isAbsolute(name) && !name.startsWith(`..${sep}`)
-      && !name.split(sep).includes("node_modules") && !exempt.has(path) ? [path] : [];
+      && !exempt.has(path) ? [path] : [];
   }) : [];
   await Promise.all([
     updateFile(textTypes, text.map(suffix => `declare module ${quote("*" + suffix)} { const text: string; export default text; }\n`).join("")),

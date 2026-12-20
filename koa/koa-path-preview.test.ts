@@ -20,8 +20,10 @@ test('symlink previews keep the clicked name and runtime previews return exact b
   const script = `
     import { pathPreviews } from ${JSON.stringify(new URL('./koa-path-preview.ts', import.meta.url).href)};
     import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)};
-    const previews = pathPreviews(process.env), owner = {};
-    const result = await openPathEditor(process.argv[1], {type:'host',cwd:process.argv[2]}, process.argv[2], 'pane_1', process.env, ()=>true, (path,context,name)=>previews.add(path,context,'s',name,owner));
+    import { hostFacts } from ${JSON.stringify(new URL('./koa-agents.ts', import.meta.url).href)};
+    const facts = hostFacts(process.env, process.argv[2]);
+    const previews = pathPreviews(facts), owner = {};
+    const result = await openPathEditor(process.argv[1], {type:'host',cwd:process.argv[2]}, process.argv[2], 'pane_1', facts, ()=>true, (path,context,name)=>previews.add(path,context,'s',name,owner));
     const host = await previews.file(result.token, 's', owner);
     const context = {type:'runtime',name:'dev',cwd:process.argv[2]};
     const token = previews.add(process.argv[3], context, 's', 'target.bin', owner);
@@ -48,7 +50,7 @@ test('preview tokens enforce session, owner, age and capacity', async t => {
   const path = join(dir, 'sample.pdf'), bytes = Buffer.from([0, 1, 2]);
   await writeFile(path, bytes);
   let now = 0;
-  const owner = {}, previews = pathPreviews(process.env, () => now);
+  const owner = {}, previews = pathPreviews({ env: process.env, ko: null }, () => now);
   const add = () => previews.add(path, { type: 'host', cwd: dir }, 'session', 'sample.pdf', owner);
   const token = add(), result = await previews.file(token, 'session', owner);
   assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes);

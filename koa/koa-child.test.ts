@@ -7,8 +7,8 @@ import { signalChild, piPackage, which } from './koa-child.ts';
 
 test('pi package resolution follows an executable found through PATH', async () => {
   const root = resolve('./node_modules/@earendil-works/pi-coding-agent');
-  assert.equal(which('cli.js', root + '/dist'), root + '/dist/cli.js');
-  assert.deepEqual(await piPackage('cli.js', root + '/dist'), root);
+  assert.equal(which('cli.js', 'dist', root), root + '/dist/cli.js');
+  assert.deepEqual(await piPackage('./dist/cli.js', '', root), root);
 });
 
 test("signal errors are reported without throwing", t => {

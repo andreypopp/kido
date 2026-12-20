@@ -1199,7 +1199,11 @@ every other command is inside:
   login shell and with `KO_RUNTIME`. A runtime without koa is an exit
   1 of `ko shell` with its line: the pane goes, and the line is in the
   client's failure notice. A koa with `browser` stays a terminal
-  pane.
+  pane. An inside koa attaches to a host inside its runtime, one for
+  each ko session there: the stub's `KO_SOCKET` is the runtime's
+  listener, `GET /layout` through the gate gives its session, and the
+  host's socket is on the runtime's file system, so a host never
+  crosses a place. A routed koa is a tree of the host's host process.
 
 **Cancel.** A tool's abort or timeout kills its `ko api --stream`
 process, which closes the session. On every kind, the inside ko then

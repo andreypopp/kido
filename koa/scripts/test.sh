@@ -52,7 +52,7 @@ KO_FAKE_KO="$repo/target/debug/fake_ko"
 export KO_FAKE_KO
 make --no-print-directory build
 if [ "$mode" = measure ]; then
-	./node_modules/.bin/playwright install webkit
+	if [ "${KOA_MEASURE_CASE:-}" != S ]; then ./node_modules/.bin/playwright install webkit; fi
 	exec node --experimental-import-text scripts/measure-feed.ts --out ../build/koa-measure
 fi
 if [ "$#" -gt 0 ]; then

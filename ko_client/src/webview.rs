@@ -14,7 +14,9 @@ use ko_sys::event::{Events, Interest, Mode, Poll, Timer, Token};
 use ko_wire::api::Route;
 use ko_wire::http::{self, response};
 use ko_wire::protocol::Method;
-use ko_wire::protocol::webview::{AbortReason, Headers, MAX_IN_FLIGHT, ServeIn, ServeOut, Status};
+use ko_wire::protocol::webview::{
+    AbortReason, Headers, MAX_IN_FLIGHT, ServeIn, ServeOut, ServeStatus, Status,
+};
 use ko_wire::protocol::{self, CloseCode, CloseReason};
 use tungstenite::{Bytes, Message};
 
@@ -406,7 +408,7 @@ fn command(
     requests: &mut Vec<Request>,
     path: &Path,
     message: ServeOut,
-    status: &mut dyn FnMut(ServeOut) -> io::Result<()>,
+    status: &mut dyn FnMut(ServeStatus) -> io::Result<()>,
 ) -> io::Result<()> {
     let (req, kind, target, headers) = match message {
         ServeOut::Request {
@@ -418,9 +420,8 @@ fn command(
         ServeOut::Upgrade { req, path, headers } => {
             (req, Kind::Upgrade(protocol::Upgrade::Page), path, headers)
         }
-        message @ (ServeOut::Surface { .. } | ServeOut::Supported { .. }) => {
-            return status(message);
-        }
+        ServeOut::Surface { surface } => return status(ServeStatus::Surface { surface }),
+        ServeOut::Supported { supported } => return status(ServeStatus::Supported { supported }),
         ServeOut::Body { req, data, .. } => {
             if let Some(at) = requests.iter().position(|request| request.req == req)
                 && requests[at].upstream.body(&data).is_err()
@@ -605,7 +606,7 @@ impl Serve {
     pub fn before(
         &mut self,
         poll: &mut Poll,
-        status: &mut dyn FnMut(ServeOut) -> io::Result<()>,
+        status: &mut dyn FnMut(ServeStatus) -> io::Result<()>,
     ) -> io::Result<Step> {
         let Self {
             server,
@@ -715,7 +716,7 @@ pub fn serve(
     caller: Caller,
     path: &Path,
     stdin: BorrowedFd<'_>,
-    mut status: fn(ServeOut) -> io::Result<()>,
+    mut status: fn(ServeStatus) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut poll = Poll::new();
     let mut serve = Serve::open(&mut poll, dir, caller, path)?;

@@ -1,7 +1,7 @@
 import type { Webview } from "../index.ts";
 import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
 import { host, remote, type Link } from "./host.ts";
-import { owner, restartCommand, rpcAdmission, serve, stopWatching, type RestartMode } from "./server.ts";
+import { restartCommand, rpcAdmission, serve, stopWatching, type RestartMode, type RpcTree } from "./server.ts";
 
 export { UsageError, type Args, type ArgSpec };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
@@ -11,6 +11,7 @@ export type Init = {
   taken: Readonly<Record<string, string | undefined>>;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  pid: number;
   tty: boolean;
   write(text: string): void;
   stop(reason: "user" | "shutdown"): void;
@@ -20,28 +21,29 @@ export type Lifecycle<T = unknown> = {
   stop?: Teardown;
   restart?: () => { args: string[]; env: Record<string, string> };
   exit?: () => void;
+  fault?: () => void;
   value?: T;
 };
 type Callback = (args: never, ctx: Init) => Promise<void | Lifecycle>;
 const inits: { spec: ArgSpec; run: Callback }[] = [];
 let registering = true;
-type Binding = { type: "own"; browser: boolean } | { type: "attached"; link: Link };
-type Tree = {
+type Binding = { type: "own"; browser: boolean } | { type: "attached"; link: Link; pid: number };
+type Tree = RpcTree & {
   binding: Binding;
   env: NodeJS.ProcessEnv;
-  cwd: string;
   argv: string[];
-  admission: ReturnType<typeof rpcAdmission>;
-  teardowns: Teardown[];
-  exits: (() => void)[];
-  restart?: Lifecycle["restart"];
-  values: unknown[];
+  results: Lifecycle[];
+  pending?: Promise<void>;
   view?: Promise<Webview>;
-  stopping: boolean;
+  state: { type: "running" } | { type: "stopping" | "expired"; reason: StopReason };
 };
+type Answer = { args: string[]; env: NodeJS.ProcessEnv };
+type Replacement = { type: "own"; mode: RestartMode; command: string[]; answer?: Answer }
+  | { type: "attached"; collected(): void; ready: Promise<void> };
 type Halt = { reason: "user" | "shutdown" } | { reason: "failed"; code: number; message: string }
-  | { reason: "restart"; mode: RestartMode; command: string[]; args: string[]; env: NodeJS.ProcessEnv };
+  | { reason: "restart"; replacement: Replacement };
 const trees = new Set<Tree>();
+const owners = new WeakMap<AbortSignal, Tree>();
 let stopListening: (() => Promise<void>) | undefined;
 let replacing = false;
 
@@ -52,9 +54,9 @@ export function onInit(spec: ArgSpec | Callback, run?: Callback): (signal: Abort
   const index = inits.length;
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
   return signal => {
-    const tree = owner(signal) as Tree | undefined;
+    const tree = owners.get(signal);
     if (!tree || !trees.has(tree)) throw new Error("Signal does not belong to a live app tree");
-    return tree.values[index];
+    return tree.results[index]?.value;
   };
 }
 
@@ -63,9 +65,14 @@ const report = (error: unknown) => process.stderr.write(`${message(error)}\n`);
 const code = (error: unknown) => error instanceof UsageError ? 124 : 1;
 const drain = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => stream.write("", () => resolve()))));
 
+function invoke(hook: (() => void) | undefined) {
+  try { hook?.(); } catch (error) { report(error); }
+}
+
 function fault(error: unknown): never {
   void stopListening?.();
   process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  for (const tree of trees) if (tree.binding.type === "own") for (const result of tree.results) invoke(result.fault);
   process.exit(1);
 }
 
@@ -78,25 +85,35 @@ export function restart(after?: Promise<void>): void {
   else run();
 }
 
+function restartAnswer(tree: Tree): Answer {
+  const { args, env } = tree.results.find(result => result.restart)?.restart?.() ?? { args: tree.argv, env: {} };
+  return { args, env: { ...tree.env, ...env } };
+}
+
 export function prepareAppRestart(mode: RestartMode) {
   if (!trees.size) throw new Error("App has not started");
-  if (!stopListening && !process.execve) throw new Error("Node does not support restarting this app in place");
-  const command = restartCommand(mode);
-  const answer = (tree: Tree): Halt => {
-    const { args, env } = tree.restart?.() ?? { args: tree.argv, env: {} };
-    return { reason: "restart", mode, command, args, env: { ...tree.env, ...env } };
-  };
-  return () => {
+  const stopHost = stopListening;
+  if (stopHost) return () => {
     if (replacing) return;
-    const live = [...trees].filter(tree => !tree.stopping);
-    if (stopListening) {
-      replacing = true;
-      void stopListening();
-      try {
-        const plans = live.map(tree => ({ tree, halt: answer(tree) }));
-        for (const { tree, halt } of plans) void fell(tree, halt);
-      } catch (error) { fault(error); }
-    } else if (live[0]) void fell(live[0], answer(live[0]));
+    replacing = true;
+    void stopHost();
+    const live = [...trees].filter(tree => tree.state.type === "running");
+    const ready = Promise.withResolvers<void>();
+    let pending = live.length;
+    const replacement: Replacement = {
+      type: "attached", ready: ready.promise,
+      collected() { if (--pending === 0) ready.resolve(); },
+    };
+    for (const tree of live) void fell(tree, { reason: "restart", replacement });
+  };
+  if (!process.execve) throw new Error("Node does not support restarting this app in place");
+  const command = restartCommand(mode);
+  return () => {
+    const tree = trees.values().next().value;
+    if (tree?.state.type === "running") {
+      const answer = tree.pending ? undefined : restartAnswer(tree);
+      void fell(tree, { reason: "restart", replacement: { type: "own", mode, command, answer } });
+    }
   };
 }
 
@@ -127,66 +144,81 @@ async function drop(tree: Tree, link: Link) {
 }
 
 function stopIfLast() {
-  if (stopListening && [...trees].every(tree => tree.stopping)) void stopListening();
+  if (stopListening && [...trees].every(tree => tree.state.type !== "running")) void stopListening();
 }
 
 async function fell(tree: Tree, halt: Halt) {
-  if (tree.stopping) return;
-  tree.stopping = true;
+  if (tree.state.type !== "running") return;
   const { reason } = halt;
+  tree.state = { type: "stopping", reason };
+  const { binding, results } = tree;
+  const initialized = results.length;
   tree.admission.stop();
   stopIfLast();
-  if (reason === "failed" && tree.binding.type === "own") report(halt.message);
-  const removeWatch = tree.binding.type === "own" ? stopWatching() : undefined;
-  let expired = false;
+  if (reason === "failed" && binding.type === "own") report(halt.message);
+  const removeWatch = binding.type === "own" ? stopWatching() : undefined;
+  const expired = () => tree.state.type === "expired";
   const deadline = Promise.withResolvers<void>();
-  const timer = setTimeout(() => { expired = true; report(new Error("App teardown timed out")); deadline.resolve(); }, 5000);
+  const timer = setTimeout(() => {
+    tree.state = { type: "expired", reason };
+    report(new Error("App teardown timed out"));
+    deadline.resolve();
+  }, 5000);
+  const replacement = halt.reason === "restart" ? halt.replacement : undefined;
+  let answer: Answer | undefined;
   try {
+    if (tree.pending) await Promise.race([deadline.promise, tree.pending.catch(() => {})]);
+    if (replacement) {
+      try { answer = (replacement.type === "own" ? replacement.answer : undefined) ?? restartAnswer(tree); }
+      catch (error) { fault(error); }
+      if (replacement.type === "attached") replacement.collected();
+    }
     await Promise.race([deadline.promise, (async () => {
-      for (const teardown of tree.teardowns.reverse()) {
-        if (expired) break;
-        try { await teardown(reason); }
-        catch (error) { report(error); }
+      for (const { stop } of results.toReversed()) {
+        if (expired()) break;
+        try { await stop?.(reason); } catch (error) { report(error); }
       }
     })()]);
   } finally { clearTimeout(timer); }
-  if (tree.binding.type === "own") await drain();
+  if (binding.type === "own") await drain();
   const view = await tree.view?.catch(() => undefined);
-  if (halt.reason !== "restart" || halt.mode !== "prepared") {
+  if (replacement?.type !== "own" || replacement.mode !== "prepared") {
     try { removeWatch?.(); } catch (error) { report(error); }
   }
   try { await view?.close(reason !== "restart"); }
   catch (error) { report(error); }
-  if (halt.reason === "failed") return finish(tree, halt.code, tree.binding.type === "own" ? "" : halt.message);
-  if (halt.reason !== "restart") return finish(tree, 0, "");
-  switch (tree.binding.type) {
-    case "own": {
-      const args = [...halt.command, ...(tree.binding.browser && !usesBrowser(halt.args) ? ["--ko-browser"] : []), ...halt.args];
-      await drain();
-      try { process.execve!(args[0]!, args, halt.env); }
-      catch (error) { await finish(tree, 1, message(error)); }
-      return;
-    }
-    case "attached": {
-      const { link } = tree.binding;
-      const env: Record<string, string> = Object.create(null);
-      for (const [name, value] of Object.entries(halt.env)) if (value !== undefined) env[name] = value;
-      link.send({ type: "restart", args: halt.args, env });
-      await drop(tree, link);
-    }
+  if (binding.type === "attached") {
+    for (const result of expired() ? results : results.slice(initialized)) invoke(result.exit);
+  }
+  if (halt.reason === "failed") return finish(tree, halt.code, binding.type === "own" ? "" : halt.message);
+  if (!replacement || !answer) return finish(tree, 0, "");
+  if (replacement.type === "own" && binding.type === "own") {
+    for (const result of results.slice(initialized)) invoke(result.exit);
+    const args = [...replacement.command, ...(binding.browser && !usesBrowser(answer.args) ? ["--ko-browser"] : []), ...answer.args];
+    await drain();
+    try { process.execve!(args[0]!, args, answer.env); }
+    catch (error) { await finish(tree, 1, message(error)); }
+  } else if (replacement.type === "attached" && binding.type === "attached") {
+    await replacement.ready;
+    const env: Record<string, string> = Object.create(null);
+    for (const [name, value] of Object.entries(answer.env)) if (value !== undefined) env[name] = value;
+    binding.link.send({ type: "restart", args: answer.args, env });
+    await drop(tree, binding.link);
   }
 }
 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
-  const tree: Tree = { binding, env, cwd, argv: raw, admission: rpcAdmission(), teardowns: [], exits: [], values: [], stopping: false };
+  const tree: Tree = { binding, env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
+    bindCall(signal) { owners.set(signal, tree); } };
   trees.add(tree);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };
   if (binding.type === "attached") binding.link.onEnd(() => stop("shutdown"));
-  if (tree.stopping) return;
+  const stopping = () => tree.state.type !== "running";
+  if (stopping()) return;
   try {
-    const parsed = parse(inits.map(({ spec }) => spec), presentation === "app" ? raw : binding.type === "own" && binding.browser ? ["--ko-browser"] : [], binding.type);
+    const parsed = parse(inits.map(({ spec }) => spec), presentation === "app" ? raw : binding.type === "own" && binding.browser ? ["--ko-browser"] : []);
     if (parsed.type === "help") {
-      tree.stopping = true;
+      tree.state = { type: "stopping", reason: "shutdown" };
       stopIfLast();
       await finish(tree, 0, "", `${parsed.text}\n`);
       return;
@@ -201,46 +233,51 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       return { run, taken };
     });
     tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
-      admission: tree.admission.wait, tree, env });
+      tree, env, cwd });
     const view = await tree.view;
     if (binding.type === "own") {
       view.on("end", () => stop("shutdown"));
       if (view.ended) stop("shutdown");
-      if (tree.stopping) return;
+      if (stopping()) return;
       if (view.url) {
         await view.show();
-        if (tree.stopping) return;
+        if (stopping()) return;
         process.stdout.write(`${view.url}\n`);
       }
     }
-    if (tree.stopping) return;
-    const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env, cwd: tree.cwd, stop,
+    if (stopping()) return;
+    const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env, cwd, stop,
+      pid: binding.type === "own" ? process.pid : binding.pid,
       tty: binding.type === "own" ? !!process.stdout.isTTY : view.surface?.type === "terminal",
       write: binding.type === "own" ? text => { process.stdout.write(text); } : data => binding.link.send({ type: "output", data }) };
-    let answer: Lifecycle["restart"];
     for (const [i, init] of prepared.entries()) {
-      const lifecycle = await init.run(parsed.args[i] as never, { ...ctx, taken: init.taken });
-      if (tree.stopping) return;
-      if (lifecycle?.restart) {
-        if (answer) throw new Error("A restart callback is already registered");
-        answer = lifecycle.restart;
-      }
-      if (lifecycle?.stop) tree.teardowns.push(lifecycle.stop);
-      if (lifecycle?.exit) tree.exits.push(lifecycle.exit);
-      tree.values[i] = lifecycle?.value;
+      tree.pending = Promise.resolve().then(async () => {
+        const result = await init.run(parsed.args[i] as never, { ...ctx, taken: init.taken });
+        if (tree.state.type === "expired") {
+          try { void Promise.resolve(result?.stop?.(tree.state.reason)).catch(report); }
+          catch (error) { report(error); }
+          invoke(result?.exit);
+          return;
+        }
+        if (result?.restart && tree.results.some(result => result.restart)) throw new Error("A restart callback is already registered");
+        tree.results.push(result ?? {});
+      });
+      try { await tree.pending; } finally { tree.pending = undefined; }
+      if (stopping()) return;
     }
-    tree.restart = answer;
     tree.admission.ready();
   } catch (error) {
-    if (!tree.stopping) await fell(tree, { reason: "failed", code: code(error), message: message(error) });
+    if (!stopping()) await fell(tree, { reason: "failed", code: code(error), message: message(error) });
   }
 }
 
 export async function start(raw = process.argv.slice(2), presentation: "app" | "placeholder" = "app"): Promise<void> {
   registering = false;
-  const end = raw.indexOf("--");
-  const path = raw.slice(0, end === -1 ? raw.length : end).find(word => word.startsWith("--ko-host="))?.slice("--ko-host=".length);
-  process.on("exit", () => { for (const tree of trees) for (const exit of tree.exits) exit(); });
+  const path = raw[0]?.match(/^--ko-host=(.+)$/s)?.[1];
+  process.stdout.on("error", () => {});
+  process.stderr.on("error", () => {});
+  process.on("uncaughtException", fault);
+  process.on("exit", () => { for (const tree of trees) for (const result of tree.results) invoke(result.exit); });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (stopListening) {
@@ -251,8 +288,7 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
     });
   }
   if (path !== undefined) {
-    process.on("uncaughtException", fault);
-    stopListening = host(path, (link, args, env, cwd) => { void grow({ type: "attached", link }, args, env, cwd); }, () => {
+    stopListening = host(path, (link, args, env, cwd, pid) => { void grow({ type: "attached", link, pid }, args, env, cwd); }, () => {
       void stopListening?.().then(() => process.exit(0));
     });
   } else await grow({ type: "own", browser: usesBrowser(raw) }, raw, process.env, process.cwd(), presentation);

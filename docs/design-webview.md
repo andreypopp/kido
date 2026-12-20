@@ -62,7 +62,11 @@ floats, `parent`, variables, messages, status records, the pane
 token, the serve stream and the proxy route. Its first user is koa
 (design.md, "Starting a koa agent"). `ko:app` builds page
 programs whose page calls Node functions over plain HTTP
-(design-node-app.md).
+(design-node-app.md). For a shared app, such as an installed koa, the
+page program that the coordinator supervises is the stub `ko webview
+attach` (protocol.md, section 16); the lifetime pipe ends the stub,
+and the closed connection ends the pane's tree in the session's
+host. The budgets and `MAX_IN_FLIGHT` stay for each pane.
 
 **The command decides the surface.** `Command` in
 `ko_wire/src/protocol.rs` names the cases, and `birth` in

@@ -24,13 +24,14 @@ export function remote(link: Link): Remote {
   };
 }
 
-export function host(path: string, attach: (link: Link, args: string[], env: NodeJS.ProcessEnv, cwd: string) => void, idle: () => void) {
+export function host(path: string, attach: (link: Link, args: string[], env: NodeJS.ProcessEnv, cwd: string, pid: number) => void, idle: () => void) {
   let first = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pendingLinks = new Set<Socket>();
   const listener = createServer(socket => {
     pendingLinks.add(socket);
-    let pending = Buffer.alloc(0);
+    const pending: Buffer[] = [];
+    let pendingBytes = 0;
     let attached = false, ended = false;
     let status: Parameters<Link["onStatus"]>[0] | undefined;
     const endings: (() => void)[] = [];
@@ -61,24 +62,27 @@ export function host(path: string, attach: (link: Link, args: string[], env: Nod
       for (let from = 0; from < chunk.length;) {
         const newline = chunk.indexOf(10, from);
         const part = chunk.subarray(from, newline < 0 ? chunk.length : newline);
-        if (pending.length + part.length >= maxLine) { socket.destroy(); return; }
-        pending = Buffer.concat([pending, part]);
+        pendingBytes += part.length;
+        if (pendingBytes >= maxLine) { socket.destroy(); return; }
+        pending.push(part);
         if (newline < 0) return;
         let record: Stub;
-        try { record = JSON.parse(pending.toString("utf8")); }
+        try { record = JSON.parse(Buffer.concat(pending, pendingBytes).toString("utf8")); }
         catch { socket.destroy(); return; }
-        pending = Buffer.alloc(0);
+        pending.length = 0;
+        pendingBytes = 0;
         from = newline + 1;
         if (!record || typeof record !== "object") { socket.destroy(); return; }
         if (!attached) {
           if (record.type !== "attach" || !Array.isArray(record.args) || !record.args.every(arg => typeof arg === "string")
+            || !Number.isInteger(record.pid) || record.pid <= 0 || record.pid > 0xffff_ffff
             || typeof record.cwd !== "string" || !record.env || typeof record.env !== "object" || Array.isArray(record.env)
             || !Object.values(record.env).every(value => typeof value === "string")) { socket.destroy(); return; }
           attached = true;
           pendingLinks.delete(socket);
           first = true;
           clearTimeout(timer);
-          attach(link, record.args, record.env, record.cwd);
+          attach(link, record.args, record.env, record.cwd, record.pid);
         } else if (record.type === "surface" || record.type === "supported") status?.(record);
         else { socket.destroy(); return; }
       }

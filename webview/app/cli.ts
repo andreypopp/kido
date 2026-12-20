@@ -42,7 +42,7 @@ function parseArgs([command, page, ...options]: string[]) {
     } else if (flag === "--ko-shared") {
       if (vars) throw new UsageError(usage);
       vars = inline === undefined ? [] : inline.split(",");
-      if (!vars.every(value => /^[A-Z_][A-Z0-9_]*$/.test(value))) throw new UsageError(usage);
+      if (!vars.every(value => /^[A-Z_][A-Z0-9_]*$/.test(value) && !["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"].includes(value))) throw new UsageError(usage);
     } else if (flag === "--ko-host-file") {
       if (!inline) throw new UsageError(usage);
       hostFiles.push(resolve(inline));

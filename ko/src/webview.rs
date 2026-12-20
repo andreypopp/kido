@@ -28,6 +28,16 @@ enum WebviewCommand {
         /// The app's part of the shared program's key.
         #[arg(long, value_name = "KEY")]
         key: String,
+        /// A variable of the stub's environment that the shared program also gets.
+        #[arg(long = "host-env", value_name = "NAME", value_parser = |name: &str| {
+            match name {
+                "PATH" | "KO_PANE" | "KO_PANE_TOKEN" | "KO_SOCKET" => {
+                    Err(format!("{name} cannot be passed to the shared program"))
+                }
+                _ => Ok(name.to_owned()),
+            }
+        })]
+        host_env: Vec<String>,
         /// The app's launcher: a name on PATH or an absolute path.
         #[arg(long, value_name = "NAME")]
         program: String,
@@ -55,7 +65,12 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
                 .write_all(&encode(&Command::Enter(checked)))
         }
         WebviewCommand::Leave => io::stdout().lock().write_all(&encode(&Command::Leave)),
-        WebviewCommand::Attach { key, program, args } => {
+        WebviewCommand::Attach {
+            key,
+            host_env,
+            program,
+            args,
+        } => {
             let target = crate::target(server);
             let Some(caller) = target.caller else {
                 let _ = crate::fail("webview attach", "requires a pane identity");
@@ -69,6 +84,7 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
                 dir: target.dir,
                 caller,
                 key,
+                host_env,
                 program,
                 args,
                 cwd,
@@ -83,7 +99,14 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
                 terminal: io::stdout().is_terminal(),
             };
             return match ko_shell::attach::run(&attach) {
-                Ok(code) => ExitCode::from(code),
+                Ok(exit) => {
+                    if !exit.message.is_empty()
+                        && let Err(error) = writeln!(io::stderr().lock(), "{}", exit.message)
+                    {
+                        return crate::fail("webview attach", error);
+                    }
+                    ExitCode::from(exit.code)
+                }
                 Err(error) => crate::fail("webview attach", error),
             };
         }
@@ -105,5 +128,30 @@ pub(crate) fn run(args: WebviewArgs, server: Option<PathBuf>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => crate::fail("webview", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Parser, error::ErrorKind};
+
+    #[test]
+    fn attach_rejects_reserved_host_env_names() {
+        for name in ["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"] {
+            let error = crate::Cli::try_parse_from([
+                "ko",
+                "webview",
+                "attach",
+                "--key",
+                "test",
+                "--host-env",
+                name,
+                "--program",
+                "example",
+            ])
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ValueValidation);
+            assert!(error.to_string().contains(name));
+        }
     }
 }

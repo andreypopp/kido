@@ -3,18 +3,14 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { components } from "../ko-api.d.ts";
-import { buildId, fakeBrowserPath } from "./app-fixture.ts";
+import { buildId, fakeBrowserPath, stub } from "./app-fixture.ts";
 import { upload } from "./client.ts";
 
-type Stub = components["schemas"]["AttachStub"];
-type Host = components["schemas"]["AttachHost"];
 const exec = promisify(execFile);
 
 test("a shared shelf launcher and host serve independent trees", { timeout: 35000 }, async t => {
@@ -27,8 +23,8 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   await writeFile(join(dir, "ko"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
   const env = { PATH: `${dir}/bin:${dir}:${fakeBrowserPath(dir)}`, HOME: dir, TMPDIR: dir, SHELF_KEY: "v", KO_PANE: "pane_1" };
   assert.deepEqual((await exec(launcher, ["x"], { env, timeout: 5000 })).stdout.trim().split("\n"),
-    ["webview", "attach", "--key", `${hash}:SHELF_KEY=v`, "--program", "shelf", "--", "x"]);
-  for (const [args, pane] of [[[], undefined], [["--ko-browser"], env.KO_PANE]] as const) {
+    ["webview", "attach", "--key", `${hash}:SHELF_KEY=v`, "--host-env", "SHELF_KEY", "--program", "shelf", "--", "x"]);
+  await Promise.all(([ [[], undefined], [["--ko-browser"], env.KO_PANE] ] as const).map(async ([args, pane]) => {
     const child = spawn(launcher, [...args], { cwd: dir, env: { ...env, KO_PANE: pane }, stdio: ["ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
     t.after(async () => { child.kill(); await closed; });
@@ -37,9 +33,9 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     assert.match(url, /^http:\/\/127\.0\.0\.1:/);
     child.kill();
     assert.deepEqual(await closed, [0, null]);
-  }
+  }));
   async function boot() {
-    const child = spawn(launcher, [`--ko-host=${socket}`], { env, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(launcher, [`--ko-host=${socket}`], { env: { ...env, PATH: fakeBrowserPath(dir) }, stdio: ["ignore", "ignore", "pipe"] });
     const closed = once(child, "close");
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", part => { stderr += part; });
@@ -52,24 +48,13 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
       await setTimeout(10);
     }
   }
+  let nextPid = 100;
   async function link(name: string, args: string[] = []) {
-    const conn = connect(socket);
-    t.after(() => { conn.destroy(); });
-    const closed = once(conn, "close");
-    const lines = createInterface({ input: conn })[Symbol.asyncIterator]();
-    const send = (record: Stub) => conn.write(JSON.stringify(record) + "\n");
-    const read = async (): Promise<Host | undefined> => {
-      const timeout = new AbortController();
-      try {
-        return await Promise.race([lines.next().then(result => result.done ? undefined : JSON.parse(result.value)),
-          setTimeout(5000, undefined, { signal: timeout.signal }).then(() => { throw Error(`No record for ${name}`); })]);
-      } finally { timeout.abort(); }
-    };
+    const pid = ++nextPid;
     const facts = { SHELF_DIR: `images-${name}`, LABEL: name };
     const cwd = join(dir, name);
     await mkdir(cwd, { recursive: true });
-    send({ type: "attach", args, cwd, env: facts });
-    return { facts, args, closed, close: () => conn.end(), read, send };
+    return { facts, args, pid, ...stub(t, socket, { args, cwd, env: facts, pid }) };
   }
   async function rpc(socketPath: string, path: string, init?: RequestInit): Promise<Response> {
     const body = init?.body == null ? undefined : Buffer.from(await new Response(init.body).arrayBuffer());
@@ -84,7 +69,6 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
       req.on("error", reject).end(body);
     });
   }
-  let build = "";
   async function tree(name: string, args: string[] = []) {
     const stub = await link(name, args);
     const ready = await stub.read();
@@ -94,15 +78,17 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     stub.send({ type: "supported", supported: true });
     const page = await rpc(ready.path, "/");
     assert.equal(page.status, 200);
-    build = buildId(await page.text());
-    return { ...stub, path: ready.path, call: (name: string) => rpc(ready.path, `/@rpc/${module}/${name}`, {
+    const build = buildId(await page.text());
+    return { ...stub, build, path: ready.path, call: (name: string) => rpc(ready.path, `/@rpc/${module}/${name}`, {
       method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, body: "[]",
     }) };
   }
   const host = await boot();
-  const first = await tree("first"), second = await tree("second", ["--"]);
+  const [first, second] = await Promise.all([tree("first"), tree("second", ["--"])]);
+  assert.equal(await (await first.call("pid")).json(), first.pid);
+  assert.equal(await (await second.call("pid")).json(), second.pid);
   const fetchMock = t.mock.method(globalThis, "fetch", (path: string, init?: RequestInit) => rpc(first.path, path, init));
-  Object.defineProperty(globalThis, "__APP_BUILD__", { configurable: true, value: build });
+  Object.defineProperty(globalThis, "__APP_BUILD__", { configurable: true, value: first.build });
   t.after(() => Reflect.deleteProperty(globalThis, "__APP_BUILD__"));
   const { id } = await upload(module, "add", [0])(new File(["shelf image"], "one.png", { type: "image/png" })) as { id: string };
   fetchMock.mock.restore();
@@ -137,11 +123,15 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   }
   assert.deepEqual(await host.closed, [0, null], host.stderr());
   const failing = await boot();
-  const a = await tree("first"), b = await tree("second");
+  const [a, b] = await Promise.all([tree("first"), tree("second")]);
+  assert.equal(await (await b.call("pid")).json(), b.pid);
   await a.call("fault").catch(() => undefined);
   assert.deepEqual(await Promise.all([a.read(), b.read()]), [undefined, undefined]);
   assert.deepEqual(await failing.closed, [1, null]);
-  assert.match(failing.stderr(), /Error: .*\n\s+at /);
+  assert.match(failing.stderr(), /Error: Shelf host fault\n\s+at /);
+  for (const name of ["first", "second"]) {
+    await assert.rejects(stat(join(dir, name, `images-${name}`, "fault")), { code: "ENOENT" });
+  }
   const last = await boot();
   const only = await tree("first");
   only.close();

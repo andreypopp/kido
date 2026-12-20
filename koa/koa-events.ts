@@ -1,6 +1,6 @@
 "use server";
 
-import { program } from "./koa-program.ts";
+import { program } from "./koa-main.ts";
 import { queueFeed } from "./koa-feed.ts";
 import { encoded } from "../webview/app/server.ts";
 import type { FeedCursor, PageRecord } from "./koa-records.ts";

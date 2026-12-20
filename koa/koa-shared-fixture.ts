@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { request, type IncomingMessage } from 'node:http';
+import { join, resolve } from 'node:path';
+import { stub } from '../webview/app/app-fixture.ts';
+import type { Surface } from '../webview/index.ts';
+import { ofType, pollUntil, selfPane, sse } from './koa-agent-fixture.ts';
+import { buildId, share } from './koa-build-fixture.ts';
+import { startProvider, writeAgentDir, type Reply } from './koa-fake-provider.ts';
+import { apiCalls, eventsUrl, linkFakeKo, realPi, stopChild, writeSession, type After } from './koa-program-fixture.ts';
+import { newTopicId, type TopicId } from './records.ts';
+
+export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string) => Promise<Record<string, string>>) {
+  const hooks: (() => unknown)[] = [];
+  t.after(async () => { for (const close of hooks.reverse()) await close(); });
+  const scope: After = { after: hook => { hooks.push(hook); } };
+  const dir = await mkdtemp('/tmp/koa-shared-');
+  scope.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  const provider = await startProvider(replies);
+  scope.after(() => provider.close());
+  const agentDir = join(dir, 'agent'), home = join(dir, 'home'), socket = join(dir, 'host.sock');
+  await mkdir(home);
+  await linkFakeKo(dir);
+  await writeAgentDir(agentDir, provider.baseUrl, { koa: { topics: { model: 'off' } } });
+  const panes = join(dir, 'panes.json');
+  await writeFile(panes, JSON.stringify(Array.from({ length: count }, (_, i) => selfPane({ id: `pane_${i + 1}` }))));
+  const tools = `${resolve(share, '../../bin')}:${process.env.PATH ?? ''}`;
+  let next = 0;
+  const env = { HOME: home, TMPDIR: dir, PATH: `${dir}:${tools}`, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', ...await setup?.(dir) };
+  const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${socket}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+  const closed = once(child, 'close');
+  scope.after(() => stopChild(child, closed));
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+  await pollUntil(async () => {
+    if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
+    return (await stat(socket).catch(() => undefined))?.isSocket() === true;
+  }, 5000, 'shared host to listen');
+  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean } = {}) {
+    const slot = join(dir, `tree-${++next}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');
+    await mkdir(cwd, { recursive: true });
+    await mkdir(sessions);
+    const name = `agent-${index}`, sessionFile = await writeSession(cwd, sessions, 1, name);
+    const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + next;
+    const api = join(slot, 'api');
+    const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
+    const link = stub(scope, socket, { args: ['--pi', realPi, `--session=${sessionFile}`, ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
+      env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
+        PI_CODING_AGENT_SESSION_DIR: sessions, ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
+    const record = await link.read();
+    if (record?.type !== 'socket') throw Error(`Shared host did not send a socket: ${JSON.stringify(record)}\n${stderr}`);
+    const socketPath = record.path;
+    const surface: Surface = options.terminal ? { type: 'terminal' } : { type: 'page', serving: true, page: { path: '/' } };
+    link.send({ type: 'surface', surface });
+    link.send({ type: 'supported', supported: true });
+    const send = (target: string, args?: object[]) => new Promise<IncomingMessage>((resolve, reject) => {
+      const body = args && Buffer.from(JSON.stringify(args));
+      const req = request({ socketPath, path: target, method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(15000), headers: {
+        ...(body ? { 'Content-Type': 'application/json', 'Content-Length': body.length, 'X-App-Build': buildId() } : {}),
+      } }, resolve);
+      req.on('error', reject).end(body);
+    });
+    const feed = await send(eventsUrl('/', null));
+    scope.after(() => { feed.destroy(); });
+    assert.equal(feed.statusCode, 200);
+    const stream = sse(feed);
+    if (options.start !== false) await stream.until(ofType('state', record => record.life.type === 'ready'));
+    const topic = options.topic ?? newTopicId();
+    const call = async (endpoint: string, body: object = {}) => {
+      const res = await send(`/@rpc/koa-api/${endpoint}`, [{ sessionId: stream.state.records.findLast(record => record.type === 'state')?.sessionId, ...(endpoint === 'prompt' ? { topic } : {}), ...body }]);
+      let text = '';
+      for await (const chunk of res) text += chunk;
+      return { status: res.statusCode, text };
+    };
+    return { ...link, pane, token, pid, cwd, sessions, sessionFile, resumeToken, ...stream, call,
+      api: () => apiCalls(api) };
+  }
+  return { dir, socket, provider, child, closed, stderr: () => stderr, attach };
+}

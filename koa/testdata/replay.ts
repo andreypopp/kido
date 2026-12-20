@@ -17,7 +17,7 @@ const respond = (response: ServerResponse, status: number, body: string, type = 
 import { fileBlob } from '../koa-file.ts';
 import { stepFileAt } from '../koa-editor.ts';
 import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
-import { findOnPath } from "../runtime-exec.ts";
+import { findOnPath } from "../../webview/app/path.ts";
 import { errorText, isRecord } from "../text.ts";
 import { calls } from "../koa-calls.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";

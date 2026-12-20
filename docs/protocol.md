@@ -1895,6 +1895,40 @@ closes keeps its queue until the queue drains or `READ_TIMEOUT`
 `ko_client/src/webview.rs`, over the response reader of
 `ko_wire/src/http/response.rs`.
 
+**`ko webview attach --key KEY --program NAME -- ARGS`**
+(`ko_shell/src/attach.rs`) is the same forward for a program that
+the panes of one session share (design-node-app.md, "The shared
+host"). ko reads neither KEY nor ARGS. The stub reads its session
+from `GET /layout`. The name of the host's socket is a hash of the
+server's directory, that session and KEY, in the private directory
+`$XDG_RUNTIME_DIR/ko-app`, or `/tmp/ko-app-UID` when that variable is
+not absolute, beside the host's lock and log. Under the lock, the
+stub connects. When no host listens, it starts `ko shell -- NAME
+--ko-host=SOCKET` in its own session and process group, in `HOME`,
+with no stdin and its output in the log. The host's environment is
+the login allow-list of `host_env` and each variable that
+`--host-env` names. The pane's identity is never in it, and ko
+refuses `--host-env` of `PATH` or a `KO_` identity variable. ko never
+signals the host. Then the stub sends the records of `AttachStub`
+and reads those of `AttachHost` (`ko_wire/src/protocol/webview.rs`),
+one JSON record on each line, of at most `ATTACH_LINE_MAX` bytes.
+The `attach` record carries the pane's token, so the token is in no
+argv and no file, and the stub's pid, which owns the pane's OSC 7577
+report. The host answers with the socket of the pane's private
+listener, and the stub opens the serve stream to it and relays its
+status lines. `show` and `hide` write the escapes in a terminal pane
+only; `output` goes to stdout. `exit` ends the stub with its code and
+message. `restart` replaces the stub with NAME, whose arguments and
+*whole* environment the record gives. The end of stdin in a page
+pane, or a signal in a terminal pane, ends the stub with 0. The
+closed connection is the end of the pane's tree in the host. A
+connection that ends before any record of the host is a host that
+was ending when the stub came: the stub connects or starts a host
+once more, within the same start deadline. A connection that ends
+after the host answered, with no `exit` or `restart`, is a host that
+died: the stub exits 1 with the tail of the host's log. The stub exits 6 without a
+pane identity, and 1 when it cannot start or reach the host.
+
 ## 17. OSC 7577: a program's resume command
 
 ko implements [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume),

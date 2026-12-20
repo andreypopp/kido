@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { on } from "node:events";
-import { createWriteStream, openAsBlob, watch } from "node:fs";
+import { createWriteStream, openAsBlob, watch, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,11 +10,15 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { onInit, restart, type Upload } from "ko:app";
 
-const shelf = onInit(async (_args, { env, cwd }) => {
+const shelf = onInit(async (_args, { env, cwd, pid }) => {
   const configured = env.SHELF_DIR;
   const dir = configured ? resolve(cwd, configured) : await mkdtemp(join(tmpdir(), "kido-shelf-"));
   if (configured) await mkdir(dir, { recursive: true });
-  return { value: { dir }, stop: () => { if (!configured) return rm(dir, { recursive: true, force: true }); } };
+  return {
+    value: { dir, pid },
+    stop: () => { if (!configured) return rm(dir, { recursive: true, force: true }); },
+    fault: () => writeFileSync(join(dir, "fault"), "fault"),
+  };
 });
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const imageType = /^image\/(?:png|jpeg|gif|webp|avif)$/;
@@ -94,6 +98,8 @@ export async function reopen(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   restart();
 }
+
+export async function pid(signal: AbortSignal): Promise<number> { return shelf(signal).pid; }
 
 export async function fault(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();

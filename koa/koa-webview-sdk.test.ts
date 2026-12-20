@@ -173,7 +173,7 @@ test("browser close does not wait for an opener", { timeout: 15000 }, async () =
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("webview SDK uses the supplied pane environment and lifetime", { timeout: 5000 }, async () => {
+test("webview SDK uses the supplied pane environment", { timeout: 5000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "webview-pane-"));
   const ko = join(dir, "ko");
   const log = join(dir, "calls");
@@ -188,11 +188,9 @@ exec /bin/cat >/dev/null
     import assert from "node:assert/strict";
     import { readFileSync } from "node:fs";
     import { createServer } from "node:http";
-    import { PassThrough } from "node:stream";
     import { webview } from ${JSON.stringify(new URL("../webview/index.ts", import.meta.url).href)};
-    const lifetime = new PassThrough();
     const server = createServer();
-    const view = await webview(server, { ko: process.env.KO_TEST_BIN, env: { ...process.env, KO_PANE: "pane_9" }, lifetime });
+    const view = await webview(server, { ko: process.env.KO_TEST_BIN, env: { ...process.env, KO_PANE: "pane_9" } });
     try {
       assert.ok(view);
       assert.equal(view.surface.type, "page");
@@ -201,11 +199,6 @@ exec /bin/cat >/dev/null
       const deadline = Date.now() + 2000;
       while (log().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
       assert.deepEqual(log(), ["pane_9 webview serve --socket " + server.address(), "pane_9 api --stream /panes/pane_9/messages"]);
-      assert.equal(view.ended, false);
-      const ended = new Promise(resolve => view.on("end", resolve));
-      lifetime.end();
-      await ended;
-      assert.equal(process.stdin.readableEnded, false);
     } finally { await view?.close(); }
   `;
   try {

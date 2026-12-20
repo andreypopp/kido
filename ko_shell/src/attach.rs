@@ -1,7 +1,7 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use std::fmt::{self, Write as _};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ko_client::api;
 use ko_client::webview::{Serve, Step};
 use ko_client::wire::Caller;
+use ko_client::{api, launch};
 use ko_pane_wire::webview::{Command as Escape, encode};
 use ko_sys::event::{Events, Interest, Mode, Poll};
 use ko_sys::fd::{self, Queue};
@@ -23,7 +23,7 @@ use ko_sys::spawn::{self, Env};
 use ko_sys::{retry::retry, sock};
 use ko_wire::api::Route;
 use ko_wire::ids::SessionId;
-use ko_wire::protocol::webview::{ATTACH_LINE_MAX, AttachHost, AttachStub, ServeOut};
+use ko_wire::protocol::webview::{ATTACH_LINE_MAX, AttachHost, AttachStub};
 use ko_wire::protocol::{self, LayoutPanes, Surface};
 use sha2::{Digest, Sha256};
 
@@ -34,6 +34,7 @@ pub struct Attach {
     pub dir: PathBuf,
     pub caller: Caller,
     pub key: String,
+    pub host_env: Vec<String>,
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -44,6 +45,12 @@ pub struct Attach {
     pub terminal: bool,
 }
 
+#[derive(Debug, Default)]
+pub struct Exit {
+    pub code: u8,
+    pub message: String,
+}
+
 #[derive(Debug)]
 pub enum Failure {
     Layout(String),
@@ -51,6 +58,7 @@ pub enum Failure {
     NotPrivate(PathBuf),
     Start(String),
     Peer,
+    Admission(String),
     HostDied(String),
     Record(String),
     Restart(io::Error),
@@ -69,6 +77,7 @@ impl fmt::Display for Failure {
             ),
             Self::Start(log) => write!(out, "the shared program did not start{log}"),
             Self::Peer => out.write_str("the shared program is not owned by this user"),
+            Self::Admission(log) => write!(out, "the shared program ended before admission{log}"),
             Self::HostDied(log) => {
                 write!(out, "the shared program ended without an exit record{log}")
             }
@@ -116,7 +125,7 @@ fn log_tail(file: &File) -> String {
     }
 }
 
-fn host_env(stub: &[(String, String)]) -> Vec<Vec<u8>> {
+fn host_env(stub: &[(String, String)], names: &[String]) -> Vec<Vec<u8>> {
     const PATH: &[u8] = b"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     stub.iter()
         .filter(|(key, _)| {
@@ -134,6 +143,7 @@ fn host_env(stub: &[(String, String)]) -> Vec<Vec<u8>> {
                     | "KO_RUNTIME"
             ) || key.starts_with("LC_")
                 || key.starts_with("XDG_")
+                || names.contains(key)
         })
         .map(|(key, value)| format!("{key}={value}").into_bytes())
         .chain(std::iter::once(PATH.to_vec()))
@@ -156,18 +166,12 @@ fn retry_before(deadline: Instant) -> bool {
     Instant::now() < deadline
 }
 
-fn start_deadline(start: Duration) -> io::Result<Instant> {
-    Instant::now()
-        .checked_add(start)
-        .ok_or_else(|| io::Error::other("the start deadline overflowed"))
-}
-
 fn connect(
     attach: &Attach,
     socket: &Path,
     lock: &Path,
     log: &Path,
-    start: Duration,
+    deadline: Instant,
 ) -> Result<Connected, Failure> {
     if socket.as_os_str().len() > sock::SUN_PATH_MAX {
         return Err(io::Error::new(
@@ -176,28 +180,7 @@ fn connect(
         )
         .into());
     }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(lock)?;
-    let deadline = start_deadline(start)?;
-    loop {
-        let acquired = retry(|| match lock.try_lock() {
-            Ok(()) => Ok(true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(error)) => Err(error),
-        })?;
-        if acquired {
-            break;
-        }
-        if !retry_before(deadline) {
-            return Err(
-                io::Error::new(io::ErrorKind::TimedOut, "shared program start lock").into(),
-            );
-        }
-    }
+    let _lock = launch::lock(lock, deadline, Duration::from_millis(20))?;
     loop {
         match sock::connect_nonblocking(socket) {
             Ok(stream) => {
@@ -209,11 +192,7 @@ fn connect(
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => break,
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                match fs::remove_file(socket) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
+                launch::remove_stale(socket, &error)?;
                 break;
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -238,7 +217,7 @@ fn connect(
         .mode(0o600)
         .open(&staging)?;
     fs::rename(staging, log)?;
-    let env = host_env(&attach.env);
+    let env = host_env(&attach.env, &attach.host_env);
     let socket_arg = socket
         .to_str()
         .ok_or_else(|| io::Error::other("the shared socket path is not UTF-8"))?;
@@ -255,7 +234,6 @@ fn connect(
         Env::Only(&env),
         Some(&attach.home),
     )?;
-    let deadline = start_deadline(start)?;
     loop {
         match sock::connect_nonblocking(socket) {
             Ok(stream) => {
@@ -285,12 +263,14 @@ fn connect(
     Err(Failure::Start(log_tail(&output)))
 }
 
-fn reap(child: &mut Option<Program>) -> io::Result<()> {
-    if let Some(program) = child.as_ref()
-        && program.peek_exit()?.is_some()
-        && let Some(program) = child.take()
-    {
-        program.reap()?;
+fn reap(children: &mut Vec<Program>) -> io::Result<()> {
+    let mut at = 0;
+    while let Some(program) = children.get(at) {
+        if program.peek_exit()?.is_some() {
+            children.swap_remove(at).reap()?;
+        } else {
+            at = at.saturating_add(1);
+        }
     }
     Ok(())
 }
@@ -329,28 +309,36 @@ fn flush_control(
     }
 }
 
-pub fn run(attach: &Attach) -> Result<u8, Failure> {
-    let response = api::get(
-        &attach.dir,
-        Some(attach.caller.clone()),
-        &Route::GetLayout {},
-    )
-    .map_err(|error| Failure::Layout(api::describe(&attach.dir, api::ReplyError::Server(error))))?;
-    if response.status != 200 {
-        return Err(Failure::Layout(format!(
-            "GET /layout answered {}",
-            response.status
-        )));
-    }
-    let layout: LayoutPanes =
-        protocol::decode(&response.body).map_err(|error| Failure::Layout(error.to_string()))?;
-    let session = layout
-        .snapshot
-        .layout
-        .open_sessions()
-        .find(|session| session.panes().contains(&attach.caller.pane))
-        .ok_or(Failure::NoSession)?
-        .id;
+pub fn run(attach: &Attach) -> Result<Exit, Failure> {
+    let (session, page) = {
+        let response = api::get(
+            &attach.dir,
+            Some(attach.caller.clone()),
+            &Route::GetLayout {},
+        )
+        .map_err(|error| {
+            Failure::Layout(api::describe(&attach.dir, api::ReplyError::Server(error)))
+        })?;
+        if response.status != 200 {
+            return Err(Failure::Layout(format!(
+                "GET /layout answered {}",
+                response.status
+            )));
+        }
+        let layout: LayoutPanes =
+            protocol::decode(&response.body).map_err(|error| Failure::Layout(error.to_string()))?;
+        let (session, _) = layout
+            .snapshot
+            .layout
+            .locate(attach.caller.pane)
+            .ok_or(Failure::NoSession)?;
+        let pane = layout
+            .panes
+            .iter()
+            .find(|pane| pane.row.id == attach.caller.pane)
+            .ok_or(Failure::NoSession)?;
+        (session.id, matches!(pane.row.surface, Surface::Page { .. }))
+    };
     let dir = user_dir("ko-app", attach.xdg_runtime_dir.as_deref(), sock::uid());
     fs::DirBuilder::new()
         .recursive(true)
@@ -360,23 +348,40 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
         return Err(Failure::NotPrivate(dir));
     }
     let stem = dir.join(name(&attach.dir.canonicalize()?, session, &attach.key));
+    let socket = stem.with_extension("sock");
+    let lock = stem.with_extension("lock");
     let log = stem.with_extension("log");
-    let Connected {
-        stream,
-        log,
-        mut child,
-    } = connect(
-        attach,
-        &stem.with_extension("sock"),
-        &stem.with_extension("lock"),
-        &log,
-        Duration::from_secs(10),
-    )?;
-    if sock::peer_uid(stream.as_fd())? != sock::uid() {
-        return Err(Failure::Peer);
-    }
     let signals = Signals::install(&[Signal::Term, Signal::Int, Signal::Hup, Signal::Child])?;
-    reap(&mut child)?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .ok_or_else(|| io::Error::other("the start deadline overflowed"))?;
+    let mut retry = true;
+    let mut children = Vec::new();
+    loop {
+        let Connected { stream, log, child } = connect(attach, &socket, &lock, &log, deadline)?;
+        if sock::peer_uid(stream.as_fd())? != sock::uid() {
+            return Err(Failure::Peer);
+        }
+        children.extend(child);
+        if let Some(exit) = relay(attach, &stream, &log, &mut children, &signals, page)? {
+            return Ok(exit);
+        }
+        if !retry || Instant::now() >= deadline {
+            return Err(Failure::Admission(log_tail(&log)));
+        }
+        retry = false;
+    }
+}
+
+fn relay(
+    attach: &Attach,
+    stream: &UnixStream,
+    log: &File,
+    children: &mut Vec<Program>,
+    signals: &Signals,
+    page: bool,
+) -> Result<Option<Exit>, Failure> {
+    reap(children)?;
     let mut queue = Queue::default();
     enqueue(
         &mut queue,
@@ -388,6 +393,7 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                 .ok_or_else(|| io::Error::other("the launch directory is not UTF-8"))?
                 .to_owned(),
             env: attach.env.iter().cloned().collect(),
+            pid: std::process::id(),
         },
     )?;
     let mut queue = Some(queue);
@@ -395,38 +401,25 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
     let signal = poll.watch(signals.fd(), Interest::Read);
     let control = poll.watch(stream.as_fd(), Interest::ReadWrite);
     let stdin = io::stdin();
-    let input = layout
-        .panes
-        .iter()
-        .find(|pane| pane.row.id == attach.caller.pane)
-        .map(|pane| &pane.row.surface)
-        .ok_or(Failure::NoSession)
-        .map(|surface| {
-            matches!(surface, Surface::Page { .. })
-                .then(|| poll.watch(stdin.as_fd(), Interest::Read))
-        })?;
+    let input = page.then(|| poll.watch(stdin.as_fd(), Interest::Read));
     let mut events = Events::default();
     let mut pending = Vec::new();
     let mut line = Vec::new();
     let mut serve: Option<Serve> = None;
     let mut shown = false;
+    let mut answered = false;
     let mut out = io::stdout().lock();
-    let result = (|| -> Result<u8, Failure> {
+    let result = (|| -> Result<Option<Exit>, Failure> {
         loop {
             if let Some(serve) = &mut serve {
                 let step = serve.before(&mut poll, &mut |status| {
-                    let record = match status {
-                        ServeOut::Surface { surface } => AttachStub::Surface { surface },
-                        ServeOut::Supported { supported } => AttachStub::Supported { supported },
-                        _ => return Err(io::Error::other("unexpected serve status")),
-                    };
                     if let Some(queue) = &mut queue {
-                        enqueue(queue, &record)?;
+                        enqueue(queue, &AttachStub::Status(status))?;
                     }
                     Ok(())
                 })?;
                 if matches!(step, Step::Ended) {
-                    return Ok(0);
+                    return Ok(Some(Exit::default()));
                 }
             }
             poll.interest(
@@ -440,10 +433,10 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                     .iter()
                     .any(|signal| matches!(signal, Signal::Term | Signal::Int | Signal::Hup))
                 {
-                    return Ok(0);
+                    return Ok(Some(Exit::default()));
                 }
                 if pending.contains(&Signal::Child) {
-                    reap(&mut child)?;
+                    reap(children)?;
                 }
                 pending.clear();
             }
@@ -454,7 +447,7 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                 })
             }) && fd::read(stdin.as_fd(), &mut [0; 4096])? == 0
             {
-                return Ok(0);
+                return Ok(Some(Exit::default()));
             }
             for ready in events.ready() {
                 let ready = poll.wants(*ready);
@@ -463,8 +456,16 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                 }
                 if ready.read {
                     let mut bytes = [0; 4096];
-                    let count = match fd::read(stream.as_fd(), &mut bytes) {
-                        Ok(0) if line.is_empty() => return Err(Failure::HostDied(log_tail(&log))),
+                    let read = fd::read(stream.as_fd(), &mut bytes).or_else(|error| {
+                        if error.kind() == io::ErrorKind::ConnectionReset {
+                            Ok(0)
+                        } else {
+                            Err(error)
+                        }
+                    });
+                    let count = match read {
+                        Ok(0) if line.is_empty() && !answered => return Ok(None),
+                        Ok(0) if line.is_empty() => return Err(Failure::HostDied(log_tail(log))),
                         Ok(0) => return Err(Failure::Record("incomplete line".into())),
                         Ok(count) => count,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
@@ -487,6 +488,7 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                         let record = protocol::decode::<AttachHost>(&line)
                             .map_err(|error| Failure::Record(error.to_string()))?;
                         line.clear();
+                        answered = true;
                         match record {
                             AttachHost::Socket { .. } if queue.is_none() => {}
                             AttachHost::Socket { path } if serve.is_none() => {
@@ -521,10 +523,7 @@ pub fn run(attach: &Attach) -> Result<u8, Failure> {
                                     shown = false;
                                     out.flush()?;
                                 }
-                                if !message.is_empty() {
-                                    writeln!(io::stderr().lock(), "{message}")?;
-                                }
-                                return Ok(code);
+                                return Ok(Some(Exit { code, message }));
                             }
                             AttachHost::Restart { args, env } => {
                                 return Err(Failure::Restart(
@@ -602,6 +601,7 @@ mod tests {
                 token: ko_wire::ids::PaneToken::mint().unwrap(),
             },
             key: String::new(),
+            host_env: Vec::new(),
             program: String::new(),
             args: Vec::new(),
             cwd: dir.clone(),
@@ -618,7 +618,7 @@ mod tests {
                 &socket,
                 &dir.join("host.lock"),
                 &log,
-                Duration::ZERO
+                Instant::now()
             )
             .is_ok()
         );
@@ -627,7 +627,7 @@ mod tests {
             socket.file_name().unwrap().to_str().unwrap()
         ));
         let failure =
-            connect(&attach, &long, &dir.join("host.lock"), &log, Duration::ZERO).unwrap_err();
+            connect(&attach, &long, &dir.join("host.lock"), &log, Instant::now()).unwrap_err();
         assert_eq!(
             failure.to_string(),
             format!("shared socket path exceeds {} bytes", sock::SUN_PATH_MAX)
@@ -644,15 +644,17 @@ mod tests {
             ("KO_SOCKET", "/tmp/socket"),
             ("PATH", "/venv/bin"),
             ("SECRET", "x"),
+            ("X", "named"),
             ("HOME", "/home/user"),
             ("LC_ALL", "C"),
             ("XDG_RUNTIME_DIR", "/tmp/runtime"),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()));
         assert_eq!(
-            host_env(&stub),
+            host_env(&stub, &["X".to_owned(), "MISSING".to_owned()]),
             [
-                b"HOME=/home/user".as_slice(),
+                b"X=named".as_slice(),
+                b"HOME=/home/user",
                 b"LC_ALL=C",
                 b"XDG_RUNTIME_DIR=/tmp/runtime",
                 b"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",

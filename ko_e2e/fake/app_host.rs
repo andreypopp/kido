@@ -52,7 +52,7 @@ fn reply(stream: &mut UnixStream, body: &[u8]) -> io::Result<()> {
     }
 }
 
-fn tree(mut stream: UnixStream, dir: &Path, n: usize) -> io::Result<()> {
+fn tree(mut stream: UnixStream, dir: &Path, n: usize, host_socket: &Path) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let Some(record) = next(&mut reader)? else {
         return Err(io::Error::other("expected attach record"));
@@ -61,6 +61,13 @@ fn tree(mut stream: UnixStream, dir: &Path, n: usize) -> io::Result<()> {
         return Err(io::Error::other("expected attach record"));
     };
     fs::write(dir.join(format!("attach-{n}.json")), json(&record))?;
+    if args.first().is_some_and(|arg| arg == "drop") {
+        match File::create_new(host_socket.with_extension("dropped")) {
+            Ok(_) => return fs::remove_file(host_socket),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
     if args == &["hold-socket"] {
         while next(&mut reader)?.is_some() {}
         return fs::write(dir.join(format!("ended-{n}")), "");
@@ -104,6 +111,7 @@ fn tree(mut stream: UnixStream, dir: &Path, n: usize) -> io::Result<()> {
     for arg in args {
         let (command, value) = arg.split_once(':').unwrap_or((arg, ""));
         let record = match command {
+            "drop" => continue,
             "show" => AttachHost::Show {
                 path: value.to_owned().try_into().map_err(io::Error::other)?,
             },
@@ -192,8 +200,9 @@ pub(crate) fn run(program: &str, args: &[String]) -> io::Result<()> {
         active.fetch_add(1, Ordering::SeqCst);
         let active = Arc::clone(&active);
         let trees = trees.clone();
+        let host_socket = Path::new(path).to_owned();
         std::thread::spawn(move || {
-            if let Err(error) = tree(stream, &trees, index + 1) {
+            if let Err(error) = tree(stream, &trees, index + 1, &host_socket) {
                 let _ = writeln!(io::stderr().lock(), "fake host: {error}");
                 std::process::exit(1);
             }

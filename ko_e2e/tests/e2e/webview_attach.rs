@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use ko_wire::ids::PaneToken;
-use ko_wire::protocol::webview::AttachStub;
+use ko_wire::protocol::webview::{AttachStub, ServeStatus};
 use ko_wire::protocol::{self, Snapshot, Surface};
 use serde_json::{Value, json};
 
@@ -28,10 +28,11 @@ impl Fake {
         Self { root, program }
     }
 
-    fn env(&self) -> [(&str, &str); 3] {
+    fn env(&self) -> [(&str, &str); 4] {
         [
             ("XDG_RUNTIME_DIR", text_of(&self.root)),
             ("KO_ATTACH_MARK", "pane-only"),
+            ("KO_HOST_MARK", "named"),
             ("SHELL", "/bin/sh"),
         ]
     }
@@ -45,7 +46,7 @@ impl Fake {
         json!({"tree":{"pane":{"new":{
             "cwd": self.root,
             "env": env,
-            "command": {"type":"page","argv":[ko(),"webview","attach","--key",key,"--program",self.program,"--","wait"]}
+            "command": {"type":"page","argv":[ko(),"webview","attach","--key",key,"--host-env","KO_HOST_MARK","--program",self.program,"--","wait"]}
         }}}})
     }
 
@@ -176,12 +177,17 @@ fn webview_attach_shares_one_host_in_a_session() {
     for key in ["KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET", "KO_ATTACH_MARK"] {
         assert_eq!(host["env"].get(key), None, "{key}");
     }
+    assert_eq!(host["env"]["KO_HOST_MARK"], "named");
     let events = fake.trees(host);
     let mut seen = BTreeSet::new();
     let mut first = None;
     for n in 1..=4 {
-        let AttachStub::Attach { args, cwd, env } =
-            protocol::decode(&fs::read(events.join(format!("attach-{n}.json"))).unwrap()).unwrap()
+        let AttachStub::Attach {
+            args,
+            cwd,
+            env,
+            pid,
+        } = protocol::decode(&fs::read(events.join(format!("attach-{n}.json"))).unwrap()).unwrap()
         else {
             panic!("expected attach record")
         };
@@ -189,6 +195,7 @@ fn webview_attach_shares_one_host_in_a_session() {
         assert_eq!(Path::new(&cwd), fake.root.canonicalize().unwrap());
         assert_eq!(env["KO_ATTACH_MARK"], "pane-only");
         let pane = &env["KO_PANE"];
+        assert_eq!(s.row(pane)["pid"], pid);
         let token = &env["KO_PANE_TOKEN"];
         let _: PaneToken = token.parse().unwrap();
         let (mut env, argv) = ko_command(&s, None, &["api", "/layout"]);
@@ -217,10 +224,12 @@ fn webview_attach_shares_one_host_in_a_session() {
                         .collect::<Vec<_>>()
                         .as_slice(),
                     [
-                        Some(AttachStub::Surface {
+                        Some(AttachStub::Status(ServeStatus::Surface {
                             surface: Surface::Page { .. }
-                        }),
-                        Some(AttachStub::Supported { supported: false }),
+                        })),
+                        Some(AttachStub::Status(ServeStatus::Supported {
+                            supported: false
+                        })),
                         ..
                     ]
                 )
@@ -255,6 +264,22 @@ fn webview_attach_shares_one_host_in_a_session() {
     poll("first tree ended", || events.join("ended-1").exists());
     let sibling = panes.iter().find(|pane| **pane != first).unwrap();
     assert_eq!(tree(&s, sibling), replies[&sibling]);
+}
+
+#[test]
+fn webview_attach_retries_before_admission() {
+    let s = start(&[]);
+    let fake = Fake::new(&s);
+    let pane = s.token_pane("exec cat");
+    let run = fake.run(
+        &s,
+        Some(&pane),
+        "drop",
+        &fake.program,
+        &["drop", "output:admitted", "exit:0:"],
+    );
+    assert_eq!(run.ok(), "admitted");
+    assert_eq!(fake.hosts().len(), 2);
 }
 
 #[test]

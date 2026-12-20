@@ -138,6 +138,13 @@ notice. A koa with `browser` is a terminal pane: browser mode prints
 its URL on the terminal. A typed `koa` in a
 shell stays in the terminal and uses webview mode.
 
+The installed `koa` launcher does not run Node in a pane: it replaces
+itself with `ko webview attach` (protocol.md, section 16), so the page
+pane's program, and the foreground of a typed `koa`, is that stub.
+The stub's tree runs in the one koa host of the pane's ko session,
+and the stub writes the tree's terminal output, such as the OSC 7501
+root, so the status rule holds (design-koa.md, "Ownership").
+
 The request's `cwd` is koa's launch directory, and koa takes it as
 the session's directory, also for a resumed session or an existing
 session id. A `runtime` places the pane by the runtime's `koa`
@@ -152,7 +159,15 @@ runs under the user's shell, which read the user's dotfiles: EDITOR,
 PATH additions (node), API keys, LANG. So that every agent gets the
 same environment, the server starts a `koa` command ("Starting a koa
 agent") as `<its ko> shell -- koa ...`. A subagent shares
-its koa's environment. A job runs its
+its koa's environment. That environment reaches what koa starts for
+the pane (bash, jobs, `!` commands, the editor, `ko api`), through
+the attach record. The shared host itself starts through `ko shell`
+too, from a fixed allow-list, so its own environment, which pi and
+the extensions read, is the login environment whichever pane came
+first. So a virtual environment of a typed `koa` reaches its
+commands, not its extensions; a variable that only the server's
+environment has reaches neither pi nor the extensions; and a new API
+key in the dotfiles needs `/restart`. A job runs its
 command through pi's shell configuration, as pi's `bash` does,
 because its command is not an agent.
 

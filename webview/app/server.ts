@@ -72,17 +72,15 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-const owners = new WeakMap<AbortSignal, object>();
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void };
 
-export function owner(signal: AbortSignal): object | undefined { return owners.get(signal); }
-
-function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, admission?: RpcAdmission["wait"], tree?: object) {
+function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
   return {
     handle(request: IncomingMessage, response: ServerResponse): boolean {
       const target = request.url;
       if (!target?.startsWith("/@rpc/")) return false;
-      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, admission, tree).catch((error: unknown) => {
+      void dispatch(request, response, target, modules, build, uploads, idleMs, lifetime.signal, tree).catch((error: unknown) => {
         if (response.destroyed) return;
         if (response.headersSent) response.destroy();
         else json(response, 500, errorBody(error));
@@ -100,7 +98,7 @@ export function dispatcher(modules: Record<string, Module>, build: string, idleM
   return routing(modules, build, idleMs).handle;
 }
 
-async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, admission?: RpcAdmission["wait"], tree?: object) {
+async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
@@ -112,7 +110,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     response.once("close", () => streams.delete(response));
     return;
   }
-  if (admission && !await admission(response)) {
+  if (tree && !await tree.admission.wait(response)) {
     if (!response.destroyed) response.writeHead(503).end();
     return;
   }
@@ -129,7 +127,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   const bytes = exports && Object.hasOwn(exports.bytes, name) ? exports.bytes[name] : undefined;
   if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
   const abort = new AbortController();
-  if (tree) owners.set(abort.signal, tree);
+  tree?.bindCall(abort.signal);
   response.once("close", () => abort.abort());
   if (request.method === "POST" && call) return runCall(request, response, url, call, build, abort.signal, uploads, idleMs, lifetime, tree);
   if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
@@ -138,7 +136,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   return runStream(response, url, stream!, build, abort.signal);
 }
 
-async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: object) {
+async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
   if (!checkBuild(request, response, build)) return;
   let body = "";
   let bytes = 0;
@@ -187,7 +185,7 @@ type UploadCall = {
   result(response: ServerResponse): Promise<void>;
 };
 
-function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number, tree?: object) {
+function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run, values }: Module["calls"][string], uploads: Map<string, UploadCall>, idleMs: number, tree?: RpcTree) {
   if (!body || typeof body !== "object" || !("call" in body) || !("args" in body) || !("uploads" in body)
     || typeof body.call !== "string" || !/^[\da-f-]{36}$/i.test(body.call) || uploads.has(body.call)
     || !Array.isArray(body.args) || !Array.isArray(body.uploads) || !body.uploads.length) {
@@ -196,7 +194,7 @@ function runUploadOpen(response: ServerResponse, body: unknown, url: URL, { run,
   const id = body.call;
   const count = body.args.length;
   const controller = new AbortController();
-  if (tree) owners.set(controller.signal, tree);
+  tree?.bindCall(controller.signal);
   const list = parameters(body.args, url, values, controller.signal);
   if (!list) { response.writeHead(400).end(); return; }
   const parts: (UploadPart | undefined)[] = new Array(count);
@@ -498,7 +496,8 @@ export function stopWatching() {
 }
 
 let page: { build: string; document: string } | undefined;
-const routes = new Set<{ route: ReturnType<typeof routing>; admission?: RpcAdmission["wait"]; tree: object }>();
+let loadingPage: Promise<NonNullable<typeof page>> | undefined;
+const routes = new Set<{ route: ReturnType<typeof routing>; tree: RpcTree }>();
 let development: { streams: Set<ServerResponse>; diagnostic: string } | undefined;
 const reload = "event: reload\ndata:\n\n";
 const diagnosticsFrame = (diagnostic: string) => `event: errors\n${frame(diagnostic)}`;
@@ -507,7 +506,7 @@ function replacePage(state: NonNullable<typeof page>, modules: Record<string, Mo
   if (state.build === build) return false;
   for (const entry of routes) {
     entry.route.retire();
-    entry.route = routing(modules, build, undefined, entry.admission, entry.tree);
+    entry.route = routing(modules, build, undefined, entry.tree);
   }
   Object.assign(state, { build, document });
   return true;
@@ -593,24 +592,21 @@ export function rpcAdmission() {
   };
 }
 
-export async function serve({ target, admission, tree, env }: {
-  target: "pane" | "browser" | Remote; admission?: RpcAdmission["wait"]; tree: object; env: NodeJS.ProcessEnv;
+export async function serve({ target, tree, env, cwd }: {
+  target: "pane" | "browser" | Remote; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
 }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
-  if (!page) {
-    if (install.type === "placeholder") page ??= { build: install.build, document: await readFile(path, "utf8") };
-    else {
-      const manifest = new URL("./build.json", path);
-      const before = await readFile(manifest, "utf8");
-      const installed = JSON.parse(before) as Build;
-      if (installed.server !== install.server) throw new Error("Installed app server changed before startup");
-      const document = await publishedDocument(install, path, manifest, before);
-      page ??= { build: installed.build, document };
-    }
-  }
-  const state = page;
-  const entry = { route: routing(modules, state.build, undefined, admission, tree), admission, tree };
+  const state = page ?? await (loadingPage ??= (async () => {
+    if (install.type === "placeholder") return page = { build: install.build, document: await readFile(path, "utf8") };
+    const manifest = new URL("./build.json", path);
+    const before = await readFile(manifest, "utf8");
+    const installed = JSON.parse(before) as Build;
+    if (installed.server !== install.server) throw new Error("Installed app server changed before startup");
+    const document = await publishedDocument(install, path, manifest, before);
+    return page = { build: installed.build, document };
+  })().finally(() => { loadingPage = undefined; }));
+  const entry = { route: routing(modules, state.build, undefined, tree), tree };
   routes.add(entry);
   const retire = () => { if (routes.delete(entry)) entry.route.retire(); };
   const server = createServer((request, response) => {
@@ -621,7 +617,7 @@ export async function serve({ target, admission, tree, env }: {
     } else response.writeHead(404).end();
   });
   try {
-    const view = await webview(server, { target, env });
+    const view = await webview(server, { target, env, cwd });
     if (!view) throw new Error("Webview is not available");
     const close = view.close;
     view.close = leave => { retire(); return close(leave); };

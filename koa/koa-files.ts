@@ -3,7 +3,7 @@
 
 import type { Session } from './koa-records.ts';
 
-import { run } from './koa-program.ts';
+import { run } from './koa-main.ts';
 
 
 
