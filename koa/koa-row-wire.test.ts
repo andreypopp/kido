@@ -42,7 +42,7 @@ test('wire rows carry item content, ready work and sealed references in display 
   assert.deepEqual([run.key, run.seq, run.summary, run.sends], ['r1', 1,
     { time: { type: 'span', start: 1000, end: 1700 }, failed: false, aborted: false }, ['digest', 'note']]);
   assert.deepEqual(run.parts.map(part => part.type === 'ref' ? part.ref : [part.step.kind, part.step.source, part.step.detail, part.step.live]), [
-    { seq: 1, revision: 1 }, { seq: 3, revision: 1 }, ['notice', { kind: 'item', seq: 4 }, '', false],
+    { seq: 1, revision: 1 }, { seq: 3, revision: 1 }, { seq: 4, revision: 1 },
     ['thinking', { kind: 'block', seq: 5, index: 0 }, 'Check', false],
   ]);
   assert.deepEqual(text, { kind: 'text', key: 't5.1', seq: 5, item: 5, index: 1, at: 1800, text: 'Ready', final: false, topic, post: { at: 1800 }, counted: true, annotations });
@@ -50,6 +50,16 @@ test('wire rows carry item content, ready work and sealed references in display 
   assert.deepEqual(bash, { kind: 'bash', key: 'sbash', seq: 8, item: 8, at: 1000, command: 'true', excludeFromContext: true, result, topic, sendId: 'bash' });
   assert.deepEqual(waiting, { kind: 'waiting', key: 'slater', seq: 8, prompt, mode: 'steer' });
   assert.deepEqual(after, { kind: 'card', key: 'scard', seq: 8, id: 'after', sendId: 'card' });
+});
+
+test('a final agent step is a ref and an unfinished agent step stays ready', () => {
+  const agent: WireItem = { kind: 'agent', direction: 'in', seq: 0, at: 1000, revision: 1, final: true,
+    from: { name: 'child' }, text: { text: 'Result', cut: 0 }, inbound: { form: 'report', relation: 'child' } };
+  const view = project({ ...projection, items: [agent, { ...agent, seq: 1, final: false }] });
+  const row = encodeRows(view, new Map(), 0).rows[0];
+  assert.equal(row?.kind, 'run');
+  assert.deepEqual(row.parts.map(part => part.type === 'ref' ? part : { type: part.type, kind: part.step.kind, final: part.step.final }),
+    [{ type: 'ref', ref: { seq: 0, revision: 1 } }, { type: 'step', kind: 'agent', final: false }]);
 });
 
 test('a moved message keeps its item address and takes the preceding place', () => {

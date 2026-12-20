@@ -24,6 +24,7 @@ import { seededPicker } from './testdata/seeded-picker.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './row-store.ts';
 import { project } from './rows.ts';
+import { stepsForItem } from './steps.ts';
 const { foldTopics: fold, stepTopics: step } = await import('./koa-topics.ts');
 const { foldTopics: referenceFold, stepTopics: referenceStep } = await import('./testdata/reference-topics.ts');
 
@@ -167,6 +168,23 @@ test('history comes from the whole transcript and omits consecutive duplicates',
   assert.equal(entries.length, 100);
   assert.equal(entries[0], 'prompt 109');
   assert.equal(entries.at(-1), 'prompt 10');
+});
+
+test('run details resolve final agent and notice items and reject a stale revision', t => {
+  const topics = foldTopics([]);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics });
+  t.after(() => view.close());
+  view.message({ role: 'custom', customType: 'koa.notice', content: 'Result', display: true, timestamp: 1000,
+    details: { agent: { name: 'child' }, body: 'Result', inbound: { form: 'steer', relation: 'child' } } }, 'end');
+  view.message({ role: 'custom', customType: 'note', content: 'Remember', display: true, timestamp: 1100 }, 'end');
+  const items = view.page(100, 'all').items;
+  assert.deepEqual(items.map(item => item.kind), ['agent', 'notice']);
+  const refs = items.map(({ seq, revision }) => ({ seq, revision }));
+  const answer = view.iterateRuns(view.epoch, refs);
+  assert.equal(answer.type, 'details');
+  assert.deepEqual(answer.groups.map(group => [group.ref, group.current(), [...group.items].flatMap(item => stepsForItem(item)).map(step => step.kind)]),
+    [[refs[0], true, ['agent']], [refs[1], true, ['notice']]]);
+  assert.equal(view.iterateRuns(view.epoch, [{ ...refs[0], revision: refs[0].revision + 1 }]).type, 'stale');
 });
 
 function expand(view: ReturnType<typeof transcript>, rows: readonly WireItem[]): FullItem[] {

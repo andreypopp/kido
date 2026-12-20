@@ -1,6 +1,8 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { refuse } from './koa-program.ts';
+import { createStage } from './row-stage.ts';
 import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
-import { countedMessage, firstRunPart, isInput, isInputForm, liveSource, openWork, runParts, terminalStop } from './runs.ts';
+import { countedMessage, finalItemRef, firstRunPart, isInput, isInputForm, liveSource, openWork, runParts, terminalStop } from './runs.ts';
 import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
 
@@ -13,7 +15,7 @@ import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, type Annotation } from "./koa-records.ts";
 import { isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor } from "./koa-records.ts";
+import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import { agentRef, agentDetails } from './koa-delivery.ts';
 import type { JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
@@ -109,7 +111,7 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+export function transcript({ dir, flushMs, metrics = false, verifyRows = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
   const bashRows: number[] = [], bashCorrections = new Set<number>();
   let bound = topics?.();
   const userIndices = new Map<number, number>(), deliveryIndices = new Map<number, number>();
@@ -171,7 +173,13 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   let items: Item[] = [];
   let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
   let assistant: number | undefined, idle = true;
-  const subscribers = new Set<Subscriber>();
+  const subscribers = new Set<Subscriber>(), rowSubscribers = new Set<Subscriber>();
+  let stage: ReturnType<typeof createStage> | undefined, installed = 0, lastRowVersion = -1;
+  type RowTiming = { max: number; count: number; samples: { ms: number; scopes: number }[] };
+  const rowTimes: { unchanged: RowTiming; changed: RowTiming } | undefined = metrics ? {
+    unchanged: { max: 0, count: 0, samples: [] }, changed: { max: 0, count: 0, samples: [] },
+  } : undefined;
+  let rowApplyMs = 0;
   const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
   const posts = new Map<string, Assistant>();
   const postStarts = new Map<string, number>();
@@ -226,6 +234,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         bashCorrections.add(seq); publish(item); corrected = true;
       }
     }
+    refreshThreads();
     if (corrected) flush(); else notifyTurnTopics();
   };
   if (bound) watchTopics(bound, foldChanged);
@@ -324,12 +333,30 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const pendingTools = new Map<string, { type: "running"; content: Content } | { type: "done"; content: Content; error: boolean; at?: number; durationMs?: number; structuredContent?: unknown; details?: unknown }>();
   let flushTimer: NodeJS.Timeout | null = null;
   const body = (req: Subscriber, text: string | string[], mode: "live" | "reset" | "end"): void => send(req, text, mode, counters);
-  const broadcast = (record: PageRecord): void => broadcastRecord(subscribers, JSON.stringify(record), counters);
+  const applyRowsInput = (record: Parameters<ReturnType<typeof createStage>['apply']>[0]) => {
+    if (!stage) return;
+    const start = rowTimes && performance.now();
+    stage.apply(record);
+    if (start !== undefined) rowApplyMs += performance.now() - start;
+  };
+  const broadcast = (record: PageRecord): void => {
+    const json = subscribers.size || rowSubscribers.size && record.type !== 'item' && record.type !== 'patch' ? JSON.stringify(record) : undefined;
+    if (json !== undefined && subscribers.size) broadcastRecord(subscribers, json, counters);
+    switch (record.type) {
+      case 'item': case 'patch': applyRowsInput(record); break;
+      case 'unread': case 'state':
+        applyRowsInput(record);
+        if (json !== undefined && rowSubscribers.size) broadcastRecord(rowSubscribers, json, counters);
+        break;
+      case 'flush': if (json !== undefined && rowSubscribers.size) broadcastRecord(rowSubscribers, json, counters); break;
+      default: break;
+    }
+  };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
-  const window = (before: number, selection?: RootSelection) => {
+  const window = (before: number, selection?: RootSelection, until?: number) => {
     before = head(before);
     if (history && selection) {
-      const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES);
+      const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES, until);
       return { items: published(rows), from: head(from), more };
     }
     const end = Math.min(before, items.length);
@@ -338,7 +365,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     while (start > 0 && firstRunPart(items[start])?.kind !== 'boundary') start--;
     for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row)); row = items[start]) start--;
     start = head(start);
-    return { items: published(items.slice(start, end).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
+    return { items: published(items.slice(start, until === undefined ? end : Math.min(until, items.length)).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
   };
   function* storedPosts() {
     if (bound) for (const [call, item] of posts) {
@@ -364,9 +391,66 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     })) return;
     unreadRecord = record;
     if (notify) broadcast(record);
+    refreshThreads();
     unreadChanged?.();
   };
-  const reset = (): string[] => { const { items: rows, more } = window(items.length); return [...unreadRecords(), JSON.stringify({ type: 'reset', epoch, items: rows, more })]; };
+  const snapshot = () => ({ type: 'reset' as const, epoch, ...window(items.length) });
+  const reset = (record = snapshot()): string[] => {
+    const { items, more } = record;
+    return [...unreadRecords(), JSON.stringify({ type: 'reset', epoch, items, more })];
+  };
+  const inboxItems = (before: number) => history ? published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))) : [];
+  const refreshThreads = () => { if (stage && history) stage.threads(inboxItems(stage.floor)); };
+  const emitRows = (sendChanges = true) => {
+    if (!stage) return;
+    const rootHistory = history, active = stage;
+    const filing = rootHistory && (() => rootHistory.filing(active.seqs()));
+    const start = rowTimes && performance.now(), records = active.flush(filing);
+    let scopes = active.projectedScopes, verification = active.verifyMs;
+    const publish = (batch: typeof records) => {
+      if (sendChanges && rowSubscribers.size) for (const record of batch) broadcastRecord(rowSubscribers, JSON.stringify(record), counters);
+    };
+    publish(records);
+    if (stage === active && active.size > 2 * installed) {
+      const updates = active.rewindow(window(items.length), filing, rootHistory && inboxItems);
+      installed = active.size;
+      scopes += active.projectedScopes; verification += active.verifyMs;
+      publish(updates);
+      records.push(...updates);
+    }
+    if (rowTimes && start !== undefined) {
+      const ms = performance.now() - start + rowApplyMs - verification;
+      rowApplyMs = 0;
+      const bucket = records.some(record => record.type === 'text' || record.type === 'rows' && (record.changes.length || record.gone.length))
+        ? rowTimes.changed : rowTimes.unchanged;
+      bucket.max = Math.max(bucket.max, ms);
+      bucket.samples[bucket.count++ % 512] = { ms, scopes };
+    }
+  };
+  const installRows = (record: ReturnType<typeof snapshot>) => {
+    if (!stage) return;
+    if (unreadRecord) applyRowsInput(unreadRecord);
+    applyRowsInput(record);
+    installed = stage.size;
+    refreshThreads();
+    emitRows(false);
+  };
+  const resetSubscribers = () => {
+    const record = snapshot(), json = reset(record);
+    for (const req of subscribers) body(req, json, 'reset');
+    if (!stage) return;
+    installRows(record);
+    const rows = [...unreadRecords(), JSON.stringify(stage.reset())];
+    for (const req of rowSubscribers) body(req, rows, 'reset');
+  };
+  const ensureRows = () => {
+    if (!stage) {
+      stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1 });
+      if (currentState) applyRowsInput(currentState);
+      installRows(snapshot());
+    }
+    return stage;
+  };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
@@ -507,8 +591,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       seal(new Set(items.map(item => item.seq)), currentState?.turn, true);
       unreadDirty = true; updateUnread(false);
       notifyTurnTopics();
-      const record = reset();
-      for (const req of subscribers) body(req, record, 'reset');
+      resetSubscribers();
       return;
     }
     const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted]));
@@ -545,6 +628,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       activityBefore.clear();
       if (changed) activityChanged?.();
     }
+    emitRows();
   };
   const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): Item | undefined => {
     const branch = phase === "branch";
@@ -727,8 +811,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     sent.clear();
     unreadDirty = true;
     updateUnread(false);
-    const record = reset();
-    for (const req of [...subscribers]) body(req, record, "reset");
+    resetSubscribers();
   };
 
   const catchUp = (after: number): string[] => {
@@ -762,6 +845,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const settled = currentState?.turn && !record.turn;
     currentState = { ...record, type: 'state' }; broadcast(currentState);
     if (settled) flush();
+    else emitRows();
   };
   const toolRunning = (id: string, at: number): void => {
     flush();
@@ -779,6 +863,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
     closeFeeds(subscribers);
+    closeFeeds(rowSubscribers);
   };
   const open = (subscriber: Subscriber, view: string, cursor?: FeedCursor): void => {
     if (counters) counters.opens++;
@@ -792,6 +877,24 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (subscriber.closed) return;
     follow(subscribers, subscriber, view);
     if (counters) body(subscriber, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), "live");
+  };
+  const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): void => {
+    if (counters) counters.opens++;
+    flush();
+    if (currentState) body(subscriber, JSON.stringify(currentState), 'live');
+    if (subscriber.closed) return;
+    const existing = stage, active = ensureRows();
+    if (existing && cursor?.epoch === active.epoch && cursor.version === active.version) {
+      if (counters) counters.cursors++;
+      body(subscriber, [...unreadRecords(), JSON.stringify({ type: 'resume', epoch: active.epoch, version: active.version })], 'reset');
+    } else {
+      if (counters) counters.resets++;
+      body(subscriber, [...unreadRecords(), JSON.stringify(active.reset())], 'reset');
+    }
+    if (!subscriber.closed) follow(rowSubscribers, subscriber, view, () => {
+      lastRowVersion = active.version;
+      stage = undefined;
+    });
   };
   const historyEntries = () => {
     const entries: string[] = [];
@@ -807,8 +910,16 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const topic = parseRootSelection(selection);
     if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)
       || inbox !== undefined && (inbox !== true || !history || topic?.type !== 'all')) throw new Error('The history scope is invalid');
-    if (inbox && history) return { epoch, items: published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))), from: before, more: false };
+    if (inbox && history) return { epoch, items: inboxItems(before), from: before, more: false };
     return { epoch, ...window(before, topic) };
+  };
+  const rowsPage = (scope: RowScope, before: number, until?: number) => {
+    flush();
+    const selection = scope?.type === 'topic' ? parseRootSelection(scope.topic) : undefined;
+    if (!Number.isSafeInteger(before) || before < 0 || until !== undefined && (!Number.isSafeInteger(until) || until < before)
+      || (topics ? selection?.type !== 'topic' : scope?.type !== 'agent')) throw Error('The history scope is invalid');
+    if (!stage || !rowSubscribers.size) throw refuse('The row feed is not open', { kind: 'stale' });
+    return { epoch, ...stage.page(scope, window(before, selection, until), until) };
   };
   const imageFile = (id: string, key: { epoch: string; revision: number }): Promise<File> => {
     const image = images.get(id);
@@ -837,7 +948,14 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const groups: { ref: Ref; items: Iterable<FullItem>; current(): boolean }[] = [];
     for (const ref of refs) {
       const range = ranges.get(ref.seq);
-      if (!range) return { type: 'invalid' as const };
+      if (!range) {
+        const item = items[ref.seq], address = finalItemRef(item);
+        if (!address || head(ref.seq) !== ref.seq || ref.part !== undefined) return { type: 'invalid' as const };
+        if (ref.revision !== address.revision) return { type: 'stale' as const };
+        groups.push({ ref, items: [wireItem(item)], current: () => asked === epoch && head(ref.seq) === ref.seq
+          && items[ref.seq]?.revision === address.revision });
+        continue;
+      }
       if (range.revision !== ref.revision) return { type: 'stale' as const };
       const current = () => asked === epoch && ranges.get(ref.seq) === range;
       if (range.kind === 'work' && range.role === 'mixed') {
@@ -856,7 +974,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     return { type: 'details' as const, epoch, groups };
   };
   return {
-    iterateRuns, items: (): readonly Item[] => items,
+    iterateRuns, filing: (seqs: Iterable<number>) => history?.filing(seqs), items: (): readonly Item[] => items,
     turnTopicIds,
     turnTopics(): { topic: TopicId; text: string }[] {
       flush();
@@ -925,5 +1043,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (row?.kind === 'agent') publish(row);
       append({ kind: 'retopic', ranges: [[seq, seq]], topic });
     },
-    open, historyEntries, page, command, attachmentPath, itemFile, subscribed: () => subscribers.size !== 0, expire: (parent: string) => expire(subscribers, parent), message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+    open, openRows, historyEntries, page, rowsPage, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes }; } };
 }

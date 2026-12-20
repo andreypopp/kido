@@ -1,4 +1,4 @@
-import type { Block, FullItem, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
+import type { Block, FullItem, Item, Ref, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
 export type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
@@ -87,7 +87,10 @@ export function fileSegments(items: Iterable<Placed & { seq: number }>): Filing 
     });
   }
   const { segment } = state;
-  return { segments, folded, nextWork: segment.end.type === 'posts' ? segment.end.messages.at(-1) : firstInputTopic(segment) ?? segment.start };
+  return { segments, folded, nextWork: nextWork(segment) };
+}
+export function nextWork(segment: Segment): Edge | undefined {
+  return segment.end.type === 'posts' ? segment.end.messages.at(-1) : firstInputTopic(segment) ?? segment.start;
 }
 const firstInputTopic = (segment: Segment) => segment.start?.topic ? segment.start : segment.joined?.find(edge => edge.topic);
 export const segmentTopics = (segment: Segment | undefined): readonly TopicId[] | undefined => {
@@ -110,13 +113,16 @@ export function topicMembership(item: Pick<Placed, 'kind' | 'topic' | 'filed'>):
   }
 }
 export const allOwner = (topic: TopicId | undefined, segment?: Segment) => segment ? segment.end.type === 'posts' ? segment.end.messages[0].topic : firstInputTopic(segment)?.topic : topic;
-export function selectTopicRows<T extends Placed & { seq: number }>(items: Iterable<T>, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Filing): T[] {
-  const rows = [...items], segments = (filing ?? fileSegments(rows)).segments, topics = new Map<Segment, readonly TopicId[] | undefined>();
-  const placed = (item: T): Placed => {
+export function filedPlacement({ segments }: Filing) {
+  const topics = new Map<Segment, readonly TopicId[] | undefined>();
+  return (item: Placed & { seq: number }): Placed => {
     const segment = segments.get(item.seq);
     if (segment && !topics.has(segment)) topics.set(segment, segmentTopics(segment));
     return { ...item, filed: segment && topics.get(segment) };
   };
+}
+export function selectTopicRows<T extends Placed & { seq: number }>(items: Iterable<T>, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Filing): T[] {
+  const rows = [...items], placed = filedPlacement(filing ?? fileSegments(rows));
   const own = new Set(rows.filter(item => placeInTopic(placed(item), topic) === 'own').map(item => item.seq));
   const first = rows.findIndex(item => own.has(item.seq));
   return rows.filter((item, at) => {
@@ -199,6 +205,13 @@ export function shownInTopic(item: WireItem, topic: TopicId | ReadonlySet<TopicI
   return item.blocks.some(hidden) ? { ...item, blocks: item.blocks.map(block => hidden(block) ? { type: 'text', text: '' } : block) } : item;
 }
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
+export function finalItemRef(item: Item | WireItem | undefined): Ref | undefined {
+  if (!item?.final) return;
+  switch (item.kind) {
+    case 'agent': case 'job': case 'notice': case 'notify': case 'command': case 'summary':
+      return { seq: item.seq, revision: item.revision };
+  }
+}
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart> {
   switch (item?.kind) {

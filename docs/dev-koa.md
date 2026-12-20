@@ -21,9 +21,12 @@ Start at these owners rather than duplicating their contracts:
   model; what a topic
   shows; the page's selection.
 - `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the item
-  store, the projection of rows and their wire form. They are shared
-  modules: the page runs them now, and the host's stage will run
-  them (plans/koa-server-rows.md).
+  store, the projection of rows and their wire form, shared by the
+  page and the host. `koa/row-stage.ts` is the host's stage: it
+  takes the item records and makes the row feed (`feed` of
+  `koa/koa-events.ts`). `koa/row-client.ts` is a client's reducer of
+  that feed. The page does not read the row feed yet
+  (plans/koa-server-rows.md).
 - `koa/page/`: page composition, editor, Markdown and pure rendering models.
   `koa/page/page.html` is the real DOM structure used by tests.
 - `koa/scripts/`: the check entry `test.sh`, the Node gate `node.sh`, the
@@ -193,6 +196,22 @@ Write the narrowest test that observes the rule:
 - Page appearance and browser geometry: a visual case in `koa/visual/`.
 - Native behaviour (focus, menus, floats, the bridge): the app's
   tests, not koa's. Browser mode does not replace them.
+
+## Row parity
+
+`koa/koa-rows-parity.test.ts` compares the page's model (the item
+store, its history and `project`) with the reducer of the row feed
+(`koa/row-client.ts`), on every scenario, the transcript fixtures with
+random edits and the scripted program. Its stage runs with `verify`,
+which compares each optimised flush with a full projection. Under
+`KOA_UPDATE_VECTORS=1` it writes `koa/testdata/rows-vectors.json`, the
+feed records and the lists that they make, which the phone's tests
+replay; otherwise it compares them. Under
+`KOA_PARITY_SESSIONS=DIR` it also rebuilds each session file in `DIR`,
+pages every topic to its start, appends a scripted turn and prints the
+compared rows, the reset bytes of both feeds and the stage's time for
+each flush. Use copies of sessions, never the files of
+`~/.pi/agent/sessions`; this mode does not run in CI.
 
 ## Fake ko and fake model
 

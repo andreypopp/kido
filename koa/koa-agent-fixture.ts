@@ -606,7 +606,7 @@ export const ofType = <T extends PageRecord["type"]>(type: T, where: (record: Of
 
 export const lastOf = <T extends PageRecord["type"]>(records: PageRecord[], type: T): Of<T> => at(records.filter(ofType(type)), -1);
 
-export function sse(input: NodeJS.ReadableStream, state: { text: string; records: PageRecord[]; ended: boolean } = { text: "", records: [], ended: false }) {
+export function sse<Record extends { type: string } = PageRecord>(input: NodeJS.ReadableStream, state: { text: string; records: Record[]; ended: boolean } = { text: "", records: [], ended: false }) {
   const changes = new EventEmitter();
   const decoder = new TextDecoder();
   let partial = "";
@@ -624,9 +624,9 @@ export function sse(input: NodeJS.ReadableStream, state: { text: string; records
   });
   const end = () => { state.ended = true; changes.emit("record"); };
   input.once("end", end); input.once("error", end); input.once("close", end);
-  function until<T extends PageRecord>(predicate: (record: PageRecord) => record is T, after?: number): Promise<T>;
-  function until(predicate: (record: PageRecord) => boolean, after?: number): Promise<PageRecord>;
-  async function until(predicate: (record: PageRecord) => boolean, after = 0): Promise<PageRecord> {
+  function until<T extends Record>(predicate: (record: Record) => record is T, after?: number): Promise<T>;
+  function until(predicate: (record: Record) => boolean, after?: number): Promise<Record>;
+  async function until(predicate: (record: Record) => boolean, after = 0): Promise<Record> {
     for (;;) {
       const record = state.records.slice(after).find(predicate);
       if (record) return record;

@@ -639,6 +639,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
       async history({ agent }) { return agent.view.feed.historyEntries(); },
       async items({ agent }, { before, topic, inbox }) { return agent.view.feed.page(before, topic, inbox); },
+      async rows({ agent }, { scope, before, until }) { return agent.view.feed.rowsPage(scope, before, until); },
       async runs({ agent, valid }, value, signal) {
         const bad = () => { throw new Error('Invalid run address'); };
         const stale = () => { throw refuse('The transcript changed', { kind: 'stale' }); };
@@ -981,11 +982,15 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         return {};
       },
       api,
-      events: (subscriber, view, cursor) => {
+      events: (subscriber, view, request) => {
         send(subscriber, JSON.stringify({ type: 'hello', process: uploadLifetime, schema: schema.info.version, ...(metrics ? { metrics } : {}) } satisfies PageRecord), 'live');
         const tree = loaded?.tree;
         const id = view ?? tree?.root.id ?? '';
-        if (!tree && !id) { rootView.feed.open(subscriber, id, cursor ?? undefined); return; }
+        const open = (feed: AgentView['feed']) => {
+          if (request.type === 'rows') feed.openRows(subscriber, id, request.cursor ?? undefined);
+          else feed.open(subscriber, id, request.cursor ?? undefined);
+        };
+        if (!tree && !id) { open(rootView.feed); return; }
         const target = tree?.resolveView(id);
         if (!target || target.agent.stopping) {
           send(subscriber, JSON.stringify({ type: 'view_gone', view: id, parent: tree?.root.id ?? '' } satisfies PageRecord), 'end');
@@ -993,8 +998,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         }
         if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
         refreshRows(target.agent);
-        const feed = target.type === 'job' ? jobFeed(target) : target.agent.view.feed;
-        feed.open(subscriber, id, cursor ?? undefined);
+        if (target.type === 'job') jobFeed(target).open(subscriber, id, request.type === 'items' ? request.cursor ?? undefined : undefined);
+        else open(target.agent.view.feed);
       },
     });
     const show = (supported: boolean) => { if (!stopping() && !supported) write("koa: this client does not show webviews; the page is still served\n"); };

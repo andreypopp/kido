@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "a11bed29c2d8c5972aa6f232d6b5da94a6197a26f1d94d090f714d4e0413ab6b"
+    "version": "4256b7f5d717518a38ea3fb44f38dfadb9abe1ef67c40a9756fabac3650b772d"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -457,6 +457,70 @@
                     "more",
                     "items"
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/rows": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "$ref": "#/components/schemas/RowScope"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "until": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "scope",
+                      "before"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowsPage"
                 }
               }
             }
@@ -2158,6 +2222,68 @@
               "text/event-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/PageRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-events/feed": {
+      "get": {
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/RowCursor"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  ],
+                  "minItems": 2,
+                  "items": false
+                }
+              }
+            }
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each data event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowFeedRecord"
                 }
               }
             }
@@ -6246,6 +6372,1261 @@
           "sibling_descendant"
         ]
       },
+      "RowChange": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/RowScope"
+          },
+          "from": {
+            "type": "number"
+          },
+          "to": {
+            "type": "number"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireRow"
+            }
+          },
+          "live": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scope",
+          "from",
+          "rows"
+        ]
+      },
+      "RowCursor": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "epoch",
+          "version"
+        ]
+      },
+      "RowFeedRecord": {
+        "oneOf": [
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "hello"
+                  },
+                  "process": {
+                    "type": "string"
+                  },
+                  "schema": {
+                    "type": "string"
+                  },
+                  "metrics": {
+                    "$ref": "#/components/schemas/MetricsMode"
+                  }
+                },
+                "required": [
+                  "type",
+                  "process",
+                  "schema"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "unread"
+                  },
+                  "epoch": {
+                    "type": "string"
+                  },
+                  "topics": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "topic": {
+                          "$ref": "#/components/schemas/TopicId"
+                        },
+                        "at": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "first": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "topic",
+                        "at",
+                        "count",
+                        "first"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "epoch",
+                  "topics"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "flush"
+                  },
+                  "id": {
+                    "type": "number"
+                  },
+                  "bytes": {
+                    "type": "number"
+                  },
+                  "t": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "bytes",
+                  "t"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "reload"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "job-reset"
+                  },
+                  "view": {
+                    "type": "string"
+                  },
+                  "epoch": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "number"
+                  },
+                  "end": {
+                    "type": "number"
+                  },
+                  "data": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "view",
+                  "epoch",
+                  "start",
+                  "end",
+                  "data"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "job-append"
+                  },
+                  "view": {
+                    "type": "string"
+                  },
+                  "epoch": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "number"
+                  },
+                  "data": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "view",
+                  "epoch",
+                  "start",
+                  "data"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "view_gone"
+                  },
+                  "view": {
+                    "type": "string"
+                  },
+                  "parent": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "view",
+                  "parent"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "state"
+                  },
+                  "jobs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pathEditor": {
+                    "type": "boolean"
+                  },
+                  "compaction": {
+                    "enum": [
+                      "idle",
+                      "running"
+                    ]
+                  },
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "target": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "view"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "id"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "pane"
+                                },
+                                "pane": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "pane"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "target"
+                      ]
+                    }
+                  },
+                  "bash": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Bash"
+                    }
+                  },
+                  "turn": {
+                    "type": "object",
+                    "properties": {
+                      "since": {
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "number"
+                      },
+                      "topics": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/TopicId"
+                        }
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "from",
+                      "topics"
+                    ]
+                  },
+                  "aborted": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "id"
+                    ]
+                  },
+                  "thinking": {
+                    "$ref": "#/components/schemas/ThinkingLevel"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThinkingLevel"
+                    }
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "window": {
+                        "type": "number"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tokens",
+                      "window",
+                      "percent"
+                    ]
+                  },
+                  "cwd": {
+                    "type": "string"
+                  },
+                  "home": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "sessionFile": {
+                    "type": "string"
+                  },
+                  "queue": {
+                    "type": "object",
+                    "properties": {
+                      "steering": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      },
+                      "followUp": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      }
+                    },
+                    "required": [
+                      "steering",
+                      "followUp"
+                    ]
+                  },
+                  "dialogs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Dialog"
+                    }
+                  },
+                  "statuses": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "editor": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "opener": {
+                        "type": "string"
+                      },
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Attachment"
+                        }
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "text"
+                    ]
+                  },
+                  "edit": {
+                    "type": "object",
+                    "properties": {
+                      "editor": {
+                        "type": "string"
+                      },
+                      "pane": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "editor"
+                    ]
+                  },
+                  "life": {
+                    "$ref": "#/components/schemas/Life"
+                  },
+                  "view": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/ViewEntry"
+                        }
+                      },
+                      "type": {
+                        "const": "root"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "path",
+                      "type"
+                    ]
+                  },
+                  "topics": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Topic"
+                    }
+                  },
+                  "merged": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        {
+                          "$ref": "#/components/schemas/TopicId"
+                        },
+                        {
+                          "$ref": "#/components/schemas/TopicId"
+                        }
+                      ],
+                      "minItems": 2,
+                      "items": false
+                    }
+                  },
+                  "first": {
+                    "$ref": "#/components/schemas/TopicId"
+                  },
+                  "children": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TopicChild"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "jobs",
+                  "pathEditor",
+                  "compaction",
+                  "agents",
+                  "bash",
+                  "aborted",
+                  "name",
+                  "levels",
+                  "cwd",
+                  "home",
+                  "queue",
+                  "dialogs",
+                  "statuses",
+                  "life",
+                  "view",
+                  "topics",
+                  "merged"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "state"
+                  },
+                  "jobs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "pathEditor": {
+                    "type": "boolean"
+                  },
+                  "compaction": {
+                    "enum": [
+                      "idle",
+                      "running"
+                    ]
+                  },
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "target": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "view"
+                                },
+                                "id": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "id"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "const": "pane"
+                                },
+                                "pane": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "pane"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "target"
+                      ]
+                    }
+                  },
+                  "bash": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Bash"
+                    }
+                  },
+                  "turn": {
+                    "type": "object",
+                    "properties": {
+                      "since": {
+                        "type": "number"
+                      },
+                      "from": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "from"
+                    ]
+                  },
+                  "aborted": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "id"
+                    ]
+                  },
+                  "thinking": {
+                    "$ref": "#/components/schemas/ThinkingLevel"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ThinkingLevel"
+                    }
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "tokens": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "window": {
+                        "type": "number"
+                      },
+                      "percent": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "tokens",
+                      "window",
+                      "percent"
+                    ]
+                  },
+                  "cwd": {
+                    "type": "string"
+                  },
+                  "home": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "sessionFile": {
+                    "type": "string"
+                  },
+                  "queue": {
+                    "type": "object",
+                    "properties": {
+                      "steering": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      },
+                      "followUp": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/QueuedPrompt"
+                        }
+                      }
+                    },
+                    "required": [
+                      "steering",
+                      "followUp"
+                    ]
+                  },
+                  "dialogs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Dialog"
+                    }
+                  },
+                  "statuses": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "editor": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "opener": {
+                        "type": "string"
+                      },
+                      "attachments": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Attachment"
+                        }
+                      },
+                      "topic": {
+                        "$ref": "#/components/schemas/TopicId"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "text"
+                    ]
+                  },
+                  "edit": {
+                    "type": "object",
+                    "properties": {
+                      "editor": {
+                        "type": "string"
+                      },
+                      "pane": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "editor"
+                    ]
+                  },
+                  "life": {
+                    "$ref": "#/components/schemas/Life"
+                  },
+                  "view": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/ViewEntry"
+                            }
+                          },
+                          "type": {
+                            "const": "subagent"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "path",
+                          "type"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/ViewEntry"
+                            }
+                          },
+                          "type": {
+                            "const": "job"
+                          },
+                          "job": {
+                            "$ref": "#/components/schemas/JobSnapshot"
+                          },
+                          "record": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "path",
+                          "type",
+                          "job",
+                          "record"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "jobs",
+                  "pathEditor",
+                  "compaction",
+                  "agents",
+                  "bash",
+                  "aborted",
+                  "name",
+                  "levels",
+                  "cwd",
+                  "home",
+                  "queue",
+                  "dialogs",
+                  "statuses",
+                  "life",
+                  "view"
+                ]
+              }
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/RowRecord"
+          }
+        ]
+      },
+      "RowList": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/RowScope"
+          },
+          "from": {
+            "type": "number"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireRow"
+            }
+          },
+          "live": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "from",
+          "more",
+          "rows"
+        ]
+      },
+      "RowRecord": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "reset"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              },
+              "through": {
+                "type": "number"
+              },
+              "lists": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RowList"
+                }
+              },
+              "threads": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              },
+              "work": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RowWork"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "epoch",
+              "version",
+              "through",
+              "lists",
+              "threads",
+              "work"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "rows"
+              },
+              "version": {
+                "type": "number"
+              },
+              "through": {
+                "type": "number"
+              },
+              "changes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RowChange"
+                }
+              },
+              "gone": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RowScope"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "version",
+              "through",
+              "changes",
+              "gone"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "text"
+              },
+              "version": {
+                "type": "number"
+              },
+              "key": {
+                "type": "string"
+              },
+              "suffix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "version",
+              "key",
+              "suffix"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "threads"
+              },
+              "version": {
+                "type": "number"
+              },
+              "threads": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Thread"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "version",
+              "threads"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "work"
+              },
+              "version": {
+                "type": "number"
+              },
+              "scope": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RowScope"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "inbox"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  }
+                ]
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkStep"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "version",
+              "scope",
+              "steps"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "resume"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "epoch",
+              "version"
+            ]
+          }
+        ]
+      },
+      "RowScope": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "agent"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "topic"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            },
+            "required": [
+              "type",
+              "topic"
+            ]
+          }
+        ]
+      },
+      "RowWork": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowScope"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "inbox"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ]
+          },
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkStep"
+            }
+          }
+        },
+        "required": [
+          "scope",
+          "steps"
+        ]
+      },
+      "RowsPage": {
+        "type": "object",
+        "properties": {
+          "epoch": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "change": {
+            "$ref": "#/components/schemas/RowChange"
+          }
+        },
+        "required": [
+          "epoch",
+          "version",
+          "more",
+          "change"
+        ]
+      },
+      "RunPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "ref"
+              },
+              "ref": {
+                "$ref": "#/components/schemas/Ref"
+              }
+            },
+            "required": [
+              "type",
+              "ref"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "step"
+              },
+              "step": {
+                "$ref": "#/components/schemas/Step"
+              }
+            },
+            "required": [
+              "type",
+              "step"
+            ]
+          }
+        ]
+      },
+      "RunTime": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "span"
+              },
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "start",
+              "end"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "elapsed"
+              },
+              "ms": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "ms"
+            ]
+          }
+        ]
+      },
       "RunsReply": {
         "oneOf": [
           {
@@ -7141,6 +8522,24 @@
           "max"
         ]
       },
+      "Thread": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireRow"
+            }
+          }
+        },
+        "required": [
+          "topic",
+          "rows"
+        ]
+      },
       "ToolResult": {
         "type": "object",
         "properties": {
@@ -7325,6 +8724,376 @@
           {
             "$ref": "#/components/schemas/Digest"
           }
+        ]
+      },
+      "WireRow": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "user"
+              },
+              "item": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "images": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImageRef"
+                }
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "sendId": {
+                "type": "string"
+              },
+              "counted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "item",
+              "at",
+              "text",
+              "images",
+              "attachments",
+              "counted"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "waiting"
+              },
+              "prompt": {
+                "$ref": "#/components/schemas/QueuedPrompt"
+              },
+              "mode": {
+                "enum": [
+                  "steer",
+                  "follow-up"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "prompt",
+              "mode"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "text"
+              },
+              "item": {
+                "type": "number"
+              },
+              "index": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "post": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "at"
+                ]
+              },
+              "counted": {
+                "type": "boolean"
+              },
+              "annotations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "item",
+              "index",
+              "at",
+              "text",
+              "final",
+              "counted",
+              "annotations"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "notice"
+              },
+              "item": {
+                "type": "number"
+              },
+              "notice": {
+                "$ref": "#/components/schemas/NoticeData"
+              },
+              "sendId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "item",
+              "notice"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "bash"
+              },
+              "item": {
+                "type": "number"
+              },
+              "at": {
+                "type": "number"
+              },
+              "command": {
+                "type": "string"
+              },
+              "excludeFromContext": {
+                "type": "boolean"
+              },
+              "result": {
+                "$ref": "#/components/schemas/BashResult"
+              },
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "sendId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "item",
+              "at",
+              "command",
+              "excludeFromContext",
+              "result"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "kind": {
+                "const": "card"
+              },
+              "id": {
+                "type": "string"
+              },
+              "sendId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "kind",
+              "id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "summary": {
+                "$ref": "#/components/schemas/WireRunSummary"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RunPart"
+                }
+              },
+              "sends": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "const": "run"
+              },
+              "split": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "number"
+                  },
+                  "rows": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "$ref": "#/components/schemas/WireRun"
+                      },
+                      {
+                        "$ref": "#/components/schemas/WireRun"
+                      }
+                    ],
+                    "minItems": 2,
+                    "items": false
+                  },
+                  "live": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "rows"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "seq",
+              "summary",
+              "parts",
+              "sends",
+              "kind"
+            ]
+          }
+        ]
+      },
+      "WireRun": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "number"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/WireRunSummary"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunPart"
+            }
+          },
+          "sends": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "seq",
+          "summary",
+          "parts",
+          "sends"
+        ]
+      },
+      "WireRunSummary": {
+        "type": "object",
+        "properties": {
+          "time": {
+            "$ref": "#/components/schemas/RunTime"
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "failed",
+          "aborted"
         ]
       },
       "Work": {
@@ -7550,6 +9319,66 @@
               "parts"
             ]
           }
+        ]
+      },
+      "WorkStep": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "start": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "post": {
+            "$ref": "#/components/schemas/PostTarget"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "live"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "ended"
+                  },
+                  "ms": {
+                    "type": "number"
+                  },
+                  "failed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "failed"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "start",
+          "name",
+          "summary",
+          "state"
         ]
       },
       "WriteSource": {

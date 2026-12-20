@@ -1,15 +1,37 @@
-import type { RunPart, RunTime, WireRow, WireRun } from './koa-records.ts';
+import type { RowScope, RowWork, RunPart, RunTime, WireItem, WireRow, WireRun } from './koa-records.ts';
+import type { TopicId } from './records.ts';
 import type { Store } from './row-store.ts';
-import { indexedProse, mergeRuns, refKey, rowIsMoving, runSends, sourceRef, type RunRow, type View } from './rows.ts';
-import { countedMessage, postTopic } from './runs.ts';
+import { indexedProse, keyForSend, mergeRuns, refKey, rowIsMoving, runSends, sourceRef, textKey, userKey, type Row, type RunRow, type View } from './rows.ts';
+import { countedMessage, finalItemRef, postTopic, visibleText } from './runs.ts';
 import { noticeOf, stepsOf } from './steps.ts';
 
-export function encodeRows(view: View, annotations: Store['annotations'], from: number): { rows: WireRow[]; live?: string } {
+export function userRow(item: Extract<WireItem, { kind: 'user' }>, seq = item.seq): Extract<WireRow, { kind: 'user' }> {
+  const { at, text, images, attachments, topic, sendId } = item;
+  return { kind: 'user', key: userKey(item.seq, sendId), seq, item: item.seq, at, text, images, attachments, topic, sendId, counted: countedMessage(item) };
+}
+
+export function textRows(item: WireItem, annotations: Store['annotations'], seq = item.seq, index?: number): Extract<WireRow, { kind: 'text' }>[] {
+  const indexes = index !== undefined ? [index] : item.kind === 'assistant' ? item.blocks.flatMap((block, i) => visibleText(block) ? [i] : []) : [];
+  const { at, final } = item, topic = 'topic' in item ? item.topic : undefined;
+  return indexes.flatMap(index => {
+    const text = indexedProse(item, index);
+    return text === undefined ? [] : [{ kind: 'text', key: textKey(item.seq, index), seq, item: item.seq, index, at, text, final, topic,
+      ...(postTopic(item) && { post: { at } }), counted: countedMessage(item), annotations: annotations.get(item.seq)?.get(index)?.annotations ?? [] }];
+  });
+}
+
+export function waitingRow({ prompt, mode }: Pick<Extract<WireRow, { kind: 'waiting' }>, 'prompt' | 'mode'>, seq: number): Extract<WireRow, { kind: 'waiting' }> {
+  return { kind: 'waiting', key: keyForSend(prompt.id), seq, prompt, mode };
+}
+
+export type RowCache = Map<string, { sig: string; json?: string; row: WireRow }>;
+
+export function encodeRows(view: View, annotations: Store['annotations'], from: number, cache?: RowCache): { rows: WireRow[]; live?: string } {
   const lookup = (seq: number) => view.items.get(seq);
   const run = ({ key, seq, summary, steps }: RunRow): WireRun => {
     const parts: RunPart[] = [];
     for (const source of steps) {
-      const ref = sourceRef(lookup(source.seq), source);
+      const item = lookup(source.seq), ref = sourceRef(item, source) ?? (source.kind === 'item' ? finalItemRef(item) : undefined);
       if (ref) {
         const last = parts.at(-1);
         if (last?.type !== 'ref' || refKey(last.ref) !== refKey(ref)) parts.push({ type: 'ref', ref });
@@ -27,19 +49,25 @@ export function encodeRows(view: View, annotations: Store['annotations'], from: 
     const seq = Math.max(row.seq ?? previous, previous);
     const item = row.seq === undefined ? undefined : lookup(row.seq);
     const sendId = item && 'sendId' in item ? item.sendId : undefined;
-    switch (kind) {
-      case 'user': if (item?.kind === 'user') {
-        const { at, text, images, attachments, topic } = item;
-        rows.push({ kind, key, seq, item: item.seq, at, text, images, attachments, topic, sendId, counted: countedMessage(item) });
-      } break;
-      case 'waiting': rows.push({ kind, key, seq, prompt: row.prompt, mode: row.mode }); break;
-      case 'text': if (item) {
-        const { index } = row, text = indexedProse(item, index);
-        if (text === undefined) break;
-        const { at, final } = item, topic = 'topic' in item ? item.topic : undefined;
-        rows.push({ kind, key, seq, item: item.seq, index, at, text, final, topic, ...(postTopic(item) && { post: { at } }),
-          counted: countedMessage(item), annotations: annotations.get(item.seq)?.get(index)?.annotations ?? [] });
-      } break;
+    const signature = (row: Row) => {
+      const parts = (run: RunRow) => run.steps.map(source => [source.kind, source.kind === 'block' ? source.index : undefined, source.seq, lookup(source.seq)?.revision]);
+      switch (row.kind) {
+        case 'run': return JSON.stringify([kind, seq, row.summary, parts(row), row.refs, row.merged?.map(member => [member.key, member.tailOf,
+          member.summary, parts(member), rowIsMoving(member, view.moving)]), index < view.live, index === view.live, live]);
+        case 'user': case 'bash': return JSON.stringify([kind, seq, item?.seq, item?.revision]);
+        case 'text': return JSON.stringify([kind, seq, item?.seq, item?.revision, row.seq, row.index, annotations.get(row.seq)?.get(row.index)?.seq]);
+        case 'waiting': return JSON.stringify([kind, seq, row.mode, row.prompt]);
+        case 'notice': return row.warning ? undefined : JSON.stringify([kind, seq, item?.seq, item?.revision]);
+        case 'card': return JSON.stringify([kind, seq, row.id, row.sendId]);
+        case 'local-user': case 'title': case 'reply': case 'unread': case 'ending': case 'log': return undefined;
+      }
+    };
+    const sig = cache && signature(row), prior = sig !== undefined ? cache?.get(key) : undefined;
+    if (prior && prior.sig === sig) rows.push(prior.row);
+    else switch (kind) {
+      case 'user': if (item?.kind === 'user') rows.push(userRow(item, seq)); break;
+      case 'waiting': rows.push(waitingRow(row, seq)); break;
+      case 'text': if (item) rows.push(...textRows(item, annotations, seq, row.index)); break;
       case 'run': {
         const last = row.merged?.at(-1);
         const [first, ...middle] = row.merged?.slice(0, -1) ?? [];
@@ -69,7 +97,23 @@ export function encodeRows(view: View, annotations: Store['annotations'], from: 
       case 'card': rows.push({ kind, key, seq, id: row.id, sendId: row.sendId }); break;
       case 'local-user': case 'title': case 'reply': case 'unread': case 'ending': case 'log': break;
     }
-    if (index >= view.live && rows.length !== length) live ??= key;
+    if (rows.length !== length) {
+      if (index >= view.live) live ??= key;
+      const encoded = rows[length];
+      if (sig !== undefined && prior?.row !== encoded) cache?.set(key, { sig, json: JSON.stringify(encoded), row: encoded });
+    }
   }
+  if (cache && cache.size > rows.length) for (const key of cache.keys()) if (!view.index.has(key)) cache.delete(key);
   return { rows, ...(live !== undefined && { live }) };
+}
+
+export type ListKey = TopicId | 'agent';
+export type ScopeKey = ListKey | 'inbox';
+export function rowScopeKey(scope: RowScope): ListKey;
+export function rowScopeKey(scope: RowWork['scope']): ScopeKey;
+export function rowScopeKey(scope: RowWork['scope']): ScopeKey { return scope.type === 'topic' ? scope.topic : scope.type; }
+
+export function appendText(rows: WireRow[], { key, suffix }: { key: string; suffix: string }, index = rows.findIndex(row => row.key === key && row.kind === 'text')): WireRow[] {
+  const row = rows[index];
+  return row?.kind === 'text' ? rows.with(index, { ...row, text: row.text + suffix }) : rows;
 }

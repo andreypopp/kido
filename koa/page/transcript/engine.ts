@@ -3,7 +3,7 @@ import { through, type PageRecord, type Patch, type Ref, type RunsOperation, typ
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
-import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from '../../row-store.ts';
+import { canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from '../../row-store.ts';
 import { indexedProse, project, type SendPlacement, type Projection, type Row, type RowKey, type View } from '../../rows.ts';
 import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
@@ -890,10 +890,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       }
       return result.type;
     },
-    canonical(map: (item: WireItem) => WireItem, parked = false) {
+    canonical(aliases: ReadonlyMap<TopicId, TopicId>, parked = false) {
       const target = parked ? root?.store : store;
       if (!target) return;
-      for (const item of target.items.values()) { const next = map(item); if (next !== item) putItem(target, next, true); }
+      canonicalize(target, aliases);
       schedule();
     },
     scope(next: Scope) {

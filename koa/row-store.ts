@@ -1,6 +1,32 @@
-import { countedMessage, failedBlock, hasRunStep, visibleText } from './runs.ts';
+import { countedMessage, failedBlock, hasRunStep, mergePostBuckets, visibleText } from './runs.ts';
 import { through, type Patch, type WireItem } from './koa-records.ts';
 import { keys, setKey, type Order } from './seq-index.ts';
+
+import type { TopicId } from './records.ts';
+
+export function canonicalItem(item: WireItem, aliases: ReadonlyMap<TopicId, TopicId>): WireItem {
+  if (!aliases.size) return item;
+  switch (item.kind) {
+    case 'work': {
+      if ('topic' in item && item.topic && aliases.has(item.topic)) return { ...item, topic: aliases.get(item.topic) };
+      if (!('posts' in item) || !item.posts?.some(post => aliases.has(post.topic))) return item;
+      return { ...item, posts: mergePostBuckets(item.posts, topic => aliases.get(topic) ?? topic) };
+    }
+    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
+      const topic = item.topic && aliases.get(item.topic);
+      const blocks = item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool' && block.post?.type === 'topic' && aliases.has(block.post.topic)) ? item.blocks.map(block => { const topic = block.type === 'tool' && block.post?.type === 'topic' ? aliases.get(block.post.topic) : undefined; return topic ? { ...block, post: { type: 'topic' as const, topic } } : block; }) : undefined;
+      return topic || blocks ? { ...item, ...(topic ? { topic } : {}), ...(blocks ? { blocks } : {}) } : item;
+    }
+    default: return item;
+  }
+}
+
+export function canonicalize(store: Store, aliases: ReadonlyMap<TopicId, TopicId>): void {
+  for (const item of store.items.values()) {
+    const next = canonicalItem(item, aliases);
+    if (next !== item) putItem(store, next, true);
+  }
+}
 
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 export type Store = {
@@ -56,13 +82,17 @@ export function putItem(store: Store, item: WireItem, canonical = false): WireIt
     if (from !== end - 1 || store.ranges[from] !== item.seq) store.ranges.splice(from, end - from, item.seq);
     const first = (previous ? through(previous) : item.seq) + 1;
     for (const seq of [...keys(store.loaded, first, item.through + 1)]) {
+      store.sorted = undefined;
       store.items.delete(seq); setKey(store.loaded, seq, undefined);
       store.shapes.delete(seq); store.changed.add(seq); store.shape++;
     }
     if (item.seq <= store.after && store.after < item.through) store.after = item.through;
-    store.sorted = undefined;
   }
-  if (!previous) store.sorted = undefined;
+  if (!previous) {
+    const last = store.sorted?.at(-1);
+    if (store.sorted && (!last || item.seq > last.seq)) store.sorted.push(item);
+    else store.sorted = undefined;
+  }
   else if (store.sorted) {
     let low = 0, high = store.sorted.length;
     while (low < high) { const middle = (low + high) >> 1; if (store.sorted[middle].seq < item.seq) low = middle + 1; else high = middle; }

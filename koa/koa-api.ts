@@ -6,7 +6,7 @@ export type { Refusal } from './koa-records.ts';
 
 import type { Upload } from '../webview/app/types.ts';
 import { program, run, runPicker } from './koa-main.ts';
-import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, DialogAnswer, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
+import type { Attachment, AbortTarget, CompletionQuery, CompletionResult, DialogAnswer, LogChunk, MetricsRequest, PromptMode, PromptResult, QueuedPrompt, RowScope, RowsPage, RunsReply, RunsRequest, SeenTime, Session, SessionRow, SessionScope, ThinkingLevel, ViewRequest, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
 type Empty = Record<string, never>;
@@ -18,6 +18,7 @@ export async function prompt(request: Session & { text: string; mode: PromptMode
 export async function complete(request: Session & CompletionQuery, signal: AbortSignal): Promise<CompletionResult> { return run('complete', { scope: 'agent', access: 'alive' }, request, signal); }
 export async function history(request: Session, signal: AbortSignal): Promise<{ entries: string[] }> { return run('history', { scope: 'agent', access: 'any' }, request, signal); }
 export async function items(request: Session & { before: number; topic?: TopicId | 'all'; inbox?: true }, signal: AbortSignal): Promise<{ epoch: string; from: number; more: boolean; items: WireItem[] }> { return run('items', { scope: 'agent', access: 'any' }, request, signal); }
+export async function rows(request: Session & { scope: RowScope; before: number; until?: number }, signal: AbortSignal): Promise<RowsPage> { return run('rows', { scope: 'agent', access: 'any' }, request, signal); }
 export async function runs(request: RunsRequest, signal: AbortSignal): Promise<RunsReply> { return run('runs', { scope: 'agent', access: 'any' }, request, signal); }
 export async function sessionsList(request: Session & { scope: SessionScope }, signal: AbortSignal): Promise<{ rows: SessionRow[] }> { return runPicker('sessionsList', { scope: 'picker', access: 'ready' }, request, signal); }
 export async function sessionsSwitch(request: Session & { path: string }, signal: AbortSignal): Promise<{ cancelled: boolean }> { return runPicker('sessionsSwitch', { scope: 'picker', access: 'session' }, request, signal); }

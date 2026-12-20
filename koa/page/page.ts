@@ -37,12 +37,12 @@ import { createTranscript } from './transcript/engine.ts';
 import { rescopeImages } from './transcript/row-run.ts';
 import { stepsOf, workStep } from '../steps.ts';
 import { mountWork } from './work-view.tsx';
-import { liveSource, mergePostBuckets, postTopic } from '../runs.ts';
+import { liveSource, postTopic } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { isUnread, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
-import { sorted } from '../row-store.ts';
+import { canonicalItem, sorted } from '../row-store.ts';
 import { replyKey, userKey, lastWorkTopic, type Done, type InboxTopic, type Row } from '../rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
@@ -709,28 +709,14 @@ async function picker(kind: 'model' | 'thinking', search = '') {
   renderPicker(pickerModel);
   composerFocus();
 }
-function canonicalItem(item: WireItem, aliases = state.view.type === 'root' ? topics.aliases(state.sessionId) : undefined): WireItem {
-  if (!aliases?.size) return item;
-  switch (item.kind) {
-    case 'work': {
-      if ('topic' in item && item.topic && aliases.has(item.topic)) return { ...item, topic: aliases.get(item.topic) };
-      if (!('posts' in item) || !item.posts?.some(post => aliases.has(post.topic))) return item;
-      return { ...item, posts: mergePostBuckets(item.posts, topic => aliases.get(topic) ?? topic) };
-    }
-    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
-      const topic = item.topic && aliases.get(item.topic);
-      const blocks = item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool' && block.post?.type === 'topic' && aliases.has(block.post.topic)) ? item.blocks.map(block => { const topic = block.type === 'tool' && block.post?.type === 'topic' ? aliases.get(block.post.topic) : undefined; return topic ? { ...block, post: { type: 'topic' as const, topic } } : block; }) : undefined;
-      return topic || blocks ? { ...item, ...(topic ? { topic } : {}), ...(blocks ? { blocks } : {}) } : item;
-    }
-    default: return item;
-  }
-}
+const activeAliases = () => state.view.type === 'root' ? topics.aliases(state.sessionId) : new Map<TopicId, TopicId>();
 function acceptHistory(rows: readonly WireItem[]) {
-  transcript.accept(rows.map(item => canonicalItem(item)));
+  const aliases = activeAliases();
+  transcript.accept(rows.map(item => canonicalItem(item, aliases)));
 }
 let movedTurn: { from: TopicId; to: TopicId; seq: number } | undefined;
 function accept(value: WireItem) {
-  const item = canonicalItem(value);
+  const item = canonicalItem(value, activeAliases());
   if (item.kind === 'retopic') {
     const first = item.ranges[0]?.[0], old = first === undefined ? undefined : transcript.store.items.get(first);
     movedTurn = first !== undefined && old && 'topic' in old && old.topic && old.topic !== item.topic ? { from: old.topic, to: item.topic, seq: first } : undefined;
@@ -1034,7 +1020,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   }
   reportComposer();
   if ('topics' in record) {
-    if (aliasesChanged && aliases.size) transcript.canonical(canonicalItem);
+    if (aliasesChanged && aliases.size) transcript.canonical(aliases);
     if (!preparedCoverage) for (const [from, to] of aliases) if (priorRoot?.aliases.get(from) !== to) transcriptHistory.reopen(to);
   }
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
@@ -1432,7 +1418,7 @@ function hiddenRoot(record: RootRecord) {
     if (coverage && listings(previous) !== listings(root) && addsLive(previous, root)) reopenHistory(coverage);
     if (labels(previous) !== labels(root) || JSON.stringify(previous?.agents) !== JSON.stringify(root.agents)) transcript.refreshParked();
     if (root.merged.some(([from, to]) => previous?.aliases.get(from) !== to)) {
-      transcript.canonical(item => canonicalItem(item, root.aliases), true);
+      transcript.canonical(root.aliases, true);
       if (coverage) for (const [from, to] of root.aliases) if (previous?.aliases.get(from) !== to) reopenHistory(coverage, to);
     }
     invalidateTopics();
