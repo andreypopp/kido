@@ -257,20 +257,29 @@ key.
 
 ### Paging
 
-`rows` replaces `items`: a view, a scope, `before` (a seq) and
-`until`, the place of the client's lowest row that is not a run. The
-answer restates the rows of `[from, until)`: a run at the bottom of
-the client's list can merge with the page below it. The
-answer has the epoch, the version, `from`, `more` and the rows of
-`[from, until)`. The cut is today's (`window` in
-`koa/koa-transcript.ts` and `koa/koa-history.ts`): the hundredth
-counted message of the scope, moved to a clean cut. The context
-rows leave the wire; the host reads them itself.
+`rows` replaces `items`: a view, a scope and `before` (a seq). The
+answer has the epoch, the version, `from`, `more` and one change.
+The cut is today's (`window` in `koa/koa-transcript.ts` and
+`koa/koa-history.ts`): the hundredth counted message of the scope.
+The context rows leave the wire; the host reads them itself.
 
-A cut is clean when no run and no placed send crosses it. Then the
-projection of a page alone equals that part of the whole
-projection. The parity check proves it on real sessions, and a
-difference moves the cut rule, not the client.
+No cut is clean for every row: a run at the bottom of a client's
+list can merge with the page below it, and a run of only a turn's
+tail stands before its post while its owner can lie below the cut.
+So the host does not trust a cut. It projects the scope twice with
+one upper bound, once with the client's coverage and once with the
+new one, and answers with the difference: the older rows, and the
+restated rows above them up to the place where both projections
+agree again. When they do not agree under the bound, the bound
+grows. The parity check proves the result on real sessions.
+
+A change under the stage's window follows the page's three cases.
+A moved item leaves its old topic through the same difference of
+two projections. The destination of a move and the target of a
+merge are reopened, as the page reopens their history: the client
+drops its rows under the feed's floor and loads them again. Any
+other late record under the floor reopens the scopes that show it.
+A merged topic's scope is gone.
 
 ### Details
 
