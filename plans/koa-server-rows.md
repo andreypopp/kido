@@ -331,9 +331,21 @@ The 300 MB sessions must not pay for their length on the live path.
 
 The units measure it (`make -C koa measure`, and the stage's time in
 each flush under `--metrics`) on a copy of a real large session.
-Budget: a reset's bytes at most 1.2 times today's; the stage's time
-in a flush p99 at most 2 ms; the loop delay inside the budget of
-docs/dev-koa.md, "Measurement".
+Budget, on copied real sessions with a scripted turn: a reset's
+bytes at most 1.2 times today's; a flush that changes no list (a
+suffix, open work) p99 at most 0.5 ms; a flush that changes lists
+p99 at most 4 ms and at most 8 ms, with any number of topics; the
+loop delay inside the budget of docs/dev-koa.md, "Measurement".
+
+The first version projected every scope on each change and missed
+this: 1.4 to 4 ms with one scope, 15 to 25 ms with 29 and 73
+topics, and a reset of 1.99 times with 29 topics. So the stage
+skips the projection when a flush touches only open work, which
+makes no row; projects only the scopes whose membership signature
+changed; keeps each encoded row while its sources' revisions hold;
+and the reset shares equal rows of several lists through a pool.
+The stage's `verify` mode runs the plain projection beside these
+and fails on a difference; the parity check turns it on.
 
 ## The stage
 
