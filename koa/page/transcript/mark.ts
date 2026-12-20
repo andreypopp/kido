@@ -4,8 +4,9 @@ import type { Alignment, Anchor } from './scroll.ts';
 
 export type Mark = Pick<Anchor, 'key' | 'seq'>;
 export type MarkFrame = { top: number; lead: number; bottom: number; line: number };
-export const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'text' || row.kind === 'waiting' || row.kind === 'local-user';
-function of(view: View, at: number): Mark {
+export const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'text' || row.kind === 'waiting'
+  || row.kind === 'local-user' || row.kind === 'reply';
+export function markOf(view: View, at: number): Mark {
   const row = view.rows[at];
   while (at > 0 && view.rows[at].seq === undefined) at--;
   return { key: row.key, seq: view.rows[at].seq };
@@ -13,7 +14,7 @@ function of(view: View, at: number): Mark {
 
 export function resolveMark(view: View, mark: Mark, prior: View): Mark | undefined {
   const at = view.index.get(mark.key);
-  if (at !== undefined && isMarkStop(view.rows[at])) return of(view, at);
+  if (at !== undefined && isMarkStop(view.rows[at])) return markOf(view, at);
   const old = prior.index.get(mark.key);
   const borrowed = old !== undefined && prior.rows[old].seq === undefined, seq = mark.seq;
   let start = 0;
@@ -29,52 +30,55 @@ export function resolveMark(view: View, mark: Mark, prior: View): Mark | undefin
   }
   for (let next = start; next < view.rows.length; next++) {
     const row = view.rows[next];
-    if (isMarkStop(row) && (seq === undefined || borrowed || row.seq !== undefined && row.seq >= seq)) return of(view, next);
+    if (isMarkStop(row) && (seq === undefined || borrowed || row.seq !== undefined && row.seq >= seq)) return markOf(view, next);
   }
 }
 
+export function markOffset(layout: Layout, frame: MarkFrame, at: number): number | undefined {
+  if (layout.tops[at] >= frame.bottom || layout.tops[at] + layout.heights[at] <= frame.lead) return;
+  return layout.tops[at] - frame.top;
+}
 export function markAnchor(view: View, layout: Layout, frame: MarkFrame, mark: Mark): Anchor | undefined {
   const at = view.index.get(mark.key);
-  if (at === undefined || layout.tops[at] >= frame.bottom || layout.tops[at] + layout.heights[at] <= frame.lead) return;
-  return { ...mark, offset: layout.tops[at] - frame.top };
+  if (at === undefined || view.rows[at].kind === 'reply') return;
+  const offset = markOffset(layout, frame, at);
+  if (offset !== undefined) return { ...mark, offset };
 }
 
-export function walkMark(view: View, layout: Layout, frame: MarkFrame, mark: Mark | undefined, direction: -1 | 1 | 'home' | 'end', from?: Row['key']):
+export function walkMark(view: View, layout: Layout, frame: MarkFrame, mark: Mark | undefined, direction: -1 | 1 | 'home' | 'end'):
   { mark: Mark; landing?: { anchor: Anchor; align: Alignment } } | undefined {
   const { lead, bottom, line } = frame;
   const step = direction === -1 || direction === 'end' ? -1 : 1;
   const height = bottom - lead;
   const edge = (at: number) => layout.tops[at] + layout.heights[at];
   const at = mark && view.index.get(mark.key);
-  const visible = mark && markAnchor(view, layout, frame, mark);
+  const offset = at === undefined ? undefined : markOffset(layout, frame, at);
   const jump = direction === 'home' || direction === 'end';
-  const fromRow = from === undefined ? undefined : view.index.get(from);
-  if (from !== undefined && fromRow === undefined) return;
-  const entry = !jump && !visible && fromRow === undefined;
+  const entry = !jump && offset === undefined;
   const landing = (at: number, align: Alignment, offset = 0) => {
-    const mark = of(view, at);
+    const mark = markOf(view, at);
     return { mark, landing: { anchor: { ...mark, offset }, align } };
   };
-  if (!jump && visible && at !== undefined && layout.heights[at] > height && height > 0) {
+  if (!jump && offset !== undefined && at !== undefined && layout.heights[at] > height && height > 0) {
     const remaining = step === 1 ? edge(at) - bottom : lead - layout.tops[at];
-    if (remaining > .5) return landing(at, 'anchor', visible.offset - step * Math.min(Math.max(line, height - 2 * line), remaining));
+    if (remaining > .5) return landing(at, 'anchor', offset - step * Math.min(Math.max(line, height - 2 * line), remaining));
   }
   let next = jump ? step === 1 ? 0 : view.rows.length - 1
-    : entry ? step === 1 ? Math.max(0, rowAt(layout, lead)) : rowAt(layout, bottom) : (fromRow ?? at ?? 0) + step;
+    : entry ? step === 1 ? Math.max(0, rowAt(layout, lead)) : rowAt(layout, bottom) : (at ?? 0) + step;
   const arrive = (at: number) => {
     const y = layout.tops[at], end = edge(at), tall = layout.heights[at] > height;
     if (direction === 'home') return landing(at, 'lead');
     if (direction === 'end') {
       if (tall) return landing(at, 'lead');
-      return y < lead - .5 || end > bottom + .5 ? landing(at, 'end') : { mark: of(view, at) };
+      return y < lead - .5 || end > bottom + .5 ? landing(at, 'end') : { mark: markOf(view, at) };
     }
     if (tall) {
-      if (entry && y < bottom && end > lead) return { mark: of(view, at) };
+      if (entry && y < bottom && end > lead) return { mark: markOf(view, at) };
       return landing(at, step === 1 ? 'lead' : 'end');
     }
     if (y < lead - .5) return landing(at, 'lead');
     if (end > bottom + .5) return landing(at, 'end');
-    return { mark: of(view, at) };
+    return { mark: markOf(view, at) };
   };
   let partial: number | undefined;
   for (; next >= 0 && next < view.rows.length; next += step) {

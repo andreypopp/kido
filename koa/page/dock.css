@@ -8,6 +8,24 @@
 .koa-dock > .ko-band { width: 100%; container-type: inline-size; font-size: var(--ko-font-size); }
 .koa-dock #composer { padding: 0; width: 100%; max-width: none; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
 .koa-dock #field { padding: var(--s-3) 0; }
+#field:focus { outline: 0; position: relative; }
+.koa-dock > .ko-band:has(#field:focus)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
+#field:focus::after {
+  content: "↩";
+  position: absolute;
+  inset: var(--s-3) 0 auto auto;
+  padding-inline-start: var(--s-4);
+  font: var(--fs-small)/var(--lh-ui) var(--code);
+  color: var(--faint-text);
+  background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg));
+  pointer-events: none;
+}
 .koa-dock .ko-draft-code .cm-content:has(.cm-placeholder) { line-height: var(--lh-ui); }
 .koa-dock .ko-band-off #field .cm-cursor { visibility: hidden; }
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }

@@ -269,7 +269,8 @@ abort (`aborted 23s`).
 
 Everything works without a mouse. Command keys go to Kido first. In
 the page: ↩ sends or steers, ⇧↩ newline, ⌥↩ queues a follow-up,
-⎋ aborts (twice: clears the field), ⌃D in an empty field quits koa; in a dialog ↑↓ ↩ ⎋ as above, ⌃↩
+⌃C stops the run (⎋ never stops work and never clears the field,
+user 2026-12-20), ⌃D in an empty field quits koa; in a dialog ↑↓ ↩ ⎋ as above, ⌃↩
 submits an editor, and ⎋ cancels the dialog, not the run; ↑↓ ↩ ⎋
 inside a picker; ↩ on the exit card starts pi again. Tab moves from
 the field to the dialog's controls, the queue's button, and the
@@ -2366,7 +2367,7 @@ in `koa/page/page.css`. Use `--send-slide-ease` only for this slide.
 
 ## The keyboard's mark (user, 2026-12-20)
 
-For plans/koa-keyboard-nav.md, "Focus styling". The user's rule: the
+For plans/koa-keyboard-nav.md, "The look". The user's rule: the
 keyboard's place is marked with the accent line, everywhere. No fill
 marks it. The captures in `keynav/` are the real page (a replay in
 headless WebKit) with the rule below injected as CSS; each has
@@ -2400,15 +2401,12 @@ that the row does not have at rest.
   row that is whole in the view has only its own two lines. No
   script. `lines-tall-top-in`, `lines-tall-both-out`,
   `lines-tall-bottom-in`, `lines-narrow-tall-both-out`.
-- A text row with trailing work also shows its fold mark "›"
-  (`.ko-trailing-mark` at `opacity: 1`), as under the pointer,
-  because Return toggles it. A waiting prompt's "×" does not show:
-  no key removes it.
+- A waiting prompt's "×" does not show: no key removes it.
 - The row's class is `ko-transcript-marked`. It is set only while
   `#items` has the focus and the page has the focus; a mark that is
   only data shows nothing. No transition.
 - `alt-lines-chat-user`, `alt-lines-chat-text`,
-  `alt-lines-chat-text-trailing`, `alt-lines-chat-waiting`,
+  `alt-lines-chat-waiting`,
   `alt-lines-inbox-row` (the names are from the choice; the user
   approved these).
 
@@ -2417,6 +2415,51 @@ headless WebKit on macOS), and during the send slide, where a
 transform on the rows makes a fixed background scroll with its row.
 The slide ends in the landed state, and a mark and a send do not
 occur together.
+
+**A marked composer** (user, 2026-12-20, with the hint;
+plans/koa-keyboard-nav.md, "The look"). A composer is a
+stop of row mode, and its mark is the same two accent lines. The
+band's bar and the caret say composer mode; the lines say row mode.
+The two never show together.
+
+| | Composer mode | Marked |
+| --- | --- | --- |
+| Main composer | the bar at the left, the caret | two lines, no bar, no caret, `↩` |
+| Reply row | the full bar, the topic's tint, text in the text colour, the caret | two lines, the look at rest (short pale bar, no tint, secondary text), `↩` |
+
+- The main composer, in a chat and in the Inbox: the lines are at
+  the top and the bottom of the band, over its whole width, so the
+  foot is inside them. `#field:focus { outline: 0 }` and
+  `.koa-dock > .ko-band:has(#field:focus)::after { content: "";
+  position: absolute; inset: 0; pointer-events: none; box-shadow:
+  inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent) }`. The
+  band has `ko-band-bar-none`. The tint, the placeholder, a draft in
+  the text colour, the chips and the foot do not change; nothing is
+  dimmed. The lines are the accent also where the bar is the topic's
+  colour or, in the Inbox, the secondary tone.
+- A reply row: the row's `::after` of the rule above, with `inset: 0
+  calc(-1 * var(--side))`, the box of the field at rest. The field
+  stays at rest: the mark does not open the editor, so a draft shows
+  as one cut line in the secondary tone.
+- The key hint: a faint `↩` at the right end of the first line, in
+  the type of the question's key (`.koa-key`: `--fs-small` on
+  `--lh-ui`, the code font, the faint tone). It shows only on a
+  marked composer, never on a marked message, where Return has
+  another meaning or none. Main composer: `#field:focus { position:
+  relative }` and `#field:focus::after { content: "↩"; position:
+  absolute; inset: var(--s-3) 0 auto auto; padding-inline-start:
+  var(--s-4); background: <the band's tint> }`, the shape of "Drop
+  to attach", so a long first line goes under it and no text moves.
+  Reply row: `.ko-transcript-marked > .ko-reply::after { content:
+  "↩"; position: absolute; inset-inline-end: var(--side) }`, in the
+  time column, on the times' right edge.
+- Captures, each light and dark: `composer-chat-empty-focused`,
+  `composer-chat-empty-marked`, `composer-chat-draft-focused`,
+  `composer-chat-draft-marked`, `composer-inbox-focused`,
+  `composer-inbox-marked`, `reply-rest-focused`,
+  `reply-rest-marked`, `reply-draft-focused`, `reply-draft-marked`.
+- The hint is the user's choice (2026-12-20): in row mode typing
+  does nothing, and the glyph says which key writes.
 
 **The band.** While a row or the widget has the mark, the dock's
 band has no bar (`ko-band-bar-none`) and is not dimmed: the tint,

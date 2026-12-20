@@ -180,8 +180,6 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
     keys: [
       { key: 'ArrowDown', run: move(true) },
       { key: 'ArrowUp', run: move(false) },
-      { key: 'Ctrl-n', run: move(true) },
-      { key: 'Ctrl-p', run: move(false) },
       { key: 'Tab', run: tab },
       { key: 'Shift-Tab', run: tab },
       { key: 'Enter', run: active(view => { const selected = selectedCompletion(view.state); if (!selected || !acceptCompletion(view)) return false; if (options.get(selected)?.kind === 'command') send(); return true; }) },

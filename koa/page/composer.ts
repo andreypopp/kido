@@ -25,7 +25,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
+export function composer(host: HTMLElement, handlers: { input(): void; send(mode: PromptMode): void; leave?(): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -58,11 +58,6 @@ export function composer(host: HTMLElement, handlers: { input(): void; send(mode
     }).catch(error => { console.error(error); });
     return true;
   };
-  const leave = (direction: -1 | 1): Command => outsideComposition(view => {
-    const selection = view.state.selection.main;
-    return selection.empty && view.moveToLineBoundary(selection, direction === 1, true).head === visualEdge(direction)
-      && handlers.leave?.(direction) === true;
-  });
   const quotesView = ViewPlugin.fromClass(class {
     decorations = Decoration.none;
     quotes = new Map<number, { depth: number; markers: { from: number; to: number }[] }>();
@@ -135,10 +130,9 @@ export function composer(host: HTMLElement, handlers: { input(): void; send(mode
         ...completions.keys.map(binding => ({ ...binding, run: outsideComposition(binding.run) })),
         { key: 'Tab', run: outsideComposition(() => handlers.tab?.() ?? false) },
         { key: 'Shift-Tab', run: outsideComposition(() => handlers.tab?.() ?? false) },
-        { key: 'Ctrl-p', run: outsideComposition(() => navigate(-1)) },
-        { key: 'Ctrl-n', run: outsideComposition(() => navigate(1)) },
-        { key: 'ArrowUp', run: leave(-1) },
-        { key: 'ArrowDown', run: leave(1) },
+        { key: 'ArrowUp', run: outsideComposition(() => navigate(-1)) },
+        { key: 'ArrowDown', run: outsideComposition(() => navigate(1)) },
+        { key: 'Escape', run: outsideComposition(() => handlers.leave?.() ?? false) },
         { key: 'Shift-Enter', run: outsideComposition(view => {
           if (view.state.field(mode)) return false;
           const selection = view.state.selection.main;
@@ -254,6 +248,7 @@ export function composer(host: HTMLElement, handlers: { input(): void; send(mode
     setText(text: string, selection = { anchor: text.length, head: text.length }) { prompts.reset(); view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection }); },
     insert(text: string) { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.type' }); },
     readonly(value: boolean) { if (value !== view.state.readOnly) view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(value)) }); },
+    history: navigate,
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
     composing: () => view.compositionStarted,

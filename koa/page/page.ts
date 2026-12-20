@@ -448,7 +448,7 @@ const bottomEditor = composer(promptHost, {
   send(mode) { void send(activeBinding(), mode); },
   focus() { activateInput(); },
   tab: focusTopics,
-  leave(direction) { return direction === (allTopics() ? 1 : -1) && leaveDraft(direction); },
+  leave: () => leaveDraft(),
 });
 type EditorBinding = { session: string | undefined; view: string; target: DraftTarget; place: EditorPlace; editor: ReturnType<typeof composer>; host: HTMLElement; draft: DraftRecord };
 const activeBinding = (): EditorBinding => {
@@ -463,14 +463,16 @@ const inline = composer(inlineHost, {
   send(mode) { void send(activeBinding(), mode); },
   drop: event => draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
   tab: focusTopics,
-  leave(direction) { return !!focusedReply && leaveDraft(direction, focusedReply.key); },
+  leave: () => !!focusedReply && leaveDraft(focusedReply.key),
   blur() { void Promise.resolve().then(() => { if (focusedReply && !inline.hasFocus()) activateInput(); }); },
 }, 'inline');
 inline.readonly(true);
-function leaveDraft(direction: -1 | 1, reply?: string) {
-  if (composerBlocked() || pickerModel || sessionPicker !== 'closed' || !transcript.setMark(direction, reply)) return false;
-  element('items').focus({ preventScroll: true });
-  if (reply !== undefined) activateInput();
+function leaveDraft(reply?: string) {
+  if (topicsView.closeMenu() || pathRow.closeMenu()) return true;
+  if (composerBlocked() || pickerModel || sessionPicker !== 'closed' || document.querySelector('.lightbox')) return false;
+  if (reply === undefined) return focusMainRow();
+  if (!transcript.setMark({ key: reply }) || !transcript.focusMark()) return false;
+  activateInput();
   return true;
 }
 function activateInput(reply?: ReplyTarget) {
@@ -496,8 +498,11 @@ function syncReplies() {
   }
 }
 function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
+  const label = 'Reply to ' + topicName(row.topic);
+  if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
   let view = el.querySelector<HTMLElement>('.ko-reply');
   if (!view) {
+    el.setAttribute('role', 'group');
     view = node('div', undefined, 'ko-reply');
     const host = node('div', undefined, 'ko-draft'), text = node('div', undefined, 'ko-reply-text');
     text.append(node('div', undefined, 'ko-reply-rest'));
@@ -1958,7 +1963,10 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {
-  if (!switching) return;
+  if (!switching) {
+    if ((type === 'beforeinput' || type === 'paste') && rowMode()) event.preventDefault();
+    return;
+  }
   const target = type === 'click' ? event.composedPath().find(target => target instanceof HTMLElement && target.dataset.view) : undefined;
   if (target instanceof HTMLElement && target.dataset.view) viewTo(target.dataset.view);
   event.preventDefault(); event.stopImmediatePropagation();
@@ -1966,6 +1974,26 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
 function isTextInput(target: EventTarget | null) { return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select')); }
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
 function rowsActive() { return document.activeElement === element('items'); }
+function mainMarked() { return document.activeElement === fieldHost; }
+function rowMode() { return rowsActive() || mainMarked(); }
+function clearMainMark() {
+  if (!fieldHost.hasAttribute('tabindex')) return;
+  fieldHost.removeAttribute('tabindex');
+  fieldHost.removeAttribute('aria-label');
+  if (mainMarked()) fieldHost.blur();
+}
+function focusMainRow(landing?: 'top' | 'end' | 'edge') {
+  fieldHost.setAttribute('tabindex', '-1');
+  fieldHost.setAttribute('role', 'group');
+  fieldHost.setAttribute('aria-label', allTopics() ? 'New topic, Return edits' : 'Message koa, Return edits');
+  fieldHost.focus({ preventScroll: true });
+  if (!mainMarked()) { clearMainMark(); return false; }
+  if (allTopics()) {
+    if (landing === 'top' || !transcript.inboxComposerWhole()) transcript.input({ type: 'land-end' });
+  } else if (landing === 'end') transcript.input({ type: 'latest' });
+  else if (landing === 'edge') transcript.input({ type: 'input', direction: 'down' });
+  return true;
+}
 function topicsActive() { return element('topics').contains(document.activeElement); }
 function focusTopics() {
   if (state.dialogs.length || pickerModel || sessionPicker !== 'closed' || document.querySelector('.lightbox')) return false;
@@ -1986,13 +2014,14 @@ function bodyActive() { return !document.activeElement || document.activeElement
 function draftActive() { return activeBinding().editor.hasFocus() || bodyActive(); }
 function composerReceivesKeys() {
   const active = document.activeElement;
-  return document.hasFocus() && !rowsActive() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox')
+  return document.hasFocus() && !rowMode() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox')
     && (activeBinding().editor.hasFocus() || !isTextInput(active) && !element('topics').contains(active));
 }
 function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || activeBinding().editor.hasFocus())) activeBinding().editor.focus(); }
 window.addEventListener('focus', () => {
-  if (!(bodyActive() || rowsActive()) || !transcript.focusMark()) focusComposer();
+  if (bodyActive() && fieldHost.hasAttribute('tabindex')) fieldHost.focus({ preventScroll: true });
+  else if (!(bodyActive() || rowsActive()) || !transcript.focusMark()) focusComposer();
   schedule();
 });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
@@ -2017,10 +2046,14 @@ document.addEventListener('visibilitychange', () => {
 });
 document.addEventListener('focusin', event => {
   if (event.target !== element('items')) transcript.clearMark();
+  if (event.target !== fieldHost) clearMainMark();
   composerFocus(); reportComposer();
 });
 document.addEventListener('focusout', event => {
-  if (event.target === element('items') && document.hasFocus()) transcript.clearMark();
+  if (document.hasFocus()) {
+    if (event.target === element('items')) transcript.clearMark();
+    if (event.target === fieldHost) clearMainMark();
+  }
   composerFocus(); reportComposer();
 });
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
@@ -2035,15 +2068,22 @@ document.addEventListener('selectionchange', () => {
   selected = copier.pinned();
   transcript.select(selected);
 });
-element('items').addEventListener('pointerdown', () => transcript.clearMark());
+element('items').addEventListener('pointerdown', () => { transcript.clearMark(); clearMainMark(); });
+element('scroll').addEventListener('pointerdown', () => { transcript.clearMark(); clearMainMark(); });
+fieldHost.addEventListener('pointerdown', clearMainMark);
+document.addEventListener('paste', event => {
+  if (event.defaultPrevented || switching || rowMode() || draft.paste(event) || !bodyActive() || !composerReceivesKeys()) return;
+  const text = event.clipboardData?.getData('text/plain');
+  if (text) { event.preventDefault(); bottomEditor.focus(); bottomEditor.insert(text); }
+});
 const transcriptSelected = (selection: Selection | null) => copier.selected(selection);
-const markedSelection = (selection: Selection | null) => (!selection || selection.isCollapsed) && !!transcript.readMark();
+const markedSelection = (selection: Selection | null) => (!selection || selection.isCollapsed) && transcript.markedMessage();
 function reportComposer() {
   if (localTopicPaint || !window.__koComposer) return;
   const selection = window.getSelection();
   window.__koComposer(state.view.type === 'job'
     ? { type: jobSelected(selection) ? 'prompt_quote' : 'prompt', record: state.view.record }
-    : { type: transcriptSelected(selection) || transcript.readMark() ? 'quote' : 'focus' });
+    : { type: transcriptSelected(selection) || transcript.markedMessage() ? 'quote' : 'focus' });
 }
 function jobSelected(selection: Selection | null) {
   return selection && !selection.isCollapsed && element('jobv').contains(selection.anchorNode) && element('jobv').contains(selection.focusNode);
@@ -2068,7 +2108,7 @@ function quoteSelection() {
     };
     if (typeof text === 'string') insert(text);
     else void text.then(insert).catch(reportError);
-  } else activeBinding().editor.focus();
+  } else if (!rowMode()) activeBinding().editor.focus();
 }
 if (window.ko) window.__koQuoteSelection = quoteSelection;
 document.addEventListener('beforecopy', event => { if (markedSelection(getSelection())) event.preventDefault(); });
@@ -2090,7 +2130,7 @@ document.addEventListener('copy', event => {
 });
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
-  const rows = rowsActive();
+  const rows = rowMode();
   if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && (state.view.type === 'job' || draftActive() || rows) && widgetRoot) {
     topicWalking = true; invalidateTopics(); renderTopics();
     const archived = new Set<string>(widgetRoot.topics.filter(topic => topic.archived).map(topic => topic.id));
@@ -2114,27 +2154,49 @@ document.addEventListener('keydown', event => {
     if (topicsActive()) { event.preventDefault(); leaveTopics(); return; }
     if (topicsView.closeMenu() || pathRow.closeMenu()) { event.preventDefault(); return; }
     if (rows) { event.preventDefault(); returnToComposer(); return; }
+    if (bodyActive() && leaveDraft()) { event.preventDefault(); return; }
   }
-  if (available && rows && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+  if (available && !event.ctrlKey && !event.altKey) {
     const key = event.key;
-    if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End') {
-      event.preventDefault();
-      if (!transcript.moveMark(key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : key === 'Home' ? 'home' : 'end')
-        && key === (allTopics() ? 'ArrowUp' : 'ArrowDown')) {
-        returnToComposer();
-        if (!allTopics()) transcript.input({ type: 'input', direction: 'down' });
+    if (rows) {
+      if (key === 'PageUp' || key === 'PageDown' || key === ' ') {
+        event.preventDefault(); transcript.page(key === 'PageUp' || key === ' ' && event.shiftKey ? 'up' : 'down'); return;
       }
-      return;
+      if (key.length === 1) { event.preventDefault(); return; }
+      if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End')) {
+        event.preventDefault();
+        const inbox = allTopics(), direction = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : key === 'Home' ? 'home' : 'end';
+        if (direction === (inbox ? 'home' : 'end')) focusMainRow(inbox ? 'top' : 'end');
+        else if (mainMarked()) {
+          if (direction !== (inbox ? -1 : 1) && transcript.setMark(direction)) transcript.focusMark();
+        } else if (!transcript.moveMark(direction) && direction === (inbox ? -1 : 1)) focusMainRow('edge');
+        return;
+      }
+      if (key === 'Enter') {
+        event.preventDefault();
+        if (!event.shiftKey) {
+          if (mainMarked()) returnToComposer();
+          else {
+            const action = transcript.activateMark();
+            if (action?.type === 'topic') showTopic(action.topic);
+            else if (action?.type === 'reply') { activateInput(action); inline.focus(); }
+          }
+        }
+        return;
+      }
+    } else if (bodyActive() && composerReceivesKeys()) {
+      if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        event.preventDefault(); bottomEditor.focus(); bottomEditor.history(key === 'ArrowUp' ? -1 : 1); return;
+      }
+      if (key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown') {
+        event.preventDefault();
+        if (key === 'Home' || key === 'End') transcript.scrollEdge(key === 'Home' ? 'top' : 'bottom');
+        else transcript.page(key === 'PageUp' ? 'up' : 'down');
+        return;
+      }
     }
-    if (key === 'Enter') {
-      event.preventDefault();
-      const topic = transcript.activateMark();
-      if (topic) showTopic(topic);
-      return;
-    }
-    if (key.length === 1 && key !== ' ') { event.preventDefault(); return; }
   }
-  if (!event.defaultPrevented && !isControl(event.target) && !(rows && event.altKey)) {
+  if (!event.defaultPrevented && !isControl(event.target) && !rows && (!bodyActive() || state.view.type === 'job')) {
     const direction = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey ? 'up'
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) transcript.input({ type: 'input', direction });

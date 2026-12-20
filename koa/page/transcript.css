@@ -39,6 +39,15 @@ body.viewing #items{--mark-head:var(--h-path)}
     var(--mark-line) 0 calc(100% - var(--dock-h,0px) - var(--mark-foot,0px)) / 100% 1px no-repeat fixed;
 }
 #items > .row.user.ko-transcript-marked::after{inset:0}
+#items > .row.ko-transcript-marked:has(> .ko-reply)::after{inset:0 calc(-1 * var(--side))}
+.ko-transcript-marked > .ko-reply::after {
+  content: "↩";
+  position: absolute;
+  inset-inline-end: var(--side);
+  font: var(--fs-small)/var(--lh-ui) var(--code);
+  color: var(--faint-text);
+  pointer-events: none;
+}
 @property --send-slide-left{syntax:'<number>';inherits:true;initial-value:0}
 #items[data-send-slide=tail]>.row{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-glide)))}
 #items[data-send-slide=tail]>.row.send-tail{transform:translateY(calc(var(--send-slide-left) * var(--send-slide-distance)))}

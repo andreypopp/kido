@@ -17,12 +17,11 @@ decided every question ("The user's model"); none is open.
 Fault 1 comes from a third state of the built design: the body with
 no focus (after a click in the chat), where the arrows scroll. The
 redesign removes that state: the body is composer mode ("The two
-modes"). The cause of fault 3 is not known: by the code at
-`dae21148c`, a Space with `#items` focused is not routed to a
-composer. The likely path is a mark that shows while the focus is
-not on `#items` (the body, or an editor that took the focus back
-after `activateInput`). So unit 4 writes the test first and reads
-the cause from its failure ("Tests").
+modes"). Fault 3 has its own cause, found by a trace in WebKit:
+the keydown of Space targets `#items`, and WebKit then sends
+`beforeinput` with the space to the composer's editable content,
+before it moves the focus there. So the native Space types into
+the editor and takes the focus. The page must prevent the key.
 
 ## The user's model (2026-12-20)
 
@@ -132,8 +131,7 @@ A job view has no composer and keeps its native keys.
   built.
 - **Return** on the main composer or a reply row enters that
   composer, with the caret where it was. On a message row: in the
-  Inbox it shows the topic; in a chat it toggles a text row's
-  trailing work, else nothing. With the marked row out of the view,
+  Inbox it shows the topic; in a chat it does nothing. With the marked row out of the view,
   nothing.
 - **Escape** gives the focus to the main composer, from both forms
   of row mode. So Escape in the main composer and Escape again is a
@@ -143,7 +141,13 @@ A job view has no composer and keeps its native keys.
 - **Space and Shift-Space** scroll the view by a page, keep the
   mark and never type.
 - **Page Up and Page Down** scroll the view by a page and keep the
-  mark; when the mark leaves the view, the next arrow takes a stop
+  mark. The page prevents these four keys, because WebKit's own
+  handling of Space reaches the editor, and scrolls through the
+  engine: the engine takes the row at the view's top plus or minus
+  one view less two lines from the table and lands there with the
+  existing `navigate` input. A page down in a chat that reaches the
+  end sends `latest` and no navigation, so it follows again. One
+  key sends one scroll input, with nothing deferred. When the mark leaves the view, the next arrow takes a stop
   from the view.
 - **Home and End** mark the first and the last stop. In a chat, Home
   is the first loaded message at the lead and End is the main
@@ -276,10 +280,12 @@ Lines are of `dae21148c`.
     not enter the editor. Return acts on the union of
     `activateMark`: show the topic, or `activateInput` with
     `inline.focus()` as `:511` does; on `#field` it focuses
-    `bottomEditor`. `:2135`: every printable key is prevented;
-    Space is not prevented and not routed.
+    `bottomEditor`. `:2135`: every printable key is prevented.
+    Space, Shift-Space, Page Up and Page Down are prevented too and
+    call a new `page(direction)` of the engine, which is the one
+    scroll owner.
   - `:2138`: the arrows, Home and End are no reader input in row
-    mode; Page Up, Page Down and Space stay. Up and Down on the
+    mode; Page Up, Page Down and Space go through `page`. Up and Down on the
     body are no reader input either: they focus `bottomEditor` and
     call its `history`.
   - `:2157`, `:2160`: Return and a printable key on the body stay
@@ -315,11 +321,9 @@ Failing first, in `koa/koa-dom.test.ts`, on the real page:
 3. Fault 3. With a mark on a message, on a reply row (entered by
    Escape from its field) and on the main composer, Space and a
    letter leave every draft unchanged, and the active element is
-   `#items` or `#field` before and after. The cause is not known,
-   so this test comes first; if it passes on `dae21148c`, the
-   visual driver repeats it with real key presses in WebKit, in the
-   Inbox, and the implementer reports the state that it finds
-   before a fix.
+   `#items` or `#field` before and after. The trace is in "The demo's
+   faults"; the visual driver repeats the case with real key
+   presses in WebKit, because the DOM test has no native input.
 
 Then, in the same file:
 

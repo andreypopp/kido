@@ -39,11 +39,13 @@ test('the mark walks visible messages, skips work and steps through a tall messa
   const frame = { top: 0, lead: 0, bottom: 105, line: 10 };
   const up = walkMark(view, layout, frame, undefined, -1);
   assert.deepEqual(up, { mark: { key: 't1.0', seq: 1 } });
-  assert.deepEqual(walkMark(view, layout, frame, up?.mark, -1), { mark: { key: 'u0', seq: 0 } });
-  assert.deepEqual(walkMark(view, layout, frame, undefined, -1, 'reply'), { mark: { key: 'u0', seq: 0 } });
-  assert.deepEqual(walkMark(view, layout, frame, undefined, 1, 'reply'), up);
+  const replyMark = { key: 'reply', seq: 0 };
+  assert.deepEqual(walkMark(view, layout, frame, up?.mark, -1), { mark: replyMark });
+  assert.deepEqual(walkMark(view, layout, frame, replyMark, -1), { mark: { key: 'u0', seq: 0 } });
+  assert.deepEqual(walkMark(view, layout, frame, replyMark, 1), up);
+  assert.equal(markAnchor(view, layout, frame, replyMark), undefined);
   const above = { key: 'u0', seq: 0 };
-  assert.deepEqual(walkMark(view, layout, { ...frame, lead: 25, bottom: 65 }, undefined, -1),
+  assert.deepEqual(walkMark(view, layout, { ...frame, lead: 25, bottom: 48 }, undefined, -1),
     { mark: above, landing: { anchor: { ...above, offset: 0 }, align: 'lead' } });
   assert.deepEqual(walkMark(view, layout, { ...frame, bottom: 130 }, undefined, -1), up, 'whole before partial');
   const down = walkMark(view, layout, { ...frame, bottom: 130 }, up?.mark, 1), long = { key: 'u2', seq: 2 };
@@ -57,7 +59,7 @@ test('the mark walks visible messages, skips work and steps through a tall messa
   assert.deepEqual(walkMark(view, layout, bottom, long, 1), end);
   assert.deepEqual(walkMark(view, layout, bottom, long, 'end'), end);
   assert.deepEqual(walkMark(view, layout, { ...bottom, bottom: 505 }, long, 'end'), { mark: last });
-  assert.deepEqual(walkMark(view, layout, { ...frame, top: 15, lead: 15 }, undefined, 1), up, 'Down also prefers a whole stop');
+  assert.deepEqual(walkMark(view, layout, { ...frame, top: 15, lead: 15 }, undefined, 1), { mark: replyMark }, 'Down also prefers a whole stop');
   assert.deepEqual(walkMark(view, layout, { ...bottom, bottom: 505 }, last, -1),
     { mark: long, landing: { anchor: { ...long, offset: 0 }, align: 'end' } });
   assert.deepEqual(walkMark(view, layout, frame, long, -1), up);

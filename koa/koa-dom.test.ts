@@ -123,13 +123,13 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: string[] = [];
   Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string) => { requests.push(path); return path === '/queueClear' ? { steering: [], followUp: [] } : {}; } });
   evaluate("for(const record of records)apply(record);showTopic(A);apply({...state,turn:{since:1700000011000,from:1}});renderDirty();bottomEditor.focus()");
-  const enter = () => { assert.equal(app.handlers()?.leave?.(-1), true); evaluate('renderDirty()'); };
   const key = (key: string, ctrlKey = false) => {
     let prevented = false;
     app.listeners.get('keydown')?.({ key, ctrlKey, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
     evaluate('renderDirty()');
     return prevented;
   };
+  const enter = () => { assert.equal(app.handlers()?.leave?.(), true); key('ArrowUp'); };
   const beforeCopy = () => {
     let cancelled = false;
     app.listeners.get('beforecopy')?.({ preventDefault() { cancelled = true; } });
@@ -151,12 +151,16 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   assert.equal(key('x'), true); assert.equal(key('Enter'), true);
   assert.equal(app.text(), ''); assert.deepEqual(requests.filter(path => ['/history', '/prompt', '/abort'].includes(path)), []);
   key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true); assert.equal(requests.includes('/abort'), false);
-  key('Escape'); assert.equal(requests.includes('/abort'), false);
+  assert.equal(requests.includes('/abort'), false);
   enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 1);
   await settle();
-  key('End');
+  key('Home');
   evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
   assert.equal(app.text(), '> Marked message\n\n'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(app.handlers()?.leave?.(), true);
+  assert.equal(evaluate("document.activeElement===fieldHost&&fieldHost.getAttribute('aria-label')==='Message koa, Return edits'"), true);
+  key('Enter'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(app.text(), '> Marked message\n\n');
   enter(); key('Tab', true); assert.notEqual(evaluate('activeTopic()'), A); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("element('items').getAttribute('aria-activedescendant')"), null);
   evaluate('showTopic(A);renderDirty();bottomEditor.focus()'); enter();
@@ -169,6 +173,9 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   evaluate('document.body.focus();bottomEditor.setText(\'\')'); pointer();
   assert.equal(evaluate('document.activeElement===document.body'), true);
   assert.equal(key('x'), true); assert.equal(app.text(), 'x');
+  evaluate("bottomEditor.setText('x');document.body.focus()");
+  app.listeners.get('paste')?.({ clipboardData: { files: [], getData: () => ' pasted' }, preventDefault() {} });
+  assert.equal(app.text(), 'x pasted');
 });
 
 test('review C3 selection actions retain destination composer focus', async () => {
@@ -996,16 +1003,21 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
   const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string) => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
-  type Handlers = { input(): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
-  let handlers: Handlers | undefined;
+  type Handlers = { input(): void; send(mode: PromptMode): void; leave?(): boolean; tab?(): boolean; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
+  let handlers: Handlers | undefined, replyHandlers: Handlers | undefined;
   let text = () => '';
   let prompt: Node | undefined;
   let completionResets = 0;
   const composer = (host: Node, callbacks: Handlers) => {
-    if (host.id === 'prompt') handlers = callbacks;
+    if (host.id === 'prompt') handlers = callbacks; else replyHandlers = callbacks;
     const content = host.children[0] ?? new Node(); content.isContentEditable = true; if (!host.children.length) host.append(content);
     if (host.id === 'prompt') { prompt = content; text = () => content.value; }
     let running = false, plain = false;
+    const prompts = promptHistory(async () => {
+      const result = await context.rpc('/history');
+      const entries: unknown = result && typeof result === 'object' && Reflect.get(result, 'entries');
+      return Array.isArray(entries) ? entries.filter((entry): entry is string => typeof entry === 'string') : [];
+    });
     const refresh = () => host.parent?.classList.toggle('ko-draft-code', !plain && !!bashCommand(content.value) || running && !content.value.length);
     return {
       text: () => content.value,
@@ -1019,6 +1031,13 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
       setText(text: string, selection = { anchor: text.length, head: text.length }) { content.value = text; content.selectionStart = selection.anchor; content.selectionEnd = selection.head; refresh(); callbacks.input(); },
       insert(text: string) { content.setRangeText(text); refresh(); callbacks.input(); },
       readonly(value: boolean) { content.readOnly = value; },
+      history(direction: -1 | 1) {
+        if (plain || direction === 1 && !prompts.active) return false;
+        void prompts.move(direction, { text: content.value, anchor: content.selectionStart, head: content.selectionEnd }).then(value => {
+          if (value) { content.value = value.text; content.selectionStart = value.anchor; content.selectionEnd = value.head; refresh(); callbacks.input(); }
+        });
+        return true;
+      },
       focus: () => { content.focus(); callbacks.focus?.(); },
       keepScroll() {},
       hasFocus: () => document.activeElement === content,
@@ -1039,7 +1058,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (): Promise<unknown> => ({}) };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -1165,7 +1184,7 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
     + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
   const hello = uploadLifetime === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(uploadLifetime) + "});\n";
-  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
+  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
 
@@ -2372,7 +2391,7 @@ test('quoteSelection appends transcript quotes, preserves composer selections an
     assert.equal(app.text(), 'Answer\n\n> **First** line\n>\n> [Second](url)\n\n');
     assert.equal(app.prompt()?.selectionStart, app.text().length);
   }
-  evaluate("window.getSelection=()=>null;document.activeElement=element('items');quoteSelection();reportComposer()");
+  evaluate("window.getSelection=()=>null;document.body.focus();quoteSelection();reportComposer()");
   assert.equal(evaluate('window.composerState.type'), 'focus');
   assert.equal(app.context.document.activeElement, app.prompt());
   const before = app.text();
@@ -2439,9 +2458,9 @@ test('entry waits for the destination topic frame', async () => {
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate('for (const record of records) apply(record); showTopic(A); renderDirty()');
   evaluate('showTopic(B)');
-  assert.equal(app.handlers()?.leave?.(-1), false);
+  assert.equal(evaluate('transcript.setMark(-1)'), false);
   evaluate('renderDirty()');
-  assert.equal(app.handlers()?.leave?.(-1), true);
+  assert.equal(evaluate('transcript.setMark(-1)'), true);
 });
 
 test('Inbox keyboard returns reveal a clipped composer', async () => {
@@ -2450,7 +2469,7 @@ test('Inbox keyboard returns reveal a clipped composer', async () => {
     Object.assign(app.context, { records: idleTopicRecords() });
     evaluate(`for (const record of records) apply(record); showTopic('all');
       element('scroll').clientHeight=400;renderDirty();bottomEditor.focus()`);
-    assert.equal(app.handlers()?.leave?.(1), true);
+    assert.equal(evaluate('transcript.setMark(1)&&transcript.focusMark()'), true);
     evaluate(`renderDirty();element('scroll').scrollTop=200;
       globalThis.landed=false;const applyInput=transcript.input;transcript.input=event=>{if(event.type==='land-end')landed=true;applyInput(event)};`);
     if (action === 'quote') evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
@@ -2459,6 +2478,70 @@ test('Inbox keyboard returns reveal a clipped composer', async () => {
     assert.equal(evaluate('bottomEditor.hasFocus()'), true, action);
     assert.equal(evaluate('landed'), true, action);
   }
+});
+
+test('Space and a letter on an Inbox mark do not edit a draft', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for (const record of records) apply(record); showTopic('all');
+    element('scroll').clientHeight=400;renderDirty();bottomEditor.focus();bottomEditor.setText('new draft')`);
+  assert.equal(evaluate('transcript.setMark(1)&&transcript.focusMark()'), true);
+  evaluate('renderDirty()');
+  const checkKeys = (target: string) => {
+    const draftTexts = () => evaluate('JSON.stringify([bottomEditor.text(),inline.text(),[...drafts.values()].map(draft=>draft.text)])');
+    const before = draftTexts();
+    for (const key of [' ', 'x']) {
+      assert.equal(evaluate(`document.activeElement===${target}`), true);
+      let prevented = false;
+      app.listeners.get('keydown')?.({ key, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
+      assert.equal(prevented, true);
+      assert.equal(evaluate(`document.activeElement===${target}`), true);
+      assert.equal(draftTexts(), before);
+    }
+  };
+  checkKeys('element("items")');
+  evaluate('bottomEditor.focus()'); assert.equal(app.handlers()?.leave?.(), true);
+  assert.equal(evaluate("fieldHost.getAttribute('aria-label')"), 'New topic, Return edits');
+  checkKeys('fieldHost');
+  evaluate('focusReply(A);inline.setText("reply draft")'); assert.equal(app.replyHandlers()?.leave?.(), true);
+  evaluate('renderDirty()');
+  assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + A);
+  checkKeys('element("items")');
+});
+
+test('Inbox body arrows use history and Escape marks the main composer', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: string[] = [];
+  Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string) => { requests.push(path); return { entries: ['prior'] }; } });
+  evaluate(`for (const record of records) apply(record); showTopic('all');
+    element('scroll').clientHeight=400;renderDirty();document.body.focus();
+    globalThis.readerInputs=[];const input=transcript.input;transcript.input=event=>{readerInputs.push(event.type);input(event)}`);
+  const key = (key: string, ctrlKey = false) => app.listeners.get('keydown')?.({ key, ctrlKey, target: app.context.document.activeElement, preventDefault() {} });
+  key('ArrowUp'); await settle();
+  assert.equal(evaluate('readerInputs.length'), 0);
+  assert.ok(requests.includes('/history'));
+  assert.equal(app.text(), 'prior');
+  evaluate('document.body.focus()'); key('ArrowDown'); await settle(); assert.equal(app.text(), '');
+  key('p', true); assert.equal(requests.filter(path=>path==='/history').length, 1);
+  evaluate('document.body.focus()'); key('Escape'); assert.equal(evaluate('document.activeElement===fieldHost'), true);
+  key('ArrowDown'); evaluate('renderDirty()'); assert.equal(evaluate('document.activeElement===element("items")'), true);
+});
+
+test('Inbox Down reaches the reply row and Return edits its draft', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for (const record of records) apply(record); showTopic('all');
+    const user = (seq, topic) => ({ kind:'user', seq, topic, revision:0, at:0, final:true, text:'Message '+seq, images:[], attachments:[] });
+    apply({type:'reset',epoch:'reply-keys',more:false,items:[user(1,A),user(2,B)]});element('scroll').clientHeight=400;renderDirty();
+    if (!transcript.setMark(1)) throw Error('Missing first mark');element('items').focus();renderDirty()`);
+  const key = (key: string) => { app.listeners.get('keydown')?.({ key, target: app.context.document.activeElement, preventDefault() {} }); evaluate('renderDirty()'); };
+  const topic = evaluate('transcript.view.rows[transcript.view.index.get(transcript.readMark().key)].preview.topic');
+  key('ArrowDown'); assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + topic);
+  key('Enter'); assert.equal(evaluate('inline.hasFocus()&&focusedReply.topic'), topic);
+  evaluate('inline.setText("reply draft")'); assert.equal(app.replyHandlers()?.leave?.(), true); evaluate('renderDirty()');
+  assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + topic);
+  assert.equal(evaluate('document.activeElement===element("items")'), true);
+  key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate(`draftText(draftKey({type:'topic',topic:${JSON.stringify(topic)}}))`), 'reply draft');
 });
 
 test('Inbox arrows mark messages across threads, then Return shows their topic', async () => {
@@ -2477,12 +2560,13 @@ test('Inbox arrows mark messages across threads, then Return shows their topic',
   const mark = () => evaluate('transcript.readMark()?.key');
   const first = evaluate('transcript.view.rows.find(row=>row.kind==="user").key');
   const second = evaluate('transcript.view.rows.filter(row=>row.kind==="user")[1].key');
-  const enter = () => { assert.equal(app.handlers()?.leave?.(1), true); evaluate('renderDirty()'); };
+  const enter = () => { assert.equal(app.handlers()?.leave?.(), true); key('ArrowDown'); };
   enter(); assert.equal(mark(), first);
-  key('ArrowUp'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
-  enter(); key('ArrowDown'); assert.equal(mark(), second);
+  key('ArrowUp'); assert.equal(evaluate('document.activeElement===fieldHost'), true); key('Enter');
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  enter(); key('ArrowDown'); key('ArrowDown'); assert.equal(mark(), second);
   key('Escape'); assert.equal(evaluate('allTopics()&&bottomEditor.hasFocus()'), true); assert.equal(mark(), undefined);
-  enter(); key('ArrowDown'); key('Enter');
+  enter(); key('ArrowDown'); key('ArrowDown'); key('Enter');
   assert.equal(evaluate('allTopics()'), false); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate('activeTopic()'), second === 'u1' ? A : B);
 });
@@ -2501,7 +2585,8 @@ test('Tab and Shift-Tab switch between a chat and topics', async () => {
   assert.equal(key('q'), true); assert.equal(app.text(), '');
   assert.equal(key('Tab', true), true);
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
-  assert.equal(app.handlers()?.leave?.(-1), true);
+  assert.equal(app.handlers()?.leave?.(), true);
+  assert.equal(evaluate('document.activeElement===fieldHost'), true);
   assert.equal(key('Tab'), true);
   assert.equal(evaluate('document.activeElement===element("test-topic-list")'), true);
   assert.equal(evaluate('element("items").getAttribute("aria-activedescendant")'), null);
@@ -5747,17 +5832,37 @@ test('scroll inputs translate keys, wheel and touch without reading scroll mode 
   page.settle();
   page.evaluate("globalThis.inputs=[];{const original=transcript.input;transcript.input=event=>{if(event?.type==='input')globalThis.inputs.push(event.direction);return original(event)}}");
   const key = (key: string, shiftKey = false) => page.app.listeners.get('keydown')?.({ key, shiftKey, target: page.doc.body, preventDefault() {} });
+  page.wheel(-30);
+  page.evaluate("document.body.focus();element('scroll').scrollTop=100;element('scroll').onscroll()");
   key('ArrowUp');
-  page.evaluate("element('scroll').scrollTop=100;element('scroll').onscroll()");
-  key('ArrowDown');
+  page.evaluate("document.body.focus()"); key('ArrowDown');
   page.evaluate("element('scroll').scrollTop=200;element('scroll').onscroll();frame()");
   assert.equal(page.evaluate('transcript.scroll.mode.anchor.key===transcript.view.rows[rowAt(transcript.layout,200-transcript.last.origin)].key'), true);
-  key('End');
-  page.evaluate("element('scroll').scrollTop=element('scroll').scrollHeight-element('scroll').clientHeight;element('scroll').onscroll();frame()");
-  assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(page.evaluate('globalThis.inputs.join()'), 'up', 'Body arrows do not send scroll input');
   page.wheel(-30); page.wheel(30);
   page.evaluate("element('scroll').handlers.get('touchstart')({touches:[{clientY:100}]});element('scroll').handlers.get('touchmove')({touches:[{clientY:120}]});element('scroll').handlers.get('touchmove')({touches:[{clientY:90}]})");
-  assert.equal(page.evaluate('globalThis.inputs.join()'), 'up,down,down,up,down,up,down');
+  assert.equal(page.evaluate('globalThis.inputs.join()'), 'up,up,down,up,down');
+});
+
+test('paging uses the visible height less two lines and follows only at a chat end', async () => {
+  const chat = await flowPage();
+  chat.evaluate("element('scroll').clientHeight=400");
+  chat.go('r');
+  const rows = Array.from({ length: 14 }, (_, seq) => { chat.extra.set(seq, 140); return chat.text(seq); });
+  chat.open(rows); chat.settle();
+  chat.reader(300); chat.evaluate("transcript.page('down')"); chat.settle();
+  assert.equal(chat.top(), 550);
+  assert.equal(chat.evaluate('transcript.scroll.mode.kind'), 'reader');
+  chat.reader(chat.bottom() - 200); chat.evaluate("transcript.page('down')"); chat.settle();
+  assert.equal(chat.top(), chat.bottom());
+  assert.equal(chat.evaluate('transcript.scroll.mode.kind'), 'following');
+  const app = await page(undefined, 'raw'), inbox = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  inbox("for (const record of records) apply(record);showTopic('all');renderDirty();element('scroll').scrollTop=transcript.last.max;renderDirty()");
+  const end = inbox("element('scroll').scrollTop");
+  inbox("transcript.page('down');renderDirty()");
+  assert.equal(inbox("element('scroll').scrollTop"), end);
+  assert.equal(inbox('transcript.scroll.mode.kind'), 'reader');
 });
 
 test('a reader sub-pixel scroll through the page is never written back', async () => {
