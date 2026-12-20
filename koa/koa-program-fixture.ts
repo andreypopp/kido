@@ -7,6 +7,7 @@ export function eventsUrl(base: string, view: string | null = null, cursor: Feed
   return rpcUrl(base, 'koa-events/events', [view, cursor], build);
 }
 import { newestTopic, type PageRecord } from './koa-records.ts';
+import { newTopicId } from './records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -139,7 +140,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const response = await fetch(eventsUrl(base, null, null, await activeBuild(SERVE_TIMEOUT_MS)), { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
-  const mintedTopic = randomUUID();
+  const mintedTopic = newTopicId();
 
   const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
     if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;

@@ -2147,7 +2147,8 @@ A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. `koa/records.ts` defines the
 short random ids that koa mints for new topics. A saved UUID stays
 valid and continues to identify the same topic. The Inbox's
-composer mints one id for each prompt or `!` command that it submits. A built-in or registered extension
+composer mints one id for each prompt or `!` command that it
+submits. A built-in or registered extension
 slash command does not need a topic. Any other slash input is a
 prompt, including one that expands a prompt template or skill.
 The composer sends slash input without an id first. If the server
@@ -2176,9 +2177,6 @@ them at any time, also inside a run. What the types do not say:
 - A message with no chat (`ko prompt`, the command line, a message of
   another agent) gets no entry and has no topic. Its row is
   session-wide, and it is never unread.
-- An older session's markers of turns are not read: its messages
-  have no entry, so they are session-wide and show in its first
-  topic. Its other topics are empty and hidden.
 
 The fold (`foldTopics`, and `stepTopics` for one entry) derives the
 rest from the branch: each topic's name, archived state, newest
@@ -2189,9 +2187,9 @@ else stores a topic. The rules that a change can break:
   chat. The fold claims it at a user's, an assistant's or a `!`
   command's message when no topic holds a message yet, and its id is
   the id of the branch's first entry. So a session whose first input
-  is a `ko prompt` has one chat, an older session has its first
-  topic, and a session that starts with a composer send has none,
-  because that send's entry stands before its message. A topic-less
+  is a `ko prompt` has one chat, and a session that starts with a
+  composer send has none, because that send's entry stands before
+  its message. A topic-less
   message that comes later claims nothing. The first topic's name,
   with no name edit, is the session's name, else the first line of
   its first user message; koa's default session name "koa" is no
@@ -2265,7 +2263,7 @@ branch's order, as the live path does. The kinds:
   later, in the order of completion, with no place for koa's data;
   so koa appends the command's topic at its completion, and the fold
   pairs the n-th such entry with the n-th command message. A command
-  with no pair (an older session) is session-wide. From the Inbox's
+  with no pair is session-wide. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
 - A row that a typed built-in command writes (`/model`, `/session`,
@@ -2431,16 +2429,14 @@ the row is a step. The topic only gives the model's context its line.
 - A topic that only a child or a job names holds no message, so it is
   hidden as empty; the line of its deliveries still names it.
   `spawn_agent` and `async_bash` never restore an archived topic.
-- A job that the `bash` tool moved to the background has no topic,
-  and neither has a child of an older session.
+- A job that the `bash` tool moved to the background has no topic.
 
 ### The agent's posts
 
 In a root session the agent talks to the user only through the tool
 `post_message(topic, message)`. Its plain text stays visible, but only
 as an `output` step of a run: in a transcript that has topics, each
-text block of the model's message is a block of type `output`, also
-the replies of an older session. So each dispatch on a `text` block
+text block of the model's message is a block of type `output`. So each dispatch on a `text` block
 reads prose only, and an `output` block is a step wherever a step is
 made. A subagent's transcript has no topics: its text is prose, also
 the text that a fork copied from a root, and a copied `post_message`
@@ -2547,9 +2543,7 @@ the cost of one prompt-cache break each. A compaction needs no case:
 the handler writes lines for the messages that the context holds.
 Because a compaction keeps the newest messages, when the context
 holds m of the n user messages of one timestamp, they get the last m
-topics of that timestamp. The handler also drops the turn markers
-(`koa.turn`) of an older session, so their text does not reach the
-model. A child's handler does nothing. One guideline tells the root
+topics of that timestamp. A child's handler does nothing. One guideline tells the root
 that it works in a chat with topics, what the line means and how to
 post.
 

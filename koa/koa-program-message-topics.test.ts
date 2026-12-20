@@ -30,7 +30,6 @@ test('another chat steers the same run and each user message owns its topic', as
   for (const record of frames) if (record.type === 'state' && 'topics' in record) assert.equal(record.topics.some(row => row.id === B), true);
   assert.ok(idle.sessionFile);
   const branch = SessionManager.open(idle.sessionFile).getBranch();
-  assert.equal(branch.some(entry => entry.type === 'custom_message' && entry.customType === 'koa.turn'), false);
   const entries = branch.filter(entry => entry.type === 'custom' && entry.customType === 'koa.message');
   assert.equal(entries.length, 2);
   assert.match(JSON.stringify(app.provider.requests[1].body.messages), /\[topic bbbbbbbb: New topic\]/);

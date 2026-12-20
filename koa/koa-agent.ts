@@ -2555,7 +2555,6 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     for (const message of event.messages) if (message.role === 'user') kept.set(message.timestamp, (kept.get(message.timestamp) ?? 0) + 1);
     const indices = new Map([...kept].map(([at, count]) => [at, Math.max(0, userCount(topics, at) - count)]));
     return { messages: event.messages.flatMap(message => {
-      if (message.role === 'custom' && message.customType === 'koa.turn') return [];
       let topic: TopicId | undefined;
       if (message.role === 'user') {
         const index = indices.get(message.timestamp) ?? 0;

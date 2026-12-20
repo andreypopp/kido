@@ -7,18 +7,6 @@ import { isRecord } from './text.ts';
 import { MESSAGE, TOPIC, stepTopics } from './koa-topics.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
 
-test('root context drops old turn messages instead of sending their text to the model', async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const s = await startSession(fx);
-    const user = { role: 'user', content: 'Keep me', timestamp: 1 };
-    const [result] = await s.emit('context', { messages: [{ role: 'custom', customType: 'koa.turn', content: 'Old topic marker', display: false, timestamp: 0 }, user] });
-    assert.ok(isRecord(result));
-    assert.deepEqual(result.messages, [user]);
-  } finally { await fx.restore(); }
-});
-
 async function mixedContext(s: Awaited<ReturnType<typeof startSession>>, message: unknown) {
   const topic = s.channel.host.self.view.workTopic('bbbbbbbb');
   stepTopics(s.channel.host.self.view.topics, { type: 'custom', id: '00000009', parentId: null, timestamp: new Date(100).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: 100, index: 0 } });
