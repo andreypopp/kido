@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Browser, Locator, Page } from "playwright";
 import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } from "./context.ts";
-import { js, ready, snapshot, type Insets } from "./capture.ts";
+import { js, ready, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { decode, encode, type Pixels } from "./pixels.ts";
 import { oldReleaseRecord } from '../testdata/scenarios/topics-widget.ts';
@@ -10,6 +10,8 @@ import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
 import { bandComposer } from "./band-composer.ts";
+import { workChips } from "./work-chips.ts";
+import { deadline } from "./deadline.ts";
 import { A, B, now, session } from '../testdata/scenarios/topics.ts';
 import { fixtureTopic, singleTopicTypedFixture } from '../testdata/single-topic.ts';
 import { trailingRows } from '../testdata/trailing.ts';
@@ -992,8 +994,8 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   await context.until(web, "document.querySelector('.ko-inbox-more:not([hidden])')!==null");
   equal(await js(web, "(document.querySelector('#scroll').scrollTop===0 && document.querySelector('#dock').parentElement.id==='transcript')"), true,
     'Inbox opens at the top with the composer in flow');
-  equal(await js(web, "Boolean(document.querySelector('#items .ko-unread,#latest.show'))"), false, 'Inbox has no unread divider or Latest');
-  equal(await web.locator('#items .koa-work-line,#dock .koa-work:not([hidden])').count(), 0, 'Inbox shows no working indicator');
+  equal(await js(web, "Boolean(document.querySelector('#items .ko-unread,.koa-chip-latest'))"), false, 'Inbox has no unread divider or Latest');
+  equal(await web.locator('.koa-chip-work,.koa-dock-edge[data-on]').count(), 0, 'Inbox shows no working indicator');
   const aligned = await web.evaluate(() => {
     const get = (selector: string) => {
       const target = document.querySelector(selector);
@@ -2100,7 +2102,10 @@ if (context.fixture === 'TopicMessages') {
   await context.until(web, "document.querySelector('#items>[data-key=\"r1\"] .ko-run-line')?.getAttribute('aria-expanded')==='false'");
   await cropTrailing('trailing-rest');
   await resetTrailing('running');
-  await context.until(web, "!document.querySelector('#items>[data-seq=\"3\"]')&&document.querySelector('.koa-work-name')?.textContent==='output'");
+  await context.until(web, "!document.querySelector('#items>[data-seq=\"3\"]')&&!!document.querySelector('.koa-chip-work')");
+  await web.locator('.koa-chip-work').click();
+  await context.until(web, "document.querySelector('.koa-work-name')?.textContent==='output'");
+  await web.locator('.koa-chip-work').click();
   await cropTrailing('trailing-running');
   const postTop = await js<number>(web, "document.querySelector('#items>[data-seq=\"2\"] .msg').getBoundingClientRect().top");
   await js(web, "(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({type:'item',item:{seq:3,revision:1,at:1794177129000,ended:1794177130000,final:true,kind:'assistant',stop:'stop',error:'',blocks:[{type:'output',text:'Done.',started:1794177129000,ended:1794177130000}]}});push({...trailingState,turn:undefined});return true})()");
@@ -2214,7 +2219,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
       return { selector: ".cmdrun:nth-last-child(1 of .cmdrun)", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "bang/bang-running":
     case "bang/bang-busy":
-      return { selector: "#work .koa-work-line", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
+      return { selector: "#work .koa-chip-work", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "commands/commands-session":
     case "commands/commands-compact-failed":
     case "commands/commands-export-open":
@@ -2240,7 +2245,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "latest/latest-reader":
       return { selector: '#items > [data-seq="12"]:not([data-key="new"])', padding: { top: 20, left: 4, bottom: 18, right: 4 } };
     case "latest/latest-new":
-      return { selector: "#latest", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
+      return { selector: ".koa-chip-latest", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "agents/agents-jobs":
       return { selector: "#items > [data-seq=\"2\"] .job-step", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "transcript/run-running": return { selector: "#dock", padding: { top: 40, left: 0, bottom: 0, right: 0 } };
@@ -2317,9 +2322,9 @@ const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();w
 const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='frame')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='frame')koaFollowSample()})};";
 const pickView = (id: string) => `const link=document.createElement('a');link.className='ko-mention';link.dataset.view=${JSON.stringify(id)};document.body.append(link);link.click();link.remove();`;
 const fixtureStateSource = `(()=>{const Source=EventSource;window.fixtureSources=new Map();window.EventSource=class{constructor(url,...args){const id=JSON.parse(new URL(url,location.href).searchParams.get('a'))[0];if(id==='slide-child'||id==='pending-child'){const stream=new EventTarget();stream.close=()=>{};stream.dispatchEvent=event=>{stream.onmessage?.(event);return true};fixtureSources.set(id,stream);return stream}const stream=new Source(url,...args);if(id!==null)fixtureSources.set(id,stream);else{window.scrollSource=stream;stream.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}return stream}}})();`;
-async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
+async function scrollPage(module: string, key: string, condition = "", follow = false, setup = ""): Promise<Page> {
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'SendSlide', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
-  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(['SendFollows', 'SendSlide', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
+  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial + setup, followingChecks + followingTick, ...(['SendFollows', 'SendSlide', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
   await webviewUntil(web, `window.composer&&${condition}${koaIdle}&&document.querySelector('#items').childElementCount>0`);
   return web;
 }
@@ -2434,7 +2439,7 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const latestAtTop = top || scenario == "latest" && name.endsWith("new")
         const scrollPosition = latestAtTop ? "0" : scenario == "latest" ? "scroll.scrollTop" : aboveBottom ? "0" : "scroll.scrollHeight"
         const dispatchScroll = scenario == "latest" || aboveBottom ? "scroll.dispatchEvent(new Event('scroll'));" : ""
-        const scrollReady = latestAtTop ? "scroll.scrollTop===0" : scenario == "latest" ? "true" : aboveBottom ? "document.querySelector('#latest').classList.contains('show')" : "scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<1"
+        const scrollReady = latestAtTop ? "scroll.scrollTop===0" : scenario == "latest" ? "true" : aboveBottom ? "scroll.scrollTop===0&&scroll.scrollHeight>scroll.clientHeight" : "scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<1"
         if (scenario == "latest" && name.endsWith("reader")) {
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');if(!second||!third)throw Error('Missing latest arrivals');const edge=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2;scroll.scrollTop+=edge-dock.getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
         }
@@ -2446,7 +2451,7 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
             near(Number(shown.lineMid), Number(shown.top) - 7, 1, 'The new-messages line is centred in the gap');
         }
         const latestLabel = JSON.stringify(latestText)
-        const contentReady = scenario == "latest" ? `document.querySelector('#latest').textContent===${latestLabel}` : scenario == "jobs" ? "document.querySelectorAll('#jobv .ln').length>0&&document.querySelector('#latest').textContent==='↓ Latest'" : "true"
+        const contentReady = scenario == "latest" ? `document.querySelector('.koa-chip-latest')?.getAttribute('aria-label')===${latestLabel}` : scenario == "jobs" ? "document.querySelectorAll('#jobv .ln').length>0&&!document.querySelector('.koa-chip-latest')" : "true"
         await webviewUntil(web, `(()=>{const scroll=document.querySelector('#scroll');if(${ordered}){document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true}scroll.scrollTop=${scrollPosition};${dispatchScroll}return ${scrollReady}})()&&${contentReady}`)
         if (!top && scenario != "latest") {
             const separated = await webviewJS(web, `(()=>{const dock=document.querySelector('#dock'),items=document.querySelector('#items');
@@ -2486,7 +2491,7 @@ async function driveComposer(web: Page, phases: string[], stamp: number, capture
         if (name == "exited") { await webviewUntil(web, "!document.querySelector('#exited').hidden&&document.querySelector('#field').inert") }
         else if (name == "waiting") { await webviewUntil(web, "document.querySelector('#dialogs .koa-question')!==null&&document.querySelector('#field').inert") }
         else if (["working", "narrow", "toast-err"].includes(name)) {
-            await webviewUntil(web, "!!document.querySelector('.koa-work-line .ko-dots')")
+            await webviewUntil(web, "!!document.querySelector('.koa-chip-work .ko-dots')")
         }
         if (name == "toast" || name == "toast-err") { await webviewUntil(web, "document.querySelector('.nrow')!==null") }
         if (name == "editing") {
@@ -2768,10 +2773,11 @@ async function testKoaSendSlide() {
       await webviewUntil(web, "document.querySelector('#scroll').scrollTop===200");
     }
     let sentState = state;
+    const handled = kind === 'handled' ? Promise.withResolvers<void>() : undefined;
     await web.route('**/prompt', async route => {
       const { topic, sendId } = route.request().postDataJSON()[0];
-      await webviewUntil(web, '!!window.firstSendPaint');
-      if (kind === 'handled') await webviewUntil(web, 'window.releaseHandled===true');
+      if (handled) await deadline('Release the handled send', 5, handled.promise);
+      else await webviewUntil(web, '!!window.firstSendPaint');
       if (kind === 'slash' || kind === 'handled') { await route.fulfill({ json: { disposition: 'handled', action: { type: 'none' } } }); return; }
       if (kind === 'new-refused') { await route.fulfill({ status: 409, json: { error: 'Test refusal' } }); return; }
       if (newTopic) sentState = `({...${state},topics:[...${state}.topics,{id:${JSON.stringify(topic)},colour:2,archived:false,at:1700000012020}]})`;
@@ -2804,7 +2810,6 @@ async function testKoaSendSlide() {
       window.stripSlide=undefined;
       window.slideFinished=window.emptyNewTopic=window.promptAnswered=false;
       window.firstSendPaint=undefined;
-      window.releaseHandled=false;
       document.addEventListener('keydown',()=>requestAnimationFrame(()=>setTimeout(()=>{
         const row=[...list.children].find(r=>r.matches('.user,.waiting')&&r.textContent.includes(text));
         const editor=document.querySelector(field+' .cm-content')?.cloneNode(true);
@@ -2827,7 +2832,7 @@ async function testKoaSendSlide() {
       let firstAnimation;
       const box=el=>el?.getBoundingClientRect();
       const rowBox=row=>row&&[parseFloat(row.style.top),box(row).top,box(row).bottom,box(list).top];
-      const chrome=()=>['#path-bar', '.ko-topics-line', '#latest.show', '#dock .koa-work-line', '#dock'].map(sel=>{const el=document.querySelector(sel),r=box(el);return r&&[r.x,r.y,r.width,r.height]});
+      const chrome=()=>['#path-bar', '.ko-topics-line', '.koa-chip-latest', '#dock .koa-chip-work', '#dock'].map(sel=>{const el=document.querySelector(sel),r=box(el);return r&&[r.x,r.y,r.width,r.height]});
       window.stopSlide=()=>{cancelAnimationFrame(frame);clearTimeout(timer);return frames};
       const next=()=>{frame=requestAnimationFrame(()=>{timer=setTimeout(sample,0)})};
       function sample(){
@@ -2835,7 +2840,7 @@ async function testKoaSendSlide() {
         const selection=document.querySelector('#dock').dataset.selection;
         if(${newTopic}&&selection==='topic'&&!row)window.emptyNewTopic=true;
         if(row){
-          const before=row.previousElementSibling, stack=['#latest.show:not([hidden])','#dock .koa-work-line','#dock'].map(sel=>box(document.querySelector(sel))).filter(r=>r?.height>0);
+          const before=row.previousElementSibling, stack=['.koa-chips:has(.koa-chip-work,.koa-chip-latest)','#dock'].map(sel=>box(document.querySelector(sel))).filter(r=>r?.height>0);
           const draft=document.querySelector(field+' .cm-content')?.cloneNode(true);
           draft?.querySelectorAll('.cm-placeholder').forEach(el=>el.remove());
           const animations=${newTopic}?[...list.getAnimations(),...row.getAnimations()]:list.getAnimations(),animation=animations[0];
@@ -2864,24 +2869,25 @@ async function testKoaSendSlide() {
       next();
       return {scroll:s.scrollTop,field:box(close())?.top};
     })()`);
-    await editor.press('Enter', { timeout: 5000 });
-    await webviewUntil(web, '!!window.firstSendPaint');
-    const firstPaint = await webviewJS<{ row: boolean; slide: boolean; empty: boolean; selection?: string; earlier: boolean }>(web, 'window.firstSendPaint');
-    equal([firstPaint.row, firstPaint.slide, firstPaint.empty], [kind !== 'slash', firstSlide, kind !== 'slash'], kind + ': first painted frame');
-    if (newTopic) equal([firstPaint.selection, firstPaint.earlier], ['topic', false], kind + ': switches without earlier history');
+    let landed: { top: number; latest: boolean; room: number } | undefined;
+    try {
+      await editor.press('Enter', { timeout: 5000 });
+      await webviewUntil(web, '!!window.firstSendPaint');
+      const firstPaint = await webviewJS<{ row: boolean; slide: boolean; empty: boolean; selection?: string; earlier: boolean }>(web, 'window.firstSendPaint');
+      equal([firstPaint.row, firstPaint.slide, firstPaint.empty], [kind !== 'slash', firstSlide, kind !== 'slash'], kind + ': first painted frame');
+      if (newTopic) equal([firstPaint.selection, firstPaint.earlier], ['topic', false], kind + ': switches without earlier history');
+      if (handled) {
+        landed = await webviewJS(web, `({top:document.querySelector('#scroll').scrollTop,latest:!!document.querySelector('.koa-chip-latest'),room:document.querySelector('#room').getBoundingClientRect().height})`);
+        require(landed && landed.room > 0, 'the local row makes room before the answer');
+      }
+    } finally { handled?.resolve(); }
     if (kind === 'slash') { await webviewUntil(web, 'window.composer.text()===""'); await webviewJS(web, 'window.stopSlide()'); continue; }
-    if (kind === 'handled') {
-      const landed = await webviewJS<{ top: number; latest: boolean; room: number }>(web, `(()=>{
-        const scroll=document.querySelector('#scroll'),latest=document.querySelector('#latest'),room=document.querySelector('#room');
-        window.releaseHandled=true;
-        return {top:scroll.scrollTop,latest:latest.classList.contains('show'),room:room.getBoundingClientRect().height};
-      })()`);
-      require(landed.room > 0, 'the local row makes room before the answer');
+    if (landed) {
       await webviewUntil(web, `!document.querySelector('#items').textContent.includes(${JSON.stringify(text)})`);
       const after = await webviewJS<number[][]>(web, `(async()=>{const scroll=document.querySelector('#scroll'),frames=[];
         for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(()=>{
           frames.push([scroll.scrollTop,scroll.scrollHeight-scroll.clientHeight,document.querySelector('#room').getBoundingClientRect().height,
-            +document.querySelector('#latest').classList.contains('show'),document.querySelectorAll('.new-messages').length,
+            Number(!!document.querySelector('.koa-chip-latest')),document.querySelectorAll('.new-messages').length,
             document.querySelector('#items').getAnimations().length,+!!window.composer.text()]);resolve();
         }));return frames;})()`);
       for (const [top, end, room, latest, unread, animation, draft] of after) {
@@ -2922,7 +2928,7 @@ async function testKoaSendSlide() {
     }
     const settled = kind === 'reduce' ? 'window.slideFrames.length>=3'
       : kind === 'reset' ? `window.slideFrames.some(frame=>frame.seq==='${count}'&&!frame.marker)`
-      : 'window.slideFinished&&window.slideFrames.at(-1)?.left===0';
+      : 'window.slideFinished&&window.slideFrames.some(frame=>frame.marker&&frame.count>0)&&window.slideFrames.at(-1)?.marker===false&&window.slideFrames.at(-1).count===0&&window.slideFrames.at(-1).left===0';
     await webviewUntil(web, settled + (newTopic ? "&&window.slideFrames.at(-1).selection==='topic'" : ''));
     const frames = await webviewJS<{ scroll: number; underline?: string; height: number; row: number[]; before?: number[]; seq?: string; rect: number[];
       firstTop: number; edge: number; reply?: number; draft: string; chrome: unknown[];
@@ -2954,7 +2960,9 @@ async function testKoaSendSlide() {
         equal(await webviewJS(web, 'window.emptyNewTopic'), false, kind + ': no frame shows an empty new topic');
         equal(first.waiting, queuedTopic, kind + ': switch paints the sent row');
         require(first.row[1] < last.row[1] - 8, kind + ': starts near the Inbox composer and moves down to the landing');
-        require(frames.findIndex(frame => !frame.marker && frame.count === 0) > 0, kind + ': animation ends');
+        const runningAt = frames.findIndex(frame => frame.marker && frame.count === 1);
+        require(runningAt !== -1 && frames.slice(runningAt + 1).some(frame => !frame.marker && frame.count === 0), kind + ': a frame without animation follows a running frame');
+        if (kind === 'new-feed') context.log('SendSlide new-feed:', { edge: first.edge, distance, runningAt, frameCount: frames.length, lastCount: last.count, lastMarker: last.marker });
         let moved = false;
         for (const [i, frame] of frames.entries()) {
           equal(frame.selection, 'topic', kind + ': selection stays put');
@@ -3085,10 +3093,17 @@ async function testKoaWebviewPending() {
   await child(state(working));
   await capture('waiting');
   await child(state(working, [{ id: 'check', command: 'make test', phase: 'running', started: at, output: { text: '', cut: 0 } }]));
-  await webviewUntil(web, "document.querySelector('#work').textContent.includes('make test')");
+  const workChip = web.locator('.koa-chip-work');
+  await workChip.click();
+  await webviewUntil(web, "document.querySelector('.koa-chip-steps')?.textContent.includes('make test')");
+  await workChip.click();
+  await web.mouse.move(0, 0);
   await capture('working');
+  await workChip.click();
+  await webviewUntil(web, "document.querySelector('.koa-chip-steps')?.textContent.includes('make test')");
   await child(state(working));
-  await webviewUntil(web, "!document.querySelector('#work').textContent.includes('make test')");
+  await webviewUntil(web, "!document.querySelector('.koa-chip-steps')");
+  await web.mouse.move(0, 0);
   await child(item(note(3, 'One more finding: the test needs a duplicate send.')));
   await box('t3.0').waitFor();
   await stable();
@@ -3138,7 +3153,7 @@ async function testKoaWebviewPending() {
 }
 
 async function testKoaWebviewWorkLine() {
-  const web = await scrollPage('dots', 'WorkLine', '', false);
+  const web = await scrollPage('dots', 'WorkLine', '', false, "(()=>{const timer=window.setTimeout;window.setTimeout=(fn,...args)=>{if(/^clock[0-9]*$/.test(fn.name)){window.workClock=fn;return 0}return timer(fn,...args)}})();");
   await web.emulateMedia({ reducedMotion: 'reduce' });
   const now = 1700000012000, start = now - 62000, at = (offset: number) => start + offset;
   const done = (id: string, name: string, args: object, from: number, to: number, error = false, text = 'ok') => ({ type: 'tool', id, name, args: { text: JSON.stringify(args) }, started: at(from), ended: at(to), state: { type: 'done', error, result: { text, cut: 0, images: [] } } });
@@ -3153,35 +3168,18 @@ async function testKoaWebviewWorkLine() {
     item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]),
     item(6, [running('b3', 'make e2e E2E=stop_ --nocapture', 58000), running('b4', 'make lint', 58000), running('b5', 'make verify', 58000)], { final: false, stop: '' }),
   ];
-  const state = (extra: object = {}) => `push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 }, ...extra })}))`;
+  const workingTopic = { id: fixtureTopic, name: 'Server shutdown compatibility and verification', colour: 2, archived: false, at: start };
+  const state = (extra: object = {}) => `push(view(root,[root],${JSON.stringify({ topics: [workingTopic], turn: { since: start, from: 3 }, ...extra })}))`;
   const push = pushFollow.bind(undefined, web);
   const frames = (count = 3) => webviewJS(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
   const tops = () => webviewJS<Record<string, number>>(web, "Object.fromEntries([...document.querySelectorAll('#items>.row')].map(row=>[row.dataset.key,Math.round(row.getBoundingClientRect().top*100)/100]))");
   const height = (key: string) => webviewJS<number>(web, `document.querySelector('#items>[data-key="${key}"]')?.getBoundingClientRect().height??-1`);
   await push(`${state()};push({type:'reset',epoch:'work-line',more:false,items:${JSON.stringify(items)}})`);
-  await webviewUntil(web, "!!document.querySelector('#work:not([hidden]) .koa-work-line')&&!document.querySelector('#presentation')&&!document.querySelector('#items [data-key=\"r4.0\"]')");
-  await webviewUntil(web, "document.querySelector('.koa-work-line').textContent==='›Working1m 2sbashmake verify+2'");
-  await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')");
-  const line = await webviewJS<{ height: number; dock: number; slot: number; bottom: number; slotBottom: number; inset: number; paper: number }>(web, "(()=>{const line=document.querySelector('.koa-work-line').getBoundingClientRect(),dock=document.querySelector('.koa-dock > .ko-band').getBoundingClientRect(),slot=document.querySelector('#tail-slot').getBoundingClientRect();return {height:line.height,dock:dock.top,slot:slot.height,bottom:line.bottom,slotBottom:slot.bottom,inset:line.top-slot.top,paper:parseFloat(getComputedStyle(document.querySelector('.koa-work-line')).paddingTop)}})()");
-  near(line.height - line.paper, 22, .5, 'The work row is 22 px');
-  near(line.paper, 8, .5, 'The work row has 8 px of paper above it');
-  near(line.slot, 30, .5, 'The ending slot is 30 px');
-  equal(await webviewJS(web, "getComputedStyle(document.querySelector('#work')).webkitUserSelect||getComputedStyle(document.querySelector('#work')).userSelect"), 'none', 'A native selection cannot copy the work line');
-  near(line.bottom, line.dock, .5, 'The work line ends at the top of the band');
-  near(line.slotBottom, line.dock, .5, 'The ending slot ends at the top of the band');
-  const chrome = async (selector: string, rules: number[]) => {
-    const styles = await web.locator(selector).evaluate((row, rules) => {
-      const style = getComputedStyle(row), probe = document.createElement('span');
-      probe.style.cssText = 'position:fixed;box-shadow:' + (rules.map(y => `inset 0 ${y}px 0 var(--line-color)`).join(',') || 'none');
-      row.append(probe);
-      const expected = getComputedStyle(probe).boxShadow;
-      probe.remove();
-      return { paper: style.backgroundColor === getComputedStyle(document.body).backgroundColor, shadow: style.boxShadow, expected, bar: getComputedStyle(row, '::before').content };
-    }, rules);
-    equal(styles.paper, true, `${selector} stands on the paper`);
-    equal(styles.shadow, styles.expected, `${selector} rules`);
-    equal(styles.bar, 'none', `${selector} has no accent bar`);
-  };
+  await web.setViewportSize({ width: 760, height: 420 });
+  const chip = web.locator('.koa-chip-work'), latest = web.locator('.koa-chip-latest'), popup = web.getByRole('dialog', { name: 'Work steps' });
+  const latestShown = "!!document.querySelector('.koa-chip-latest')";
+  const open = "!!document.querySelector('.koa-chip-steps')";
+  const closedReady = "!!document.querySelector('.koa-chip-work')&&!document.querySelector('.koa-chip-steps')";
   const capture = async (name: string, ready: string) => {
     for (const appearance of ['light', 'dark'] as const) {
       await setTheme(appearance);
@@ -3190,132 +3188,157 @@ async function testKoaWebviewWorkLine() {
       await context.pageSnapshot(name + '-' + appearance, 'testKoaWebviewWorkLine()');
     }
   };
-  const measures = () => web.evaluate(() => {
-    const rect = (selector: string) => {
-      const node = document.querySelector(selector);
-      if (!node) throw Error(`Missing ${selector}`);
-      return node.getBoundingClientRect();
-    };
-    const row = rect('.koa-work-line'), mark = document.querySelector('.koa-work-mark');
-    if (!mark?.parentElement) throw Error('Missing work mark');
-    const centre = (box: DOMRect) => box.y + box.height / 2;
-    const cells = Array.from(mark.parentElement.children).slice(1).map(cell => cell.getBoundingClientRect());
-    const list = rect('.koa-work-steps'), latest = rect('#latest');
-    return {
-      left: cells[0].left, draft: rect('#prompt .cm-line').left,
-      textEdge: parseFloat(getComputedStyle(document.querySelector('#transcript') ?? document.documentElement).paddingLeft), column: rect('#transcript').right,
-      right: rect('.koa-dock .ko-foot-cell:last-child').right, mark: mark.getBoundingClientRect().left,
-      markFont: getComputedStyle(mark).fontSize, markFamily: getComputedStyle(mark).fontFamily,
-      markWidth: mark.getBoundingClientRect().width,
-      gaps: cells.slice(1).map((box, i) => box.left - cells[i].right),
-      listHeight: list.height, listBottomGap: row.top - list.bottom, centre: centre(row),
-      steps: Array.from(document.querySelectorAll('.koa-work-step'), step => {
-        const box = step.getBoundingClientRect(), children = Array.from(step.children, cell => cell.getBoundingClientRect());
-        return { y: box.y - list.y, height: box.height, left: children[0].left, right: children[2].right,
-          centres: children.map(child => centre(child) - centre(box)), gap: children[1].left - children[0].right };
-      }).reverse(),
-      latest: { height: latest.height, centre: centre(rect('#latest > span')) - centre(latest), left: rect('#latest > span').left, gap: row.top - latest.bottom },
-    };
-  });
-  const assertHeadline = (m: Awaited<ReturnType<typeof measures>>) => {
-    near(m.left, m.textEdge, .5, 'Headline dots start at the text edge');
-    near(m.draft, m.left, .5, 'Draft and headline dots align');
-    near(m.right, m.column - m.textEdge, .5, 'The foot ends at the right text edge');
-    near(m.mark, m.textEdge - 15, .5, 'Fold mark starts at the gutter edge');
-    near(m.markWidth, 9, .5, 'The fold mark box is 9 px wide');
-    for (const gap of m.gaps) near(gap, 8, .5, 'Headline gap is 8 px');
-  };
   const endGap = () => webviewJS<number>(web, "(()=>{const rows=[...document.querySelectorAll('#items>.row')].filter(row=>row.id!=='tail-slot'&&row.getBoundingClientRect().height>0),last=rows.reduce((a,b)=>a.getBoundingClientRect().bottom>b.getBoundingClientRect().bottom?a:b);return document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().top-last.getBoundingClientRect().bottom})()");
-  near(line.inset, 0, .5, 'The work line starts at the top of the ending slot');
-  const closed = await measures();
-  const captureInk = async (name: string, state: 'end' | 'latest' | 'reader') => {
-    const boxes = await web.evaluate(() => {
-      const row = document.querySelector('.koa-work-line'), label = row?.querySelector('.koa-work-label')?.firstChild;
-      const mark = row?.querySelector('.koa-work-mark'), dots = row?.querySelector('.ko-dots');
-      if (!row || !label || !mark || !dots) throw Error('Missing work line ink sample');
-      const cap = document.createRange(); cap.setStart(label, 0); cap.setEnd(label, 1);
-      const { top, bottom, right } = row.getBoundingClientRect();
-      return { top: top + parseFloat(getComputedStyle(row).paddingTop), bottom, right, samples: [mark.getBoundingClientRect(), dots.getBoundingClientRect(), cap.getBoundingClientRect()].map(({ left, right }) => ({ left, right })) };
-    });
-    const image = state === 'reader' ? await snapshot(web) : await context.readSnapshot(name, 'testKoaWebviewWorkLine()');
-    const scale = image.width / viewport().width, top = Math.round(boxes.top * scale), bottom = Math.round(boxes.bottom * scale);
-    const colourIndex = (x: number, y: number) => (y * image.width + x) * 4;
-    const paper = colourIndex(Math.round(boxes.right * scale) - 2, top + 2);
-    const centres = boxes.samples.map(({ left, right }) => {
-      let first = bottom, last = top - 1;
-      for (let y = top + scale; y < bottom; y++) for (let x = Math.floor(left * scale); x < Math.ceil(right * scale); x++) {
-        const pixel = colourIndex(x, y);
-        if ([0, 1, 2].some(channel => Math.abs(image.rgba[pixel + channel] - image.rgba[paper + channel]) >= 18)) {
-          first = Math.min(first, y); last = Math.max(last, y);
-        }
-      }
-      require(first <= last, `${name}: ink is visible`);
-      return ((first + last + 1) / 2 - top) / scale;
-    });
-    const above = state === 'end' ? await endGap() - line.height : state === 'latest' ? (await measures()).latest.gap : undefined;
-    if (above !== undefined) near(above, 0, .5, `${name}: the paper strip meets the row above`);
-    const below = await webviewJS<number>(web, "document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().top-document.querySelector('.koa-work-line').getBoundingClientRect().bottom");
-    near(below, 0, .5, `${name}: the work line ends at the top of the band`);
-    context.log(`WorkLine ${name}: mark/dots/W ink=${centres.join('/')}, row=${(bottom - top) / scale}, gaps above/below=${above}/${below}`);
-    for (const [i, centre] of centres.entries()) near(centre, 11, i === 0 ? .25 : .5, `${name}: ${['mark', 'dots', 'W'][i]} ink centre`);
-  };
-  for (const appearance of ['light', 'dark'] as const) {
-    await setTheme(appearance);
-    await chrome('.koa-work-line', []);
-    assertHeadline(await measures());
-    await captureInk('closed-' + appearance, 'end');
-    await web.locator('.koa-work-line').click();
-    await webviewUntil(web, "document.querySelectorAll('.koa-work-step').length===8");
-    await chrome('.koa-work-steps', [1, -1]);
-    await chrome('.koa-work-line', []);
-    const open = await measures();
-    assertHeadline(open);
-    near(open.centre, closed.centre, .5, 'Opening the list does not move the headline');
-    near(open.listHeight, 176, .5, 'Eight 22 px steps fill the list');
-    near(open.listBottomGap, 0, .5, 'The list is flush with the headline');
-    for (const [i, step] of open.steps.entries()) {
-      near(step.y, i * 22, .5, 'Steps make an even grid with no inset');
-      near(step.height, 22, .5, 'Each step is 22 px');
-      near(step.left, open.left, .5, 'Step names start at the text edge');
-      near(step.right, open.right, .5, 'Step times and live dots end at the right text edge');
-      near(step.gap, 8, .5, 'Step gap matches the headline');
-      for (const offset of step.centres) near(offset, 0, .5, 'Step cells centre vertically');
-    }
-    const rotation = await web.locator('.koa-work-mark > span').evaluate(mark => getComputedStyle(mark).transform);
-    equal(rotation, 'matrix(0, 1, -1, 0, 0, 0)', 'The open mark turns the same glyph by 90 degrees');
-    equal(await web.locator('.koa-work-mark').textContent(), '›', 'The open mark keeps the same glyph');
-    await captureInk('open-' + appearance, 'end');
-    await web.locator('.koa-work-line').click();
-    await webviewUntil(web, "!document.querySelector('.koa-work-step')");
-  }
+  const edge = () => web.locator('.koa-dock-edge').evaluate(node => {
+    const style = getComputedStyle(node, '::after');
+    return [style.opacity, style.height, style.transitionDuration];
+  });
+  const extent = () => web.evaluate(() => {
+    const scroll = document.querySelector('#scroll'), dock = document.querySelector('.koa-dock');
+    return [scroll?.clientHeight, scroll?.scrollTop, dock?.getBoundingClientRect().top];
+  });
+  await webviewUntil(web, closedReady + "&&!document.querySelector('.koa-chip-latest')");
+  await capture('closed', closedReady);
+  const closed = await web.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+    const row = box('.koa-chip-work'), line = box('.koa-chips'), slot = box('#tail-slot');
+    return { height: row.height, above: row.top - line.top, below: line.bottom - row.bottom, slot: slot.height,
+      left: box('.koa-chip-work .ko-dots').left, draft: box('#prompt .cm-line').left,
+      right: box('.koa-dock .ko-foot-cell:last-child').right, slotBottom: slot.bottom, lineBottom: line.bottom };
+  });
+  equal([closed.height, closed.above, closed.below, closed.slot], [22, 6, 6, 34], 'The 22px chip has two 6px gaps in the permanent reserve');
+  near(closed.slotBottom, closed.lineBottom, .5, 'The slot meets the band');
+  near(closed.left, closed.draft, .5, 'Dots start on the draft text edge');
+  equal(await web.locator('#work').evaluate(node => getComputedStyle(node).webkitUserSelect), 'none');
+  equal(await edge(), ['0', '17px', '0s'], 'The reversed edge is off at the end and does not animate in Reduce Motion');
+  const before = await extent();
+  await web.locator('#prompt .cm-content').focus();
+  await chip.click();
+  await webviewUntil(web, "document.querySelectorAll('.koa-work-step').length===8");
+  equal(await chip.getAttribute('aria-expanded'), 'true');
+  equal(await web.evaluate(() => document.activeElement?.classList.contains('cm-content')), true, 'Opening steps keeps composer focus');
+  const closedBox = await chip.boundingBox(), popupBox = await popup.boundingBox();
+  require(closedBox && popupBox);
+  near(popupBox.x, closedBox.x, .5, 'The chip and popup share a left edge');
+  near(closedBox.y - popupBox.y - popupBox.height, 4, .5, 'The popup has the shared popup gap');
+  near(popupBox.height, 186, .5, 'Eight 22px rows plus padding and border');
+  equal(await extent(), before, 'Opening steps does not move the chat or dock');
+  await capture('open', open);
+  const mark = await popup.locator('.koa-work-step').last().elementHandle();
+  await webviewJS(web, `(()=>{Date.now=()=>${now + 1000};window.workClock();return true})()`);
+  await webviewUntil(web, "document.querySelector('.koa-chip-work')?.getAttribute('aria-label')?.endsWith(', 1m 3s')");
+  equal(await mark?.evaluate(node => node === document.querySelector('.koa-work-step:last-child')), true, 'A clock tick keeps the step nodes');
+  await mark?.dispose();
+  await webviewJS(web, `(()=>{Date.now=()=>${now};window.workClock();return true})()`);
+  const aborts: string[] = [];
+  web.on('request', request => { if (/\/(abort|stop)$/.test(new URL(request.url()).pathname)) aborts.push(request.url()); });
+  await web.route('**/complete', route => route.fulfill({ json: { type: 'prompt', from: 0, to: 3,
+    options: [{ kind: 'command', source: 'builtin', label: '/reload', insert: '/reload', matched: [0, 1, 2] }] } }));
+  await web.keyboard.insertText('/re');
+  await webviewUntil(web, open + "&&window.composer.text()==='/re'&&!!document.querySelector('.koa-complete')");
+  await web.keyboard.press('Escape');
+  await webviewUntil(web, closedReady + "&&!!document.querySelector('.koa-complete')");
+  equal(await webviewJS(web, 'window.composer.text()'), '/re', 'Escape keeps the draft and completion');
+  equal(aborts, [], 'Escape does not abort or stop work');
+  await webviewJS(web, "(()=>{window.composer.setText('');return true})()");
+  await web.unroute('**/complete');
   await push('moveTo(0)');
-  const latestShown = "document.querySelector('#latest').matches('.show:not([hidden])')";
   await webviewUntil(web, latestShown);
-  for (const appearance of ['light', 'dark'] as const) {
-    await setTheme(appearance);
-    await webviewUntil(web, latestShown);
-    await chrome('#latest', [1]);
-    await chrome('.koa-work-line', []);
-    const { latest } = await measures();
-    near(latest.left, closed.left, .5, 'Latest starts at the text edge');
-    near(latest.height, 30, .5, 'Latest covers the ending slot height');
-    near(latest.centre, 4, .5, 'Latest text is centred in its row below the strip');
-    await captureInk('latest-' + appearance, 'latest');
-    await web.locator('#latest').evaluate(button => button.setAttribute('hidden', ''));
-    await chrome('.koa-work-line', [1]);
-    await captureInk('reader-without-latest-' + appearance, 'reader');
-    await web.locator('#latest').evaluate(button => button.removeAttribute('hidden'));
+  await capture('latest', latestShown);
+  equal(await edge(), ['1', '17px', '0s']);
+  for (const [width, shown] of [[301, true], [299, false]] as const) {
+    await web.setViewportSize({ width, height: 420 });
+    await webviewUntil(web, `innerWidth===${width}&&${latestShown}`);
+    const labels = await chip.evaluate(node => {
+      const topics = node.querySelector('.koa-chip-topics'), name = node.querySelector('.koa-chip-topic');
+      return { shown: !!topics && getComputedStyle(topics).display !== 'none', cut: !!name && name.scrollWidth > name.clientWidth };
+    });
+    equal(labels.shown, shown, 'Topic visibility uses the 300 design px threshold');
+    if (shown) equal(labels.cut, true, 'Available space cuts the name, not the time or Latest');
+    await capture(shown ? 'threshold-above' : 'threshold-below', latestShown);
   }
-  await web.locator('#latest').click();
-  await webviewUntil(web, '!' + latestShown);
+  await web.setViewportSize({ width: 760, height: 420 });
+  const hit = await web.evaluate(() => {
+    const left = document.querySelector('.koa-chip-work')?.getBoundingClientRect(), right = document.querySelector('.koa-chip-latest')?.getBoundingClientRect();
+    if (!left || !right) return;
+    return { gap: document.elementFromPoint((left.right + right.left) / 2, left.top + left.height / 2)?.closest('#scroll')?.id,
+      right: document.querySelector('.koa-chip-latest > :last-child')?.getBoundingClientRect().right };
+  });
+  equal(hit?.gap, 'scroll', 'The space between the chips passes the pointer through');
+  near(hit?.right ?? 0, closed.right, .5, 'Latest ink ends on the right text edge');
+  await chip.click();
+  await latest.click();
+  await webviewUntil(web, closedReady + "&&!document.querySelector('.koa-chip-latest')");
+  equal(await edge(), ['0', '17px', '0s']);
+  const moreSteps = [
+    ...Array.from({ length: 7 }, (_, index) => done('step-' + index, 'read', { path: 'verification/' + index + '/one-long-file-to-review.txt' }, 58000 + 100 * index, 58100 + 100 * index)),
+    running('last', 'make verify final', 60000),
+  ];
+  const more = [...items.slice(0, -1), item(6, moreSteps, { final: false, stop: '' })];
+  await push(`push({type:'reset',epoch:'work-many',more:false,items:${JSON.stringify(more)}})`);
+  await chip.click();
+  await webviewUntil(web, "document.querySelectorAll('.koa-work-step').length===13");
+  const newestVisible = () => popup.evaluate(node => {
+    const row = node.querySelector('.koa-work-step:last-child')?.getBoundingClientRect(), box = node.querySelector('.koa-work-viewport')?.getBoundingClientRect();
+    return !!row && !!box && row.bottom <= box.bottom && row.top >= box.top;
+  });
+  equal(await newestVisible(), true, 'A long list opens on its newest step');
+  const longAgent = 'verification-review-agent-with-a-name-that-is-sixty-four-bytes!!';
+  const review = { ...running('review', 'check transcript', 60500), agent: { direction: 'out', to: { name: longAgent }, text: { text: 'Check the transcript', cut: 0 }, call: { tool: 'message', mode: 'message' } } };
+  const reviewing = [...moreSteps, review];
+  await push(`push({type:'item',item:${JSON.stringify(item(6, reviewing, { revision: 1, final: false, stop: '' }))}})`);
+  const stepCount = "document.querySelectorAll('.koa-work-step').length===14";
+  await webviewUntil(web, stepCount);
+  equal(await newestVisible(), true, 'Appending a step keeps the newest row visible while following');
+  await web.setViewportSize({ width: 299, height: 420 });
+  equal(await popup.evaluate(node => {
+    const row = node.querySelector('.koa-work-step:last-child'), name = row?.querySelector('.koa-work-name');
+    const dots = row?.querySelector('.ko-dots')?.getBoundingClientRect(), box = node.getBoundingClientRect();
+    return !!name && name.scrollWidth > name.clientWidth && !!dots && dots.width > 0 && dots.right <= box.right;
+  }), true, 'A long agent name cuts before the live dots');
+  const narrowChip = await chip.boundingBox(), narrowPopup = await popup.boundingBox();
+  require(narrowChip && narrowPopup);
+  near(narrowPopup.x, narrowChip.x, .5, 'The narrow popup shares the chip’s left edge');
+  near(299 - narrowPopup.x - narrowPopup.width, 8, .5, 'The narrow popup keeps the shared right inset');
+  await web.setViewportSize({ width: 760, height: 420 });
+  await popup.hover();
+  await web.mouse.wheel(0, -70);
+  const scrolled = "document.querySelector('.koa-work-viewport')?.scrollTop<0";
+  await capture('scrolled', stepCount + '&&' + scrolled);
+  const clip = await popup.evaluate(node => {
+    const box = node.getBoundingClientRect(), scroll = node.querySelector('.koa-work-viewport')?.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    return { top: (scroll?.top ?? 0) - box.top, bottom: box.bottom - (scroll?.bottom ?? 0),
+      leaked: [box.top + 2, box.bottom - 2].some(y => document.elementFromPoint(x, y)?.closest('.koa-work-step')) };
+  });
+  equal(clip, { top: 5, bottom: 5, leaked: false }, 'The popup clips steps inside its border and fixed padding');
+  const relativeTop = () => popup.evaluate(node => (node.querySelector('.koa-work-step')?.getBoundingClientRect().top ?? 0) - node.getBoundingClientRect().top);
+  const beforeAppend = await relativeTop();
+  const expanded = item(6, [...reviewing, running('newest', 'make verify newest', 61000)], { revision: 2, final: false, stop: '' });
+  await push(`push({type:'item',item:${JSON.stringify(expanded)}})`);
+  await webviewUntil(web, "document.querySelectorAll('.koa-work-step').length===15&&" + scrolled);
+  near(await relativeTop(), beforeAppend, .5, 'New steps leave the popup reader on the same row');
+  const update = { type: 'patch', seq: 6, baseRevision: 2, revision: 3, final: false, stop: '', error: '', blocks: [
+    { index: reviewing.length, block: running('newest', 'make verify revised', 61000) },
+  ] };
+  await push(`push(${JSON.stringify(update)})`);
+  await webviewUntil(web, "document.querySelector('.koa-work-step:last-child .koa-work-summary')?.textContent==='make verify revised'");
+  await web.mouse.wheel(0, -1000);
+  await webviewUntil(web, `(()=>{const port=document.querySelector('.koa-work-viewport'),oldest=port?.querySelector('.koa-work-step')?.getBoundingClientRect(),box=port?.getBoundingClientRect();return !!oldest&&!!box&&oldest.top>=box.top&&oldest.bottom<=box.bottom})()`);
+  await push('moveTo(0)');
+  await webviewUntil(web, latestShown + '&&' + open);
+  const question = { id: '00000000-0000-4000-8000-000000000009', method: 'confirm', title: 'Continue verification?', message: 'A check failed.' };
+  await push(state({ dialogs: [question] }));
+  await capture('question', latestShown + "&&!!document.querySelector('.koa-question')&&!document.querySelector('.koa-chip-work,.koa-chip-steps')");
+  equal(await edge(), ['1', '17px', '0s']);
+  await push(`${state()};push({type:'reset',epoch:'work-line',more:false,items:${JSON.stringify(items)}})`);
+  await webviewUntil(web, closedReady);
+  if (await latest.count()) await latest.click();
   await setTheme('light');
   await push(state({ edit: { pane: 'editor', editor: 'nvim' } }));
   await webviewUntil(web, "!!document.querySelector('.koa-dock > .ko-band-off')");
-  await chrome('.koa-work-line', []);
-  equal(await web.locator('.koa-work-line').evaluate(line => {
-    for (let node: Element | null = line; node; node = node.parentElement) if (getComputedStyle(node).opacity !== '1') return false;
-    return true;
-  }), true, 'The work line stays opaque while the external editor owns the draft');
+  await chip.click();
+  equal(await popup.count(), 0, 'The external editor owns clicks in the dock');
   await push(state());
   await webviewUntil(web, "!document.querySelector('.koa-dock > .ko-band-off')");
   const ended = items.map(value => value.seq === 6 ? item(6, [done('b3', 'bash', { command: 'make e2e E2E=stop_ --nocapture' }, 58000, 60000), done('b4', 'bash', { command: 'make lint' }, 58000, 60000), done('b5', 'bash', { command: 'make verify' }, 58000, 61000)], { stop: 'stop' }) : value);
@@ -3324,14 +3347,11 @@ async function testKoaWebviewWorkLine() {
   await frames();
   const chat = await web.evaluate(() => {
     const run = document.querySelector('#items [data-key="r4"] .transcript-run > .ko-run-line');
-    const mark = run?.querySelector('.ko-run-mark'), worked = run?.querySelector('.worked'), user = document.querySelector('#items [data-key="u3"]');
+    const worked = run?.querySelector('.worked'), user = document.querySelector('#items [data-key="u3"]');
     const text = user?.querySelector('.ko-prose p'), time = user?.querySelector('.ko-time');
-    if (!mark || !worked || !text || !time) throw Error('Missing transcript alignment sample');
-    return { mark: mark.getBoundingClientRect().left, markFont: getComputedStyle(mark).fontSize, markFamily: getComputedStyle(mark).fontFamily,
-      worked: worked.getBoundingClientRect().left, text: text.getBoundingClientRect().left, time: time.getBoundingClientRect().right };
+    if (!worked || !text || !time) throw Error('Missing transcript alignment sample');
+    return { worked: worked.getBoundingClientRect().left, text: text.getBoundingClientRect().left, time: time.getBoundingClientRect().right };
   });
-  near(chat.mark, closed.mark, .5, 'The transcript and work fold marks align');
-  equal([chat.markFont, chat.markFamily], [closed.markFont, closed.markFamily], 'The transcript and work fold marks use the same font');
   near(chat.worked, closed.left, .5, 'Worked for starts at the text edge');
   near(chat.text, closed.left, .5, 'Chat text starts at the text edge');
   near(chat.time, closed.right, .5, 'Chat times end at the right text edge');
@@ -3368,7 +3388,7 @@ async function testKoaWebviewWorkLine() {
   await frames(4);
   await grow([parallel.blocks[0], result('p1', 'make verify'), result('p2', 'make lint'), parallel.blocks[3]], 2, 'u8', 'An open run that grows below the reader keeps the read row in place');
   const fence = Array.from({ length: 30 }, (_, index) => 'fence line ' + index);
-  await push(`${state({ turn: { since: at(90000), from: 11 } })};document.querySelector('#latest').click();push({type:'item',item:${JSON.stringify(item(11, [{ type: 'text', text: 'The log:\n\n```\n' }], { final: false, stop: '' }))}})`);
+  await push(`${state({ turn: { since: at(90000), from: 11 } })};document.querySelector('.koa-chip-latest')?.click();push({type:'item',item:${JSON.stringify(item(11, [{ type: 'text', text: 'The log:\n\n```\n' }], { final: false, stop: '' }))}})`);
   for (let index = 0; index < fence.length; index++) {
     await push(`push({type:'patch',seq:11,baseRevision:${index},revision:${index + 1},final:false,stop:'',error:'',blocks:[{index:0,suffix:${JSON.stringify(fence[index] + '\n')}}]})`);
     await frames(2);
@@ -3403,34 +3423,40 @@ async function testKoaWebviewWorkLine() {
   const card = { id: 'bang', command: 'git status --short\nmore', excludeFromContext: false, started: now - 4000, phase: 'running', output: { text: '', cut: 0 } };
   const base = items.slice(0, 4);
   await push(`push(view(root,[root],${JSON.stringify({ bash: [card] })}));push({type:'reset',epoch:'work-running',more:false,items:${JSON.stringify(base.slice(0, 3))}})`);
-  const runningReady = `(()=>{const row=document.querySelector('#items>[data-key="t2.0"]'),line=document.querySelector('.koa-work-line');
-    return line?.textContent==='›Running4s!git status --short'&&row?.textContent.includes('The stop now waits for the clients.')
-      &&Math.abs(row.getBoundingClientRect().bottom-line.getBoundingClientRect().top)<1})()`;
-  await capture('running', runningReady);
-  assertHeadline(await measures());
-  near(await endGap(), 30, .5, 'Running: the last row ends 30 px above the band');
+  await capture('running', closedReady + "&&document.querySelector('.koa-chip-time')?.textContent==='4s'");
+  await chip.click();
+  await webviewUntil(web, "document.querySelector('.koa-work-summary')?.textContent==='git status --short'");
+  near(await endGap(), 34, .5, 'Running: the last row ends 34 px above the band');
   const runningSlot = await height('end');
   const dockExtent = () => webviewJS(web, "[document.querySelector('.koa-dock > .ko-band').getBoundingClientRect().height,document.querySelector('#scroll').clientHeight]");
   const workingExtent = await dockExtent();
   await push(`push(view(root,[root]))`);
   await webviewUntil(web, "document.querySelector('#work').hidden");
   await frames(3);
-  near(await endGap(), 30, .5, 'Idle: the last row still ends 30 px above the band');
+  near(await endGap(), 34, .5, 'Idle: the last row still ends 34 px above the band');
   equal(await height('end'), runningSlot, 'The slot height is the same with and without work');
   equal(await dockExtent(), workingExtent, 'Hiding the work line does not resize the band or the scroller');
   await capture('idle', "document.querySelector('#work').hidden");
+  await push('moveTo(0)');
+  await capture('idle-latest', latestShown + "&&document.querySelector('#work').hidden");
+  await latest.click();
   await setTheme('light');
   const compacting = { seq: 6, revision: 0, at: at(59000), final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } };
   await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]), compacting])}})`);
-  await web.locator('.koa-work-line').click();
-  await capture('mixed', "document.querySelectorAll('.koa-work-step').length===7&&document.querySelector('.koa-work-steps').textContent.includes('compacting')&&document.querySelector('.koa-work-steps').textContent.includes('!git status --short')");
-  await web.locator('.koa-work-line').click();
+  await chip.click();
+  await capture('mixed', "document.querySelectorAll('.koa-work-step').length===7&&document.querySelector('.koa-chip-steps').textContent.includes('compacting')&&document.querySelector('.koa-chip-steps').textContent.includes('!git status --short')");
+  await chip.click();
+  await web.setViewportSize({ width: 400, height: 420 });
+  await push(`${state({ turn: { since: at(59000), from: 3 } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
+  await capture('compaction', "document.querySelector('.koa-chip-word')?.textContent==='compacting'");
+  await web.setViewportSize({ width: 760, height: 420 });
   const late = (state: 'running' | 'done') => item(4, [{ type: 'thinking', text: 'The suite needs a build first', started: at(0), ended: at(3000) }, state === 'running' ? running('l1', 'make e2e', 3000) : done('l1', 'bash', { command: 'make e2e' }, 3000, 50000)], state === 'running' ? { final: false, stop: '' } : {}), post = item(5, [{ type: 'text', text: 'The suite runs; meanwhile the stop path is clear.' }], { stop: 'stop' });
   await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 } })}));push({type:'reset',epoch:'work-late',more:false,items:${JSON.stringify([...base, late('running'), post])}})`);
-  await capture('late-before', "!!document.querySelector('#items [data-key=\"r4\"]')&&document.querySelector('.koa-work-line')?.textContent.includes('make e2e')");
+  await chip.click();
+  await capture('late-before', "!!document.querySelector('#items [data-key=\"r4\"]')&&document.querySelector('.koa-work-step:last-child .ko-dots')");
   const lateHeight = await height('r4'), lateTops = await tops();
   await push(`push({type:'item',item:${JSON.stringify({ ...late('done'), revision: 1 })}})`);
-  await capture('late-after', "!document.querySelector('.koa-work-line')?.textContent.includes('make e2e')&&document.querySelector('#items [data-key=\"r4\"] .ko-run-line')?.getAttribute('aria-expanded')==='false'");
+  await capture('late-after', "!document.querySelector('.koa-chip-steps')&&document.querySelector('#items [data-key=\"r4\"] .ko-run-line')?.getAttribute('aria-expanded')==='false'");
   equal(await height('r4'), lateHeight, 'A late step joins the collapsed row: its height stays');
   equal(JSON.stringify(await tops()), JSON.stringify(lateTops), 'A late step joins: no row moves');
   await folded.click();
@@ -3455,7 +3481,17 @@ async function testKoaWebviewWorkLine() {
   const narrow = web.locator(topicPopupButton);
   if (await narrow.count()) await narrow.click({ timeout: 5000 });
   await web.locator('#topics .ko-topic', { hasText: 'Protocol' }).click({ timeout: 5000 });
-  await capture('post', "document.querySelector('.koa-work-line .koa-work-summary')?.textContent==='Protocol'");
+  await chip.click();
+  await capture('post', "document.querySelector('.koa-chip-steps .koa-work-summary')?.textContent==='Protocol'");
+  await push(`const child={id:'pending-child',name:'review',type:'agent'};
+    push(view(child,[root,child],{turn:{since:${start},from:3}}));
+    push({type:'reset',epoch:'work-subagent',more:false,items:${JSON.stringify(items)}})`);
+  await webviewUntil(web, closedReady + "&&!document.querySelector('.koa-chip-topics')&&document.querySelector('#path [aria-current=page]')?.textContent==='@review'");
+  await chip.click();
+  await capture('subagent', "document.querySelector('.koa-work-step:last-child .koa-work-summary')?.textContent==='make verify'");
+  await chip.click();
+  await web.setViewportSize({ width: 400, height: 420 });
+  await capture('topicless', closedReady + "&&!document.querySelector('.koa-chip-topics')");
 }
 async function testKoaWebviewQuoteSelection() {
   const web = await scrollPage("scroll-follow", "QuoteSelection");
@@ -3626,7 +3662,7 @@ async function testKoaWebviewSendFollows() {
   await advanceReplay(web);
   await capture('output', lead(2) + "&&document.querySelector('#items>[data-seq=\"3\"]')&&parseFloat(document.querySelector('#room').style.height)>0");
   await advanceReplay(web);
-  await webviewUntil(web, lead(2) + "&&document.querySelector('#latest').classList.contains('show')");
+  await webviewUntil(web, lead(2) + "&&!!document.querySelector('.koa-chip-latest')");
   await advanceReplay(web);
   await webviewUntil(web, "document.querySelector('#items').textContent.includes('Short history.')&&" + koaIdle);
   await submit('A short turn.');
@@ -3710,11 +3746,11 @@ async function testKoaWebviewPaintAtomic() {
     const rows=Array.from({length:64},(_,seq)=>({kind:'user',seq,revision:0,at:1,final:true,topic:seq>=42?b:a,text:'Row '+seq,images:[],attachments:[]}));
     const reset=more=>push({type:'reset',epoch:'paint-audit',items:rows,more});
     push(view(root,[root],{topics}));reset(false);await frames(gap);choose('0');
-    await frames(gap);document.querySelector('#latest').click();await frames(gap);
+    await frames(gap);document.querySelector('.koa-chip-latest')?.click();await frames(gap);
     choose('all');
     check('Inbox switches the composer into the transcript at the top',await frames(()=>[document.querySelector('#dock').dataset.selection,s.scrollTop,document.querySelector('#dock').parentElement.id]),
       x=>x[0]==='all'&&(x[1]!==0||x[2]!=='transcript'),x=>x[0]==='all');
-    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
+    choose('0');await frames(gap);document.querySelector('.koa-chip-latest')?.click();await frames(gap);
     reset(true);
     check('earlier control while following',await frames(()=>[document.querySelector('#older').hidden,gap()]),x=>!x[0]&&x[1]>1,x=>!x[0]);
     reset(false);
@@ -3727,7 +3763,7 @@ async function testKoaWebviewPaintAtomic() {
     const before=space(), height=reply.getBoundingClientRect().height;
     reply.firstElementChild.style.minHeight='95px';
     check('reply resize',await frames(()=>[space(),reply.getBoundingClientRect().height]),x=>Math.abs(x[0]-before)>1,x=>x[1]>height+1);
-    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
+    choose('0');await frames(gap);document.querySelector('.koa-chip-latest')?.click();await frames(gap);
     const old=getComputedStyle(document.querySelector('#items')).fontSize;
     let release;Object.defineProperty(document.fonts,'ready',{configurable:true,value:new Promise(resolve=>release=resolve)});
     document.documentElement.style.setProperty('--ko-font-size','17px');dispatchEvent(new Event('ko-theme'));
@@ -3738,7 +3774,7 @@ async function testKoaWebviewPaintAtomic() {
     const offset=key=>document.querySelector('#items>[data-key="'+key+'"]')?.getBoundingClientRect().top??null;
     choose('1');await frames(gap);moveTo(30);await frames(gap);
     const shortOffset=offset('u42');
-    choose('0');await frames(gap);document.querySelector('#latest').click();await frames(gap);
+    choose('0');await frames(gap);document.querySelector('.koa-chip-latest')?.click();await frames(gap);
     choose('1');
     check('shorter destination saved position',await frames(()=>[document.querySelector('#transcript').dataset.topicColour,offset('u42')]),
       x=>x[0]==='1'&&(x[1]===null||Math.abs(x[1]-shortOffset)>1),x=>x[0]==='1'&&x[1]!==null);
@@ -3757,7 +3793,7 @@ async function testKoaWebviewExplicitRowExtents() {
           window.extentRows=Array.from({length:80},(_,seq)=>({kind:'assistant',seq,revision:0,at:1700000000000,final:seq!==77,blocks:[{type:'text',text:'Row '+seq+' '+Array(seq===79?12:1).fill('A stable reader paragraph. '.repeat(12)).join('\\n\\n')}],stop:'stop',error:''}));
           push(view(root,[root]));push({type:'reset',epoch:'extents',more:false,items:extentRows});
           window.extentFrames=async()=>{for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)};
-          await extentFrames();document.querySelector('#latest').click();
+          await extentFrames();document.querySelector('.koa-chip-latest')?.click();
           await until(()=>document.querySelector('#items>[data-seq="79"]')&&gap()<=1,5000);
           if(!document.querySelector('#items>[data-seq="79"]'))throw Error('Tail not mounted '+JSON.stringify({top:s.scrollTop,height:s.scrollHeight,rows:[...document.querySelectorAll('#items>[data-seq]')].map(row=>row.dataset.seq)}));
           await extentFrames();moveTo(s.scrollTop-120);await extentFrames();window.extentReads=[];
@@ -4066,6 +4102,12 @@ echo release
             await koaBangCompletion(web, width, pairedWidths, capture)
             return
         }
+        const checkWorkCommand = async (command: string) => {
+            const chip = web.locator('.koa-chip-work');
+            await chip.click();
+            await webviewUntil(web, `document.querySelector('.koa-chip-steps')?.textContent.includes(${JSON.stringify(command)})`);
+            await chip.click();
+        };
         if (scenario == "bang") {
 
                 const prefix = width < 750 ? "narrow-" : ""
@@ -4097,17 +4139,18 @@ echo release
                 await webviewUntil(web, "document.querySelectorAll('.cmdrun').length===0")
                 await resize(217)
                 await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.json())")
-                await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')&&!document.querySelector('.cmdrun .live')")
+                await checkWorkCommand('make verify STAGES=unit');
+                equal(await web.locator('.cmdrun .live').count(), 0, 'A running command is not in the chat');
                 await capture(prefix + "bang-running")
                 await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'command'}).then(r=>r.json())")
-                await webviewUntil(web, "![...document.querySelectorAll('.koa-work-name')].some(name=>name.textContent==='!')")
+                await webviewUntil(web, koaIdle)
                 await advance()
                 await webviewUntil(web, `${koaWorking}`)
                 await webviewJS(web, "(()=>{window.composer.setText('!git status --short');return true})()")
                 await capture(prefix + "bang-typing")
                 await webviewJS(web, `(()=>{Date.now=()=>${stamp + 14000};return true})()`)
                 await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>{window.composer.setText('');return r.json()})")
-                await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('git status --short')")
+                await checkWorkCommand('git status --short');
                 await capture(prefix + "bang-busy")
                 await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'command'}).then(r=>r.json())")
                 await advance()
@@ -4148,30 +4191,22 @@ echo release
             await webviewUntil(web, "(()=>{const scroll=document.querySelector('#scroll');return scroll.scrollTop===0&&scroll.scrollHeight-scroll.clientHeight>1})()")
             await advance()
             await webviewUntil(web, "document.querySelectorAll('.assistant').length===9")
-            await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 3 new'")
-            latestText = "↓ 3 new"
-            const latestSpacing = await webviewJS<{ height: number; centre: number; gap: number; x: number; joins: boolean }>(web, "(()=>{const latest=document.querySelector('#latest'),band=latest.closest('.koa-dock').querySelector(':scope > .ko-band'),row=latest.getBoundingClientRect(),label=latest.firstElementChild.getBoundingClientRect(),draft=document.querySelector('#prompt .cm-line').getBoundingClientRect(),box=band.getBoundingClientRect();return {height:row.height,centre:(label.top+label.bottom-row.top-row.bottom)/2,gap:draft.top-label.bottom,x:label.left-draft.left,joins:Math.abs(row.bottom-box.top)<1&&row.left===box.left}})()");
-            near(latestSpacing.height, 30, .5, 'Latest covers the ending slot height');
-            near(latestSpacing.centre, 4, .5, 'Latest text is centred in its row below the strip');
-            near(latestSpacing.gap, 14, 1, 'Latest to draft line gap');
-            near(latestSpacing.x, 0, 1, 'Latest and draft first glyphs align');
-            equal(latestSpacing.joins, true, 'Latest sits flush against the band');
+            await webviewUntil(web, "document.querySelector('.koa-chip-latest')?.getAttribute('aria-label')==='3 new messages'")
+            latestText = "3 new messages"
+            const latestSpacing = await webviewJS<number[]>(web, "(()=>{const latest=document.querySelector('.koa-chip-latest'),row=latest.getBoundingClientRect(),label=latest.lastElementChild.getBoundingClientRect(),dock=latest.closest('.koa-dock').getBoundingClientRect(),foot=document.querySelector('.koa-dock .ko-foot-cell:last-child').getBoundingClientRect();return [row.height,dock.top-row.bottom,label.right-foot.right]})()");
+            for (const [actual, expected] of latestSpacing.map((actual, index) => [actual, [22,6,0][index]])) near(actual, expected, .5, 'Latest height, lower gap and right ink edge');
             await capture(prefix + "new")
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');const second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');scroll.scrollTop+=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2-document.querySelector('#dock').getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
             await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
-            await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
-            latestText = "↓ 1 new"
+            await webviewUntil(web, "document.querySelector('.koa-chip-latest')?.getAttribute('aria-label')==='1 new messages'")
+            latestText = "1 new messages"
             await capture(prefix + "reader")
-            const latestGeometry = await webviewJS<{ before: number[]; hidden: number[]; shown: number[] }>(web, `(async()=>{const latest=document.querySelector('#latest'),scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),sample=()=>[scroll.clientHeight,scroll.scrollTop,dock.getBoundingClientRect().height],frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await frames();const before=sample();latest.hidden=true;await frames();const hidden=sample();latest.hidden=false;await frames();return {before,hidden,shown:sample()}})()`)
-            equal(JSON.stringify(latestGeometry.hidden), JSON.stringify(latestGeometry.before), 'Hiding Latest keeps scroller height, scrollTop and dock height')
-            equal(JSON.stringify(latestGeometry.shown), JSON.stringify(latestGeometry.before), 'Showing Latest keeps scroller height, scrollTop and dock height')
-            const latestBox = await web.locator('#latest').boundingBox(); require(latestBox);
-            const opacity = await webviewJS<number[]>(web, `(async()=>{const latest=document.querySelector('#latest'),s=document.querySelector('#scroll'),visible=[];
+            const following = await webviewJS<boolean[]>(web, `(async()=>{const latest=document.querySelector('.koa-chip-latest'),s=document.querySelector('#scroll'),visible=[];
               latest.click();for(let i=0;i<8;i++)await new Promise(resolve=>requestAnimationFrame(()=>{
-                if(s.scrollHeight-s.clientHeight-s.scrollTop<=1)visible.push(Number(getComputedStyle(latest).opacity));resolve()
+                if(s.scrollHeight-s.clientHeight-s.scrollTop<=1)visible.push(!!document.querySelector('.koa-chip-latest'));resolve()
               }));return visible})()`);
-            require(opacity.length>0&&opacity.every(value=>value===0), 'Latest still painted after following: '+JSON.stringify(opacity));
-            await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')&&(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle)
+            require(following.length>0&&following.every(value=>!value), 'Latest still present after following: '+JSON.stringify(following));
+            await webviewUntil(web, "!document.querySelector('.koa-chip-latest')&&(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle)
             return
         }
         if (scenario == "commands") {
@@ -4197,7 +4232,7 @@ echo release
                 await capture(prefix + "session")
                 await submit("/compact")
 
-                await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('Compacting')")
+                await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent==='compacting'")
                 await capture(prefix + "compacting")
                 await advance()
                 await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compacted'))")
@@ -4205,7 +4240,7 @@ echo release
                 await capture(prefix + "compacted-open")
                 await advance()
                 await submit("/compact")
-                await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('Compacting')")
+                await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent==='compacting'")
                 await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'turn'}).then(r=>r.json())")
                 await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compaction cancelled'))")
                 await capture(prefix + "compact-cancelled")
@@ -4327,7 +4362,7 @@ echo release
                 await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
                 await capture(prefix + "after")
                 await webviewJS(web, "koaCall('prompt',{sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[],sendId:crypto.randomUUID()}).then(r=>r.json())")
-                await webviewUntil(web, "document.querySelector('.koa-work-line')?.textContent.includes('make verify STAGES=unit')")
+                await checkWorkCommand('make verify STAGES=unit');
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#dialogs .koa-question-detail')?.textContent==='a command is running; it will be cancelled.'")
                 await capture(prefix + "confirm-bash")
@@ -4381,7 +4416,7 @@ echo release
                         if (state == "working" && label == 674) {
                             afterLight = async () => {
                                 await advance()
-                                await webviewUntil(web, "!!document.querySelector('.koa-work-line .ko-dots')&&!!document.querySelector('.koa-work-name')")
+                                await webviewUntil(web, "!!document.querySelector('.koa-chip-work .ko-dots')")
                             }
                         } else { afterLight = undefined }
                         const captureName = `foot-responsive-${label}-` + state
@@ -4909,7 +4944,7 @@ echo release
         await capture("composer-working")
         await webviewJS(web, "(()=>{window.composer.setText('');return true})()")
         await capture("narrow-stream")
-        const caretCount = await webviewJS(web, "document.querySelectorAll('#transcript .ko-dots').length+document.querySelectorAll('#work:not([hidden]) .koa-work-line .ko-dots').length")
+        const caretCount = await webviewJS(web, "document.querySelectorAll('#transcript .ko-dots').length+document.querySelectorAll('#work:not([hidden]) .koa-chip-work .ko-dots').length")
         equal(caretCount, 1, 'One working indicator, in the work line; none in the chat')
         await webviewUntil(web, "(()=>{document.querySelector('#scroll').scrollTop=0;return document.querySelector('.user .t')!==null})()")
         await webviewJS(web, "(()=>{document.querySelector('#prompt .cm-content').blur();window.savedUser=document.querySelector('.user .t');window.savedText=[...savedUser.querySelector('p').childNodes].find(node=>node.nodeType===Node.TEXT_NODE);const range=document.createRange();range.setStart(savedText,0);range.setEnd(savedText,4);getSelection().removeAllRanges();getSelection().addRange(range);return true})()")
@@ -4925,7 +4960,7 @@ echo release
         equal(selection, "Expl")
         await webviewJS(web, "(()=>{getSelection().removeAllRanges();return true})()")
         await advance()
-        await webviewUntil(web, "!document.querySelector('#work').hidden&&!!document.querySelector('.koa-work-name')&&!document.querySelector('table')")
+        await webviewUntil(web, "!document.querySelector('#work').hidden&&!document.querySelector('table')")
         await capture("run-running")
         await advance()
         await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('three sweep tests pass')`)
@@ -5079,6 +5114,7 @@ const entries: Record<string, () => Promise<void>> = {
   "Transcript": testKoaWebviewTranscript,
   "WorkedRun": testKoaWebviewWorkedRun,
   "WorkLine": testKoaWebviewWorkLine,
+  "WorkChips": () => workChips(context, browser),
   "Pending": testKoaWebviewPending,
   "SendSlide": testKoaSendSlide,
   "RevealTail": testKoaWebviewRevealTail,

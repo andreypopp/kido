@@ -35,7 +35,8 @@ import { element, firstTextBox, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
 import { entries, stepsOf, rescopeImages } from './transcript/row-run.ts';
-import { mountWork, workStep } from './work.ts';
+import { workStep } from './work.ts';
+import { mountWork } from './work-view.tsx';
 import { liveSource, mergePostBuckets } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
@@ -294,7 +295,7 @@ const transcript = createTranscript({
   settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!transcript.store.epoch),
   focused: () => ({ focused: window.koaFocused ?? document.hasFocus(), visible: window.koaFocused ?? document.visibilityState === 'visible' }),
   dock: () => dockHeight,
-  sendEdge: () => (document.querySelector('#latest.show:not([hidden])') ?? (workHost.hidden ? element('dock') : workHost)).getBoundingClientRect().top,
+  sendEdge: () => (document.querySelector('.koa-chips:has(.koa-chip-work,.koa-chip-latest)') ?? element('dock')).getBoundingClientRect().top,
   heldSend: () => heldSendId(),
   latest(show, count) { latestShown = show ? { unread: count } : undefined; renderDock(dockModel()); },
   moved() { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); locationPending = true; },
@@ -394,26 +395,29 @@ const transcriptHistory = createTranscriptHistory({
 let editorOpening = false;
 const questionHost = node('div'); questionHost.id = 'dialogs';
 const workHost = node('div'); workHost.id = 'work';
-let workOpen = false;
-const work = mountWork(workHost, () => { workOpen = !workOpen; renderWork(); });
+const work = mountWork(workHost);
+const dockView = () => JSON.stringify([state.sessionId, state.view.id, topics.shown()]);
+const dockChips = () => !allTopics() && state.view.type !== 'job' && !sessionsOpen();
 let workKey: unknown[] = [];
 function renderWork() {
-  const open = state.turn ? transcript.view.work : undefined;
-  const inbox = allTopics(), key = [open, state, workOpen, sessionPicker, topics.shown()];
-  if (key.every((value, index) => value === workKey[index])) return;
+  const view = dockView();
+  if (!dockChips() || state.dialogs.length || sessionPicker === 'confirm' || hasFailed()) { workKey = []; work.render(undefined, view); return; }
+  const open = state.turn ? transcript.view.work : undefined, first = state.turn && transcript.store.items.get(state.turn.from);
+  const compacting = first?.kind === 'command' && liveSource(first, { kind: 'item', seq: first.seq });
+  const key = [open, state, view, compacting, ...(work.isOpen() ? open?.steps.map(source => transcript.store.items.get(source.seq)?.revision) ?? [] : [])];
+  if (key.length === workKey.length && key.every((value, index) => value === workKey[index])) return;
   workKey = key;
   const running = state.bash.filter(card => card.phase !== 'completed');
-  if (inbox || state.view.type === 'job' || sessionsOpen() || state.dialogs.length > 0 || sessionPicker === 'confirm' || hasFailed() || !open && !running.length) { work.render(undefined); return; }
-  const steps = entries(transcript.ctx, stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
-  for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
-  steps.sort((a, b) => a.start - b.start);
-  const compacting = open?.steps.find(source => { const item = transcript.store.items.get(source.seq); return item?.kind === 'command' && liveSource(item, source); });
-  const topic = open ? open.topic : running[0]?.topic, shown = topics.shown();
-  work.render({
-    label: !state.turn ? 'Running' : compacting && state.turn?.from === compacting.seq ? 'Compacting' : 'Working',
-    since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps, open: workOpen,
-    ...(!inbox && state.view.type === 'root' && topic && (shown.type === 'all' || shown.topic !== topic) ? { topic: { name: topicName(topic), colour: topicColour(topic) } } : {}),
-  });
+  if (!open && !running.length) { work.render(undefined, view); return; }
+  // Replace the single turn topic with state.turn.topics when the host field lands.
+  const topic = open ? open.topic : running[0]?.topic;
+  const workTopics = state.view.type === 'root' && topic ? [{ id: topic, name: topicName(topic), colour: topicColour(topic) }] : [];
+  const timing = { since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps() {
+    const steps = entries(transcript.ctx, stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
+    for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
+    return steps.sort((a, b) => a.start - b.start);
+  } };
+  work.render(compacting ? { type: 'compaction', ...timing } : { type: state.turn ? 'turn' : 'command', topics: workTopics, ...timing }, view);
 }
 const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
@@ -1277,7 +1281,7 @@ element('items').addEventListener('click', event => {
   const target = event.target;
   if (!allTopics() || event.defaultPrevented || !press || !(target instanceof Element) || draggedTopic || getSelection()?.isCollapsed === false
     || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4
-    || target.closest('a,button,input,[role=button],.ko-path,.ko-reply,.ko-work-steps')) return;
+    || target.closest('a,button,input,[role=button],.ko-path,.ko-reply')) return;
   if (hitThread(target, event.clientY) === press.topic) showTopic(press.topic);
 });
 element('items').ondragover = event => { const target = topicDrop(event.target); clearTopicOver(); if (target) { event.preventDefault(); topicOver = target.row; topicOver.classList.add('topic-over'); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'; } };
@@ -1629,12 +1633,12 @@ function dockModel(): Dock {
   const path = displayPath(state.cwd, state.home).replace(/\/$/, ''), slash = path.lastIndexOf('/');
   const drop = draft.hover?.type === 'dock' && !composerBlocked();
   return {
-    view: JSON.stringify([state.view.id, topics.shown()]),
+    view: dockView(),
     draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
     bar: dockBar(drop),
-    latest: latestShown,
+    chips: dockChips() ? { latest: latestShown } : undefined,
     cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
     foot: state.life.type === 'picking' ? undefined : {
       model: state.model?.id ?? '', thinking: state.thinking ?? '',
@@ -1961,6 +1965,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {
+  if (type === 'keydown' && 'key' in event && event.key === 'Escape' && work.close()) { event.preventDefault(); event.stopPropagation(); return; }
   if (!switching) {
     if ((type === 'beforeinput' || type === 'paste') && rowMode()) event.preventDefault();
     return;
