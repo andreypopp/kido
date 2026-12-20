@@ -34,12 +34,11 @@ colours of its standard light and dark themes, its six topic colours,
 the system font, and no decoration. `src/styles/base.css` holds these
 as custom properties (`--bg`, `--fg`, `--t0` to `--t5`), and the
 landing page and the documentation share it. An element with
-`data-t="N"` takes topic colour N. The mark is a floating pane over a
-tiled one, in two topic colours, and the float carries a K made of a
-cursor block and a prompt chevron. It is in
-`src/components/Header.astro`, the header of every page, with its
-colours as `--float` and `--back`; the favicons and the link preview
-in `public/` show the same mark.
+`data-t="N"` takes topic colour N. The mark is a small figure that jumps
+on a yellow field. The bar is its body, the chevron is its arm and leg,
+and the circle is its head. The header, the favicons and the link preview
+use the yellow tile in both colour schemes. The touch icon uses the
+full-bleed light art.
 
 The landing page is one centred column: the statement, the install
 command and one screenshot, then one section for each part. Every

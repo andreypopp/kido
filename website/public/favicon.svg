@@ -1,1 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="3 3 56.25 56.25"><style>.b{fill:#912700}.f{fill:#014CA6}.k{fill:#FFF9EC}.s{fill:none;stroke:#FFF9EC}@media (prefers-color-scheme:dark){.b{fill:#B37752}.f{fill:#638CBD}.k{fill:#171717}.s{stroke:#171717}}</style><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><rect x="11.25" y="11.25" width="50.5" height="50.5" rx="11.75" fill="#000"/></mask><rect class="b" x="4" y="4" width="34" height="34" rx="8" mask="url(#m)"/><rect class="f" x="14.75" y="14.75" width="43.5" height="43.5" rx="8.25"/><rect class="k" x="21" y="23.5" width="11" height="26" rx="2.5"/><polyline class="s" points="49.5,25 37.5,36.5 49.5,48" stroke-width="8" stroke-miterlimit="8"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="230" fill="#FFC83D"/>
+  <g transform="rotate(-9 512 512)">
+    <circle cx="352.5" cy="253" r="92" fill="#F0503C"/>
+    <rect x="272.5" y="375" width="160" height="440" rx="80" fill="#171717"/>
+    <polyline points="687.5,455 462.5,595 687.5,735" fill="none" stroke="#171717" stroke-width="160" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

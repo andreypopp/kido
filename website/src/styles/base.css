@@ -1,7 +1,6 @@
 :root{
   --bg:#FFF9EC;--fg:#424242;
   --t0:#014CA6;--t1:#006870;--t2:#692F93;--t3:#545700;--t4:#8A1C60;--t5:#912700;
-  --float:var(--t0);--back:var(--t5);
   --muted:color-mix(in srgb,var(--fg) 76%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
   --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 5%,var(--bg));
   --prose:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--code:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
@@ -10,7 +9,6 @@
 @media (prefers-color-scheme:dark){:root{
   --bg:#171717;--fg:#C9C9C9;
   --t0:#2466B5;--t1:#007D80;--t2:#7A4DA6;--t3:#6C6C00;--t4:#9C3F78;--t5:#A54509;
-  --float:#638CBD;--back:#B37752;
 }}
 [data-t="0"]{--t:var(--t0)}[data-t="1"]{--t:var(--t1)}[data-t="2"]{--t:var(--t2)}[data-t="3"]{--t:var(--t3)}[data-t="4"]{--t:var(--t4)}[data-t="5"]{--t:var(--t5)}
 [data-t]{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}

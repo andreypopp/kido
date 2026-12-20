@@ -1,4 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" width="1024" height="1024">
-  <rect x="0" y="0" width="1024" height="1024" fill="#FFF9EC"/>
-  <g transform="translate(224.34 224.34) scale(8.75)"><rect x="4" y="4" width="34" height="34" rx="8" fill="#912700"/><rect x="13" y="13" width="47" height="47" rx="10" fill="#014CA6" stroke="#FFF9EC" stroke-width="3.5"/><rect x="21" y="23.5" width="11" height="26" rx="2.5" fill="#FFF9EC"/><polyline points="49.5,25 37.5,36.5 49.5,48" fill="none" stroke="#FFF9EC" stroke-width="8" stroke-miterlimit="8"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect width="1024" height="1024" fill="#FFC83D"/>
+  <g transform="rotate(-9 512 512)">
+    <circle cx="352.5" cy="253" r="92" fill="#F0503C"/>
+    <rect x="272.5" y="375" width="160" height="440" rx="80" fill="#171717"/>
+    <polyline points="687.5,455 462.5,595 687.5,735" fill="none" stroke="#171717" stroke-width="160" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>

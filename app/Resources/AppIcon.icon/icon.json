@@ -1,13 +1,13 @@
 {
   "fill": {
-    "solid": "extended-srgb:1.00000,0.97647,0.92549,1.00000"
+    "solid": "extended-srgb:1.00000,0.78431,0.23922,1.00000"
   },
   "groups": [
     {
       "name": "Artwork",
       "layers": [
         {
-          "name": "Float",
+          "name": "Kid",
           "image-name-specializations": [
             {
               "value": "Light.png"
