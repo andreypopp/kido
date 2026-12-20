@@ -2727,10 +2727,15 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     registerLocalBash(ctx);
     if (!active) return;
     // Pi 1.5.0 subscribes interactive status after session_start returns.
-    startup = setImmediate(() => {
-      startup = undefined;
-      starting = deliverTask().catch((error: unknown) => ctx.ui.notify(errorText(error), "error"));
-    });
+    const start = () => {
+      if (stopped()) return;
+      startup = setImmediate(() => {
+        startup = undefined;
+        starting = deliverTask().catch((error: unknown) => ctx.ui.notify(errorText(error), "error"));
+      });
+    };
+    if (host.afterModelSelection) host.afterModelSelection(start);
+    else start();
   });
 
   pi.on("session_info_changed", async () => {

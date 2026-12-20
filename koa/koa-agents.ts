@@ -110,6 +110,7 @@ export type AgentHost = {
   readonly jobs: Jobs;
   deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
   extension: Extension | undefined;
+  afterModelSelection?: (start: () => void) => void;
   exit: (() => void) | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
@@ -353,6 +354,8 @@ export function createTree(options: TreeOptions): Tree {
     if (recorded) return { type: 'agent', agent: recorded };
   };
 
+  class ModelSelectionError extends Error {}
+  const finishModelSelection = new WeakMap<AgentSession, () => Promise<void>>();
   const create = (agent: Agent, role: { kind: "root" } | { kind: "child"; plan: SpawnPlan }): Parameters<typeof pi.createAgentSessionRuntime>[0] => async ({ cwd, agentDir, sessionManager, sessionStartEvent, projectTrustContext }) => {
     const modelRuntime = await getModelRuntime();
     const diagnostics: { type: "info" | "warning" | "error"; message: string }[] = [];
@@ -381,23 +384,49 @@ export function createTree(options: TreeOptions): Tree {
     });
     const { settingsManager, resourceLoader } = services;
     diagnostics.push(...services.diagnostics, ...resourceLoader.getExtensions().errors.map(({ path, error }) => ({ type: "error" as const, message: `Failed to load extension "${path}": ${error}` })));
-    let model: ReturnType<typeof modelRuntime.getModel>;
-    let thinkingLevel: AgentSession['thinkingLevel'] | undefined;
     const modelArg = role.kind === "root" ? options.model : role.plan.model;
-    if (modelArg) {
-      const resolved = pi.resolveCliModel({ cliModel: modelArg, modelRuntime });
-      if (resolved.error) throw Error(resolved.error);
-      if (resolved.warning) diagnostics.push({ type: "warning", message: resolved.warning });
-      model = resolved.model;
-      thinkingLevel = resolved.thinkingLevel;
+    const resolved = modelArg ? pi.resolveCliModel({ cliModel: modelArg, modelRuntime }) : undefined;
+    if (resolved?.warning) diagnostics.push({ type: "warning", message: resolved.warning });
+    const saved = !modelArg || resolved?.error ? sessionManager.buildSessionContext() : undefined;
+    const defaultThinking = settingsManager.getDefaultThinkingLevel() ?? "medium";
+    let resumeThinking: AgentSession['thinkingLevel'] | undefined;
+    if (saved?.messages.length) {
+      resumeThinking = defaultThinking;
+      if (sessionManager.getBranch().some(entry => entry.type === "thinking_level_change")) {
+        switch (saved.thinkingLevel) {
+          case "off": case "minimal": case "low": case "medium": case "high": case "xhigh": case "max":
+            resumeThinking = saved.thinkingLevel;
+        }
+      }
     }
     const patterns = role.kind === "root" ? settingsManager.getEnabledModels() : undefined;
     const scoped = patterns && patterns.length > 0 ? (await pi.resolveModelScopeWithDiagnostics(patterns, modelRuntime, { signal: AbortSignal.timeout(15_000) })).scopedModels : [];
     const created = await pi.createAgentSessionFromServices({
-      services, sessionManager, sessionStartEvent, model, thinkingLevel,
+      services, sessionManager, sessionStartEvent, model: resolved?.model, thinkingLevel: resolved?.thinkingLevel,
       scopedModels: scoped.length > 0 ? scoped.map(entry => ({ model: entry.model, thinkingLevel: entry.thinkingLevel })) : undefined,
     });
-    if (role.kind === "root" && created.session.model && thinkingLevel !== undefined) created.session.setThinkingLevel(created.session.thinkingLevel);
+    const { session } = created;
+    if (modelArg && resolved?.error) {
+      finishModelSelection.set(session, async () => {
+        const retry = pi.resolveCliModel({ cliModel: modelArg, modelRuntime });
+        if (!retry.model) throw Error(resolved.error);
+        if (retry.warning) agent.view.hooks.notify(retry.warning, "warning");
+        await session.setModel(retry.model);
+        session.setThinkingLevel(retry.thinkingLevel ?? resumeThinking ?? settingsManager.getModelThinkingLevel(retry.model.provider, retry.model.id) ?? defaultThinking);
+      });
+    } else if (role.kind === "root" && session.model && resolved?.thinkingLevel !== undefined) {
+      session.setThinkingLevel(session.thinkingLevel);
+    } else if (created.modelFallbackMessage && saved?.model) {
+      const { provider, modelId } = saved.model;
+      if (!modelRuntime.getModel(provider, modelId) && (session.model?.provider !== provider || session.model?.id !== modelId)) {
+        finishModelSelection.set(session, async () => {
+          const model = modelRuntime.getModel(provider, modelId);
+          if (!model || !modelRuntime.hasConfiguredAuth(provider)) return;
+          await session.setModel(model);
+          session.setThinkingLevel(resumeThinking ?? defaultThinking);
+        });
+      }
+    }
     for (const diagnostic of diagnostics) agent.view.hooks.notify(diagnostic.message, diagnostic.type);
     return { ...created, services, diagnostics };
   };
@@ -420,24 +449,40 @@ export function createTree(options: TreeOptions): Tree {
     const runtime = agent.runtime;
     if (!runtime) throw new Error("the agent has no runtime");
     const rootOnly = (what: string) => Promise.reject(new Error(`${what} is not available in a subagent`));
-    await session.bindExtensions({
-      uiContext: uiContext(sdk, view.hooks.ui),
-      mode: "rpc",
-      commandContextActions: {
-        waitForIdle: () => session.agent.waitForIdle(),
-        newSession: opts => agent.parent ? rootOnly("new session") : replace(agent, "new", () => runtime.newSession(opts)),
-        fork: async (entryId, opts) => agent.parent ? rootOnly("fork") : { cancelled: (await replace(agent, "fork", () => runtime.fork(entryId, opts))).cancelled },
-        navigateTree: async (targetId, opts) => {
-          const result = await session.navigateTree(targetId, opts);
-          if (!result.cancelled) view.hooks.treeNavigated(result.editorText);
-          return { cancelled: result.cancelled };
+    const selectModel = finishModelSelection.get(session);
+    finishModelSelection.delete(session);
+    let startTask: (() => void) | undefined;
+    if (selectModel) agent.host.afterModelSelection = start => { startTask = start; };
+    try {
+      await session.bindExtensions({
+        uiContext: uiContext(sdk, view.hooks.ui),
+        mode: "rpc",
+        commandContextActions: {
+          waitForIdle: () => session.agent.waitForIdle(),
+          newSession: opts => agent.parent ? rootOnly("new session") : replace(agent, "new", () => runtime.newSession(opts)),
+          fork: async (entryId, opts) => agent.parent ? rootOnly("fork") : { cancelled: (await replace(agent, "fork", () => runtime.fork(entryId, opts))).cancelled },
+          navigateTree: async (targetId, opts) => {
+            const result = await session.navigateTree(targetId, opts);
+            if (!result.cancelled) view.hooks.treeNavigated(result.editorText);
+            return { cancelled: result.cancelled };
+          },
+          switchSession: (file, opts) => agent.parent ? rootOnly("resume") : replace(agent, "resume", () => runtime.switchSession(file, opts)),
+          reload: async () => { await session.reload(); view.refresh(); },
         },
-        switchSession: (file, opts) => agent.parent ? rootOnly("resume") : replace(agent, "resume", () => runtime.switchSession(file, opts)),
-        reload: async () => { await session.reload(); view.refresh(); },
-      },
-      shutdownHandler: () => { setImmediate(() => { if (agent.parent) void stop(agent, "stopped"); else view.hooks.shutdown(); }); },
-      onError: error => view.hooks.notify(`extension ${error.extensionPath}: ${error.event}: ${error.error}`, "error"),
-    });
+        shutdownHandler: () => { setImmediate(() => { if (agent.parent) void stop(agent, "stopped"); else view.hooks.shutdown(); }); },
+        onError: error => view.hooks.notify(`extension ${error.extensionPath}: ${error.event}: ${error.error}`, "error"),
+      });
+      try { await selectModel?.(); }
+      catch (error) {
+        if (!agent.parent) {
+          agent.unsubscribe?.(); agent.unsubscribe = undefined;
+          await runtime.dispose().catch(() => {});
+          agent.runtime = undefined;
+        }
+        throw new ModelSelectionError(errorText(error));
+      }
+      if (!agent.stopping) startTask?.();
+    } finally { delete agent.host.afterModelSelection; }
   };
 
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
@@ -553,13 +598,20 @@ export function createTree(options: TreeOptions): Tree {
     parent.children.push(agent);
     records.changed();
     options.changed();
-    await attach(agent);
+    try {
+      await bind(agent, agent.session);
+      if (agent.stopping) return { error: "this agent is stopping" };
+      agent.view.refresh();
+    } catch (error) {
+      if (error instanceof ModelSelectionError) {
+        agent.stopping = true;
+        await stopOne(agent, undefined);
+        options.changed();
+        return { error: error.message };
+      }
+      agent.view.fail(error);
+    }
     return agent;
-  };
-
-  const attach = async (agent: Agent): Promise<void> => {
-    try { await bind(agent, agent.session); agent.view.refresh(); }
-    catch (error) { agent.view.fail(error); }
   };
 
   const retry = async (agent: Agent): Promise<void> => {
@@ -583,13 +635,14 @@ export function createTree(options: TreeOptions): Tree {
         await made.dispose().catch(() => {});
         return;
       }
-      await attach(agent);
+      await bind(agent, agent.session);
+      view.refresh();
       options.changed();
     } catch (error) { view.fail(error); }
   };
 
   const stops = new WeakMap<Agent, Promise<void>>();
-  const finishOne = async (agent: Agent, cause: AgentEnd): Promise<void> => {
+  const finishOne = async (agent: Agent, cause: AgentEnd | undefined): Promise<void> => {
     agent.view.cancelDialogs();
     const runtime = agent.runtime;
     try { await runtime?.dispose(); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); }
@@ -598,11 +651,11 @@ export function createTree(options: TreeOptions): Tree {
       const at = agent.parent.children.indexOf(agent);
       if (at >= 0) agent.parent.children.splice(at, 1);
       records.changed();
-      agent.parent.extension?.markEnded(agent.id, cause);
+      if (cause !== undefined) agent.parent.extension?.markEnded(agent.id, cause);
     }
     agent.view.close();
   };
-  const stopOne = (agent: Agent, cause: AgentEnd): Promise<void> => {
+  const stopOne = (agent: Agent, cause: AgentEnd | undefined): Promise<void> => {
     const running = stops.get(agent) ?? finishOne(agent, cause);
     stops.set(agent, running);
     return running;

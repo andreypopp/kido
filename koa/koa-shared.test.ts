@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
@@ -66,6 +66,40 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   }
   await assert.rejects(stat(fx.socket), { code: 'ENOENT' });
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
+});
+
+test('each root can select a model registered during session_start', { timeout: 15000 }, async t => {
+  const model = { provider: 'deferred', id: 'late-model' };
+  const fx = await sharedFixture(t, [], 4, async dir => {
+    const modelsPath = join(dir, 'agent', 'models.json');
+    const models = JSON.parse(await readFile(modelsPath, 'utf8'));
+    models.providers.fake.models[0].reasoning = false;
+    await writeFile(modelsPath, JSON.stringify(models));
+    const extensions = join(dir, 'agent', 'extensions');
+    await mkdir(extensions);
+    await writeFile(join(extensions, 'deferred.ts'), `
+      export default pi => pi.on('session_start', () => pi.registerProvider('deferred', {
+        baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
+        models: [{ id: 'late-model', name: 'Late model', reasoning: true, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }],
+      }));
+    `);
+    return {};
+  });
+  const cases = [
+    ['explicit model with a suffix', { model: 'deferred/late-model:high' }, 'high'],
+    ['saved model with a thinking level', { savedModel: { ...model, thinking: 'high' } }, 'high'],
+    ['explicit model without a suffix on resume', { model: 'deferred/late-model', savedModel: { ...model, thinking: 'low' } }, 'low'],
+    ['saved model without a thinking level', { savedModel: model }, 'medium'],
+  ] as const;
+  for (const [index, [name, options, thinking]] of cases.entries()) {
+    await t.test(name, async () => {
+      const tree = await fx.attach(index + 1, { ...options, start: false });
+      const state = await tree.until(ofType('state', record => record.life.type === 'ready' || record.life.type === 'failed'));
+      assert.equal(state.life.type, 'ready', state.life.type === 'failed' ? state.life.message : undefined);
+      assert.deepEqual([state.model?.provider, state.model?.id, state.thinking], [model.provider, model.id, thinking]);
+    });
+  }
 });
 
 test('both local shell paths use the attached tree environment', { timeout: 15000 }, async t => {

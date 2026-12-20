@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
 import { buildId } from './koa-build-fixture.ts';
-import { rpc, fresh, postTool, realFixture } from "./koa-program-fixture.ts";
+import { rpc, fresh, postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -437,6 +437,35 @@ test("a child whose start failed starts again alone, from its saved session", as
   const cursor = child.records().length;
   assert.equal((await child.call('agentStart')).status, 200);
   assert.equal((await child.until(ofType('state', record => record.life.type === 'ready'), cursor)).view.id, kid);
+});
+
+test('a child can answer a startup dialog before it selects a deferred model', async t => {
+  const id = 'c93aef54-114c-4b1f-bcc9-5beec36b2c21';
+  const app = await realFixture(t, {
+    setup: async ({ cwd, sessions }) => {
+      const source = await writeSession(cwd, sessions, 1, 'source');
+      const child = SessionManager.forkFrom(source, cwd, sessions, { id });
+      child.appendModelChange('deferred', 'late-model');
+      child.appendThinkingLevelChange('high');
+    },
+    extensions: { 'deferred.ts': `export default pi => pi.on('session_start', async (_event, ctx) => {
+      if (ctx.sessionManager.getSessionId() !== ${JSON.stringify(id)} || !await ctx.ui.confirm('Model', 'Register the child model?')) return;
+      pi.registerProvider('deferred', { baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
+        models: [{ id: 'late-model', name: 'Late model', reasoning: true, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }] });
+    });` },
+    replies: [
+      { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: '', resume_from: id } }] },
+      { when: 'spawn', text: 'spawned' },
+    ],
+  });
+  assert.equal((await send(app, 'spawn')).status, 200);
+  const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
+  const dialog = (await child.until(ofType('state', record => record.dialogs.some(dialog => dialog.method === 'confirm')))).dialogs[0];
+  assert.ok(dialog);
+  assert.equal((await child.call('dialog', { id: dialog.id, confirmed: true })).status, 200);
+  const ready = await child.until(ofType('state', record => record.life.type === 'ready'));
+  assert.deepEqual([ready.model?.provider, ready.model?.id, ready.thinking], ['deferred', 'late-model', 'high']);
 });
 
 const pingScript = [...kidScript, { when: 'ping kid', text: 'pong' }, { when: 'root barrier', text: 'root reply' }];

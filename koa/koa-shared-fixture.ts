@@ -38,15 +38,21 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
     return (await stat(socket).catch(() => undefined))?.isSocket() === true;
   }, 5000, 'shared host to listen');
-  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean } = {}) {
+  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string } } = {}) {
     const slot = join(dir, `tree-${++next}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');
     await mkdir(cwd, { recursive: true });
     await mkdir(sessions);
     const name = `agent-${index}`, sessionFile = await writeSession(cwd, sessions, 1, name);
+    if (options.savedModel) {
+      const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+      const manager = SessionManager.open(sessionFile);
+      manager.appendModelChange(options.savedModel.provider, options.savedModel.id);
+      if (options.savedModel.thinking !== undefined) manager.appendThinkingLevelChange(options.savedModel.thinking);
+    }
     const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + next;
     const api = join(slot, 'api');
     const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
-    const link = stub(scope, socket, { args: ['--pi', realPi, `--session=${sessionFile}`, ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
+    const link = stub(scope, socket, { args: ['--pi', realPi, `--session=${sessionFile}`, ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
         PI_CODING_AGENT_SESSION_DIR: sessions, ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();

@@ -143,6 +143,16 @@ start a turn or ask a dialog; both must reach the page. The runtime's
 rebind hook is the only binding path. A second bind would emit a
 second `session_start`.
 
+An extension can register its provider only in `session_start`:
+pi-claude-bridge does so in every instance after the first in one
+process, so in the shared host. A model that does not resolve before
+the session starts (`--model`, a child's plan model, or the saved
+model of a resumed session that pi replaced with a fallback) is
+resolved again after the bind, with pi's thinking-level precedence.
+The startup task waits for this selection. An explicit model that
+still does not resolve fails the agent with pi's error; a saved model
+that still does not resolve keeps pi's fallback.
+
 `uiContext` in `koa/koa-agents.ts` maps dialogs, notices, statuses
 and editor text to the page. Terminal-only UI methods do not create
 terminal UI. Custom components reject, and theme switching reports
