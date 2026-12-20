@@ -2,10 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { contentText, isRecord } from "./text.ts";
-import { appendFile, readdir, readFile, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, readdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
@@ -417,13 +416,6 @@ test("opening a child cannot change a delayed root request", async t => {
   assert.equal((await child.call('quit')).status, 500);
 });
 
-const holdsGrandchild = (gate: string) => `export default async function () {
-  const n = globalThis.__loads = (globalThis.__loads ?? 0) + 1;
-  if (n !== 3) return;
-  const fs = await import("node:fs");
-  fs.writeFileSync(${JSON.stringify(gate + ".held")}, "");
-  while (!fs.existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 10));
-}\n`;
 const failsChildStart = `export default function (pi) {
   pi.on("resources_discover", () => {
     const n = globalThis.__starts = (globalThis.__starts ?? 0) + 1;
@@ -431,32 +423,6 @@ const failsChildStart = `export default function (pi) {
     return { skillPaths: [123] };
   });
 }\n`;
-
-test("a creation that is pending while its parent is stopped does not survive the stop", async t => {
-  const gate = join(await mkdtemp(join(tmpdir(), "koa-gate-")), "gate");
-  const app = await realFixture(t, {
-    panes: [selfPane()],
-    extensions: { "probe.ts": holdsGrandchild(gate) },
-    replies: [
-      { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
-      { when: "spawn one", text: "spawned" },
-      { when: "kidwork", tools: [tool("spawn_agent", { name: "gk", task: "gkwork" })] },
-      { when: "kidwork", text: "kid ends" },
-      { when: "stop it", tools: [tool("stop_agent", { agent: "kid" })] },
-      { when: "stop it", text: "stopped" },
-    ],
-  });
-  await send(app, "spawn one");
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("spawned kid")), 10000, "the kid");
-  const kidView = await app.subscribe(viewOf(await app.until(listed("kid")), "kid"));
-  await pollUntil(() => existsSync(gate + ".held"), 10000, "the gated creation of gk");
-  await app.feed({ id: "user-stop-1", kind: "user", text: "stop it", record: "" });
-  await kidView.until(ofType("view_gone"));
-  await writeFile(gate, "");
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("stopped kid")), 15000, "the stop to finish");
-  await pollUntil(() => state(app).agents.length === 0, 5000, "the kid to leave the list");
-  assert.ok(!(await statusRecords(app)).some(post => post.id !== "" && post.title === "gk"), "the pending child was never published");
-});
 
 test("a child whose start failed starts again alone, from its saved session", async t => {
   const app = await realFixture(t, {

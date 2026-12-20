@@ -1893,7 +1893,17 @@ if (context.fixture === 'KeyboardNav') {
   const endBoxes = await js(web, `(()=>{const box=selector=>{const el=document.querySelector(selector);const rect=el?.getBoundingClientRect();return rect?[rect.top,rect.bottom]:null};return ['#items>[data-seq="59"]','#tail-slot','#scroll','#dock','#work','.koa-work-line'].map(box)})()`);
   const mainRow = () => context.until(web, `document.activeElement.id==='field'`);
   const capture = async (name: string) => {
-    for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaKeyboardNav()'); }
+    const clock = await web.evaluateHandle(() => Date.now);
+    try {
+      if (await web.locator('#work').isVisible()) {
+        await web.evaluate(() => { Date.now = () => 1794177130000; });
+        await context.until(web, "document.querySelector('#work .koa-work-time')?.textContent==='10s'");
+      }
+      for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaKeyboardNav()'); }
+    } finally {
+      await web.evaluate(now => { Date.now = now; }, clock);
+      await clock.dispose();
+    }
   };
   await capture('composer-chat-empty-focused');
   await prompt.press('Escape'); await mainRow(); await capture('composer-chat-empty-marked'); await web.keyboard.press('ArrowUp');

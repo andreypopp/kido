@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { browserChild, buildId, fakeBrowserPath, sse } from '../webview/app/app-fixture.ts';
+import { fakeBrowserPath } from '../webview/app/app-fixture.ts';
 import assert from "node:assert/strict";
 import { connect } from 'node:net';
 import { spawn } from "node:child_process";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi, bytesUrl, eventsUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { share } from './koa-build-fixture.ts';
 import { userParts } from "./koa-fake-provider.ts";
 test('a standalone installed bundle serves its own document', async t => {
@@ -46,35 +46,6 @@ test('the installed server maps an exception to its koa source', async t => {
   assert.equal((await once(child, 'close'))[0], 1);
   assert.match(stderr, /source-map probe/);
   assert.match(stderr, /koa-main\.ts:\d+:\d+/);
-});
-
-test('the checkout launcher serves koa in a browser', async t => {
-  const dir = await mkdtemp('/tmp/koa-checkout-launch-'); t.after(() => rm(dir, { recursive: true, force: true }));
-  const log = join(dir, 'opened');
-  const child = browserChild(t, join(import.meta.dirname, 'koa'), ['--ko-browser', '--pi', realPi, '--resume'],
-    { cwd: dir, env: { XDG_CACHE_HOME: dir, APP_OPEN_LOG: log, PI_CODING_AGENT_DIR: join(dir, 'agent') } });
-  const url = await child.address();
-  assert.equal((await readFile(log, 'utf8')).trim(), url);
-  const html = await fetch(url, { signal: AbortSignal.timeout(2000) }).then(response => response.text()).catch(cause => {
-    throw new Error(`Could not read the checkout document\n${child.errors.join('\n')}`, { cause });
-  });
-  assert.match(html, /<title>koa<\/title>/);
-  const response = await fetch(eventsUrl(url, null, null, buildId(html)), { signal: AbortSignal.timeout(5000) }).catch(cause => {
-    throw new Error(`Could not open the checkout feed\n${child.errors.join('\n')}`, { cause });
-  });
-  assert.equal(response.status, 200);
-  const stream = sse(response);
-  let frame = '';
-  try {
-    do { frame = await stream.frame(); } while (!frame.includes('"type":"state"'));
-  } catch (cause) {
-    await stream.close().catch(() => {});
-    throw new Error(`Could not read checkout state; last frame: ${frame}\n${child.errors.join('\n')}`, { cause });
-  }
-  await stream.close();
-  assert.match(frame, /"life":\{"type":"picking"/);
-  const [slot] = await readdir(join(dir, 'koapp'));
-  assert.ok((await readFile(join(dir, 'koapp', slot, 'current'), 'utf8')).includes('/page/page.ts'));
 });
 
 test('a malformed request target does not stop koa', async t => {

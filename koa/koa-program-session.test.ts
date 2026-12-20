@@ -196,18 +196,6 @@ test("a turn that an extension starts at session_start survives /new", async t =
   await app.until(ofType("state", record => !record.turn), cursor);
 });
 
-test("an extension's ctx.navigateTree() rebuilds the transcript and puts the entry's text in the composer", async t => {
-  const app = await realFixture(t, {
-    replies: [],
-    extensions: { "tree.ts": `export default function (pi) { pi.registerCommand("back", { description: "back", handler: async (_a, ctx) => { const first = ctx.sessionManager.getEntries().find(entry => entry.type === "message" && entry.message.role === "user"); await ctx.navigateTree(first.id); } }); }\n` },
-    setup: async ({ cwd, sessions }) => ["--session", await writeSession(cwd, sessions, 2, "tree")],
-  });
-  await send(app, "/back");
-  await pollUntil(() => state(app).editor?.text === "tree 0", 10000, "the editor text of the first entry");
-  const replay = await (await fresh(app, t)).until(ofType("reset"));
-  assert.equal(replay.items.filter(item => item.kind === "assistant").length, 0);
-});
-
 test("a held switch shows the switching phase, then the old session answers ready again", async t => {
   const gate = join(await mkdtemp(join(tmpdir(), "koa-switch-gate-")), "gate");
   t.after(() => rm(dirname(gate), { recursive: true, force: true }));

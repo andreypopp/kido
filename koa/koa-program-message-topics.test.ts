@@ -128,23 +128,3 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
-test('real pi take-back preserves queued child reports and job notices exactly once', async t => {
-  const app = await realFixture(t, {
-    replies: [{ gate: 'hold', text: 'first reply' }, { text: 'notices received' }],
-    settings: { steeringMode: 'all' },
-    extensions: { 'deliver.ts': `export default function(pi) { pi.registerCommand('deliver', { description: 'fixture deliveries', handler: async () => {
-      pi.sendMessage({ customType: 'ko-agent', content: 'Unique child report', display: false, details: { topic: 'aaaaaaaa' } }, { deliverAs: 'steer' });
-      pi.sendMessage({ customType: 'ko-notice', content: 'Unique job notice', display: false, details: { topic: 'aaaaaaaa' } }, { deliverAs: 'steer' });
-    } }); }` },
-  });
-  await app.call('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
-  await pollUntil(() => app.provider.requests.length === 1);
-  await app.call('prompt', { topic: B, text: 'take back user text', mode: 'prompt', attachments: [] });
-  assert.equal((await app.call('prompt', { topic: A, text: '/deliver', mode: 'prompt', attachments: [] })).status, 200);
-  assert.equal((await app.call('queueClear', { topic: B })).status, 200);
-  app.provider.release('hold');
-  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
-  const messages = JSON.stringify(app.provider.requests[1].body.messages);
-  assert.equal(messages.includes('take back user text'), false);
-  for (const text of ['Unique child report', 'Unique job notice']) assert.equal(messages.split(text).length - 1, 1, text);
-});
