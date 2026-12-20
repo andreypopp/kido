@@ -280,8 +280,13 @@ A page alone also cannot compute its own filing: the item of
 another topic that closes a segment is not among a topic's selected
 items. So a projection of selected items takes its filing from the
 host's index (`koa/koa-history.ts`), which knows every item. The
-stage's lists over its own window keep the filing of that window,
-which is unfiltered.
+feed's lists take the same filing, so a page's answer and the
+feed agree.
+
+A run's time also needs every input in its range: an input that
+the scope does not show still breaks the run's span. So a page's
+projection reads the scope's items and every input of the session
+in the projected range, of any topic, as context.
 
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
