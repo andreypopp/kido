@@ -362,9 +362,21 @@ topics, and a reset of 1.99 times with 29 topics. So the stage
 skips the projection when a flush touches only open work, which
 makes no row; projects only the scopes whose membership signature
 changed; keeps each encoded row while its sources' revisions hold;
-and the reset shares equal rows of several lists through a pool.
+and a run names each final item by a ref. Equal rows of several
+lists were only 0.1% of a reset, so no pool exists.
 The stage's `verify` mode runs the plain projection beside these
 and fails on a difference; the parity check turns it on.
+
+With these (3b-1, in shadow) the resets are 0.18 to 0.88 times
+today's. Three misses remain, and they gate unit 4. A flush that
+changes no list costs up to 1.5 ms with 73 topics: such a flush
+must cost in proportion to the change, so only the scopes of the
+turn's topics have a work entry, and no pass visits every scope. A
+wide item at the tail projects every scope, up to 27 ms with 73
+topics: an append changes each list only at its tail, so each scope
+projects only from its last message row below the change, with the
+index's filing. One session with one scope has a p99 of 4.07 ms,
+which the same tail rule covers.
 
 ## The stage
 
