@@ -866,10 +866,11 @@ test('the composer foot has no status cell and the job foot has its dot and word
         return chip.html;
       };
       const many = work({ type: 'turn', topics }, true);
+      const three = work({ type: 'turn', topics: ['Alpha', 'Beta', 'Gamma'].map((name, index) => ({ ...topics[index], name })) }, false);
       const none = work({ type: 'command', topics: [] }, false);
       const compaction = work({ type: 'compaction' }, false);
       chipRoot.render(jsx(LatestChip, { unread: 12, onClick() {} }));
-      globalThis.markup = {composer,job:job.html,many,none,compaction,latest:chip.html};
+      globalThis.markup = {composer,job:job.html,many,three,none,compaction,latest:chip.html};
     `, resolveDir: root },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
     alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
@@ -881,7 +882,7 @@ test('the composer foot has no status cell and the job foot has its dot and word
       }));
     } }],
   });
-  const result: { composer: string; job: string; many: string; none: string; compaction: string; latest: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
+  const result: { composer: string; job: string; many: string; three: string; none: string; compaction: string; latest: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
   assert.doesNotMatch(result.composer, /data-cell="(?:status|state)"|koa-job-state|ko-dot/);
   assert.match(result.composer, /id="model-cell"/);
   assert.match(result.job, /class="ko-dot ko-dot-running"/);
@@ -890,6 +891,8 @@ test('the composer foot has no status cell and the job foot has its dot and word
   assert.match(result.many, /aria-label="Working on Same, Same, Third, Fourth, 5s" aria-expanded="true"/);
   assert.match(result.many, /data-topic-colour="0">Same<.*data-topic-colour="1">Same<.*koa-chip-more">\+2</);
   assert.doesNotMatch(result.many, /data-topic-colour="[23]"|hidden command|koa-work-step/);
+  assert.match(result.three, /aria-label="Working on Alpha, Beta, Gamma, 5s"/);
+  assert.match(result.three, />Alpha<.*>Beta<.*koa-chip-more">\+1</);
   assert.match(result.none, /aria-label="Working, 5s" aria-expanded="false"/);
   assert.doesNotMatch(result.none, /koa-chip-topics/);
   assert.match(result.compaction, /koa-chip-word">compacting</);

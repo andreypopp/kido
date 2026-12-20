@@ -47,7 +47,7 @@ test('tail-only work has its own folded row before a plain reply, live and on re
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only') });
   evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'live',more:false,items:trailing.slice(0,2)});showTopic('aaaaaaaa');renderDirty()");
-  evaluate(`apply({...state,turn:{since:1000,from:0}});
+  evaluate(`apply({...state,turn:{since:1000,from:0,topics:[]}});
     apply({type:'item',item:{...trailing[2],final:false,stop:'',ended:undefined,blocks:[{...trailing[2].blocks[0],ended:undefined}]}});renderDirty()`);
   assert.equal(evaluate("workHost.hidden"), false);
   assert.equal(evaluate("window.workShown.steps[0]?.name"), 'output');
@@ -123,7 +123,7 @@ test('an editor replaces only its draft through a merge or drop', async () => {
 test('a chat mark owns keys until the composer or another topic takes focus', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: string[] = [];
   Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string) => { requests.push(path); return path === '/queueClear' ? { steering: [], followUp: [] } : {}; } });
-  evaluate("for(const record of records)apply(record);showTopic(A);apply({...state,turn:{since:1700000011000,from:1}});renderDirty();bottomEditor.focus()");
+  evaluate("for(const record of records)apply(record);showTopic(A);apply({...state,turn:{since:1700000011000,from:1,topics:[]}});renderDirty();bottomEditor.focus()");
   const key = (key: string, ctrlKey = false) => {
     let prevented = false;
     app.listeners.get('keydown')?.({ key, ctrlKey, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
@@ -255,7 +255,7 @@ for (const mode of ['prompt', 'follow_up']) test('a new topic keeps its local wa
     assert.equal(body.mode, mode);
     return { disposition: 'queued' };
   };
-  evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:6}});renderDirty();editor.setText(text)");
+  evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:6,topics:[]}});renderDirty();editor.setText(text)");
   await evaluate('send(activeBinding(),mode)');
   const prompt = { id, topic, text, attachments: [] };
   const queue = { steering: mode === 'prompt' ? [prompt] : [], followUp: mode === 'prompt' ? [] : [prompt] };
@@ -361,7 +361,7 @@ for (const working of [false, true]) test(`an unknown slash prompt from all topi
     if (!body.topic) return rpcFailure({ message: 'A topic is required', data: { kind: 'topic_required' } });
     return { disposition: working ? 'queued' : 'started' };
   };
-  evaluate("for(const record of records)apply(record);if(working)state={...state,turn:{since:1,from:3}};editor.setText('/x')");
+  evaluate("for(const record of records)apply(record);if(working)state={...state,turn:{since:1,from:3,topics:[]}};editor.setText('/x')");
   await evaluate('send(activeBinding())');
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0].topic, undefined);
@@ -473,7 +473,7 @@ test('a send while working lands without reading other topics', async () => {
     return minted ? ({ disposition: 'queued' })
       : rpcFailure({ message: 'A topic is required', data: { kind: 'topic_required' } });
   };
-  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();
+  evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0,topics:[]}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:transcript.store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
   assert.equal(evaluate("isUnread(transcript.ledger,transcript.store.epoch,transcript.store.items.get(8))"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
@@ -1669,7 +1669,7 @@ for (const outcome of ['handled', 'failed'] as const) test(`a parked root clears
     return new Promise(resolve => { release = resolve; });
   };
   evaluate(`const [root, reset]=records;
-    for (const record of records) apply(record); apply({...state, turn:{since:1,from:0}});renderDirty();
+    for (const record of records) apply(record); apply({...state, turn:{since:1,from:0,topics:[]}});renderDirty();
     focusReply(A);inline.setText('pending');window.sent=send(activeBinding());renderDirty();
     window.leave=()=>{ openView({...root,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}});viewRecord({type:'reset',epoch:'child',items:[],more:false}); };
     window.back=()=>{returnToRoot();renderDirty();}`);
@@ -1714,7 +1714,7 @@ test('removing a local queued prompt before its queue report clears it while par
     requests++;
     return new Promise(resolve => { release = resolve; });
   };
-  await evaluate(`const [initial]=records, root={...initial,turn:{since:1,from:0}};
+  await evaluate(`const [initial]=records, root={...initial,turn:{since:1,from:0,topics:[]}};
     for(const record of records)apply(record);apply(root);renderDirty();
     window.__koSelect('aaaaaaaa');bottomEditor.setText('discard this');send(activeBinding())`);
   evaluate(`renderDirty();element('items').querySelector('.waiting-remove').onclick();
@@ -1851,7 +1851,8 @@ test('the working chip names its topic in both chats', async () => {
     Object.assign(app.context, { records });
     evaluate('for(const record of records)apply(record);renderDirty();renderDirty()');
     assert.equal(evaluate('workHost.hidden'), false);
-    const work = String(evaluate('transcript.view.work.topic'));
+    const work = String(evaluate('state.turn.topics[0]'));
+    const waiting = String(evaluate('transcript.view.work.topic'));
     assert.equal(evaluate("window.workShown.topics[0].id"), work);
     assert.equal(evaluate("window.workShown.topics[0].name"), evaluate(`topicName('${work}')`));
     assert.equal(evaluate("window.workShown.topics[0].colour"), evaluate(`topicColour('${work}')`));
@@ -1861,9 +1862,23 @@ test('the working chip names its topic in both chats', async () => {
       evaluate(`openView({...state,type:'state',sessionId:'child',turn:undefined,dialogs:[],view:{id:'child',type:'subagent',path:[{id:state.view.id,name:'root',type:'agent'},{id:'child',name:'child',type:'agent'}]}});
         viewRecord({type:'reset',epoch:'child',items:[],more:false});renderDirty()`);
       assert.equal(evaluate("state.view.type"), 'subagent');
-      assert.equal(evaluate('window.topicsShown.rows.filter(row=>row.waiting).map(row=>row.id).join()'), work);
+      assert.equal(evaluate('window.topicsShown.rows.filter(row=>row.waiting).map(row=>row.id).join()'), waiting);
     }
   }
+});
+test('the working chip keeps host order through a partial reset and a state-only update', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`const root = records.find(record=>record.type==='state'), C = 'cccccccc';
+    const turn = { since: 1, from: 0, topics: [A, B, C] };
+    apply({...root,turn,topics:[...root.topics.filter(row=>row.id!==C),{id:C,name:'Gamma',colour:2,archived:true,at:1}]});
+    apply({type:'reset',epoch:'mid-turn',more:true,items:[{kind:'assistant',seq:101,revision:0,at:101,topic:A,final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Still working'}]}]});
+    renderDirty();renderDirty()`);
+  const names = () => JSON.parse(String(evaluate('JSON.stringify(window.workShown.topics.map(topic=>topic.name))')));
+  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma']);
+  evaluate("apply({...state,turn:{...state.turn,topics:['cccccccc',A,B,'dddddddd']}});renderDirty()");
+  assert.deepEqual(names(), ['Gamma', 'Alpha', 'Beta', 'New topic']);
+  assert.equal(evaluate("window.workShown.topics.at(-1).colour"), 'new');
 });
 test('the work line names the target of a post through a topic alias', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
@@ -1937,7 +1952,7 @@ test('reset rows are authoritative before a rollback state replaces aliases', as
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw'), evaluate = app.repl();
   const records = scenarios.topics('/tmp/topics-fixture').open;
   Object.assign(app.context, { topicRecords: records });
-  evaluate(`const initial=topicRecords[0];apply({...initial,topics:initial.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});apply({...topicRecords[1],items:topicRecords[1].items.map(item=>item.topic==='aaaaaaaa'?{...item,topic:'bbbbbbbb'}:item)});renderDirty();`);
+  evaluate(`const initial=topicRecords[0];apply({...initial,topics:initial.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{since:1,from:0,topics:['bbbbbbbb']}});apply({...topicRecords[1],items:topicRecords[1].items.map(item=>item.topic==='aaaaaaaa'?{...item,topic:'bbbbbbbb'}:item)});renderDirty();`);
   evaluate(`apply({type:'reset',epoch:'rollback',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,topic:'aaaaaaaa',text:'Restored Alpha',images:[],attachments:[]}]});apply({...topicRecords[0],merged:[]});renderDirty();`);
   assert.deepEqual(evaluate('transcript.store.items.get(0).topic'), A);
   evaluate(`apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='cccccccc'),merged:[['cccccccc','aaaaaaaa']]});renderDirty();`);
@@ -1951,7 +1966,7 @@ test('incoming history and live rows resolve the current merged aliases', async 
     const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, B); assert.deepEqual(body.before, 10);
     return { epoch: 'topics', from: 7, more: false, items: [{ kind: 'user', seq: 7, revision: 0, at: 1, final: true, topic: A, text: 'Historical Alpha', images: [], attachments: [] }] };
   } });
-  evaluate(`rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record);apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});
+  evaluate(`rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record);apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{since:1,from:0,topics:['bbbbbbbb']}});
     const user=(seq,text)=>({kind:'user',seq,revision:0,at:1,final:true,topic:'aaaaaaaa',text,images:[],attachments:[]});apply({type:'item',item:user(18,'Live Alpha')});renderDirty();`);
   await evaluate('transcriptHistory.earlier()'); evaluate('renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify([transcript.store.items.get(7).topic,transcript.store.items.get(18).topic])'))), [B, B]);
@@ -1971,7 +1986,7 @@ for (const fails of [false, true]) test(`a pending send stays owned through a me
   } });
   const first = evaluate('send(activeBinding())');
   await evaluate('send(activeBinding())'); assert.deepEqual(requests, [B]);
-  evaluate(`applyState({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']],turn:{topic:'cccccccc'}});renderDirty();editor.setText('Gamma draft')`);
+  evaluate(`applyState({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']],turn:{since:1,from:0,topics:['cccccccc']}});renderDirty();editor.setText('Gamma draft')`);
   try { await evaluate('send(activeBinding())'); assert.deepEqual(requests, [B]); }
   finally { assert.ok(release); release((fails ? rpcFailure({ error: 'Beta send failed' }) : { disposition: 'queued' })); await first; }
   assert.deepEqual(evaluate('activeTopic()'), 'cccccccc');
@@ -2728,7 +2743,7 @@ test('Control-C stops a concurrent command before the turn', async () => {
     requests.push(path === '/abort' ? `${path}:${JSON.parse(init?.body ?? '{}').target}` : path ?? '');
     return { steering: [], followUp: [] };
   };
-  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
+  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
   const stop = () => app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, target: app.prompt(), preventDefault() {} });
   stop(); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/abort:command']);
@@ -2744,7 +2759,7 @@ test('two Escapes keep the draft before and after Control-C stops a turn', async
     if (path === '/abort') evaluate('state={...state,turn:undefined}');
     return { steering: [], followUp: [] };
   };
-  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};editor.setText('draft')");
+  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]}};editor.setText('draft')");
   const press = (key: string, ctrlKey = false) => {
     let prevented = false;
     app.listeners.get('keydown')?.({ key, ctrlKey, target: app.prompt(), preventDefault() { prevented = true; } });
@@ -2919,7 +2934,7 @@ for (const frameFirst of [true, false]) test(`a handled ordinary prompt clears a
 test('Return during compaction keeps the draft and attachments without a request', async () => {
   const f = await page();
   const result = await f.run(`
-    state={...state,life:{type:'ready'},turn:{since:0,from:0},compaction:'running'};
+    state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},compaction:'running'};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
     editor.setText('keep this draft'); let requests=0;callApi=async()=>{requests++;return {}};
     refreshComposer();send(activeBinding()).then(()=>[requests,editor.text(),draft.count]);
@@ -2933,7 +2948,7 @@ test('Stop aborts compaction after the slash command has returned', async () => 
   const result = await f.run(`
     state={...state,life:{type:'ready'}};editor.setText('/compact');const requests=[];
     callApi=async path=>{requests.push(path);return path==='/prompt'?{disposition:'handled',action:{type:'none'}}:path==='/queueClear'?{steering:[],followUp:[]}:{}};
-    send(activeBinding()).then(async()=>{state={...state,turn:{since:0,from:0},compaction:'running'};await stop();return requests.join(',')});
+    send(activeBinding()).then(async()=>{state={...state,turn:{since:0,from:0,topics:[]},compaction:'running'};await stop();return requests.join(',')});
   `);
   assert.equal(result, '/prompt,/abort,/queueClear');
 });
@@ -3042,7 +3057,7 @@ test('a late startup choice refusal does not reopen Sessions over the winner', a
 
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
   const app = await page(), evaluate = app.repl();
-  await evaluate("state={...state,life:{type:'ready'},sessionId:'old',turn:{since:0,from:0}};sessionCommand('resume')");
+  await evaluate("state={...state,life:{type:'ready'},sessionId:'old',turn:{since:0,from:0,topics:[]}};sessionCommand('resume')");
   await evaluate("window.questionActions.answer('switch',{cancelled:true})");
   assert.equal(evaluate('window.questionShown'), undefined);
   assert.equal(app.context.document.activeElement, app.prompt());
@@ -3096,7 +3111,7 @@ test('resume consumes only command text and confirms before opening the picker',
   const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
   app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessionsList' ? { rows: [] } : {}; };
-  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
+  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]}};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
   assert.deepEqual(requests, ['/prompt']);
@@ -3149,7 +3164,7 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
     calls.push(path ?? '');
     return new Promise<object>(resolve => { release = () => resolve({}); });
   };
-  const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
+  const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['/sessionsNew']); assert.equal(saved.closed(), true);
@@ -3366,7 +3381,7 @@ test("starting and switching show a placeholder over an inert field and no statu
     const hint=()=>element('prompt').children[0].placeholder, seen=[];
     state={...state,life:{type:'starting'}};refreshComposer();seen.push([hint(),element('field').inert]);
     state={...state,life:{type:'switching'}};refreshComposer();seen.push([hint(),element('field').inert]);
-    state={...state,life:{type:'ready'},turn:{since:0,from:0}};refreshComposer();seen.push([element('field').inert]);
+    state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]}};refreshComposer();seen.push([element('field').inert]);
     seen;
   `);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Starting pi…', true], ['Loading…', true], [false]]);
@@ -4736,7 +4751,7 @@ test('Control-C stops a turn or bash command outside the job view and keeps an i
   app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return { steering: [], followUp: [] }; };
   for (const view of ["{type:'root',id:'',path:[]}", "{type:'job',id:'job',path:[]}"]) {
     for (const bash of [false, true]) {
-      app.run(`state={...state,view:${view},life:{type:'ready'},turn:{since:0,from:0},bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
+      app.run(`state={...state,view:${view},life:{type:'ready'},turn:{since:0,from:0,topics:[]},bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
       let prevented = false;
       app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -4890,7 +4905,7 @@ test('while an editor is open the draft is read-only, sending and Escape do noth
   const app = await page(), requests: string[] = [];
   app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
   const result = app.run(`
-    state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
+    state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
     editor.setText('draft');refreshComposer();
     const open={title:window.dockShown.editing ? 'Editing in '+window.dockShown.editing : null,send:canSend(activeBinding())};
     [open,()=>{apply({type:'state',...state,edit:undefined});return element('composer').getAttribute('title')}];
@@ -5426,7 +5441,7 @@ test('a finished command opens at the tail of its output', async () => {
 test('a running step stays out of the chat, the ending slot stays, and the finished segment enters the chat', async () => {
   const fixture = await flowPage(), { evaluate } = fixture;
   fixture.open([{seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Reply'}]}]);
-  evaluate("state={...state,turn:{since:1700000000000,from:1}};renderDirty()");
+  evaluate("state={...state,turn:{since:1700000000000,from:1,topics:[]}};renderDirty()");
   const before = evaluate("element('scroll').scrollHeight");
   evaluate("put({seq:1,at:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1}]})");
   assert.equal(evaluate("element('scroll').scrollHeight"), before, 'a running step adds no row');
@@ -5522,7 +5537,7 @@ async function streamingPage() {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=200");
   page.pad.value = 600;
-  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0,topics:[]}}");
   page.deliver(page.reveal(0, 'Intro.\n\none two three four five six'));
   page.step(1000); page.step(500);
   page.settle(60);
@@ -5994,7 +6009,7 @@ test('each working send lands its own grey row, and delivery keeps the second an
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
   page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate("callApi=async(_path,body)=>{window.sent=body;return {disposition:'queued'}};state={...state,life:{type:'ready'},turn:{since:1,from:9}}");
+  page.evaluate("callApi=async(_path,body)=>{window.sent=body;return {disposition:'queued'}};state={...state,life:{type:'ready'},turn:{since:1,from:9,topics:[]}}");
   const lead = () => page.evaluate("transcript.mounted.get('s'+window.sent.sendId).view.el.getBoundingClientRect().top");
   page.evaluate("editor.setText('first')"); await page.evaluate('send(activeBinding())'); page.settle();
   assert.equal(lead(), 14);
@@ -6598,7 +6613,7 @@ test('fractional virtual extents restore a reader with integer scroll positions'
 
 test('a reader window keeps the live tail connected', async () => {
   const page = await windowPage();
-  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0,topics:[]}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'Intro.\n\nwaiting tail'));
   page.settle(8);
@@ -7222,7 +7237,7 @@ test('a row inside a selection stays mounted when the window moves, and a collap
 
 test('a pinned selection, the window and the live tail are three mounted ranges', async () => {
   const page = await selectionPage();
-  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0,topics:[]}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'tail'));
   page.settle(8);
@@ -7238,7 +7253,7 @@ test('a pinned selection, the window and the live tail are three mounted ranges'
 
 test('Select All never pins the rows between the window and a distant tail', async () => {
   const page = await selectionPage();
-  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0,topics:[]}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'tail'));
   page.settle(8);
@@ -7315,7 +7330,7 @@ test('whole copy claims the clipboard and whole quote checks the draft before a 
 test('stop keeps its original topic through a same-view topic switch', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate('for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0}})');
+  evaluate('for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0,topics:[]}})');
   let release: ((response: object) => void) | undefined;
   const calls: { topic?: string }[] = [];
   Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => {
@@ -7384,7 +7399,7 @@ for (const dropFirst of [true,false]) test(`taking back an unmarked topic append
 for (const topic of [A,B]) test(`command precedence and queue take-back use the shown chat ${topic}`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0},bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
+  evaluate(`for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0,topics:[]},bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
   const requests: { path: string; topic?: string; target?: string }[] = [];
   Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return path==='/queueClear'?{steering:[],followUp:[]}:{}; } });
   await evaluate('stop()');

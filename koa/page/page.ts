@@ -409,15 +409,14 @@ function renderWork() {
   workKey = key;
   const running = state.bash.filter(card => card.phase !== 'completed');
   if (!open && !running.length) { work.render(undefined, view); return; }
-  // Replace the single turn topic with state.turn.topics when the host field lands.
-  const topic = open ? open.topic : running[0]?.topic;
-  const workTopics = state.view.type === 'root' && topic ? [{ id: topic, name: topicName(topic), colour: topicColour(topic) }] : [];
+  const commandTopic = running[0]?.topic;
+  const ids = state.view.type === 'root' && 'topics' in state ? state.turn ? state.turn.topics : commandTopic ? [commandTopic] : [] : [];
   const timing = { since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps() {
     const steps = entries(transcript.ctx, stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
     for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
     return steps.sort((a, b) => a.start - b.start);
   } };
-  work.render(compacting ? { type: 'compaction', ...timing } : { type: state.turn ? 'turn' : 'command', topics: workTopics, ...timing }, view);
+  work.render(compacting ? { type: 'compaction', ...timing } : { type: state.turn ? 'turn' : 'command', topics: ids.map(id => ({ id, name: topicName(id), colour: topicColour(id) })), ...timing }, view);
 }
 const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';

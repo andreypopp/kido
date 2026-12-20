@@ -14,7 +14,7 @@ import { workChips } from "./work-chips.ts";
 import { deadline } from "./deadline.ts";
 import { A, B, now, session } from '../testdata/scenarios/topics.ts';
 import { fixtureTopic, singleTopicTypedFixture } from '../testdata/single-topic.ts';
-import { trailingRows } from '../testdata/trailing.ts';
+import { trailingRows, trailingTopic } from '../testdata/trailing.ts';
 import { isRecord } from '../text.ts';
 
 const fixtureTopicJSON = JSON.stringify(fixtureTopic);
@@ -2091,7 +2091,7 @@ if (context.fixture === 'TopicMessages') {
   const resetTrailing = async (kind: Parameters<typeof trailingRows>[0]) => {
     const offset = 1794177125000;
     const rows = trailingRows(kind).map(item => ({ ...item, at: item.at + offset, ...(item.kind === 'assistant' ? { ended: item.ended === undefined ? undefined : item.ended + offset, blocks: item.blocks.map(block => ({ ...block, started: block.started === undefined ? undefined : block.started + offset, ended: block.ended === undefined ? undefined : block.ended + offset })) } : {}) }));
-    await js(web, `(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({...trailingState,turn:${kind === 'running' ? `{since:${offset + 1000},from:0}` : 'undefined'}});push({type:'reset',epoch:'trailing-${kind}',more:false,items:${JSON.stringify(rows)}});return true})()`);
+    await js(web, `(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({...trailingState,turn:${kind === 'running' ? `{since:${offset + 1000},from:0,topics:[${JSON.stringify(trailingTopic)}]}` : 'undefined'}});push({type:'reset',epoch:'trailing-${kind}',more:false,items:${JSON.stringify(rows)}});return true})()`);
     await ready(web);
   };
   const cropTrailing = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await ready(web); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()', '#items', { top: 8, right: 8, bottom: 8, left: 20 }); } };
@@ -2760,7 +2760,7 @@ async function testKoaSendSlide() {
     const state = child
       ? `view({id:'slide-child',name:'slide',type:'agent'},[root,{id:'slide-child',name:'slide',type:'agent'}],${kind === 'working' ? '{turn:{since:1700000012000,from:0}}' : '{}'})`
       : `view(root,[root],{topics:['aaaaaaaa','bbbbbbbb'].map((id,colour)=>({id,colour,archived:false,at:0})),
-        ${queuedTopic ? 'turn:{since:1700000012000,from:0},' : ''}})`;
+        ${queuedTopic ? "turn:{since:1700000012000,from:0,topics:['aaaaaaaa']}," : ''}})`;
     const history = `Array.from({length:${count}},(_,i)=>({kind:'user',seq:i,revision:0,at:1700000012000+i,final:true,text:'History ${kind} '+i,topic:${child ? 'undefined' : "'aaaaaaaa'"},images:[],attachments:[]}))`;
     await push(`push(${state});push({type:'reset',epoch:'slide-${kind}',more:false,items:${history}})`);
     await webviewUntil(web, `document.querySelector('#items').textContent.includes('History ${kind} ${far ? '' : count - 1}')&&` +
@@ -3169,7 +3169,7 @@ async function testKoaWebviewWorkLine() {
     item(6, [running('b3', 'make e2e E2E=stop_ --nocapture', 58000), running('b4', 'make lint', 58000), running('b5', 'make verify', 58000)], { final: false, stop: '' }),
   ];
   const workingTopic = { id: fixtureTopic, name: 'Server shutdown compatibility and verification', colour: 2, archived: false, at: start };
-  const state = (extra: object = {}) => `push(view(root,[root],${JSON.stringify({ topics: [workingTopic], turn: { since: start, from: 3 }, ...extra })}))`;
+  const state = (extra: object = {}) => `push(view(root,[root],${JSON.stringify({ topics: [workingTopic], turn: { since: start, from: 3, topics: [fixtureTopic] }, ...extra })}))`;
   const push = pushFollow.bind(undefined, web);
   const frames = (count = 3) => webviewJS(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
   const tops = () => webviewJS<Record<string, number>>(web, "Object.fromEntries([...document.querySelectorAll('#items>.row')].map(row=>[row.dataset.key,Math.round(row.getBoundingClientRect().top*100)/100]))");
@@ -3180,11 +3180,33 @@ async function testKoaWebviewWorkLine() {
   const latestShown = "!!document.querySelector('.koa-chip-latest')";
   const open = "!!document.querySelector('.koa-chip-steps')";
   const closedReady = "!!document.querySelector('.koa-chip-work')&&!document.querySelector('.koa-chip-steps')";
+  const timeInk = () => web.evaluate(() => {
+    const time = document.querySelector('.koa-chip-time'), pill = time?.closest('.koa-chip-work');
+    if (!time || !pill) return undefined;
+    const probe = document.createElement('span');
+    pill.append(probe);
+    const expanded = pill.getAttribute('aria-expanded') === 'true';
+    probe.style.color = expanded ? 'var(--ko-fg)' : 'var(--secondary)';
+    const ink = { expanded, hover: pill.matches(':hover'), time: getComputedStyle(time).color, expected: getComputedStyle(probe).color };
+    probe.remove();
+    return ink;
+  });
   const capture = async (name: string, ready: string) => {
     for (const appearance of ['light', 'dark'] as const) {
       await setTheme(appearance);
       await webviewUntil(web, ready + "&&!document.querySelector('#presentation')");
+      const before = await timeInk();
+      if (before && !before.expanded) {
+        const { width, height } = viewport();
+        await web.mouse.move(width - 1, height - 1);
+      }
       await frames(2);
+      const ink = await timeInk();
+      if (ink) {
+        if (!ink.expanded) equal(ink.hover, false, `${name}: the closed chip is at rest`);
+        equal(ink.time, ink.expected, `${name}: the time uses the chip's ink`);
+      }
+      if (name === 'latest' && before) context.log(`WorkLine ${appearance}: time ink before moving the pointer`, before);
       await context.pageSnapshot(name + '-' + appearance, 'testKoaWebviewWorkLine()');
     }
   };
@@ -3245,6 +3267,15 @@ async function testKoaWebviewWorkLine() {
   await push('moveTo(0)');
   await webviewUntil(web, latestShown);
   await capture('latest', latestShown);
+  const reviewTopic = { id: B, name: 'Release checklist', colour: 1, archived: false, at: start };
+  const joined = { id: 'cccccccc', name: 'Follow-up', colour: 3, archived: true, at: start };
+  await push(state({ topics: [workingTopic, reviewTopic, joined], turn: { since: start, from: 3, topics: [fixtureTopic, B, joined.id] } }));
+  await webviewUntil(web, "document.querySelector('.koa-chip-more')?.textContent==='+1'");
+  equal(await web.locator('.koa-chip-topic').allTextContents(), [workingTopic.name, reviewTopic.name]);
+  await push(state({ topics: [workingTopic, reviewTopic], turn: { since: start, from: 3, topics: [fixtureTopic, B] } }));
+  await capture('two-topics', latestShown + "&&document.querySelectorAll('.koa-chip-topic').length===2&&!document.querySelector('.koa-chip-more')");
+  await push(state());
+  await webviewUntil(web, "document.querySelectorAll('.koa-chip-topic').length===1");
   equal(await edge(), ['1', '17px', '0s']);
   for (const [width, shown] of [[301, true], [299, false]] as const) {
     await web.setViewportSize({ width, height: 420 });
@@ -3367,7 +3398,7 @@ async function testKoaWebviewWorkLine() {
   await folded.click();
   const verify = (id: string) => running(id, 'make verify', 70000), prose = Array.from({ length: 24 }, (_, index) => 'Paragraph ' + index + ' of the long reply that the reader reads below the open run.').join('\n\n');
   const parallel = item(9, [{ type: 'thinking', text: 'Run both checks', started: at(69000), ended: at(70000) }, verify('p1'), { ...verify('p2'), id: 'p2', args: { text: JSON.stringify({ command: 'make lint' }) } }, { type: 'text', text: 'Both checks run while I read the log.' }]);
-  await push(`${state({ turn: { since: at(70000), from: 8 } })};push({type:'item',item:{seq:8,revision:0,at:${at(70000)},kind:'user',final:true,text:'Check the parallel case.',images:[],attachments:[]}});push({type:'item',item:${JSON.stringify(parallel)}});push({type:'item',item:${JSON.stringify(item(10, [{ type: 'text', text: prose }], { stop: 'stop' }))}})`);
+  await push(`${state({ turn: { since: at(70000), from: 8, topics: [fixtureTopic] } })};push({type:'item',item:{seq:8,revision:0,at:${at(70000)},kind:'user',final:true,text:'Check the parallel case.',images:[],attachments:[]}});push({type:'item',item:${JSON.stringify(parallel)}});push({type:'item',item:${JSON.stringify(item(10, [{ type: 'text', text: prose }], { stop: 'stop' }))}})`);
   await webviewUntil(web, "!!document.querySelector('#items [data-key=\"r9\"]')&&!!document.querySelector('#items [data-key=\"t10.0\"]')");
   await web.locator('#items [data-key="r9"] .transcript-run>.ko-run-line').click();
   for (const index of [1, 2]) await web.locator('#items [data-key="r9"] .step>.ko-run-line').nth(index).click();
@@ -3388,7 +3419,7 @@ async function testKoaWebviewWorkLine() {
   await frames(4);
   await grow([parallel.blocks[0], result('p1', 'make verify'), result('p2', 'make lint'), parallel.blocks[3]], 2, 'u8', 'An open run that grows below the reader keeps the read row in place');
   const fence = Array.from({ length: 30 }, (_, index) => 'fence line ' + index);
-  await push(`${state({ turn: { since: at(90000), from: 11 } })};document.querySelector('.koa-chip-latest')?.click();push({type:'item',item:${JSON.stringify(item(11, [{ type: 'text', text: 'The log:\n\n```\n' }], { final: false, stop: '' }))}})`);
+  await push(`${state({ turn: { since: at(90000), from: 11, topics: [fixtureTopic] } })};document.querySelector('.koa-chip-latest')?.click();push({type:'item',item:${JSON.stringify(item(11, [{ type: 'text', text: 'The log:\n\n```\n' }], { final: false, stop: '' }))}})`);
   for (let index = 0; index < fence.length; index++) {
     await push(`push({type:'patch',seq:11,baseRevision:${index},revision:${index + 1},final:false,stop:'',error:'',blocks:[{index:0,suffix:${JSON.stringify(fence[index] + '\n')}}]})`);
     await frames(2);
@@ -3442,16 +3473,16 @@ async function testKoaWebviewWorkLine() {
   await latest.click();
   await setTheme('light');
   const compacting = { seq: 6, revision: 0, at: at(59000), final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } };
-  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]), compacting])}})`);
+  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3, topics: [fixtureTopic] }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]), compacting])}})`);
   await chip.click();
   await capture('mixed', "document.querySelectorAll('.koa-work-step').length===7&&document.querySelector('.koa-chip-steps').textContent.includes('compacting')&&document.querySelector('.koa-chip-steps').textContent.includes('!git status --short')");
   await chip.click();
   await web.setViewportSize({ width: 400, height: 420 });
-  await push(`${state({ turn: { since: at(59000), from: 3 } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
+  await push(`${state({ turn: { since: at(59000), from: 3, topics: [] } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
   await capture('compaction', "document.querySelector('.koa-chip-word')?.textContent==='compacting'");
   await web.setViewportSize({ width: 760, height: 420 });
   const late = (state: 'running' | 'done') => item(4, [{ type: 'thinking', text: 'The suite needs a build first', started: at(0), ended: at(3000) }, state === 'running' ? running('l1', 'make e2e', 3000) : done('l1', 'bash', { command: 'make e2e' }, 3000, 50000)], state === 'running' ? { final: false, stop: '' } : {}), post = item(5, [{ type: 'text', text: 'The suite runs; meanwhile the stop path is clear.' }], { stop: 'stop' });
-  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3 } })}));push({type:'reset',epoch:'work-late',more:false,items:${JSON.stringify([...base, late('running'), post])}})`);
+  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3, topics: [fixtureTopic] } })}));push({type:'reset',epoch:'work-late',more:false,items:${JSON.stringify([...base, late('running'), post])}})`);
   await chip.click();
   await capture('late-before', "!!document.querySelector('#items [data-key=\"r4\"]')&&document.querySelector('.koa-work-step:last-child .ko-dots')");
   const lateHeight = await height('r4'), lateTops = await tops();
@@ -3477,7 +3508,7 @@ async function testKoaWebviewWorkLine() {
     post: { type: 'name', name: alias }, state: { type: 'running' } };
   const topics = [{ id: target, name: 'Protocol', colour: 1, archived: false }];
   const posted = [{ ...items[3], seq: 0, topic: target }, item(1, [postStep], { final: false, stop: '' })];
-  await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},turn:{since:${start},from:0}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
+  await push(`push(view(root,[root],{topics:${JSON.stringify(topics)},merged:${JSON.stringify([[alias, target]])},turn:{since:${start},from:0,topics:[${JSON.stringify(target)}]}}));push({type:'reset',epoch:'work-post',more:false,items:${JSON.stringify(posted)}})`);
   const narrow = web.locator(topicPopupButton);
   if (await narrow.count()) await narrow.click({ timeout: 5000 });
   await web.locator('#topics .ko-topic', { hasText: 'Protocol' }).click({ timeout: 5000 });
