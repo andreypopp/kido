@@ -2003,8 +2003,8 @@ it is the dock or the Inbox's first row, not a row of the list.
   the scroll position only when the new stop is not whole in the
   view, and then by the smallest distance: the stop's top to the
   lead, or its bottom to the view's bottom edge. In a chat that edge
-  is the dock's top less the work slot, always, so a stop never
-  lands under Latest or the work line, and the last stop of a
+  is the dock's top less the chips line's slot, always, so a stop
+  never lands under a chip, and the last stop of a
   following view is whole; in the Inbox the slot is 0 and the lead
   is the lower edge of the stuck thread title. A stop that is taller
   than the view scrolls first: each key shows its next part, the
@@ -2105,8 +2105,9 @@ stops (user decision); the widget has their actions.
 
 **Escape**, the first match wins: the lightbox; a dialog, a picker,
 the session picker or the rename field, each with its own Escape;
-an open completion; the steps popup, the topics popup or the path
-popup, which close;
+the steps popup, which closes before the composer sees the key
+("The chips line"); an open completion; the topics popup or the
+path popup, which close;
 the widget or row mode, which give the focus to the main composer;
 else composer mode, which leaves to row mode with the mark on that
 composer. Escape never stops work and never clears the draft (user
@@ -2172,9 +2173,9 @@ itself. The page resolves the steps' text only while it is open. It
 follows new steps and stays at its newest row unless the reader
 scrolled it. It takes no focus and no arrow keys. While it is open,
 Escape closes it and does nothing else: the page's capture listener
-takes that Escape before the composer, the completion, the abort of
-a command and the stop of the run (designer's ruling, so a reflex
-Escape does not stop work).
+takes that Escape before the composer, the completion and row mode
+(designer's ruling). A dialog or the lightbox never stands with it:
+a dialog hides the chip, and a click outside closes the popup.
 
 Latest is described under "Latest". While it shows, chat is behind
 the dock, so the dock's top has the header's 1px line and 16 px

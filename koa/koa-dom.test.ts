@@ -49,11 +49,12 @@ test('tail-only work has its own folded row before a plain reply, live and on re
   evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'live',more:false,items:trailing.slice(0,2)});showTopic('aaaaaaaa');renderDirty()");
   evaluate(`apply({...state,turn:{since:1000,from:0}});
     apply({type:'item',item:{...trailing[2],final:false,stop:'',ended:undefined,blocks:[{...trailing[2].blocks[0],ended:undefined}]}});renderDirty()`);
-  assert.equal(evaluate("workHost.querySelector('.koa-work-name')?.textContent"), 'output');
+  assert.equal(evaluate("workHost.hidden"), false);
+  assert.equal(evaluate("window.workShown.steps[0]?.name"), 'output');
   assert.equal(evaluate("rows().some(entry=>entry.querySelector('.transcript-run'))"), false);
   for (const update of ["apply({type:'item',item:{...trailing[2],revision:1}});apply({...state,turn:undefined})", "apply({type:'reset',epoch:'reload',more:false,items:trailing})"]) {
     evaluate(update + ';renderDirty()');
-    assert.equal(evaluate("!!workHost.querySelector('.koa-work-name')"), false);
+    assert.equal(evaluate("workHost.hidden"), true);
     assert.equal(evaluate("rows().filter(entry=>entry.querySelector('.transcript-run')).length"), 1);
     assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='run').steps.map(step=>step.seq).join()"), '2');
     const run = "rows().find(entry=>entry.querySelector('.transcript-run'))";

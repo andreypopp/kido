@@ -1889,14 +1889,14 @@ if (context.fixture === 'KeyboardNav') {
   await context.until(web, `Math.abs(parseFloat(document.body.style.getPropertyValue('--dock-h'))-document.querySelector('#dock').getBoundingClientRect().height)<.5`);
   await ready(web);
   const end = await scroll();
-  const endBoxes = await js(web, `(()=>{const box=selector=>{const el=document.querySelector(selector);const rect=el?.getBoundingClientRect();return rect?[rect.top,rect.bottom]:null};return ['#items>[data-seq="59"]','#tail-slot','#scroll','#dock','#work','.koa-work-line'].map(box)})()`);
+  const endBoxes = await js(web, `(()=>{const box=selector=>{const el=document.querySelector(selector);const rect=el?.getBoundingClientRect();return rect?[rect.top,rect.bottom]:null};return ['#items>[data-seq="59"]','#tail-slot','#scroll','#dock','.koa-chip-work','.koa-chips'].map(box)})()`);
   const mainRow = () => context.until(web, `document.activeElement.id==='field'`);
   const capture = async (name: string) => {
     const clock = await web.evaluateHandle(() => Date.now);
     try {
       if (await web.locator('#work').isVisible()) {
         await web.evaluate(() => { Date.now = () => 1794177130000; });
-        await context.until(web, "document.querySelector('#work .koa-work-time')?.textContent==='10s'");
+        await context.until(web, "document.querySelector('.koa-chip-time')?.textContent==='10s'");
       }
       for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaKeyboardNav()'); }
     } finally {
@@ -1937,7 +1937,7 @@ if (context.fixture === 'KeyboardNav') {
   const held = await scroll(); await setScroll(0);
   await context.until(web, `!document.querySelector('${mark}')&&!document.querySelector('#items>[data-seq="58"]')`);
   await setScroll(held); await marked(58); await ready(web);
-  const workEdge = "document.querySelector('#work:not([hidden]) .koa-work-line').getBoundingClientRect().top";
+  const workEdge = "document.querySelector('.koa-chips:has(.koa-chip-work)').getBoundingClientRect().top";
   const overflow = await js<number>(web, `document.querySelector('#items>[data-seq="59"]').getBoundingClientRect().bottom-(${workEdge})`);
   await setScroll(await scroll() + overflow - 5);
   await web.keyboard.press('ArrowDown'); await marked(59);
