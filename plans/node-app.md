@@ -9,7 +9,8 @@ restart on it. This plan holds only what is not built.
 ## kodiff
 
 kodiff uses the webview SDK (`webview/index.ts`) and not the
-runtime (docs/design-kodiff.md). Its port has no design.
+runtime (docs/design-kodiff.md). plans/kodiff-port.md is the design
+of its port; it also answers the two questions below.
 
 ## The command
 
