@@ -365,7 +365,9 @@ Options for koa:
    export on the wire of docs/design-node-app.md ("The wire"), and
    one component for each named type. The walker reads the types
    through the checker that `webview/app/build.ts` uses. It accepts
-   what `Json` accepts and refuses a union with no tag. No new
+   what `Json` accepts. A union of objects that share one property
+   with distinct literal values is a `oneOf` with that
+   discriminator; another union is an `anyOf`. No new
    dependency. Cost: about 350 lines and their tests in
    `webview/app/`. Risk: the checker is TypeScript 7's unstable API;
    the unit starts with a spike that names an alias, a literal and
@@ -391,9 +393,19 @@ are for ko. The page needs no generated TS. The document is
 `app/scripts/gen-ko-model.py` gets the roots and the output name as
 arguments and writes the phone's types on `ios-native`.
 
-Wire rule for both generators: every union is a tagged union on one
-property. The few untagged unions of today (the dialog's answer,
-the run's summary) get a tag.
+Wire rule: every union of objects that stays on the wire after unit
+5 is a tagged union on `type` or `kind`, because the Swift
+generator refuses an `anyOf` of objects among its roots. Unit 1
+tags the two requests of today that are not: the answer of `dialog`
+and the request of `editorPath`. The types that leave the wire
+(`Patch`, the items) stay as they are. `RunSummary` of
+`koa/page/transcript/rows.ts` gets its tag when it reaches the wire
+in unit 3, and `State` is split on `view.type`, a nested tag: unit
+3 decides its form for the phone.
+
+The hash of `hello` is its field `schema`: the SHA-256, in hex, of
+the bytes of `koa/openapi.json`, which the host imports as text.
+The Swift generator writes the same hash as a constant.
 
 ## The phone
 
@@ -447,7 +459,7 @@ which parts a step has comes from the host.
 **Releases.** The phone speaks koa's wire with no version gate. A
 koa release that holds a wire change breaks the current phone
 build until the phone adopts it. The wire changes are: unit 1 (the
-tags on the dialog answer of `dialog` and on the run's summary),
+tags on the answer of `dialog` and the request of `editorPath`),
 unit 2 (the answer of `runs` `details`) and unit 5 (the item feed,
 `items` and the old cursor go). Unit 3 only adds. The phone's one
 unit starts when unit 4 is on `main` and adopts the wire of unit 5;
