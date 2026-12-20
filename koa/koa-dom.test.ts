@@ -132,6 +132,58 @@ test('an editor replaces only its draft through a merge or drop', async () => {
     assert.equal(evaluate("drafts.has(draftKey({type:'topic',topic:'aaaaaaaa'}))"), false);
   }
 });
+test('a chat mark owns keys until the composer or another topic takes focus', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: string[] = [];
+  Object.assign(app.context, { records: idleTopicRecords(), rpc: async (path: string) => { requests.push(path); return path === '/queueClear' ? { steering: [], followUp: [] } : {}; } });
+  evaluate("for(const record of records)apply(record);showTopic(A);apply({...state,turn:{since:1700000011000,from:1}});renderDirty();bottomEditor.focus()");
+  const enter = () => { assert.equal(app.handlers()?.leave?.(-1), true); evaluate('renderDirty()'); };
+  const key = (key: string, ctrlKey = false) => {
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key, ctrlKey, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
+    evaluate('renderDirty()');
+    return prevented;
+  };
+  const beforeCopy = () => {
+    let cancelled = false;
+    app.listeners.get('beforecopy')?.({ preventDefault() { cancelled = true; } });
+    return cancelled;
+  };
+  assert.equal(beforeCopy(), false);
+  enter();
+  assert.equal(beforeCopy(), true);
+  assert.equal(evaluate('document.activeElement===element("items")'), true);
+  const shown = () => evaluate("rows().some(row=>row.classList.contains('ko-transcript-marked')&&row.id===element('items').getAttribute('aria-activedescendant'))");
+  assert.equal(shown(), true);
+  let focused = false; app.context.document.hasFocus = () => focused;
+  app.context.document.activeElement = undefined; app.windowListeners.get('blur')?.();
+  assert.equal(shown(), false);
+  assert.equal(evaluate("element('items').getAttribute('tabindex')"), '-1');
+  focused = true; app.windowListeners.get('focus')?.(); evaluate('renderDirty()');
+  assert.equal(evaluate('document.activeElement===element("items")'), true);
+  assert.equal(shown(), true);
+  assert.equal(key('x'), true); assert.equal(key('Enter'), true);
+  assert.equal(app.text(), ''); assert.deepEqual(requests.filter(path => ['/history', '/prompt', '/abort'].includes(path)), []);
+  key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true); assert.equal(requests.includes('/abort'), false);
+  key('Escape'); assert.equal(requests.filter(path => path === '/abort').length, 1);
+  await settle();
+  enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 2);
+  key('End');
+  evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
+  assert.equal(app.text(), '> Marked message\n\n'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  enter(); key('Tab', true); assert.notEqual(evaluate('activeTopic()'), A); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate("element('items').getAttribute('aria-activedescendant')"), null);
+  evaluate('showTopic(A);renderDirty();bottomEditor.focus()'); enter();
+  assert.equal(evaluate("element('items').getAttribute('tabindex')"), '-1');
+  const pointer = () => app.elements.get('items')?.handlers.get('pointerdown')?.({});
+  pointer();
+  assert.equal(evaluate("element('items').getAttribute('tabindex')"), null);
+  assert.equal(evaluate("element('items').getAttribute('aria-activedescendant')"), null);
+  assert.equal(evaluate("rows().some(row=>row.classList.contains('ko-transcript-marked'))"), false);
+  evaluate('document.body.focus();bottomEditor.setText(\'\')'); pointer();
+  assert.equal(evaluate('document.activeElement===document.body'), true);
+  assert.equal(key('x'), true); assert.equal(app.text(), 'x');
+});
+
 test('review C3 selection actions retain destination composer focus', async () => {
   const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);renderDirty();focusReply(A)');
   const tab=()=>app.listeners.get('keydown')?.({key:'Tab',ctrlKey:true,target:app.context.document.activeElement,preventDefault(){}});
@@ -955,7 +1007,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
   const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string) => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
-  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
+  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: unknown): boolean; dragover?(event: unknown): boolean; focus?(): void; blur?(): void };
   let handlers: Handlers | undefined;
   let text = () => '';
   let prompt: Node | undefined;
@@ -997,7 +1049,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
-  const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
+  const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (): Promise<unknown> => ({}) };
   Object.assign(context.window.ko, { initialRecord });
 
@@ -1119,7 +1171,7 @@ function openView(record) { if (!rootStream.source) connect(); viewTo(record.vie
 function viewRecord(record) { receive(childStream ?? rootStream, record); }
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
-  const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
+  const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'mark', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
     + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '')
     + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=transcript.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(transcript.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
@@ -1710,23 +1762,22 @@ test('each stream reconnects with its own cursor and a pending child reconnects 
   retries.shift()?.();
   assert.deepEqual([source(6).view, source(6).cursor?.epoch, source(6).cursor?.after], ['job', 'bytes', 104]);
 });
-test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
+test('topic actions return focus after a pointer gesture or a show, not a keyboard archive', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('type Model ='), source.indexOf('  const list =')) + '\nreturn callbacks; }';
   for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
     const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
     let focused = 0;
-    class Element { getAttribute() { return 'listbox'; } }
     const effects: (() => unknown)[] = [];
-    const context = { HTMLElement: Element, useState: () => [undefined, () => {}], useRef: (current: unknown) => ({ current }), useLayoutEffect: (effect: () => unknown) => effects.push(effect), document: { addEventListener: (type: string, handler: () => void) => documentEvents.set(type, handler) } };
-    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { rows: [], focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, slot: { addEventListener() {} }, register() {}, order: { hold() {} } });
+    const context = { useState: () => [undefined, () => {}], useRef: (current: unknown) => ({ current }), useLayoutEffect: (effect: () => unknown) => effects.push(effect), document: { addEventListener: (type: string, handler: () => void) => documentEvents.set(type, handler) } };
+    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { rows: [], focus: () => focused++, onShow() {}, onArchive() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, slot: { addEventListener() {} }, register() {}, order: { hold() {} } });
     for (const effect of effects) effect();
-    const focus = hostEvents.get('focusin'); assert.ok(focus);
-    focus({ target: new Element() }); assert.equal(focused, 1, 'Non-pointer and keyboard listbox focus returns at once');
-    const start = hostEvents.get('pointerdown'); assert.ok(start); start(); focus({ target: new Element() });
-    callbacks.onShow('topic'); assert.equal(focused, 1, 'An action cannot take focus during a pointer gesture');
-    const end = documentEvents.get(ending); assert.ok(end); end(); assert.equal(focused, 2, ending + ' returns focus');
-    focus({ target: new Element() }); assert.equal(focused, 3, 'Keyboard focus returns at once after the gesture');
+    callbacks.onArchive('topic', true, 'keyboard'); assert.equal(focused, 0, 'Keyboard archive keeps focus');
+    const start = hostEvents.get('pointerdown'); assert.ok(start); start();
+    callbacks.onArchive('topic', false); assert.equal(focused, 0, 'A pointer action waits for the gesture to end');
+    const end = documentEvents.get(ending); assert.ok(end); end(); assert.equal(focused, 1, ending + ' returns focus');
+    callbacks.onShow('topic'); assert.equal(focused, 2, 'Showing a topic returns focus');
+    callbacks.onCloseName(); assert.equal(focused, 3, 'Cancelling a pointer rename returns focus');
   }
 });
 test('the widget hands focused controls back to the composer',async()=>{
@@ -2402,6 +2453,63 @@ test('an open picker is anchored to its word after the dock resizes', async () =
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 20, top: 300, bottom: 318 }));
   evaluate("transcript.frame()");
   assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 30, top: 400, bottom: 418 }));
+});
+
+test('Inbox arrows mark messages across threads, then Return shows their topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for (const record of records) apply(record); showTopic('all');
+    const user = (seq, topic) => ({ kind:'user', seq, topic, revision:0, at:0, final:true, text:'Message '+seq, images:[], attachments:[] });
+    apply({type:'reset',epoch:'inbox-keys',more:false,items:[user(1,A),user(2,B)]});
+    element('scroll').clientHeight=400;renderDirty();bottomEditor.focus()`);
+  const key = (key: string) => {
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
+    evaluate('renderDirty()');
+    assert.equal(prevented, true);
+  };
+  const mark = () => evaluate('transcript.readMark()?.key');
+  const first = evaluate('transcript.view.rows.find(row=>row.kind==="user").key');
+  const second = evaluate('transcript.view.rows.filter(row=>row.kind==="user")[1].key');
+  const enter = () => { assert.equal(app.handlers()?.leave?.(1), true); evaluate('renderDirty()'); };
+  enter(); assert.equal(mark(), first);
+  key('ArrowUp'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  enter(); key('ArrowDown'); assert.equal(mark(), second);
+  key('Escape'); assert.equal(evaluate('allTopics()&&bottomEditor.hasFocus()'), true); assert.equal(mark(), undefined);
+  enter(); key('ArrowDown'); key('Enter');
+  assert.equal(evaluate('allTopics()'), false); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate('activeTopic()'), second === 'u1' ? A : B);
+});
+
+test('Tab and Shift-Tab switch between a chat and topics', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for(const record of records)apply(record);showTopic(A);renderDirty();bottomEditor.focus()');
+  const key = (key: string, shiftKey = false) => {
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key, shiftKey, target: app.context.document.activeElement, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(app.handlers()?.tab?.(), true);
+  assert.equal(evaluate('document.activeElement===element("test-topic-list")'), true);
+  assert.equal(key('q'), true); assert.equal(app.text(), '');
+  assert.equal(key('Tab', true), true);
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(app.handlers()?.leave?.(-1), true);
+  assert.equal(key('Tab'), true);
+  assert.equal(evaluate('document.activeElement===element("test-topic-list")'), true);
+  assert.equal(evaluate('element("items").getAttribute("aria-activedescendant")'), null);
+  assert.equal(key('Escape'), true);
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  evaluate(`const job={name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/log'};
+    openView({...state,view:{type:'job',id:'job',record:'job-record',path:[...state.view.path,{id:'job',name:'build',type:'job'}],job}});
+    viewRecord({type:'job-reset',view:'job',epoch:'bytes',start:0,end:0,data:''});renderDirty();document.body.focus()`);
+  assert.equal(evaluate('state.view.type'), 'job');
+  assert.equal(key('Tab'), true);
+  assert.equal(evaluate('document.activeElement===element("test-topic-list")'), true);
+  assert.equal(key('Tab'), true);
+  assert.equal(evaluate('bodyActive()'), true);
+  assert.equal(evaluate('transcript.readMark()'), undefined);
 });
 
 test('Tab outside the composer returns focus without changing dialog keys', async () => {

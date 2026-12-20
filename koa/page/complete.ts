@@ -1,4 +1,4 @@
-import { StateEffect, StateField } from '@codemirror/state';
+import { StateEffect, StateField, type EditorState } from '@codemirror/state';
 import { bashCommand } from '../prompt.ts';
 import { autocompletion, acceptCompletion, closeCompletion, completionStatus, currentCompletions, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
 import { Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, type Command } from '@codemirror/view';
@@ -83,6 +83,14 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
     })();
     return true;
   };
+  const possible = (state: EditorState, pos: number) => {
+    if (!enabled()) return false;
+    for (let node: ReturnType<typeof syntaxTree>['topNode'] | null = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
+      if (node.name === 'InlineCode' || node.name === 'FencedCode' || node.name === 'CodeBlock') return false;
+    }
+    const line = state.doc.lineAt(pos);
+    return fileToken(line.text.slice(0, pos - line.from)) !== undefined || slashToken(state.doc.toString(), pos) !== undefined;
+  };
   const source = async (context: CompletionContext) => {
     if (!enabled()) return null;
     const bang = context.state.field(mode), text = context.state.doc.toString();
@@ -95,11 +103,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
         finally { applying = false; }
       } } satisfies Completion)) };
     }
-    for (let node: ReturnType<typeof syntaxTree>['topNode'] | null = syntaxTree(context.state).resolveInner(context.pos, -1); node; node = node.parent) {
-      if (node.name === 'InlineCode' || node.name === 'FencedCode' || node.name === 'CodeBlock') return null;
-    }
-    const line = context.state.doc.lineAt(context.pos), before = line.text.slice(0, context.pos - line.from);
-    if (!bang && fileToken(before) === undefined && slashToken(text, context.pos) === undefined) return null;
+    if (!possible(context.state, context.pos)) return null;
     const controller = new AbortController();
     context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
     promptRequest = controller;
@@ -127,6 +131,12 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
       };
     } catch (error) { if (!controller.signal.aborted) console.error(error); return null; }
     finally { clearTimeout(timer); if (promptRequest === controller) { promptRequest = undefined; show('idle'); } }
+  };
+  const move = (forward: boolean): Command => active(view => !view.compositionStarted && (moveCompletionSelection(forward)(view), true));
+  const tab: Command = view => {
+    if (view.state.field(mode)) { shellTab(view); return true; }
+    if (completionStatus(view.state) === 'active') { acceptCompletion(view); return true; }
+    return promptRequest !== undefined || possible(view.state, view.state.selection.main.head);
   };
   return {
     reset,
@@ -168,10 +178,12 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
       } }] }),
     ],
     keys: [
-      { key: 'ArrowDown', run: active(moveCompletionSelection(true)) },
-      { key: 'ArrowUp', run: active(moveCompletionSelection(false)) },
-      { key: 'Tab', run: (view: EditorView) => { if (view.state.field(mode)) shellTab(view); else active(acceptCompletion)(view); return true; } },
-      { key: 'Shift-Tab', run: () => true },
+      { key: 'ArrowDown', run: move(true) },
+      { key: 'ArrowUp', run: move(false) },
+      { key: 'Ctrl-n', run: move(true) },
+      { key: 'Ctrl-p', run: move(false) },
+      { key: 'Tab', run: tab },
+      { key: 'Shift-Tab', run: tab },
       { key: 'Enter', run: active(view => { const selected = selectedCompletion(view.state); if (!selected || !acceptCompletion(view)) return false; if (options.get(selected)?.kind === 'command') send(); return true; }) },
       { key: 'Escape', run: (view: EditorView) => { const open = shell.type !== 'idle' || completionStatus(view.state) !== null; reset(); return open; } },
     ],

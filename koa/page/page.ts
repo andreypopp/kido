@@ -42,7 +42,7 @@ import { createCopy } from './transcript/copy.ts';
 import { isUnread, postTopic, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
 import { sorted } from './transcript/store.ts';
-import { replyKey, userKey, lastWorkTopic, type Done, type InboxTopic, type Row } from './transcript/rows.ts';
+import { replyKey, userKey, lastWorkTopic, threadAt, type Done, type InboxTopic, type Row } from './transcript/rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
 const bottomTarget = (): DraftTarget => { const topic = activeTopic(); return state.view.type !== 'root' ? { type: 'agent', view: state.view.id } : topic ? { type: 'topic', topic } : { type: 'new' }; };
@@ -312,6 +312,7 @@ const transcript = createTranscript({
   presentationReady: () => !restoringChild,
   applyDockResize,
   rendered: afterFrame,
+  markLost() { bottomEditor.focus(); },
 }, memory?.scroll);
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
@@ -446,6 +447,8 @@ const bottomEditor = composer(promptHost, {
   input(user) { if (!switchingInput && !focusedReply) saveBottomDraft(); if (user) escaped = false; refreshSessions(); refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   focus() { activateInput(); },
+  tab: focusTopics,
+  leave(direction) { return direction === (allTopics() ? 1 : -1) && leaveDraft(direction); },
 });
 type EditorBinding = { session: string | undefined; view: string; target: DraftTarget; place: EditorPlace; editor: ReturnType<typeof composer>; host: HTMLElement; draft: DraftRecord };
 const activeBinding = (): EditorBinding => {
@@ -459,9 +462,18 @@ const inline = composer(inlineHost, {
   input(user) { if (switchingInput || !focusedReply) return; if (!sessionSearching) writeDraft(draftKey(inputTarget()), inline.text(), inline.selection()); if (user) escaped = false; refreshComposer(); },
   send(mode) { void send(activeBinding(), mode); },
   drop: event => draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
+  tab: focusTopics,
+  leave(direction) { return !!focusedReply && leaveDraft(direction, focusedReply.key); },
   blur() { void Promise.resolve().then(() => { if (focusedReply && !inline.hasFocus()) activateInput(); }); },
 }, 'inline');
 inline.readonly(true);
+function leaveDraft(direction: -1 | 1, reply?: string) {
+  if (composerBlocked() || pickerModel || sessionPicker !== 'closed' || !transcript.setMark(direction, reply)) return false;
+  escaped = false;
+  element('items').focus({ preventScroll: true });
+  if (reply !== undefined) activateInput();
+  return true;
+}
 function activateInput(reply?: ReplyTarget) {
   if (switchingInput || sessionSearching || sameReply(reply)) return;
   switchingInput = true;
@@ -1953,10 +1965,36 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
 }, { capture: true, passive: false });
 function isTextInput(target: EventTarget | null) { return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select')); }
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
-function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !(state.dialogs.length) && !document.querySelector('.lightbox') && (activeBinding().editor.hasFocus() || !isTextInput(document.activeElement)); }
+function rowsActive() { return document.activeElement === element('items'); }
+function topicsActive() { return element('topics').contains(document.activeElement); }
+function focusTopics() {
+  if (state.dialogs.length || pickerModel || sessionPicker !== 'closed' || document.querySelector('.lightbox')) return false;
+  renderTopics();
+  return topicsView.focusList();
+}
+function returnToComposer() {
+  bottomEditor.focus();
+  if (allTopics() && !transcript.inboxComposerWhole()) transcript.input({ type: 'land-end' });
+}
+function leaveTopics() {
+  const active = document.activeElement;
+  topicsView.closeMenu();
+  if (state.view.type === 'job') { if (active instanceof HTMLElement) active.blur(); }
+  else returnToComposer();
+}
+function bodyActive() { return !document.activeElement || document.activeElement === document.body; }
+function draftActive() { return activeBinding().editor.hasFocus() || bodyActive(); }
+function composerReceivesKeys() {
+  const active = document.activeElement;
+  return document.hasFocus() && !rowsActive() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox')
+    && (activeBinding().editor.hasFocus() || !isTextInput(active) && !element('topics').contains(active));
+}
 function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || activeBinding().editor.hasFocus())) activeBinding().editor.focus(); }
-window.addEventListener('focus', () => { focusComposer(); schedule(); });
+window.addEventListener('focus', () => {
+  if (!(bodyActive() || rowsActive()) || !transcript.focusMark()) focusComposer();
+  schedule();
+});
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
 window.addEventListener('load', focusComposer);
 document.addEventListener('click', event => {
@@ -1977,13 +2015,19 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { transcript.endSlide(); writeLocation(true); flushLocation(); }
   transcript.cancel(); schedule();
 });
-document.addEventListener('focusin', composerFocus);
-document.addEventListener('focusout', composerFocus);
+document.addEventListener('focusin', event => {
+  if (event.target !== element('items')) transcript.clearMark();
+  composerFocus(); reportComposer();
+});
+document.addEventListener('focusout', event => {
+  if (event.target === element('items') && document.hasFocus()) transcript.clearMark();
+  composerFocus(); reportComposer();
+});
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
 const previewHover = (event: KeyboardEvent) => document.documentElement.classList.toggle('preview-modifiers', previewModifiers(event));
 document.addEventListener('keyup', event => { previewHover(event); if (event.key === 'Control') { topicWalking = false; invalidateTopics(); } });
 window.addEventListener('blur', () => {
-  transcript.endSlide(); topicWalking = false; invalidateTopics(); schedule();
+  transcript.hideMark(); transcript.endSlide(); topicWalking = false; invalidateTopics(); schedule();
   document.documentElement.classList.remove('preview-modifiers'); composerFocus();
 });
 document.addEventListener('selectionchange', () => {
@@ -1991,13 +2035,15 @@ document.addEventListener('selectionchange', () => {
   selected = copier.pinned();
   transcript.select(selected);
 });
+element('items').addEventListener('pointerdown', () => transcript.clearMark());
 const transcriptSelected = (selection: Selection | null) => copier.selected(selection);
+const markedSelection = (selection: Selection | null) => (!selection || selection.isCollapsed) && !!transcript.readMark();
 function reportComposer() {
   if (localTopicPaint || !window.__koComposer) return;
   const selection = window.getSelection();
   window.__koComposer(state.view.type === 'job'
     ? { type: jobSelected(selection) ? 'prompt_quote' : 'prompt', record: state.view.record }
-    : { type: transcriptSelected(selection) ? 'quote' : 'focus' });
+    : { type: transcriptSelected(selection) || transcript.readMark() ? 'quote' : 'focus' });
 }
 function jobSelected(selection: Selection | null) {
   return selection && !selection.isCollapsed && element('jobv').contains(selection.anchorNode) && element('jobv').contains(selection.focusNode);
@@ -2006,17 +2052,19 @@ function quoteSelection() {
   const selection = window.getSelection();
   if (state.view.type === 'job') return window.ko ? { record: state.view.record, ...(selection && jobSelected(selection) ? { quote: selection.toString() } : {}) } : undefined;
   if (selection && !selection.isCollapsed && (activeBinding().host.contains(selection.anchorNode) || activeBinding().host.contains(selection.focusNode))) return;
-  if (selection && transcriptSelected(selection)) {
-    const text = copier.content(selection).text, binding = activeBinding(), scope = transcript.ctx.detailScope(), revision = binding.draft.revision;
-    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const selected = selection && transcriptSelected(selection) ? selection : undefined;
+  const content = selected ? copier.content(selected) : !selection || selection.isCollapsed ? copier.marked() : undefined;
+  if (content) {
+    const { text } = content, binding = activeBinding(), scope = transcript.ctx.detailScope(), revision = binding.draft.revision;
+    const anchorNode = selected?.anchorNode, anchorOffset = selected?.anchorOffset, focusNode = selected?.focusNode, focusOffset = selected?.focusOffset;
     const insert = (text: string) => {
       const current = activeBinding();
       if (!text || scope !== transcript.ctx.detailScope() || current.draft !== binding.draft || current.editor !== binding.editor
-        || revision !== binding.draft.revision || selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset
-        || selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) return;
+        || revision !== binding.draft.revision || selected?.anchorNode !== anchorNode || selected?.anchorOffset !== anchorOffset
+        || selected?.focusNode !== focusNode || selected?.focusOffset !== focusOffset) return;
       const draft = binding.editor.text();
       escaped = false;
-      selection.removeAllRanges();
+      selected?.removeAllRanges();
       binding.editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
       binding.editor.focus();
     };
@@ -2026,10 +2074,12 @@ function quoteSelection() {
   activeBinding().editor.focus();
 }
 if (window.ko) window.__koQuoteSelection = quoteSelection;
+document.addEventListener('beforecopy', event => { if (markedSelection(getSelection())) event.preventDefault(); });
 document.addEventListener('copy', event => {
   const selection = getSelection();
-  if (state.view.type === 'job' || !selection || !transcriptSelected(selection)) return;
-  const content = copier.content(selection);
+  if (state.view.type === 'job') return;
+  const content = selection && transcriptSelected(selection) ? copier.content(selection) : !selection || selection.isCollapsed ? copier.marked() : undefined;
+  if (!content) return;
   event.preventDefault();
   if (typeof content.text === 'string') {
     event.clipboardData?.setData('text/plain', content.text);
@@ -2048,7 +2098,8 @@ function stopRunning(): boolean {
 }
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
-  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && (state.view.type === 'job' || activeBinding().editor.hasFocus()) && widgetRoot) {
+  const rows = rowsActive();
+  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && (state.view.type === 'job' || draftActive() || rows) && widgetRoot) {
     topicWalking = true; invalidateTopics(); renderTopics();
     const archived = new Set<string>(widgetRoot.topics.filter(topic => topic.archived).map(topic => topic.id));
     const selection = topics.shown(), current = state.view.type === 'root' ? selection.type === 'all' ? 'all' : selection.topic : topicsView.current();
@@ -2064,16 +2115,69 @@ document.addEventListener('keydown', event => {
     if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing && event.key.length === 1 && !isTextInput(event.target)) { event.preventDefault(); activeBinding().editor.focus(); activeBinding().editor.insert(event.key); }
     return;
   }
-  if (!isControl(event.target)) {
+  previewHover(event);
+  if (previewKey(event)) return;
+  const available = !event.defaultPrevented && !event.metaKey && !event.isComposing && !state.dialogs.length && !pickerModel && sessionPicker === 'closed';
+  if (available && !event.ctrlKey && event.key === 'Escape') {
+    if (topicsActive()) { event.preventDefault(); leaveTopics(); return; }
+    if (topicsView.closeMenu() || pathRow.closeMenu()) { event.preventDefault(); return; }
+    if (rows) { event.preventDefault(); returnToComposer(); return; }
+  }
+  if (available && rows && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    const key = event.key;
+    if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End') {
+      event.preventDefault();
+      if (!transcript.moveMark(key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : key === 'Home' ? 'home' : 'end')
+        && key === (allTopics() ? 'ArrowUp' : 'ArrowDown')) {
+        returnToComposer();
+        if (!allTopics()) transcript.input({ type: 'input', direction: 'down' });
+      }
+      return;
+    }
+    if (key === 'Enter') {
+      event.preventDefault();
+      const mark = transcript.visibleMark();
+      if (mark && allTopics()) {
+        const at = transcript.view.index.get(mark.key), thread = at === undefined ? undefined : threadAt(transcript.view, at);
+        if (thread) showTopic(thread.topic);
+      } else if (mark) transcript.rowEl(mark.key)?.querySelector<HTMLButtonElement>('.ko-trailing-mark')?.click();
+      return;
+    }
+    if (key.length === 1 && key !== ' ') { event.preventDefault(); return; }
+  }
+  if (!event.defaultPrevented && !isControl(event.target) && !(rows && event.altKey)) {
     const direction = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey ? 'up'
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) transcript.input({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && (topicsView.closeMenu() || pathRow.closeMenu())) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !activeBinding().editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !activeBinding().editor.composing() && composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target))) {
-    if (event.key === 'Enter') { event.preventDefault(); void send(activeBinding(), event.altKey ? 'follow_up' : 'prompt'); return; }
-    if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
+  if (available && !event.ctrlKey && !event.altKey && event.key === 'Tab') {
+    if (topicsActive()) { event.preventDefault(); leaveTopics(); return; }
+    if (focusTopics()) { event.preventDefault(); return; }
+    if (state.view.type !== 'job' && !element('field').inert) { event.preventDefault(); bottomEditor.focus(); }
+    return;
   }
-  if (event.key === 'Tab') { if (element('topics').querySelector('.ko-topic-inbox')) return; event.preventDefault(); if (!element('field').inert) { activateInput(); bottomEditor.focus(); } return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); activeBinding().editor.focus(); activeBinding().editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { activeBinding().editor.setText(''); } else { escaped = true; } } });
+  if (available && topicsActive() && !event.ctrlKey && !event.altKey && event.key.length === 1) { event.preventDefault(); return; }
+  if (state.view.type === 'job' || !available) return;
+  if (event.ctrlKey && !event.altKey && !event.shiftKey) {
+    if (event.key === 'g' && (composerReceivesKeys() || rows) && !editing()) { event.preventDefault(); void openEditor(); return; }
+    if (event.key === 'd' && composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target)) && !activeBinding().editor.text()) { event.preventDefault(); quit(); }
+    return;
+  }
+  if (event.ctrlKey) return;
+  if (!event.shiftKey && !activeBinding().editor.composing()) {
+    if (event.key === 'Enter' && composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target))) { event.preventDefault(); void send(activeBinding(), event.altKey ? 'follow_up' : 'prompt'); return; }
+    if (event.altKey && event.key === 'ArrowUp' && (rows || composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target)))) { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
+  }
+  if (bodyActive() && composerReceivesKeys() && !event.altKey && event.key.length === 1 && !isControl(event.target)) {
+    event.preventDefault(); activeBinding().editor.focus(); activeBinding().editor.insert(event.key); return;
+  }
+  if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    if (editing() || stopRunning()) return;
+    if (escaped) activeBinding().editor.setText(''); else escaped = true;
+  }
+});
 element('scroll').onscroll = () => { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); schedule(); };
 element('scroll').addEventListener('wheel', event => {
   if (event.deltaY && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) transcript.input({ type: 'input', direction: event.deltaY < 0 ? 'up' : 'down' });

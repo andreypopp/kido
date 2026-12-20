@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { project, type View } from "./page/transcript/rows.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
 import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
+import { markAnchor, resolveMark, walkMark } from './page/transcript/mark.ts';
 import { readable } from "./page/transcript/unread.ts";
 import { parseTopicId, type TopicId } from "./records.ts";
 import type { WireItem } from "./koa-records.ts";
@@ -21,11 +22,89 @@ function world(items: WireItem[], heights = new Map<string, Height>(), size: (ke
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {
-  return { top, viewport, lead, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
+  return { top, viewport, lead, dock: 0, slot: 0, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
 }
 const frame = (scroll: Scroll, w: World, top: number, inputs: ScrollInput[] = []) => reduce(scroll, inputs, { top, max: Math.max(0, w.layout.total - viewport), anchor: anchorAt(w.view, w.layout, top) });
 const following = (w: World) => place(scrollInitial(agent), geometry(w, 0)).scroll;
 const items = (count: number) => Array.from({ length: count }, (_, seq) => seq % 2 ? reply(seq) : user(seq));
+
+test('the mark walks visible messages, skips work and steps through a tall message', () => {
+  const w = world(items(4));
+  const rows: View['rows'] = [w.view.rows[0],
+    { kind: 'run', key: 'run', seq: 0, owner: { kind: 'item', seq: 0 }, steps: [], summary: { failed: false, aborted: false }, refs: [], trailing: false },
+    { kind: 'bash', key: 'bash', seq: 0 }, { kind: 'notice', key: 'notice', seq: 0 }, { kind: 'title', key: 'title', topic: A, unread: 0 },
+    { kind: 'reply', key: 'reply', topic: A }, { kind: 'unread', key: 'unread', seq: 0 }, { kind: 'ending', key: 'ending' }, ...w.view.rows.slice(1)];
+  const view = { ...w.view, rows, index: new Map(rows.map((row, at) => [row.key, at])) };
+  const layout = { tops: Float64Array.from([0, 30, 35, 40, 45, 50, 55, 60, 70, 120, 480]), heights: Float64Array.from([20, 5, 5, 5, 5, 5, 5, 5, 30, 350, 20]), total: 500 };
+  const frame = { top: 0, lead: 0, bottom: 105, line: 10 };
+  const up = walkMark(view, layout, frame, undefined, -1);
+  assert.deepEqual(up, { mark: { key: 't1.0', seq: 1 } });
+  assert.deepEqual(walkMark(view, layout, frame, up?.mark, -1), { mark: { key: 'u0', seq: 0 } });
+  assert.deepEqual(walkMark(view, layout, frame, undefined, -1, 'reply'), { mark: { key: 'u0', seq: 0 } });
+  assert.deepEqual(walkMark(view, layout, frame, undefined, 1, 'reply'), up);
+  const above = { key: 'u0', seq: 0 };
+  assert.deepEqual(walkMark(view, layout, { ...frame, lead: 25, bottom: 65 }, undefined, -1),
+    { mark: above, landing: { anchor: { ...above, offset: 0 }, align: 'lead' } });
+  assert.deepEqual(walkMark(view, layout, { ...frame, bottom: 130 }, undefined, -1), up, 'whole before partial');
+  const down = walkMark(view, layout, { ...frame, bottom: 130 }, up?.mark, 1), long = { key: 'u2', seq: 2 };
+  assert.deepEqual(down, { mark: long, landing: { anchor: { ...long, offset: 0 }, align: 'lead' } });
+  const tall = { ...frame, top: 120, lead: 120, bottom: 225 };
+  assert.deepEqual(walkMark(view, layout, tall, undefined, -1), { mark: long }, 'partly visible tall stop does not move on entry');
+  assert.equal(walkMark(view, layout, tall, long, 1)?.landing?.anchor.offset, -85);
+  assert.equal(walkMark(view, layout, { ...tall, top: 205, lead: 205, bottom: 310 }, long, -1)?.landing?.anchor.offset, 0);
+  const bottom = { ...frame, top: 375, lead: 375, bottom: 490 }, last = { key: 't3.0', seq: 3 };
+  const end = { mark: last, landing: { anchor: { ...last, offset: 0 }, align: 'end' } };
+  assert.deepEqual(walkMark(view, layout, bottom, long, 1), end);
+  assert.deepEqual(walkMark(view, layout, bottom, long, 'end'), end);
+  assert.deepEqual(walkMark(view, layout, { ...bottom, bottom: 505 }, long, 'end'), { mark: last });
+  assert.deepEqual(walkMark(view, layout, { ...frame, top: 15, lead: 15 }, undefined, 1), up, 'Down also prefers a whole stop');
+  assert.deepEqual(walkMark(view, layout, { ...bottom, bottom: 505 }, last, -1),
+    { mark: long, landing: { anchor: { ...long, offset: 0 }, align: 'end' } });
+  assert.deepEqual(walkMark(view, layout, frame, long, -1), up);
+  assert.deepEqual(resolveMark(view, { key: 'gone', seq: 2 }, view), long);
+  assert.equal(resolveMark(view, { key: 'gone', seq: 4 }, view), undefined);
+});
+
+test('a waiting mark keeps its key on delivery and advances from its borrowed seq on removal', () => {
+  const w = world(items(3));
+  const waiting = { kind: 'waiting' as const, key: 'sfirst', mode: 'follow-up' as const, prompt: { id: 'first', text: 'first', attachments: [] } };
+  const next = { ...waiting, key: 'snext', prompt: { ...waiting.prompt, id: 'next' } };
+  const withRows = (rows: View['rows']) => ({ ...w.view, rows, index: new Map(rows.map((row, at) => [row.key, at])) });
+  const before = withRows([...w.view.rows, waiting, next]);
+  const mark = { key: waiting.key, seq: 2 };
+  assert.deepEqual(resolveMark(before, mark, before), mark);
+  assert.deepEqual(resolveMark(withRows([...w.view.rows, { kind: 'user', key: waiting.key, seq: 3 }, next]), mark, before), { ...mark, seq: 3 });
+  assert.deepEqual(resolveMark(withRows([...w.view.rows, next]), mark, before), { key: next.key, seq: 2 });
+  assert.equal(resolveMark(w.view, mark, before), undefined);
+});
+
+test('a dock-aligned landing uses the measured height', () => {
+  const w = world(items(10)), key = 't5.0', anchor = { key, seq: 5, offset: 0 };
+  const scroll = frame(following(w), w, 0, [{ type: 'navigate', anchor, align: 'end' }]).scroll;
+  const estimate = place(scroll, geometry(w, 0, { dock: 40, slot: 30, settled: false }));
+  assert.equal(estimate.top, 240);
+  const measured = world(items(10), new Map([...w.heights, [key, { px: 150, exact: true }]]));
+  const landing = place(estimate.scroll, geometry(measured, estimate.top, { dock: 40, slot: 30 }));
+  assert.equal(landing.top, 290);
+  assert.equal(landing.scroll.mode.kind, 'reader');
+});
+
+test('the last message lands at the following end above the work slot', () => {
+  const w = world(items(10), new Map([['end', { px: 30, exact: true }]]));
+  const scroll = frame(following(w), w, 0, [{ type: 'navigate', anchor: { key: 't9.0', seq: 9, offset: 0 }, align: 'end' }]).scroll;
+  const max = w.layout.total + 40 - viewport;
+  assert.equal(place(scroll, geometry(w, 0, { dock: 40, slot: 30, end: max })).top, max);
+});
+
+test('a visible mark holds its offset when a row above it grows', () => {
+  const w = world(items(10));
+  const mark = { key: 't3.0', seq: 3 }, top = 120;
+  const anchor = markAnchor(w.view, w.layout, { top, lead: top + lead, bottom: top + viewport, line: 20 }, mark);
+  assert.deepEqual(anchor, { ...mark, offset: 90 });
+  const scroll = reduce(following(w), [{ type: 'input', direction: 'up' }], { top, max: w.layout.total - viewport, anchor }).scroll;
+  const grown = world(items(10), new Map([...w.heights, ['u0', { px: 85, exact: true }]]));
+  assert.equal(place(scroll, geometry(grown, top)).top, top + 45);
+});
 
 test('a reader keeps the screen position of its anchor through any change above or below it', () => {
   let seed = 11;

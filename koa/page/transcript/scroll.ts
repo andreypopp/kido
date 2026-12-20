@@ -6,7 +6,7 @@ export type Anchor = { key: RowKey; seq?: number; offset: number; holdEnd?: true
 export type Scope = { view: string; sessionId: string | undefined } & ({ type: 'root'; selection: RootSelection } | { type: 'view' });
 export type Room = { sendId: string; after: number };
 type Pending = { scope: Scope; room: Room; previous: Mode };
-type Alignment = 'anchor' | 'lead';
+export type Alignment = 'anchor' | 'lead' | 'end';
 type Target = { at: 'top' } | { at: 'end' } | { at: 'row'; anchor: Anchor; align: Alignment } | { at: 'sent' } | { at: 'unread'; otherwise: Target };
 type Mode = { kind: 'following' } | { kind: 'reader'; anchor?: Anchor } | { kind: 'landing'; target: Target };
 type Saved = { scope: Scope; anchor?: Anchor; room?: Room; epoch?: string };
@@ -29,7 +29,7 @@ export type ScrollInput =
   | { type: 'load-failed'; generation: number };
 type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
-  top: number; viewport: number; lead: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
+  top: number; viewport: number; lead: number; dock: number; slot: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
   view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: Anchor;
   sent?: { at: number; exact: boolean }; reply?: { at: number; offset: number }; unloaded(seq: number): boolean;
 };
@@ -228,7 +228,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
         ? 'unloaded' : locateAnchor(g, anchor, !!target));
       if (anchor && typeof at === 'number') {
         const align = target?.align ?? 'anchor';
-        const offset = align === 'lead' ? g.lead : anchor.offset;
+        const offset = align === 'lead' ? g.lead : align === 'end' ? g.viewport - g.dock - g.slot - g.layout.heights[at] : anchor.offset;
         const position = Math.max(0, Math.min(max, rowTop(at) - offset));
         const key = g.view.rows[at].key, seq = g.view.rows[at].seq ?? anchor.seq;
         if (target || key === anchor.key && Math.abs(position - g.top) > .01) top = position;

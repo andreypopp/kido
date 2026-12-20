@@ -1079,9 +1079,12 @@ test('a cancelled request leaves no feedback when its reply arrives late', async
   assert.deepEqual(f.widgets(), []);
 });
 
-test('prose Tab consumes the key without an open completion', async t => {
+test('completion releases Tab in prose but keeps it for a possible token', async t => {
   const f = await feedbackFixture(t);
-  f.dispatch({ changes: { from: 0, to: 3, insert: 'ls' } });
+  f.dispatch({ changes: { from: 0, to: 3, insert: 'ls' }, selection: { anchor: 2 } });
+  assert.equal(f.key('Tab'), false);
+  assert.equal(f.key('Shift-Tab'), false);
+  f.dispatch({ changes: { from: 0, to: 2, insert: '@fi' }, selection: { anchor: 3 } });
   assert.equal(f.key('Tab'), true);
   assert.equal(f.key('Shift-Tab'), true);
 });

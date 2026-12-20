@@ -1,7 +1,21 @@
+import { listKey } from './list-key.ts';
+
 type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicCurrent = string | { child: string; owner?: string };
 export type TopicRow = { type: 'provisional'; id: string } | { type: 'listed'; id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
+export const archiveControl = Symbol();
+export type TopicStop = string | typeof archiveControl;
+export function initialTopicMark(current: TopicCurrent, stops: readonly TopicStop[]): TopicStop | undefined {
+  const shown = typeof current === 'string' ? current : current.owner;
+  return shown !== undefined && stops.includes(shown) ? shown : stops[0];
+}
+export function nextTopicMark(stops: readonly TopicStop[], marked: TopicStop | undefined, key: string): TopicStop | undefined {
+  const at = marked === undefined ? 0 : stops.indexOf(marked);
+  if (key === 'Delete' || key === 'Backspace') return stops[at + 1] ?? stops[at - 1];
+  const next = listKey(key, at, stops.length, 'top');
+  return next === undefined ? undefined : stops[next];
+}
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 const KID_LIMIT = 6;
 export function kidFold(kids: readonly TopicKid[]): number {

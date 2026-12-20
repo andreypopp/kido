@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
+import { initialTopicMark, nextTopicMark, topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
@@ -14,6 +14,17 @@ const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderTo
 
 const archive = Array.from({ length: 10 }, (_, index) => row(`a${index + 1}`, { archived: true }));
 const names = (markup: string) => [...markup.matchAll(/class="ko-topic-name">([^<]*)</g)].map(match => match[1]);
+
+test('the keyboard mark starts on the shown topic and walks only topic stops', () => {
+  const stops = ['all', 'a', 'b', 'c'];
+  assert.equal(initialTopicMark('b', stops), 'b');
+  assert.equal(initialTopicMark({ child: 'job', owner: 'a' }, stops), 'a');
+  assert.equal(initialTopicMark({ child: 'unfiled' }, stops), 'all');
+  assert.equal(nextTopicMark(stops, 'a', 'ArrowDown'), 'b');
+  assert.equal(nextTopicMark(stops, 'b', 'Delete'), 'c');
+  assert.equal(nextTopicMark(stops, 'c', 'Backspace'), 'b');
+  assert.equal(nextTopicMark(stops, 'a', 'x'), undefined);
+});
 
 test('dated groups hold their boundaries while a topic gains activity', () => {
   const today = new Date(), yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 9, 5);
@@ -239,7 +250,7 @@ test('the no-topic group stands between live and archived topics', () => {
 test('the narrow line names the topic and counts the other live ones', () => {
   const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
   assert.match(markup, /^<div class="ko-topics-line ko-topic-title" data-topic-colour="1"/);
-  assert.match(markup, /aria-label="Inbox".*<button type="button" class="ko-topics-line-open" tabindex="0"/);
+  assert.match(markup, /aria-label="Inbox".*<button type="button" class="ko-topics-line-open" tabindex="-1"/);
   assert.match(markup, /ko-topics-line-name" title="a">a</);
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);
@@ -250,7 +261,7 @@ test('the narrow line names the topic and counts the other live ones', () => {
 test('the wide title has an Inbox link and keeps the topic name and colour', () => {
   const wide = renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { colour: 3 })} onInbox={() => {}} />);
   assert.match(wide, /data-topic-colour="3"/);
-  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="0" aria-label="Inbox" title="Inbox".*ko-topic-chevron.*<span class="ko-topics-line-name" title="a">a<\/span>/);
+  assert.match(wide, /<a [^>]+href="\?topic=all" tabindex="-1" aria-label="Inbox" title="Inbox".*ko-topic-chevron.*<span class="ko-topics-line-name" title="a">a<\/span>/);
   assert.match(renderToStaticMarkup(<TopicTitle type="topic" agent="koa" row={row('a', { name: undefined })} onInbox={() => {}} />), />New topic</);
 });
 

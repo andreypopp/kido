@@ -35,6 +35,7 @@ question controls, is approved but not built yet.
 | Sessions inside the page | `sessions.html` | "Sessions inside the page" |
 | Markdown in a thinking step | `thinking.html` | "Markdown inside a thinking step" |
 | The foot at narrow widths | `foot.html` | "The foot at narrow widths" |
+| The keyboard's mark: accent lines on rows, widget and popup | `keynav/*.png` (captures of the real page) | "The keyboard's mark" |
 
 `working.html` holds the five working-state variants from which the
 user chose; the foot of `composer.html` replaced the chosen one.
@@ -2360,3 +2361,85 @@ in `koa/page/page.css`. Use `--send-slide-ease` only for this slide.
 - A second send, a scroll input or a view switch ends the slide at
   once, at the landed state.
 - Reduce Motion moves nothing.
+
+## The keyboard's mark (user, 2026-12-20)
+
+For plans/koa-keyboard-nav.md, "Focus styling". The user's rule: the
+keyboard's place is marked with the accent line, everywhere. No fill
+marks it. The captures in `keynav/` are the real page (a replay in
+headless WebKit) with the rule below injected as CSS; each has
+`-light` and `-dark`. `A` is `linear-gradient(var(--accent),
+var(--accent))`.
+
+**A marked row of the transcript** has CursorRow's two lines: 1 px
+of the accent at its top and at its bottom, inside its box. Nothing
+else changes: no fill, no box, no padding, no text colour, no bar
+that the row does not have at rest.
+
+- The box. A user message and a waiting prompt (`.user`, also in the
+  Inbox): the band's own box. A text row of the agent (also an Inbox
+  preview row): the box of a band, `inset: calc(-1 * var(--s-3))
+  calc(-1 * var(--side))`, so from the pane's left edge to the
+  measure's right edge, 6 design px above and below the text.
+- The lines are one `::after` of the row (no row kind uses it):
+  `content: ""; position: absolute; inset: <the box>; pointer-events:
+  none; background: A top / 100% 1px no-repeat, A bottom / 100% 1px
+  no-repeat, <the two held lines>`.
+- **A row taller than the view keeps its lines in the view.** The
+  same `::after` has two more layers with `background-attachment:
+  fixed`, which the row's box clips: `A 0 calc(var(--ko-inset-top,
+  0px) + var(--h-title)) / 100% 1px no-repeat fixed` (the first
+  pixel under the head; `--h-path` in a subagent's view) and `A 0
+  calc(100% - var(--dock-h, 0px) - var(--mark-foot, 0px)) / 100% 1px
+  no-repeat fixed` (the last pixel above the dock). `--mark-foot` is
+  `var(--work-slot)` under `body:has(#latest.show, #work:not([hidden]))`
+  and 0 otherwise, because Latest and the work line cover that
+  slot. A held line shows only where the row crosses that edge, so a
+  row that is whole in the view has only its own two lines. No
+  script. `lines-tall-top-in`, `lines-tall-both-out`,
+  `lines-tall-bottom-in`, `lines-narrow-tall-both-out`.
+- A text row with trailing work also shows its fold mark "›"
+  (`.ko-trailing-mark` at `opacity: 1`), as under the pointer,
+  because Return toggles it. A waiting prompt's "×" does not show:
+  no key removes it.
+- The row's class is `ko-transcript-marked`. It is set only while
+  `#items` has the focus and the page has the focus; a mark that is
+  only data shows nothing. No transition.
+- `alt-lines-chat-user`, `alt-lines-chat-text`,
+  `alt-lines-chat-text-trailing`, `alt-lines-chat-waiting`,
+  `alt-lines-inbox-row` (the names are from the choice; the user
+  approved these).
+
+Not checked: the held lines in Kido.app's web view (the captures are
+headless WebKit on macOS), and during the send slide, where a
+transform on the rows makes a fixed background scroll with its row.
+The slide ends in the landed state, and a mark and a send do not
+occur together.
+
+**The band.** While a row or the widget has the mark, the dock's
+band has no bar (`ko-band-bar-none`) and is not dimmed: the tint,
+the placeholder and the foot stay. Every capture but `rest` shows
+it; `rest` is the same chat with the draft active.
+
+**The widget, wide and popup.** The mark is the two accent lines of
+`.ko-row[aria-selected]`, with the word "archive" or "restore" in
+the slot. The list gets no focus ring. The pointer's state stays
+different: the word only.
+
+- The shown row's tint (its `::before`) covers the lines but for
+  4 px at each end (`fault-widget-focused`), and the mark now starts
+  on that row. So a marked shown row draws its lines above the tint,
+  in both forms: `.ko-topic-current.ko-topic-marked:not(.ko-topic-all)::after
+  { content: ""; position: absolute; inset: 0; box-shadow: inset 0
+  1px 0 var(--accent), inset 0 -1px 0 var(--accent); pointer-events:
+  none }`. `widget-focused`, `widget-moved`.
+- The popup of the narrow form takes the lines too, by the user's
+  rule; its marked fill goes for topic rows: `.ko-popup
+  .ko-topic[aria-selected="true"] { border-radius: 0; background:
+  none; box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0
+  var(--accent) }`. `lines-narrow-popup` (the mark where Tab puts
+  it), `lines-narrow-popup-moved` (after one Down).
+- The exception (user, 2026-12-20): the completion popup and the
+  pickers keep the marked fill. The accent-line rule covers the
+  marks of keyboard focus. A menu where the pointer and the keyboard
+  share one selection keeps the fill.

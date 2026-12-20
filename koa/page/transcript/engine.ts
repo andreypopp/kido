@@ -5,6 +5,7 @@ import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
 import { indexedProse, project, runFold, threadAt, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
+import { markAnchor, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
@@ -38,6 +39,7 @@ type Env = Host & {
   presentationReady(): boolean;
   applyDockResize(): void;
   rendered(): void;
+  markLost(): void;
 };
 type Mounted = { row: Row; view: RowView };
 type Send = { clear?: () => void; placed?: SendPlacement & { phase: 'pending' | 'reported' | 'delivered' } };
@@ -122,7 +124,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     selected: [RowKey,
     RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
-  let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number } | undefined;
+  let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number; head?: { top: number; height: number } } | undefined;
   type Detail = { revision: number } & ({ type: 'loading'; read: Promise<void> } | { type: 'ready'; items: readonly FullItem[] });
   const cache = new Map<number, Map<number | undefined, Detail>>();
   const evict = (item: WireItem) => { for (const [seq, parts] of cache) if (seq >= item.seq && seq <= through(item)
@@ -401,6 +403,42 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     return complete;
   }
 
+  let mark: Mark | undefined;
+  const workSlot = () => inInbox() ? 0 : metrics.ending;
+  const markFrame = (top: number, viewport: number, origin: number, lead: number): MarkFrame => ({
+    top: top - origin, lead: top - origin + lead, bottom: top - origin + viewport - env.dock() - workSlot(), line: metrics.lh,
+  });
+  const activeMark = () => document.activeElement === element('items') ? mark : undefined;
+  function capture(top: number, viewport: number, origin: number, lead: number) {
+    const active = activeMark();
+    return (active && markAnchor(view, layout, markFrame(top, viewport, origin, lead), active)) ?? anchorAt(view, layout, top - origin);
+  }
+  function clearMark() {
+    if (!mark) return;
+    const list = element('items');
+    mounted.get(mark.key)?.view.el.classList.remove('ko-transcript-marked');
+    mark = undefined;
+    list.removeAttribute('aria-activedescendant');
+    list.removeAttribute('tabindex');
+    if (document.activeElement === list) list.blur();
+    schedule();
+  }
+  function moveMark(direction: -1 | 1 | 'home' | 'end', from?: Mark, reply?: RowKey) {
+    if (!last || !view.rows.length) return false;
+    const frame = markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead);
+    const next = walkMark(view, layout, frame, from, direction, reply);
+    if (!next) return false;
+    mark = next.mark;
+    if (direction === 'end' && !inInbox()) input({ type: 'latest' });
+    else if (next.landing) input({ type: 'navigate', ...next.landing });
+    else if (!from || following(scroll)) {
+      const at = view.index.get(mark.key);
+      if (at !== undefined) input({ type: 'navigate', anchor: { ...mark, offset: layout.tops[at] - frame.top }, align: 'anchor' });
+    }
+    schedule();
+    return true;
+  }
+
   function sentRows(id: string) {
     const key = view.sends.get(id), at = key === undefined ? undefined : view.index.get(key);
     return at === undefined ? undefined : { at };
@@ -420,7 +458,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const { focused, visible: shownPage } = env.focused();
     const exact = (from: number, to: number) => { if (!view.rows.length) return true; const [first, end] = span(layout, from, to - from, 0);
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
-    return { top, viewport, lead, origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
+    return { top, viewport, lead, dock: env.dock(), slot: workSlot(), origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
       view, prior, layout, priorRoom: roomHeight,
       focused: focused && shownPage, unread, sent, unloaded: env.history.unloaded,
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
@@ -447,13 +485,15 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       inputs.push({ type: 'resize' });
     }
     const acted = inputs.some(event => event.type !== 'arrival');
-    const reduced = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor: anchorAt(view, layout,
-      top - origin) });
+    const anchor = capture(top, viewport, origin, last?.lead ?? 0), events = inputs.splice(0);
+    const reduced = reduce(scroll, events, { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor });
     scroll = reduced.scroll;
+    if (activeMark() && (scroll.mode.kind === 'reader' || reduced.follow && !events.some(event => event.type === 'latest')))
+      scroll = { ...scroll, mode: { kind: 'reader', anchor } };
     let docked = env.dock();
     const focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
     if (!attentiveBefore || slide && slide.type !== 'pending' && (reduced.moved || last && top !== last.top)) endSlide();
-    const replyKey = (!acted || inInbox()) && !reduced.moved && attentiveBefore && scroll.mode.kind === 'reader' ? focusedReply : undefined;
+    const replyKey = !activeMark() && (!acted || inInbox()) && !reduced.moved && attentiveBefore && scroll.mode.kind === 'reader' ? focusedReply : undefined;
     const oldReply = replyKey !== undefined && mounted.get(replyKey)?.view.el.contains(document.activeElement) ? view.index.get(replyKey) : undefined;
     const replyOffset = oldReply === undefined ? undefined : (last?.origin ?? origin) + layout.tops[oldReply] - top;
     const holdReply = oldReply !== undefined && replyOffset !== undefined && replyOffset < viewport - docked
@@ -506,6 +546,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const padding = allowance.held + 'px', box = element('transcript');
       if (box.style.paddingBottom !== padding) box.style.paddingBottom = padding;
     };
+    if (mark && prior !== view) {
+      const next = resolveMark(view, mark, prior);
+      if (next) mark = next;
+      else { clearMark(); env.markLost(); }
+    }
     const at = holdReply && replyKey !== undefined ? view.index.get(replyKey) : undefined;
     const reply = at !== undefined && replyOffset !== undefined ? { at, offset: replyOffset } : undefined;
     const position = () => place(scroll, { ...geometry(top, viewport, origin, extent, prior), reply });
@@ -539,11 +584,15 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     }
     store.changed.clear(); relayout = false; stale = false;
     scroll = placement.scroll;
-    const list = element('items'), rowBottom = (at: number) => layout.tops[at] + layout.heights[at];
+    const list = element('items'), active = activeMark(), activeRow = active && mounted.get(active.key)?.view.el;
+    if (!activeRow) list.removeAttribute('aria-activedescendant');
+    const rowBottom = (at: number) => layout.tops[at] + layout.heights[at];
     for (const { row, view: { el } } of mounted.values()) {
       const at = view.index.get(row.key);
       if (at === undefined) continue;
       el.style.top = layout.tops[at] + 'px';
+      el.classList.toggle('ko-transcript-marked', el === activeRow && attentiveBefore);
+      if (el === activeRow) { el.id = 'transcript-row-' + row.key; list.setAttribute('aria-activedescendant', el.id); }
       if (sent && (start?.type === 'tail' || slide?.type === 'tail')) el.classList.toggle('send-tail', at >= sent.at);
       if (row.kind === 'title') {
         const range = threadAt(view, at);
@@ -561,7 +610,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
     const g = geometry(stored, viewport, origin, placement.max), focus = env.focused(), dock = viewport - env.dock();
-    last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead };
+    const head = inInbox() ? { top: element('transcript').offsetTop + element('dock').offsetTop, height: element('dock').offsetHeight } : undefined;
+    last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead, head };
+    if (active && scroll.mode.kind === 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: capture(stored, viewport, origin, g.lead) } };
     const attentive = !inInbox() && focus.focused && focus.visible && env.presentationReady();
     const reading = attentive && (reduced.moved || g.settled) && scroll.mode.kind !== 'landing' && placement.load === undefined;
     if (attentive && scroll.mode.kind === 'following') read();
@@ -638,7 +689,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       live: jobRows.length, owners: new Map(), open: new Set() };
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
-    const placement = place(scroll, { top, viewport, lead: 0, origin: 0, end: max, hold: 0, view: jobView, layout: jobLayout, focused: env.focused().focused
+    const placement = place(scroll, { top, viewport, lead: 0, dock: 0, slot: 0, origin: 0, end: max, hold: 0,
+      view: jobView, layout: jobLayout, focused: env.focused().focused
       && env.focused().visible, unloaded: seq => seq < env.job.start(), settled: env.settled() });
     scroll = placement.scroll;
     if (placement.write) write(scroller, placement.top, placement.max);
@@ -765,6 +817,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const sameEpoch = store.epoch === epoch;
       arrivals.clear();
       if (!sameEpoch) {
+        if (mark) { clearMark(); env.markLost(); }
         waitingInVisit.clear(); expandedPreviews.clear(); heights.clear(); ctx.folds.clear(); cache.clear();
         if (ledger.type === 'root') ledger.line = { type: 'waiting' };
         else ledger.unread.clear();
@@ -817,7 +870,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       schedule();
     },
     scope(next: Scope) {
-      if (scopeKey(bound) !== scopeKey(next)) { endSlide(); waitingInVisit.clear(); expandedPreviews.clear(); }
+      if (scopeKey(bound) !== scopeKey(next)) {
+        if (mark) { clearMark(); env.markLost(); }
+        endSlide(); waitingInVisit.clear(); expandedPreviews.clear();
+      }
       if (bound.view !== next.view || bound.sessionId !== next.sessionId) {
         cache.clear();
         const bindFirst = !bound.view;
@@ -908,12 +964,46 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       }
       schedule();
     },
+    setMark(direction: -1 | 1, reply?: RowKey) {
+      if (!moveMark(direction, undefined, reply)) return false;
+      element('items').setAttribute('tabindex', '-1');
+      return true;
+    },
+    moveMark(direction: -1 | 1 | 'home' | 'end') { return moveMark(direction, activeMark()); },
+    clearMark,
+    hideMark() { if (mark) mounted.get(mark.key)?.view.el.classList.remove('ko-transcript-marked'); },
+    focusMark() {
+      if (!mark) return false;
+      element('items').focus({ preventScroll: true });
+      return true;
+    },
+    inboxComposerWhole() {
+      const head = last?.head, top = element('scroll').scrollTop;
+      return !!head && !!last && head.top >= top + last.lead - .5 && head.top + head.height <= top + last.viewport + .5;
+    },
+    readMark() { return activeMark(); },
+    visibleMark() {
+      const mark = activeMark();
+      if (mark && last && markAnchor(view, layout, markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead), mark)) return mark;
+    },
+    copyMarkedRow() {
+      const active = activeMark(), at = active && view.index.get(active.key);
+      if (at === undefined) return;
+      const row = view.rows[at], visible = mounted.get(row.key);
+      if (visible) return visible.view.el.cloneNode(true);
+      if (row.kind === 'run') return;
+      const detached = { ...ctx, ...rowContext(), mark() {}, schedule() {} };
+      const copy = row.kind === 'text' ? textRow(detached, row) : plainRow(detached, row);
+      copy.update(row, false);
+      copy.dispose();
+      return copy.el;
+    },
     navigate(anchor: Anchor, align: Extract<ScrollInput, { type: 'navigate' }>['align']) { input({ type: 'navigate', anchor, align }); },
     restore(saved: Parameters<typeof remember>[0]['saved'] extends ReadonlyMap<string, infer S> ? S : never) { input({ type: 'restore', saved }); },
     memory(): ScrollMemory {
       const seen = scroll.seen ?? { top: 0, max: 0 };
       const pending = reduce(scroll, inputs.filter(input => input.type === 'scope' || input.type === 'restore'), seen).scroll;
-      const measured = pending.mode.kind === 'reader' && last ? anchorAt(view, layout, last.top - last.origin) : undefined;
+      const measured = pending.mode.kind === 'reader' && last ? capture(last.top, last.viewport, last.origin, last.lead) : undefined;
       return { positions: remember(measured ? { ...pending, mode: { kind: 'reader', anchor: measured } } : pending) };
     },
     archiveLanding(topic: TopicId) {
@@ -929,7 +1019,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     anchor(): Anchor | undefined {
       const mode = scroll.mode;
-      if (mode.kind === 'reader') return last ? anchorAt(view, layout, last.top - last.origin) : mode.anchor;
+      if (mode.kind === 'reader') return last ? capture(last.top, last.viewport, last.origin, last.lead) : mode.anchor;
       if (mode.kind === 'landing') { const target = mode.target.at === 'unread' ? mode.target.otherwise : mode.target; return target.at === 'row'
         ? target.anchor : undefined; }
     },

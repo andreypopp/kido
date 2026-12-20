@@ -1,6 +1,6 @@
 import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, Direction, RectangleMarker, drawSelection, keymap, layer, placeholder, type Command } from '@codemirror/view';
-import { history, historyKeymap, standardKeymap, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
+import { history, historyKeymap, standardKeymap, cursorLineUp, cursorLineDown, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
 import { markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward } from '@codemirror/lang-markdown';
 import { Language, languageDataProp, syntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -25,7 +25,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; leave?(direction: -1 | 1): boolean; tab?(): boolean; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -37,17 +37,16 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
   const prompts = promptHistory(async () => (await calls.history({ sessionId: document.body.dataset.sessionId || undefined, view: document.body.dataset.boundView || undefined }, callSignal())).entries);
+  const visualEdge = (direction: -1 | 1) => view.moveToLineBoundary(EditorSelection.cursor(direction === -1 ? 0 : view.state.doc.length), direction === 1, true).head;
   let recalling = false;
   const navigate = (direction: -1 | 1): boolean => {
     const selection = view.state.selection.main;
     if (!selection.empty) return false;
     const visual = view.moveToLineBoundary(selection, direction === 1, true);
-    const edge = view.moveToLineBoundary(EditorSelection.cursor(direction === -1 ? 0 : view.state.doc.length), direction === 1, true);
-    const boundary = visual.head === edge.head;
-    if (!boundary) return false;
-    const line = view.state.doc.lineAt(selection.head);
-    if (direction === -1 ? !prompts.active && !empty() && selection.head !== visual.head : !prompts.active) {
-      view.dispatch({ selection: { anchor: direction === -1 ? visual.head : line.to } });
+    if (direction === -1 && visual.head !== visualEdge(-1)) return cursorLineUp(view);
+    if (direction === 1 && !prompts.active) return cursorLineDown(view);
+    if (direction === -1 && !prompts.active && !empty() && selection.head !== visual.head) {
+      view.dispatch({ selection: { anchor: visual.head } });
       return true;
     }
     void prompts.move(direction, { text: view.state.doc.toString(), anchor: selection.anchor, head: selection.head }).then(value => {
@@ -58,6 +57,11 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     }).catch(error => { console.error(error); });
     return true;
   };
+  const leave = (direction: -1 | 1): Command => outsideComposition(view => {
+    const selection = view.state.selection.main;
+    return selection.empty && view.moveToLineBoundary(selection, direction === 1, true).head === visualEdge(direction)
+      && handlers.leave?.(direction) === true;
+  });
   const quotesView = ViewPlugin.fromClass(class {
     decorations = Decoration.none;
     quotes = new Map<number, { depth: number; markers: { from: number; to: number }[] }>();
@@ -128,8 +132,12 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
       keymap.of([...historyKeymap, ...standardKeymap.filter(binding => binding.key !== 'Enter')]),
       Prec.highest(keymap.of([
         ...completions.keys.map(binding => ({ ...binding, run: outsideComposition(binding.run) })),
-        { key: 'ArrowUp', run: outsideComposition(() => navigate(-1)) },
-        { key: 'ArrowDown', run: outsideComposition(() => navigate(1)) },
+        { key: 'Tab', run: outsideComposition(() => handlers.tab?.() ?? false) },
+        { key: 'Shift-Tab', run: outsideComposition(() => handlers.tab?.() ?? false) },
+        { key: 'Ctrl-p', run: outsideComposition(() => navigate(-1)) },
+        { key: 'Ctrl-n', run: outsideComposition(() => navigate(1)) },
+        { key: 'ArrowUp', run: leave(-1) },
+        { key: 'ArrowDown', run: leave(1) },
         { key: 'Shift-Enter', run: outsideComposition(view => {
           if (view.state.field(mode)) return false;
           const selection = view.state.selection.main;
