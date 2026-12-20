@@ -13,7 +13,7 @@ import { markdown } from "../markdown.ts";
 import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
 import type { CommentActions } from "./comments.ts";
-import { binding, bindings, keyGroups, draftLocation, type Mode, type Action } from "./keys.ts";
+import { binding, bindings, isControlC, keyGroups, draftLocation, type Mode, type Action } from "./keys.ts";
 import { move, cursorFile, type Cursor } from "./rows.ts";
 
 let accepted: State;
@@ -103,6 +103,9 @@ function showFailure(source: string, failure: Failure) {
   element("failure").hidden = false;
   flushSync(() => createRoot(element("failure")).render(createElement(FailurePage, { source, failure, close: quit })));
 }
+window.addEventListener("keydown", event => {
+  if (isControlC(event)) event.preventDefault();
+}, { capture: true });
 const state: State = await fetch("/state").then(response => response.json());
 accepted = state;
 let mode: Mode = { type: "diff" };
@@ -624,18 +627,21 @@ else {
     }
     window.addEventListener("keydown", event => {
       if (event.repeat && event.key === "q") return;
-      if (event.isComposing || event.keyCode === 229 || event.repeat && event.key === "Escape" && mode.type === "composer") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      const action = binding(mode.type, event);
+      const escape = event.key === "Escape" || action?.type === "escape";
+      if (event.repeat && escape && mode.type === "composer") return;
       if (mode.type === "composer" && !host.querySelector(".composer textarea")) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
       if (!event.isTrusted && mode.type === "diff" && event.composedPath().includes(treeHost)) return;
-      if (mode.type === "composer" && mode.discard === "asked" && event.key !== "Escape") {
+      if (mode.type === "composer" && mode.discard === "asked" && !escape
+        && !["Control", "Shift", "Meta", "Alt"].includes(event.key)) {
         mode.discard = "idle";
         view.updateComposer();
       }
-      const action = binding(mode.type, event);
       const control = mode.type === "diff"
         ? event.composedPath().some(node => node instanceof Element && node.matches("button,input,textarea,select,a[href],[contenteditable]"))
         : mode.type === "tree" && document.activeElement instanceof HTMLButtonElement;

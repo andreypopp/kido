@@ -95,12 +95,16 @@ export function keyGroups(entries: readonly Binding[]): { name: string; rows: { 
   }
   return groups;
 }
-export function binding(mode: Mode["type"], event: {
-  key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean; keyCode: number;
-}): Action | undefined {
+type KeyEvent = { key: string; code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean };
+export function isControlC(event: KeyEvent): boolean {
+  return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    && (event.key.toLowerCase() === "c" || /[^\x00-\x7f]/.test(event.key) && event.code === "KeyC");
+}
+export function binding(mode: Mode["type"], event: KeyEvent & { isComposing: boolean; keyCode: number }): Action | undefined {
   if (event.isComposing || event.keyCode === 229) return;
   const modifiers = `${event.metaKey ? "Meta+" : ""}${event.ctrlKey ? "Control+" : ""}${event.altKey ? "Alt+" : ""}`;
   const shift = event.shiftKey && (event.key.length !== 1 || event.key === " ") ? "Shift+" : "";
+  const key = isControlC(event) ? "Escape" : `${modifiers}${shift}${event.key}`;
   return bindings.find(binding => binding.modes.some(candidate => candidate === mode || candidate === "everywhere")
-    && binding.keys.includes(`${modifiers}${shift}${event.key}`))?.action;
+    && binding.keys.includes(key))?.action;
 }

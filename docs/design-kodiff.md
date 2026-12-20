@@ -380,7 +380,8 @@ require of a copy.
 
 ## The page
 
-- **Sizes follow the terminal font** (user). The code is at
+- **Sizes follow the terminal font** (user). The fonts are the
+  library's `--prose` and `--code`. The code is at
   `--ko-font-size`, and every other size derives from it: the
   component library's `webview/ui/tokens.css` defines one design px
   as a 13th of the code size, and the token block at the top of
@@ -570,6 +571,29 @@ require of a copy.
   row not measured; the cursor goes to the first row of any kind
   (header, comment, gap, line) in the band. They are diff keys only,
   so in the composer they keep their text meaning.
+- **Control-C is Escape** (user). The page prevents every plain
+  Control-C keydown from its first script, also on an error page,
+  so Kido.app never sends it to the terminal (design-app.md,
+  "Webview panes"): kodiff quits on `SIGINT`, and the comments that
+  are not sent would go without the question of `q`. `binding` gives
+  it the action of the mode's Escape, with koa's test of the key
+  (design-koa.md, "Views"), and the `?` card has no row for it. A held
+  Control-C does not discard a composer's text, as a held Escape does
+  not. `q` stays the one way out.
+- **The page does not move.** The document does not scroll and does
+  not rubber-band (`overflow:hidden`, `overscroll-behavior:none` on
+  the root, as koa's page). Each scroller contains its overscroll:
+  the diff (`#diff`, which the diff library scrolls itself), the
+  tree library's virtual list in its shadow root (in the column and
+  in the floating tree), the `?` card, the composer, the popups and
+  the horizontal scroll bar. An error page scrolls in itself.
+- **The top inset.** Kido.app's `--ko-inset-top` (0 today) moves the
+  page's frame: `#body` starts below it, so the tree's head, the
+  diff's scrollport and its sticky headers move together, and the
+  library's sticky offsets, which are relative to `#diff`, do not add
+  it again. A fixed strip of the page fill covers the inset. The
+  fixed surfaces that do not live in `#body` (the `?` card, the
+  floating tree, the error pages) add the inset themselves.
 - **Ranges.** A range keeps its side in both layouts: in Stacked an
   old-side range whose end is a context line stays on the old side,
   and `s` keeps it. Only a cursor with no range moves to the new side

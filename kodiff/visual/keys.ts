@@ -31,11 +31,116 @@ async function selection(page: Page) {
     return {line:Number(line.dataset.line),type:line.dataset.lineType,text:line.textContent,offset:prefix.toString().length};
   })()`);
 }
+async function controlC(page: Page, mode: string, extra = {}) {
+  assert.equal(await js(page, `(()=>{
+    const event=new KeyboardEvent('keydown',{key:'c',code:'KeyC',ctrlKey:true,bubbles:true,composed:true,cancelable:true,...${JSON.stringify(extra)}});
+    document.activeElement.dispatchEvent(event);return event.defaultPrevented;
+  })()`), true, `${mode}: Control-C keydown is prevented`);
+}
 const run = await harness();
 const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "unit 1 Control-C stays on the page in every mode", review: { ...initial, comments: [
+      { id: 'note', file: 0, place: { type: 'file' }, text: 'Unsent comment' },
+    ] }, async run(page) {
+      let quits = 0;
+      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      const diff = page.locator('#diff');
+      const editor = page.getByRole('textbox', { name: 'Comment for the agent' });
+      const keys = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+      const menu = page.getByRole('menu');
+      const filter = page.getByRole('textbox', { name: 'Filter files' });
+      await diff.focus();
+      await controlC(page, 'diff');
+      await controlC(page, 'diff again with an unsent comment');
+      await page.keyboard.press('c');
+      await editor.fill('Keep until discard is confirmed');
+      const warning = page.locator('.discard-warning');
+      await controlC(page, 'composer, no IME action', { isComposing: true });
+      assert.equal(await editor.inputValue(), 'Keep until discard is confirmed');
+      assert.equal(await warning.textContent(), '');
+      await page.keyboard.press('Control+c');
+      assert.equal(await warning.textContent(), 'Escape again discards');
+      await controlC(page, 'composer repeat', { repeat: true });
+      assert.equal(await editor.inputValue(), 'Keep until discard is confirmed');
+      await page.keyboard.press('Control+c');
+      await editor.waitFor({ state: 'detached' });
+      await page.keyboard.press('/');
+      await filter.fill('router.rs');
+      await controlC(page, 'filter');
+      await page.waitForFunction("document.activeElement.id==='diff'");
+      await page.keyboard.press('/');
+      await page.keyboard.press('ArrowDown');
+      await page.waitForFunction("document.getElementById('tree').contains(document.activeElement)");
+      await controlC(page, 'tree');
+      await page.waitForFunction("document.activeElement.id==='diff'");
+      await page.keyboard.press('S');
+      await menu.waitFor();
+      await controlC(page, 'send_menu');
+      await menu.waitFor({ state: 'hidden' });
+      await page.keyboard.press('?');
+      await keys.waitFor();
+      await controlC(page, 'keys');
+      await keys.waitFor({ state: 'hidden' });
+      assert.equal(await page.getByText('Unsent comment', { exact: true }).count(), 1);
+      assert.equal(quits, 0);
+    } },
+    { name: "unit 1 Control-C before state and on a scrollable failure", async run(page) {
+      let quits = 0;
+      await page.route('**/quit', route => { quits++; return route.fulfill({ status: 204 }); });
+      await page.setViewportSize({ width: 440, height: 240 });
+      const state = Promise.withResolvers<void>();
+      await page.route('**/state', async route => {
+        await state.promise;
+        await route.fulfill({ json: { input: { type: 'failed', label: 'HEAD', failure: {
+          type: 'git', message: Array.from({ length: 60 }, (_, i) => `Git error line ${i + 1}`).join('\n'),
+        } }, review: initial, revision: 0 } });
+      });
+      const requested = page.waitForRequest(request => request.url().endsWith('/state'));
+      try {
+        await page.reload({ waitUntil: 'commit' });
+        await requested;
+        await controlC(page, 'before state');
+      } finally { state.resolve(); }
+      await ready(page);
+      await controlC(page, 'input failure');
+      await controlC(page, 'input failure again');
+      await js(page, "document.documentElement.style.setProperty('--ko-inset-top','30px')");
+      const failure = page.locator('#failure');
+      const close = page.getByRole('button', { name: 'Close' });
+      assert.equal((await failure.boundingBox())?.y, 30);
+      const box = await close.boundingBox();
+      assert.ok(box && box.y >= 240, 'Close starts below the viewport');
+      await page.mouse.move(220, 150);
+      await page.mouse.wheel(0, 2000);
+      await page.waitForFunction("document.querySelector('#failure button').getBoundingClientRect().bottom <= innerHeight");
+      assert.ok(await failure.evaluate(element => element.scrollTop) > 0);
+      assert.equal(quits, 0);
+      const closed = page.waitForResponse(response => response.url().endsWith('/quit'));
+      await close.click();
+      assert.equal((await closed).status(), 204);
+      assert.equal(quits, 1);
+    } },
+    { name: "unit 1 inset and scroll containment", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      const diff = page.locator('#diff');
+      const header = page.locator('.fh').first();
+      await js(page, "document.documentElement.style.setProperty('--ko-inset-top','30px')");
+      assert.equal((await page.locator('#head').boundingBox())?.y, 30, 'tree head starts below the inset');
+      assert.equal((await header.boundingBox())?.y, 30, 'first file header starts below the inset');
+      await diff.evaluate(element => { element.scrollTop = 300; });
+      await page.waitForFunction('window.kodiff.view.getScrollTop() === 300');
+      assert.equal((await header.boundingBox())?.y, 30, 'sticky file header stays below the inset');
+      await diff.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await page.waitForFunction("(()=>{const d=document.getElementById('diff');return Math.abs(d.scrollTop+d.clientHeight-d.scrollHeight)<1 && d.scrollTop>300})()");
+      await diff.hover();
+      const before = await js(page, 'document.scrollingElement.scrollTop');
+      await page.mouse.wheel(0, 1000);
+      await js(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      assert.equal(await js(page, 'document.scrollingElement.scrollTop'), before, 'wheel at diff end does not scroll the page');
+      assert.deepEqual(await js(page, "[document.documentElement,document.body,document.getElementById('diff'),document.getElementById('tree')].map(element=>getComputedStyle(element).overscrollBehavior)"), ['none', 'none', 'contain', 'contain']);
+    } },
     { name: "Space activates without scrolling", async run(page) {
       await routerLine(page);
       const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
@@ -760,7 +865,7 @@ try {
     catch (error) {
       failures.push(`${regression.name}: ${error instanceof Error ? error.stack : String(error)}; ${await js(page, `JSON.stringify({
         cursor:document.getElementById('cursor-description').textContent,toast:document.getElementById('toast').textContent,
-        items:window.kodiff.view.getRenderedItems().map(item=>item.id)})`)}`);
+        items:window.kodiff?.view.getRenderedItems().map(item=>item.id)})`)}`);
     }
     finally { await page.close(); }
   }

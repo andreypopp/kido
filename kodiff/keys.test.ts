@@ -12,7 +12,7 @@ test("key groups preserve table order and all chips, without modal-only rows", (
   assert.equal(groups.flatMap(group => group.rows).length, bindings.filter(entry => entry.group).length);
   assert.deepEqual(keyGroups([]), []);
 });
-const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 0 };
+const plain = { code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 0 };
 test("bindings are unique within each mode", () => {
   const seen = new Set<string>();
   for (const entry of bindings) for (const mode of entry.modes) for (const key of entry.keys) {
@@ -51,6 +51,22 @@ test("diff activation and half-page keys leave composer text keys native", () =>
 test("IME key code passes through in every mode", () => {
   for (const mode of ["diff", "tree", "filter", "composer", "keys", "send_menu"] as const) {
     assert.equal(binding(mode, { ...plain, key: "Tab", keyCode: 229 }), undefined);
+  }
+});
+test("plain Control-C uses each mode's Escape binding", () => {
+  for (const mode of ["diff", "tree", "filter", "composer", "keys", "send_menu"] as const) {
+    const escape = binding(mode, { ...plain, key: "Escape" });
+    assert.ok(escape, mode);
+    for (const key of ["c", "C", "с"]) {
+      assert.deepEqual(binding(mode, { ...plain, key, code: "KeyC", ctrlKey: true }), escape, `${mode}: Control-${key}`);
+    }
+  }
+  for (const modifier of ["metaKey", "altKey", "shiftKey"] as const) {
+    assert.equal(binding("diff", { ...plain, key: "c", code: "KeyC", ctrlKey: true, [modifier]: true }), undefined);
+  }
+  assert.deepEqual(binding("diff", { ...plain, key: "c", code: "KeyX", ctrlKey: true }), { type: "escape" });
+  for (const [key, code] of [["x", "KeyC"], ["с", "KeyX"]]) {
+    assert.equal(binding("diff", { ...plain, key, code, ctrlKey: true }), undefined);
   }
 });
 test("composer and filter letters remain text", () => {
