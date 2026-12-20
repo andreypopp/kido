@@ -288,6 +288,17 @@ the scope does not show still breaks the run's span. So a page's
 projection reads the scope's items and every input of the session
 in the projected range, of any topic, as context.
 
+The feed owns a scope's rows only from the scope's first cut row
+in the window: a message or notice row that no run straddles. The
+work of the window before that row can continue a run under the
+floor, which the feed cannot compute alone, so history owns it. A
+quiet topic's last run takes each wide work item at the tail; the
+feed then only names the scope as stale, with no projection, and a
+client that holds rows there asks for the top of the scope: the
+rows between the scope's last cut under the feed's start and that
+start. So a wide append costs a quiet topic nothing on the host,
+and only a client that shows or holds the run pays for it.
+
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
 two projections. The destination of a move and the target of a
