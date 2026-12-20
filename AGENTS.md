@@ -717,8 +717,8 @@ delegates as its brief says and does not write code.
   never runs on a tree that fails a fast gate.
 - **Verify what you touched; CI runs the whole.** If a bug's cause is
   not clear from the code, write the test first. This includes a
-  race, a flake, or an incorrect assumption about libghostty-vt, pi
-  or Claude Code. Watch the test fail. Quote that failure. A simple
+  race or an incorrect assumption about libghostty-vt, pi or Claude
+  Code. Watch the test fail. Quote that failure. A simple
   fix or a feature needs tests that only pass. Test in proportion to
   the change: for a trivial change (a character of spacing, a word of
   text), update the expected strings that it breaks and add no new
@@ -766,20 +766,18 @@ delegates as its brief says and does not write code.
   with a list of reasons, defer, or change the test design. A test
   that costs more to update than the change is a test-design problem
   for the user, not for the unit.
-- **A flake has a time box of 5 minutes, and no loops.** When a test
-  fails only sometimes, find the cause from the failure itself: its
-  output, the logs and the test's waits. First suspect the test: a
-  race in its waits, a read that discards what it waits for later, a
-  wall-clock bound. When the output does not show the cause, add the
-  diagnostics that would show it next time. A fix is verified by a
-  test that forces the bad order and fails before the fix, not by
-  repeated runs. A flaky test is rewritten to wait for the event, or
-  dropped if it repeats another test. When the cause is a class of
-  fault, such as an inherited descriptor, fix the class once, not
-  each test. When the 5 minutes end without a cause, report the
-  failure and the best hypothesis, and stop. The manager or the user
-  decides on more work. A fuzz run or a long property-test run that
-  an agent starts has the same time box of 5 minutes.
+- **A flaky test gets one look, then a fix or a deletion (user
+  decision).** When a test fails only sometimes, read the failure
+  once: its output, the logs and the test's waits. Do not run it
+  again. If the look shows an obvious fault in the test (a race in
+  its waits, a read that discards what it waits for later, a
+  wall-clock bound), make it wait for the event. If the look shows
+  an obvious fault in the product, fix it with a test that forces
+  the bad order. Else, and also when the test is flaky by its nature
+  (it depends on load, timing or the host), delete the test and name
+  it in the report. Do not add diagnostics or spend more time on it.
+  A fuzz run or a long property-test run that an agent starts has a
+  time box of 5 minutes.
 - **Your last message is your report. Keep it under 4000 characters**.
   Start with what you built and the pre-fix failures. A subagent
   reports once for each unit, or when it is blocked, and sends no
