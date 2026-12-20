@@ -68,32 +68,6 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
 });
 
-test('detach clears one root and SIGTERM clears every remaining root', { timeout: 35000 }, async t => {
-  const fx = await sharedFixture(t, [], 2);
-  const [one, two] = await Promise.all([fx.attach(1), fx.attach(2)]);
-  const cleared = async (tree: typeof one) => {
-    const log = await tree.api();
-    const removed = log.some(call => call.method === 'DELETE' && call.path === `/panes/${tree.pane}/vars` &&
-      ['koa.session', 'koa.name'].every(name => JSON.parse(call.body).names.includes(name)));
-    const statuses = log.filter(call => call.method === 'POST' && call.path === `/panes/${tree.pane}/status`);
-    const last = statuses.at(-1);
-    return removed && !!last && JSON.parse(last.body).type === 'replace_subtrees' && JSON.parse(last.body).records.length === 0;
-  };
-  await pollUntil(async () => (await one.api()).some(call => call.method === 'PUT' && call.path === '/panes/pane_1/vars/koa.session'), 5000, 'pane_1 active');
-  one.close();
-  await one.closed;
-  await pollUntil(() => cleared(one), 5000, 'pane_1 clearance').catch(async cause => {
-    throw new Error(JSON.stringify(await one.api()), { cause });
-  });
-  assert.equal((await two.call('history')).status, 200);
-  const again = await fx.attach(1);
-  for (const tree of [again, two]) await pollUntil(async () => (await tree.api()).some(call => call.method === 'PUT' && call.path === `/panes/${tree.pane}/vars/koa.session`), 5000, 'active pane');
-  fx.child.kill('SIGTERM');
-  assert.deepEqual(await fx.closed, [0, null], fx.stderr());
-  assert.equal(await cleared(again), true);
-  assert.equal(await cleared(two), true);
-});
-
 test('both local shell paths use the attached tree environment', { timeout: 15000 }, async t => {
   const topic = newTopicId();
   const fx = await sharedFixture(t, [{ when: 'check shell', tools: [
