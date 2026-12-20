@@ -265,6 +265,7 @@ private class AlertEscape: NSView {
     private var pendingJump: (pane: PaneID, deadline: Date)?
 
     func jumpWhenPlaced(_ pane: PaneID) {
+        selectionIntent += 1
         pendingJump = (pane, Date().addingTimeInterval(2))
     }
     struct History {
@@ -346,6 +347,7 @@ private class AlertEscape: NSView {
     func selectInitially(_ target: InitialTarget) {
         guard !openingSessions.contains(target.session) else { return }
         if welcomed { seedHistory() }
+        selectionIntent += 1
         supersedeIntent()
         pendingRecordPick = nil
         initialSelection = .requested(target)
@@ -419,7 +421,7 @@ private class AlertEscape: NSView {
     private var navigationModel = SessionModel()
     private enum Target { case pane(Snapshot.Position), window(SessionID, WindowID) }
     private var focusTarget: Target?
-    private var intent = 0
+    private var selectionIntent = 0
     private enum WindowDirection {
         case next, previous
         init(next: Bool) { self = next ? .next : .previous }
@@ -1604,7 +1606,7 @@ private class AlertEscape: NSView {
             return window.close()
         }
         let idSpace = ko.idSpace
-        _ = openingSessions.selected(request: nil, session: ko.selection.session)
+        if welcomed { _ = openingSessions.selected(request: nil, session: ko.selection.session) }
         if histories[host] == nil { histories[host] = History(idSpace: idSpace) }
         else if histories[host]?.join(idSpace) == false {
             switch initialSelection {
@@ -1745,7 +1747,7 @@ private class AlertEscape: NSView {
             if wanted.deadline < Date() { pendingJump = nil }
             else if let position = projection.placements[wanted.pane] {
                 pendingJump = nil
-                perform(.jump(position))
+                perform(.jump(position), selectionAlreadyRequested: true)
             }
         }
         guard welcomed else { return }
@@ -1973,13 +1975,13 @@ private class AlertEscape: NSView {
             done?("\(host.label) is not connected.")
             return
         }
-        let generation = generation
+        let generation = generation, submittedSelection = selectionIntent
         editor.submit(edit) { [weak self] result in
             guard let self, accepts(generation) else { return }
             switch result {
             case .success(let edited):
                 done?(nil)
-                if let client = attachment.client {
+                if selectionIntent == submittedSelection, let client = attachment.client {
                     let request: UInt64?
                     switch edited.target {
                     case .session(let created)?: request = try? client.select(KO_SELECT_SESSION, created.session)
@@ -2153,7 +2155,6 @@ private class AlertEscape: NSView {
 
     func supersedeIntent() {
         navigationPhase = .idle
-        intent += 1
         focusTarget = nil
     }
 
@@ -2440,17 +2441,26 @@ private class AlertEscape: NSView {
     @objc func navigateHistoryBack(_ sender: Any?) { go(.back) }
     @objc func navigateHistoryForward(_ sender: Any?) { go(.forward) }
 
-    func perform(_ navigation: Navigation, focus: SelectionFocus = .pane, cause: VisitCause = .user) {
+    func perform(_ navigation: Navigation, focus: SelectionFocus = .pane, cause: VisitCause = .user, selectionAlreadyRequested: Bool = false) {
         if case .selectSession(let session) = navigation, openingSessions.contains(session) { return }
+        let recordsSelection = cause != .automatic && !selectionAlreadyRequested
+        switch navigation {
+        case .jump, .selectWindow, .selectSession, .switchSession:
+            if recordsSelection { selectionIntent += 1 }
+        case .switchWindow, .relayout, .releaseSideFocus: break
+        }
         cancelInitialAction()
         pendingJump = nil
         if case .switchWindow(let next) = navigation,
-           navigationPhase.enqueue(WindowDirection(next: next), focus: focus, cause: cause) { return }
+           navigationPhase.enqueue(WindowDirection(next: next), focus: focus, cause: cause) {
+            if recordsSelection { selectionIntent += 1 }
+            return
+        }
         switch navigation {
         case .jump(let target), .relayout(let target):
             if case .jump = navigation, case .float? = koModel?.layout.layout.locate(target.pane)?.place,
                let floatOwner, floatOwner !== self {
-                return floatOwner.perform(navigation, focus: focus, cause: cause)
+                return floatOwner.perform(navigation, focus: focus, cause: cause, selectionAlreadyRequested: selectionAlreadyRequested)
             }
             sidebar.list.select(target)
         default: break
@@ -2481,7 +2491,9 @@ private class AlertEscape: NSView {
                 navigationPhase = .waiting(wait)
                 navigationPhase.sent(try client.switchOver(KO_OVER_SESSION, next ? KO_DIRECTION_NEXT : KO_DIRECTION_PREVIOUS))
             case .switchWindow(let next):
-                try beginWindowSwitch(WindowDirection(next: next), from: navigationModel.window, waiting: wait, client: client)
+                if try beginWindowSwitch(WindowDirection(next: next), from: navigationModel.window, waiting: wait, client: client), recordsSelection {
+                    selectionIntent += 1
+                }
             case .releaseSideFocus: break
             }
         } catch {

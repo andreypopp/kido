@@ -35,6 +35,28 @@ import XCTest
         XCTAssertEqual(log.components(separatedBy: "saved open ").count - 1, 1)
     }
 
+    func testQueuedModelReadDoesNotCompleteReconnectGreeting() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        connection.testEndpoint = .unix(dir + "/socket")
+        let owner = privateOwner(host: .local, connection: connection, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        defer { owner.close(); connection.close() }
+        let session = SessionID(number: 1)
+        wait("the owner shows the session and the directory is up") {
+            guard case .up = connection.state else { return false }
+            return owner.testModel?.selection.session == session
+        }
+
+        owner.testReceive(.model)
+        owner.testReceive(.failed(code: KO_ERR_CLOSED, message: "server closed"))
+        XCTAssertTrue(owner.openingSessions.contains(session))
+        mainQueueDrained()
+        XCTAssertEqual(owner.openingSessions.latestName, "s", "A model read from the lost link must not complete the reconnect greeting.")
+    }
+
     func testAppRestartKeepsEachClientsPaneInOneSession() throws {
         let dir = try serverWithWindows([2])
         let suite = "restore-panes-" + UUID().uuidString

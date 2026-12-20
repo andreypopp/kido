@@ -338,7 +338,7 @@ import XCTest
         XCTAssertFalse(try grip().isEnabled)
         XCTAssertEqual(try grip().alphaValue, 0.35)
         owner.newWindow()
-        wait("the second window exists") { self.windows(client).count == 2 }
+        wait("the second window is shown") { owner.navigation.window == WindowID(number: 2) && owner.testNavigationIdle }
         owner.perform(.selectWindow(SessionID(number: 1), WindowID(number: 1)))
         wait("the first window is shown") { owner.navigation.window == WindowID(number: 1) && owner.testNavigationIdle }
         XCTAssertTrue(try grip().isEnabled)
@@ -754,6 +754,26 @@ import XCTest
             guard let one = panes.first(where: { $0.id.number == 1 }), let three = panes.first(where: { $0.id.number == 3 }) else { return false }
             return panes.count == 3 && one.geometry.x == three.geometry.x && one.geometry.y > three.geometry.y
         }
+    }
+
+    func testNewWindowDoesNotOverrideALaterSelection() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
+        let gate = DispatchSemaphore(value: 0)
+        let entered = Latch()
+        owner.testEditor { edit in
+            entered.set()
+            guard gate.wait(timeout: .now() + 5) == .success else { throw CocoaError(.userCancelled) }
+            return try client.edit(edit)
+        }
+        owner.newWindow()
+        wait("the creation edit is held") { entered.isSet }
+        let selected = owner.testSelectedEvents
+        let first = WindowID(number: 1)
+        owner.perform(.selectWindow(SessionID(number: 1), first))
+        wait("the later selection settles") { owner.testSelectedEvents > selected && owner.testNavigationIdle }
+        gate.signal()
+        wait("the window is created and navigation settles") { owner.navigation.windows.count == 2 && !owner.testEditing && owner.testNavigationIdle }
+        XCTAssertEqual(owner.navigation.window, first)
     }
 
     func testANewWindowAndANewSessionAreSelected() throws {
