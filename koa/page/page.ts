@@ -312,7 +312,7 @@ const transcript = createTranscript({
   presentationReady: () => !restoringChild,
   applyDockResize,
   rendered: afterFrame,
-  markLost: returnToComposer,
+  markLost: returnToComposer, clearMainMark,
 }, memory?.scroll);
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
@@ -471,7 +471,7 @@ function leaveDraft(reply?: string) {
   if (topicsView.closeMenu() || pathRow.closeMenu()) return true;
   if (composerBlocked() || pickerModel || sessionPicker !== 'closed' || document.querySelector('.lightbox')) return false;
   if (reply === undefined) return focusMainRow();
-  if (!transcript.setMark({ key: reply }) || !transcript.focusMark()) return false;
+  if (!transcript.setMark({ key: reply })) return false;
   activateInput();
   return true;
 }
@@ -498,8 +498,6 @@ function syncReplies() {
   }
 }
 function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
-  const label = 'Reply to ' + topicName(row.topic);
-  if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
   let view = el.querySelector<HTMLElement>('.ko-reply');
   if (!view) {
     el.setAttribute('role', 'group');
@@ -1979,6 +1977,7 @@ function rowMode() { return rowsActive() || mainMarked(); }
 function clearMainMark() {
   if (!fieldHost.hasAttribute('tabindex')) return;
   fieldHost.removeAttribute('tabindex');
+  fieldHost.removeAttribute('role');
   fieldHost.removeAttribute('aria-label');
   if (mainMarked()) fieldHost.blur();
 }
@@ -2068,13 +2067,11 @@ document.addEventListener('selectionchange', () => {
   selected = copier.pinned();
   transcript.select(selected);
 });
-element('items').addEventListener('pointerdown', () => { transcript.clearMark(); clearMainMark(); });
 element('scroll').addEventListener('pointerdown', () => { transcript.clearMark(); clearMainMark(); });
-fieldHost.addEventListener('pointerdown', clearMainMark);
 document.addEventListener('paste', event => {
   if (event.defaultPrevented || switching || rowMode() || draft.paste(event) || !bodyActive() || !composerReceivesKeys()) return;
   const text = event.clipboardData?.getData('text/plain');
-  if (text) { event.preventDefault(); bottomEditor.focus(); bottomEditor.insert(text); }
+  if (text) { event.preventDefault(); returnToComposer(); bottomEditor.insert(text); }
 });
 const transcriptSelected = (selection: Selection | null) => copier.selected(selection);
 const markedSelection = (selection: Selection | null) => (!selection || selection.isCollapsed) && transcript.markedMessage();
@@ -2168,14 +2165,16 @@ document.addEventListener('keydown', event => {
         const inbox = allTopics(), direction = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : key === 'Home' ? 'home' : 'end';
         if (direction === (inbox ? 'home' : 'end')) focusMainRow(inbox ? 'top' : 'end');
         else if (mainMarked()) {
-          if (direction !== (inbox ? -1 : 1) && transcript.setMark(direction)) transcript.focusMark();
+          if (direction !== (inbox ? -1 : 1)) transcript.setMark(direction);
         } else if (!transcript.moveMark(direction) && direction === (inbox ? -1 : 1)) focusMainRow('edge');
         return;
       }
       if (key === 'Enter') {
         event.preventDefault();
         if (!event.shiftKey) {
-          if (mainMarked()) returnToComposer();
+          if (mainMarked()) {
+            if (!allTopics() || transcript.inboxComposerVisible()) returnToComposer();
+          }
           else {
             const action = transcript.activateMark();
             if (action?.type === 'topic') showTopic(action.topic);
@@ -2186,7 +2185,7 @@ document.addEventListener('keydown', event => {
       }
     } else if (bodyActive() && composerReceivesKeys()) {
       if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
-        event.preventDefault(); bottomEditor.focus(); bottomEditor.history(key === 'ArrowUp' ? -1 : 1); return;
+        event.preventDefault(); returnToComposer(); bottomEditor.history(key === 'ArrowUp' ? -1 : 1); return;
       }
       if (key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown') {
         event.preventDefault();
@@ -2220,7 +2219,7 @@ document.addEventListener('keydown', event => {
     if (event.altKey && event.key === 'ArrowUp' && (rows || composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target)))) { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
   }
   if (bodyActive() && composerReceivesKeys() && !event.altKey && event.key.length === 1 && !isControl(event.target)) {
-    event.preventDefault(); activeBinding().editor.focus(); activeBinding().editor.insert(event.key); return;
+    event.preventDefault(); returnToComposer(); bottomEditor.insert(event.key); return;
   }
   if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click();
   if (event.key === 'Escape') event.preventDefault();

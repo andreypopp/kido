@@ -151,11 +151,10 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   assert.equal(key('x'), true); assert.equal(key('Enter'), true);
   assert.equal(app.text(), ''); assert.deepEqual(requests.filter(path => ['/history', '/prompt', '/abort'].includes(path)), []);
   key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true); assert.equal(requests.includes('/abort'), false);
-  assert.equal(requests.includes('/abort'), false);
   enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 1);
   await settle();
   key('Home');
-  evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
+  evaluate("renderDirty(); markedRow().append(node('p','Marked message')); window.__koQuoteSelection()");
   assert.equal(app.text(), '> Marked message\n\n'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(app.handlers()?.leave?.(), true);
   assert.equal(evaluate("document.activeElement===fieldHost&&fieldHost.getAttribute('aria-label')==='Message koa, Return edits'"), true);
@@ -165,7 +164,7 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   assert.equal(evaluate("element('items').getAttribute('aria-activedescendant')"), null);
   evaluate('showTopic(A);renderDirty();bottomEditor.focus()'); enter();
   assert.equal(evaluate("element('items').getAttribute('tabindex')"), '-1');
-  const pointer = () => app.elements.get('items')?.handlers.get('pointerdown')?.({});
+  const pointer = () => app.elements.get('scroll')?.handlers.get('pointerdown')?.({});
   pointer();
   assert.equal(evaluate("element('items').getAttribute('tabindex')"), null);
   assert.equal(evaluate("element('items').getAttribute('aria-activedescendant')"), null);
@@ -1117,6 +1116,7 @@ function openRun(view) { const line = view.firstElementChild; if (line.getAttrib
 function openStep(key) { const owner=transcript.view.owners.get(key); if(owner) openRun(transcript.ctx.openers.get(runFold(owner)).view); return transcript.ctx.openers.get(key)?.view; }
 function renderDirty() { transcript.frame(); }
 function rows() { return [...element('items').children]; }
+function markedRow() { const id=element('items').getAttribute('aria-activedescendant');return id ? rows().find(row=>row.id===id) : undefined; }
 function frame() { transcript.frame(); }
 function tick() { transcript.frame(); }
 function shownTop(seq) { const key=transcript.view.messages.get(seq).find(key=>key!=='new'); return transcript.layout.tops[transcript.view.index.get(key)]+transcript.last.origin-transcript.last.top; }
@@ -2469,10 +2469,10 @@ test('Inbox keyboard returns reveal a clipped composer', async () => {
     Object.assign(app.context, { records: idleTopicRecords() });
     evaluate(`for (const record of records) apply(record); showTopic('all');
       element('scroll').clientHeight=400;renderDirty();bottomEditor.focus()`);
-    assert.equal(evaluate('transcript.setMark(1)&&transcript.focusMark()'), true);
+    assert.equal(evaluate('transcript.setMark(1)'), true);
     evaluate(`renderDirty();element('scroll').scrollTop=200;
       globalThis.landed=false;const applyInput=transcript.input;transcript.input=event=>{if(event.type==='land-end')landed=true;applyInput(event)};`);
-    if (action === 'quote') evaluate("transcript.rowEl(transcript.readMark().key).append(node('p','Marked message')); window.__koQuoteSelection()");
+    if (action === 'quote') evaluate("renderDirty(); markedRow().append(node('p','Marked message')); window.__koQuoteSelection()");
     else if (action === 'show Inbox') evaluate("showTopic('all')");
     else evaluate("apply({type:'reset',epoch:'mark-lost',more:false,items:[]})");
     assert.equal(evaluate('bottomEditor.hasFocus()'), true, action);
@@ -2485,7 +2485,7 @@ test('Space and a letter on an Inbox mark do not edit a draft', async () => {
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for (const record of records) apply(record); showTopic('all');
     element('scroll').clientHeight=400;renderDirty();bottomEditor.focus();bottomEditor.setText('new draft')`);
-  assert.equal(evaluate('transcript.setMark(1)&&transcript.focusMark()'), true);
+  assert.equal(evaluate('transcript.setMark(1)'), true);
   evaluate('renderDirty()');
   const checkKeys = (target: string) => {
     const draftTexts = () => evaluate('JSON.stringify([bottomEditor.text(),inline.text(),[...drafts.values()].map(draft=>draft.text)])');
@@ -2505,7 +2505,7 @@ test('Space and a letter on an Inbox mark do not edit a draft', async () => {
   checkKeys('fieldHost');
   evaluate('focusReply(A);inline.setText("reply draft")'); assert.equal(app.replyHandlers()?.leave?.(), true);
   evaluate('renderDirty()');
-  assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + A);
+  assert.equal(evaluate('markedRow()?.dataset.key'), 'reply:' + A);
   checkKeys('element("items")');
 });
 
@@ -2526,23 +2526,45 @@ test('Inbox body arrows use history and Escape marks the main composer', async (
   key('ArrowDown'); evaluate('renderDirty()'); assert.equal(evaluate('document.activeElement===element("items")'), true);
 });
 
-test('Inbox Down reaches the reply row and Return edits its draft', async () => {
+test('Inbox Return leaves an offscreen composer marked', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for (const record of records) apply(record); showTopic('all');
-    const user = (seq, topic) => ({ kind:'user', seq, topic, revision:0, at:0, final:true, text:'Message '+seq, images:[], attachments:[] });
-    apply({type:'reset',epoch:'reply-keys',more:false,items:[user(1,A),user(2,B)]});element('scroll').clientHeight=400;renderDirty();
-    if (!transcript.setMark(1)) throw Error('Missing first mark');element('items').focus();renderDirty()`);
-  const key = (key: string) => { app.listeners.get('keydown')?.({ key, target: app.context.document.activeElement, preventDefault() {} }); evaluate('renderDirty()'); };
-  const topic = evaluate('transcript.view.rows[transcript.view.index.get(transcript.readMark().key)].preview.topic');
-  key('ArrowDown'); assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + topic);
-  key('Enter'); assert.equal(evaluate('inline.hasFocus()&&focusedReply.topic'), topic);
-  evaluate('inline.setText("reply draft")'); assert.equal(app.replyHandlers()?.leave?.(), true); evaluate('renderDirty()');
-  assert.equal(evaluate('transcript.readMark()?.key'), 'reply:' + topic);
-  assert.equal(evaluate('document.activeElement===element("items")'), true);
-  key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
-  assert.equal(evaluate(`draftText(draftKey({type:'topic',topic:${JSON.stringify(topic)}}))`), 'reply draft');
+  evaluate("for(const record of records)apply(record);showTopic('all');renderDirty();bottomEditor.focus()");
+  assert.equal(app.handlers()?.leave?.(), true);
+  evaluate("element('scroll').scrollTop=800;renderDirty()");
+  assert.equal(evaluate('transcript.inboxComposerWhole()'), false);
+  app.listeners.get('keydown')?.({ key: 'Enter', target: app.context.document.activeElement, preventDefault() {} });
+  assert.equal(evaluate('document.activeElement===fieldHost'), true);
 });
+
+test('Scope and epoch changes clear the marked composer', async () => {
+  for (const change of ["apply({type:'reset',epoch:'replacement',more:false,items:[]})",
+    'apply({...state,topics:state.topics.filter(row=>row.id!==A),merged:[[A,B]]})']) {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords() });
+    evaluate('for(const record of records)apply(record);showTopic(A);renderDirty();bottomEditor.focus()');
+    assert.equal(app.handlers()?.leave?.(), true);
+    evaluate(change + ';renderDirty()');
+    assert.equal(evaluate("fieldHost.hasAttribute('tabindex') || fieldHost.hasAttribute('role')"), false, change);
+  }
+});
+
+test('Inbox body input reveals the composer', async () => {
+  for (const key of ['ArrowUp', 'ArrowDown', 'x', 'paste']) {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords() });
+    evaluate(`for(const record of records)apply(record);showTopic('all');
+      Object.assign(element('scroll'),{clientHeight:400,scrollHeight:1400});renderDirty();document.body.focus();
+      element('scroll').scrollTop=800;renderDirty()`);
+    assert.equal(evaluate('transcript.inboxComposerWhole()'), false);
+    const event = { key, target: app.context.document.body, clipboardData: { files: [], items: [], getData: () => 'pasted' }, preventDefault() {} };
+    app.listeners.get(key === 'paste' ? 'paste' : 'keydown')?.(event);
+    evaluate('renderDirty()');
+    const geometry = evaluate("JSON.stringify([element('scroll').scrollTop,transcript.last.head,transcript.last.lead,transcript.scroll.mode.kind])");
+    assert.equal(evaluate('transcript.inboxComposerWhole()'), true, `${key}: ${geometry}`);
+  }
+});
+
 
 test('Inbox arrows mark messages across threads, then Return shows their topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -2557,13 +2579,22 @@ test('Inbox arrows mark messages across threads, then Return shows their topic',
     evaluate('renderDirty()');
     assert.equal(prevented, true);
   };
-  const mark = () => evaluate('transcript.readMark()?.key');
+  const mark = () => evaluate('markedRow()?.dataset.key');
   const first = evaluate('transcript.view.rows.find(row=>row.kind==="user").key');
   const second = evaluate('transcript.view.rows.filter(row=>row.kind==="user")[1].key');
   const enter = () => { assert.equal(app.handlers()?.leave?.(), true); key('ArrowDown'); };
   enter(); assert.equal(mark(), first);
   key('ArrowUp'); assert.equal(evaluate('document.activeElement===fieldHost'), true); key('Enter');
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  enter();
+  const topic = first === 'u1' ? A : B;
+  key('ArrowDown'); assert.equal(mark(), 'reply:' + topic);
+  key('Enter'); assert.equal(evaluate('inline.hasFocus()&&focusedReply.topic'), topic);
+  evaluate('inline.setText("reply draft")'); assert.equal(app.replyHandlers()?.leave?.(), true); evaluate('renderDirty()');
+  assert.equal(mark(), 'reply:' + topic);
+  assert.equal(evaluate('document.activeElement===element("items")'), true);
+  key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate(`draftText(draftKey({type:'topic',topic:${JSON.stringify(topic)}}))`), 'reply draft');
   enter(); key('ArrowDown'); key('ArrowDown'); assert.equal(mark(), second);
   key('Escape'); assert.equal(evaluate('allTopics()&&bottomEditor.hasFocus()'), true); assert.equal(mark(), undefined);
   enter(); key('ArrowDown'); key('ArrowDown'); key('Enter');
@@ -2600,7 +2631,7 @@ test('Tab and Shift-Tab switch between a chat and topics', async () => {
   assert.equal(evaluate('document.activeElement===element("test-topic-list")'), true);
   assert.equal(key('Tab'), true);
   assert.equal(evaluate('bodyActive()'), true);
-  assert.equal(evaluate('transcript.readMark()'), undefined);
+  assert.equal(evaluate('markedRow()'), undefined);
 });
 
 test('Tab outside the composer returns focus without changing dialog keys', async () => {

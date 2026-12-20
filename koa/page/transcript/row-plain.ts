@@ -228,7 +228,9 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }
-      case 'reply': ctx.host.reply(el, row); return true;
+      case 'reply':
+        el.setAttribute('aria-label', 'Reply to ' + ctx.host.topicName(row.topic));
+        ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
       case 'log': return false;
       case 'ending': return false;

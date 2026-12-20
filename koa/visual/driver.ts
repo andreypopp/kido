@@ -1912,8 +1912,8 @@ if (context.fixture === 'KeyboardNav') {
   };
   await testChatKeys(); await marked(59);
   await web.keyboard.press('ArrowDown'); await mainRow(); await ready(web);
-  await testChatKeys(); await mainRow();
   equal(await scroll(), end, 'The last message moves to the marked composer without scrolling');
+  await testChatKeys(); await mainRow();
   await web.keyboard.press('Enter');
   equal(await js(web, "document.activeElement.matches('#prompt .cm-content')"), true, 'Return enters the main composer');
   await prompt.press('Escape'); await web.keyboard.press('ArrowUp'); await marked(59);

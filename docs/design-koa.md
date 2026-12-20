@@ -1978,7 +1978,8 @@ it is the dock or the Inbox's first row, not a row of the list.
   which follows. In the Inbox, Home is the new-topic composer and End
   the last stop, with the smallest move.
 - Return on the main composer or a reply row enters that composer,
-  with the caret where it was. On a message of the Inbox that is in
+  with the caret where it was; on a marked row wholly out of the
+  view, also the Inbox's composer, it does nothing. On a message of the Inbox that is in
   view it shows the message's topic, where the composer has the
   focus. On a message of a chat it does nothing (user decision).
   Return never sends.
@@ -2029,7 +2030,8 @@ mark. A mark reads nothing: the read rule applies only to what the
 view shows.
 
 **Returns to the Inbox's composer.** Every keyboard move of the
-focus or the mark to the new-topic composer lands the view at the
+focus or the mark to the new-topic composer, also Up, Down, a paste
+or a printable key on the body, lands the view at the
 top only when the composer's row is not whole in the view, so the
 focus is never in a field that the user cannot see, and a return
 does not move a view that shows the field.

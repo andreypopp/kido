@@ -4,6 +4,7 @@ import type { Alignment, Anchor } from './scroll.ts';
 
 export type Mark = Pick<Anchor, 'key' | 'seq'>;
 export type MarkFrame = { top: number; lead: number; bottom: number; line: number };
+export const pageStep = ({ lead, bottom, line }: MarkFrame) => Math.max(line, bottom - lead - 2 * line);
 export const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'text' || row.kind === 'waiting'
   || row.kind === 'local-user' || row.kind === 'reply';
 export function markOf(view: View, at: number): Mark {
@@ -47,7 +48,7 @@ export function markAnchor(view: View, layout: Layout, frame: MarkFrame, mark: M
 
 export function walkMark(view: View, layout: Layout, frame: MarkFrame, mark: Mark | undefined, direction: -1 | 1 | 'home' | 'end'):
   { mark: Mark; landing?: { anchor: Anchor; align: Alignment } } | undefined {
-  const { lead, bottom, line } = frame;
+  const { lead, bottom } = frame;
   const step = direction === -1 || direction === 'end' ? -1 : 1;
   const height = bottom - lead;
   const edge = (at: number) => layout.tops[at] + layout.heights[at];
@@ -61,7 +62,7 @@ export function walkMark(view: View, layout: Layout, frame: MarkFrame, mark: Mar
   };
   if (!jump && offset !== undefined && at !== undefined && layout.heights[at] > height && height > 0) {
     const remaining = step === 1 ? edge(at) - bottom : lead - layout.tops[at];
-    if (remaining > .5) return landing(at, 'anchor', offset - step * Math.min(Math.max(line, height - 2 * line), remaining));
+    if (remaining > .5) return landing(at, 'anchor', offset - step * Math.min(pageStep(frame), remaining));
   }
   let next = jump ? step === 1 ? 0 : view.rows.length - 1
     : entry ? step === 1 ? Math.max(0, rowAt(layout, lead)) : rowAt(layout, bottom) : (at ?? 0) + step;

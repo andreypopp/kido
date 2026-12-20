@@ -5,7 +5,7 @@ import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted, type Store } from './store.ts';
 import { indexedProse, project, runFold, threadAt, type SendPlacement, type Projection, type Row, type RowKey, type View } from './rows.ts';
-import { isMarkStop, markAnchor, markOf, markOffset, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
+import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
@@ -40,6 +40,7 @@ type Env = Host & {
   applyDockResize(): void;
   rendered(): void;
   markLost(): void;
+  clearMainMark(): void;
 };
 type Mounted = { row: Row; view: RowView };
 type Send = { clear?: () => void; placed?: SendPlacement & { phase: 'pending' | 'reported' | 'delivered' } };
@@ -418,14 +419,21 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     if (document.activeElement === list) list.blur();
     schedule();
   }
+  function focusMark() {
+    if (!mark) return false;
+    const list = element('items');
+    list.focus({ preventScroll: true });
+    if (document.activeElement === list) return true;
+    clearMark();
+    return false;
+  }
   function moveMark(direction: -1 | 1 | 'home' | 'end', from?: Mark) {
     if (!last || !view.rows.length || scopeKey(scroll.scope) !== scopeKey(bound)) return false;
     const frame = markFrame(element('scroll').scrollTop, last.viewport, last.origin, last.lead);
     const next = walkMark(view, layout, frame, from, direction);
     if (!next) return false;
     mark = next.mark;
-    if (direction === 'end' && !inInbox()) input({ type: 'latest' });
-    else if (next.landing) input({ type: 'navigate', ...next.landing });
+    if (next.landing) input({ type: 'navigate', ...next.landing });
     else if (!from || following(scroll)) {
       const at = view.index.get(mark.key);
       if (at !== undefined && view.rows[at].kind !== 'reply')
@@ -827,6 +835,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const sameEpoch = store.epoch === epoch;
       arrivals.clear();
       if (!sameEpoch) {
+        env.clearMainMark();
         if (mark) { clearMark(); env.markLost(); }
         waitingInVisit.clear(); expandedPreviews.clear(); heights.clear(); ctx.folds.clear(); cache.clear();
         if (ledger.type === 'root') ledger.line = { type: 'waiting' };
@@ -881,6 +890,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     scope(next: Scope) {
       if (scopeKey(bound) !== scopeKey(next)) {
+        env.clearMainMark();
         if (mark) { clearMark(); env.markLost(); }
         endSlide(); waitingInVisit.clear(); expandedPreviews.clear();
       }
@@ -983,24 +993,20 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
         schedule();
       } else if (!moveMark(target)) return false;
       element('items').setAttribute('tabindex', '-1');
-      return true;
+      return focusMark();
     },
     moveMark(direction: -1 | 1 | 'home' | 'end') { return moveMark(direction, activeMark()); },
     clearMark,
     hideMark() { if (mark) mounted.get(mark.key)?.view.el.classList.remove('ko-transcript-marked'); },
-    focusMark() {
-      if (!mark) return false;
-      const list = element('items');
-      list.focus({ preventScroll: true });
-      if (document.activeElement === list) return true;
-      clearMark();
-      return false;
-    },
+    focusMark,
     inboxComposerWhole() {
       const head = last?.head, top = element('scroll').scrollTop;
       return !!head && !!last && head.top >= top + last.lead - .5 && head.top + head.height <= top + last.viewport + .5;
     },
-    readMark() { return activeMark(); },
+    inboxComposerVisible() {
+      const head = last?.head, top = element('scroll').scrollTop;
+      return !!head && !!last && head.top < top + last.viewport && head.top + head.height > top + last.lead;
+    },
     activateMark(): { type: 'topic'; topic: TopicId } | { type: 'reply'; key: RowKey; topic: TopicId } | undefined {
       const active = activeMark(), at = active && view.index.get(active.key);
       if (!inInbox() || at === undefined || !last || markOffset(layout,
@@ -1016,8 +1022,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     page(direction: 'up' | 'down') {
       if (!last || !view.rows.length) return;
-      const { viewport, lead, max } = last, top = element('scroll').scrollTop;
-      const step = Math.max(metrics.lh, viewport - markLead(lead) - bottomInset() - 2 * metrics.lh);
+      const { viewport, origin, lead, max } = last, top = element('scroll').scrollTop;
+      const step = pageStep(markFrame(top, viewport, origin, lead));
       const target = Math.max(0, Math.min(max, top + (direction === 'down' ? step : -step)));
       if (direction === 'down' && !inInbox() && max - target <= 2) input({ type: 'latest' });
       else scrollTo(target);
