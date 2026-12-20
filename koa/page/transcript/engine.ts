@@ -1,5 +1,5 @@
 import { countedMessage, shownInTopic } from '../../runs.ts';
-import { through, type FullItem, type PageRecord, type Patch, type Ref, type RunsOperation, type WireItem } from '../../koa-records.ts';
+import { through, type PageRecord, type Patch, type Ref, type RunsOperation, type Step, type WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import type { PromptResult, QueuedPrompt } from '../../koa-records.ts';
 import { historyCoverage, type HistoryCoverage } from '../transcript-history.ts';
@@ -125,8 +125,14 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
   let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number; head?: { top: number; height: number } } | undefined;
-  type Detail = { revision: number } & ({ type: 'loading'; read: Promise<void> } | { type: 'ready'; items: readonly FullItem[] });
-  const cache = new Map<number, Map<number | undefined, Detail>>();
+  type Detail = { revision: number } & ({ type: 'loading'; read: Promise<void> } | { type: 'ready'; steps: readonly Step[] });
+  const cache = new Map<number, Map<string, Detail>>();
+  const hasPosts = (seq: number) => {
+    const item = store.items.get(seq);
+    return item?.kind === 'work' && 'posts' in item && !!item.posts?.length;
+  };
+  const detailKey = (ref: Ref, scope: Scope) => JSON.stringify([ref.part,
+    scope.type === 'root' && scope.selection.type === 'topic' && hasPosts(ref.seq) ? scope.selection.topic : null]);
   const evict = (item: WireItem) => { for (const [seq, parts] of cache) if (seq >= item.seq && seq <= through(item)
     && [...parts.values()].some(slot => store.items.get(seq)?.revision !== slot.revision)) cache.delete(seq); };
   const binding = () => JSON.stringify([bound.view, bound.sessionId, store.epoch]);
@@ -143,30 +149,30 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     return response;
   };
   const load = async (refs: readonly Ref[]) => {
-    const pending: Promise<void>[] = [], missing: Ref[] = [];
+    const pending: Promise<void>[] = [], missing: { ref: Ref; key: string }[] = [];
     for (const ref of refs) {
-      const known = cache.get(ref.seq)?.get(ref.part);
-      if (known?.revision !== ref.revision) missing.push(ref); else if (known.type === 'loading') pending.push(known.read);
+      const key = detailKey(ref, bound), known = cache.get(ref.seq)?.get(key);
+      if (known?.revision !== ref.revision) missing.push({ ref, key }); else if (known.type === 'loading') pending.push(known.read);
     }
     if (missing.length) {
-      const read = request({ type: 'details', refs: missing }).then(result => {
-        if (result.type !== 'details' || result.groups.length !== missing.length || result.groups.some(({ ref }, i) => ref.seq !== missing[i].seq
-          || ref.revision !== missing[i].revision || ref.part !== missing[i].part)) throw Error('Invalid run response');
-        for (const { ref, items } of result.groups) {
-          const parts = cache.get(ref.seq), slot = parts?.get(ref.part);
-          if (slot?.type === 'loading' && slot.read === read) parts?.set(ref.part, { type: 'ready', revision: ref.revision, items });
-        }
+      const read = request({ type: 'details', refs: missing.map(({ ref }) => ref) }).then(result => {
+        if (result.type !== 'details' || result.groups.length !== missing.length || result.groups.some(({ ref }, i) => ref.seq !== missing[i].ref.seq
+          || ref.revision !== missing[i].ref.revision || ref.part !== missing[i].ref.part)) throw Error('Invalid run response');
+        result.groups.forEach(({ ref, steps }, index) => {
+          const { key } = missing[index], parts = cache.get(ref.seq), slot = parts?.get(key);
+          if (slot?.type === 'loading' && slot.read === read) parts?.set(key, { type: 'ready', revision: ref.revision, steps });
+        });
       }).catch(error => {
-        for (const ref of missing) {
-          const parts = cache.get(ref.seq), slot = parts?.get(ref.part);
-          if (slot?.type === 'loading' && slot.read === read) parts?.delete(ref.part);
+        for (const { ref, key } of missing) {
+          const parts = cache.get(ref.seq), slot = parts?.get(key);
+          if (slot?.type === 'loading' && slot.read === read) parts?.delete(key);
         }
         throw error;
       });
-      for (const ref of missing) {
+      for (const { ref, key } of missing) {
         let slots = cache.get(ref.seq);
         if (!slots) cache.set(ref.seq, slots = new Map());
-        slots.set(ref.part, { type: 'loading', revision: ref.revision, read });
+        slots.set(key, { type: 'loading', revision: ref.revision, read });
       }
       pending.push(read);
     }
@@ -183,9 +189,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       order?.at.set(value, at)); orders.set(view, order); } const at = order.at.get(seq); return at === undefined ? undefined : order.seqs[at + 1]; },
     load, readRuns: request, detailScope: () => binding() + scopeKey(bound),
     refCurrent(ref) { const item = store.items.get(ref.seq); return item?.revision === ref.revision && (item.kind === 'work' || item.kind === 'digest'); },
-    details(ref) { const entry = cache.get(ref.seq)?.get(ref.part); return entry?.type === 'ready' && entry.revision === ref.revision
-      ? entry.items : undefined; },
-    show: shown,
+    details(ref) { const entry = cache.get(ref.seq)?.get(detailKey(ref, bound)); return entry?.type === 'ready' && entry.revision === ref.revision
+      ? entry.steps : undefined; },
     annotations: (seq, block) => store.annotations.get(seq)?.get(block),
     ...rowContext(),
     mark(target) {
@@ -227,8 +232,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       observeNext.clear();
     });
   }) : undefined;
-  function shown(item: FullItem): FullItem;
-  function shown(item: WireItem): WireItem;
   function shown(item: WireItem): WireItem {
     return bound.type === 'root' && bound.selection.type === 'topic' ? shownInTopic(item, bound.selection.topic) : item;
   }

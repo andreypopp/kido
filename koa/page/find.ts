@@ -2,9 +2,11 @@ import { sourceKey, visibleText, type Source } from '../runs.ts';
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 export { FOLD } from './markdown.ts';
-import { agentBody, noticeOf, noticeText, sessionFields, stepInfo, stepParts, toolArgs } from './steps.ts';
+import { noticeOf, noticeText, sessionFields, stepsOf } from '../steps.ts';
 import type { TopicId } from '../records.ts';
-import type { WireItem } from '../koa-records.ts';
+import type { NoticeData, Step, WireItem } from '../koa-records.ts';
+
+export const postPrefix = 'post to ';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string; block?: number; notice?: true };
 type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; open?(source: Source): boolean };
@@ -23,59 +25,64 @@ const proseSegments = (context: FindContext, source: string, key: string, folds:
   markdownPlain(source, context.fold, user).map(part => makeSegment(part.text, folds, part.fence ? [key + ':' + part.fence.block + '.' + part.fence.ordinal] : [], lazy));
 const headSegments = (text: string, key: string): Segment[] => { const [first, ...rest] = text.split('\n'); return [...plainSegments(first), ...plainSegments(rest.join('\n'), key)]; };
 
-function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, at: number, context: FindContext, offset = 0): Segment[] {
-  const block = item.blocks[at], index = at + offset, key = sourceKey({ kind: 'block', seq: item.seq, index });
-  if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
-  if (context.open?.({ kind: 'block', seq: item.seq, index })) return [];
-  const owner = ownerOf(context, { kind: 'block', seq: item.seq, index });
-  const run = 'run:' + sourceKey(owner), folds = [run, key];
-  const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step, context.topicName);
-  if (block.type === 'tool' && block.agent) return [...plainSegments(info.label, run), ...proseSegments(context, agentBody(block.agent), key, folds)];
-  const thinking = block.type === 'thinking' && !block.redacted;
-  const labels = [...block.type === 'tool' && (block.name === 'bash' || info.labelClass === 'path') ? plainSegments(block.name, run) : [], ...plainSegments(info.label, run), ...thinking ? [] : plainSegments(info.detail, run)];
-  if (block.type === 'output') return [...plainSegments(info.label, run), ...proseSegments(context, block.text, key, folds, false, key)];
-  if (thinking && block.type === 'thinking') return [...labels, ...proseSegments(context, block.text, key, folds, false, key)];
-  return [...labels, ...stepParts(step, info, context.cwd, false).flatMap(part => part.kind === 'notice' ? [] : part.kind === 'prose' ? proseSegments(context, part.text, key + ':post', folds) : plainSegments(part.text, ...folds))];
+function noticeSegments(notice: NoticeData, context: FindContext): Segment[] {
+  const content = notice.content;
+  if (content.type === 'markdown') {
+    const [head, ...rest] = content.text.split(/\r\n?|\n/);
+    return [...plainSegments(markdownLine(head)), ...proseSegments(context, rest.join('\n'), notice.key, [notice.key])];
+  }
+  const segments = headSegments(content.type === 'summary' ? content.text : noticeText(notice), notice.key);
+  if (content.type === 'command' && content.result.type === 'session') segments.push(...sessionFields(content.result).flatMap(([name, value]) =>
+    plainSegments(name + ' ' + value, notice.key)));
+  return segments;
 }
 
-export function findSegments(item: WireItem, context: FindContext, offset = 0): Segment[] {
+export function stepSegments(step: Step, context: FindContext, operation: 'find' | 'copy' = 'find'): Segment[] {
+  const { key, source, post, label, name, agent, body, detail } = step;
+  const run = 'run:' + sourceKey(ownerOf(context, source)), folds = [run, key];
+  const parts = step.parts.flatMap(part => {
+    switch (part.kind) {
+      case 'notice': return operation === 'copy' && part.row.name === 'error'
+        ? plainSegments(noticeText(part.row)) : noticeSegments(part.row, context).map(segment =>
+          ({ ...segment, folds: [run, ...segment.folds.map(() => key)] }));
+      case 'agent': return proseSegments(context, part.text, key, folds);
+      case 'prose': return proseSegments(context, part.text, key + ':post', folds);
+      case 'cwd': return plainSegments('cwd ' + context.cwd, ...folds);
+      case 'log': return plainSegments('log: ' + part.job.log, ...folds);
+      default: return plainSegments(part.text, ...folds);
+    }
+  });
+  const title = post ? postPrefix + (post.type === 'name' ? post.name : context.topicName(post.topic)) : label;
+  return [...step.kind === 'notice' ? [] : [
+    ...name ? plainSegments(name, run) : [],
+    ...plainSegments(title, run),
+    ...agent || body ? [] : plainSegments(detail, run),
+  ], ...body ? proseSegments(context, body.text, key, folds, false, key) : parts].map(segment => ({ ...segment, step: key }));
+}
+
+function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: number, context: FindContext, operation?: 'copy'): Segment[] {
+  const block = item.blocks[index], source: Source = { kind: 'block', seq: item.seq, index };
+  if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, sourceKey(source), []).map(segment =>
+    ({ ...segment, block: index })) : [];
+  return context.open?.(source) ? [] : stepsOf(() => item, [source]).flatMap(step => stepSegments(step, context, operation));
+}
+
+export function findSegments(item: WireItem, context: FindContext): Segment[] {
   if (item.kind === 'digest') return [];
   const source: Source = { kind: 'item', seq: item.seq }, open = context.open?.(source), itemOwner = context.owners.get(sourceKey(source));
   if (open && item.kind !== 'assistant') return [];
-  const notice = open || item.kind === 'work' && itemOwner ? undefined : noticeOf(item), owner = notice && itemOwner;
-  let noticeSegments: Segment[] = [];
-  if (notice) {
-    const content = notice.content;
-    if (content.type === 'markdown') {
-      const [head, ...rest] = content.text.split(/\r\n?|\n/);
-      noticeSegments = [...plainSegments(markdownLine(head)), ...proseSegments(context, rest.join('\n'), notice.key, [notice.key])];
-    } else noticeSegments = headSegments(content.type === 'summary' ? content.text : noticeText(notice), notice.key);
-    if (content.type === 'command' && content.result.type === 'session') noticeSegments.push(...sessionFields(content.result).flatMap(([name, value]) => plainSegments(name + ' ' + value, notice.key)));
-    if (owner) noticeSegments = noticeSegments.map(segment => ({ ...segment, folds: ['run:' + sourceKey(owner), ...segment.folds.map(() => sourceKey({ kind: 'item', seq: item.seq }))], step: sourceKey({ kind: 'item', seq: item.seq }) }));
-    if (!owner) noticeSegments = noticeSegments.map(segment => ({ ...segment, notice: true }));
-    if (item.kind !== 'assistant' && item.kind !== 'work') return noticeSegments;
-  }
+  const notice = open || item.kind === 'work' && itemOwner ? undefined : noticeOf(item);
+  const notices = !notice ? [] : itemOwner ? stepsOf(() => item, [source]).flatMap(step => stepSegments(step, context))
+    : noticeSegments(notice, context).map(segment => ({ ...segment, notice: true as const }));
   switch (item.kind) {
     case 'user': return proseSegments(context, item.text, item.seq + ':user', [], true);
     case 'annotations': case 'retopic': return [];
-    case 'assistant': return [...item.blocks.flatMap((block, at) => {
-      const index = at + offset;
-      return blockSegments(item, at, context, offset).map(segment => block.type === 'text' ? { ...segment, block: index }
-        : { ...segment, step: sourceKey({ kind: 'block', seq: item.seq, index }) });
-    }), ...noticeSegments];
+    case 'assistant': return [...item.blocks.flatMap((_, index) => blockSegments(item, index, context)), ...notices];
     case 'work': return [...(item.role === 'mixed' ? item.parts.flatMap(part => part.type === 'text'
       ? proseSegments(context, part.text, sourceKey({ kind: 'block', seq: item.seq, index: part.index }), []).map(segment => ({ ...segment, block: part.index }))
-      : []) : []), ...noticeSegments];
-    case 'agent': {
-      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(ownerOf(context, { kind: 'item', seq: item.seq }));
-      return [...plainSegments(stepInfo({ kind: 'agent', item, args: {} }).label, run), ...proseSegments(context, agentBody(item), key, [run, key])].map(segment => ({ ...segment, step: key }));
-    }
-    case 'job': {
-      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(ownerOf(context, { kind: 'item', seq: item.seq }));
-      const step = { kind: 'job' as const, item, args: {} }, info = stepInfo(step);
-      return [...plainSegments(info.label, run), ...plainSegments(info.detail, run), ...stepParts(step, info, context.cwd, false).flatMap(part => part.kind === 'notice' ? [] : plainSegments(part.text, run, key))].map(segment => ({ ...segment, step: key }));
-    }
-    case 'notify': case 'command': case 'notice': case 'summary': return noticeSegments;
+      : []) : []), ...notices];
+    case 'agent': case 'job': return stepsOf(() => item, [source]).flatMap(step => stepSegments(step, context));
+    case 'notify': case 'command': case 'notice': case 'summary': return notices;
     case 'bash': return [...plainSegments(item.command), ...plainSegments(item.result.output.text, 'bash:' + item.seq)];
   }
 }
@@ -87,7 +94,7 @@ export function exportParts(item: WireItem, context: FindContext): Pick<Segment,
   if (item.kind !== 'assistant') return findSegments(item, context);
   return [...item.blocks.flatMap<Pick<Segment, 'text' | 'block' | 'step'>>((block, index) => block.type === 'text' && visibleText(block)
     ? [{ text: block.text, block: index }] : block.type === 'text' ? []
-    : blockSegments(item, index, context).map(part => ({ text: part.text, step: item.seq + ':' + index }))),
+    : blockSegments(item, index, context, 'copy').map(part => ({ text: part.text, step: part.step }))),
     ...item.error && !context.open?.({ kind: 'item', seq: item.seq }) ? [{ text: item.error }] : []];
 }
 

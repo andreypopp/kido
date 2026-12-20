@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
 import { bytesUrl, fresh, posted, realFixture } from "./koa-program-fixture.ts";
+import type { RunsReply } from './koa-records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, sendId?: string) => app.call("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
@@ -219,9 +220,10 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   assert.equal(last.summary?.failed, false);
   const response = await app.call('runs', { type: 'details', topic: 'all', epoch: replay.epoch, refs: [{ seq: last.seq, revision: last.revision }] });
   assert.equal(response.status, 200);
-  const { groups } = await response.json();
-  const item = groups[0].items.at(-1);
-  assert.equal(item.stop, 'aborted'); assert.equal(item.error, '');
+  const detail: RunsReply = await response.json(); assert.equal(detail.type, 'details');
+  const steps = detail.groups[0].steps;
+  assert.ok(steps.some(step => step.kind === 'output' && step.body?.text.includes('partial answer')));
+  assert.deepEqual(steps.filter(step => step.kind === 'notice'), []);
   const live = app.records().flatMap(record => record.type === "patch" && record.stop === "aborted" ? [record.error] : record.type === "item" && record.item.kind === "assistant" && record.item.stop === "aborted" ? [record.item.error] : []);
   assert.ok(live.length > 0 && live.every(error => error === ""));
   assert.deepEqual(replay.items.flatMap(item => item.kind === "notify" && item.level === "error" ? [item.text.text] : []), []);

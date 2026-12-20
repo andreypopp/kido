@@ -2,6 +2,7 @@ import { type Digest, type FullItem, type PageRecord, type Ref, type Work } from
 import { expect, next, same, type Scenarios } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';
 import { fixtureTopic } from '../single-topic.ts';
+import { stepsForItem } from '../../steps.ts';
 
 const sessionId = 'lazy-runs', epoch = 'lazy';
 const base = (seq: number) => ({ seq, at: 1794177120000 + seq * 1000, final: true as const, revision: 1 });
@@ -28,13 +29,13 @@ function scenario(dir: string, rows: number) {
     { type: 'details', epoch, sessionId: state.sessionId, view: state.view.id, topic: state.first, refs: [ref] }) });
   const details = (hold: string, seq: number, revision = 1) => {
     const ref = { seq, revision };
-    return expect({ on: on(ref), reply: { hold, json: { type: 'details', epoch, groups: [{ ref, items: [full(seq, revision)] }] } } });
+    return expect({ on: on(ref), reply: { hold, json: { type: 'details', epoch, groups: [{ ref, steps: stepsForItem(full(seq, revision)) }] } } });
   };
   const failed = (hold: string, seq: number) => expect({ on: on({ seq, revision: 1 }), reply: { hold, error: { message: 'Could not load the steps' } } });
   const digestRef = { seq: digest.seq, revision: 1 };
   const summary: FullItem = { ...base(digest.seq), kind: 'summary', source: digest.source, text: digest.lead + '\n\nThe full summary stays available.' };
   const digestRetry = expect({ on: on(digestRef), reply: { hold: 'digest-retry',
-    json: { type: 'details', epoch, groups: [{ ref: digestRef, items: [summary] }] } } });
+    json: { type: 'details', epoch, groups: [{ ref: digestRef, steps: stepsForItem(summary) }] } } });
   return {
     open: [state, { type: 'reset', epoch, more: false, items }] satisfies PageRecord[],
     steps: [failed('run-failed', seq), details('run-retry', seq), next([{ type: 'item', item: work(seq, 'work', 2) }]), details('run-obsolete', seq, 2),

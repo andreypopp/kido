@@ -1,7 +1,7 @@
 import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
   isInput, firstRunPart, runParts, summarize,
   type Source } from '../../runs.ts';
-import { noticeOf } from '../steps.ts';
+import { noticeOf } from '../../steps.ts';
 import { through, type Bash, type Ref, type State, type Summary, type QueuedPrompt, type WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { postTopic } from './unread.ts';

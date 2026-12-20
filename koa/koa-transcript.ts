@@ -855,12 +855,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     }
     return { type: 'details' as const, epoch, groups };
   };
-  const readRuns = (asked: string, refs: readonly Ref[]) => {
-    const result = iterateRuns(asked, refs);
-    return result.type !== 'details' ? result : { ...result, groups: result.groups.map(({ ref, items }) => ({ ref, items: [...items] })) };
-  };
   return {
-    readRuns, iterateRuns, items: (): readonly Item[] => items,
+    iterateRuns, items: (): readonly Item[] => items,
     turnTopicIds,
     turnTopics(): { topic: TopicId; text: string }[] {
       flush();

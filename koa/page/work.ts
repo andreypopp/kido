@@ -1,33 +1,26 @@
-import { stepDuration, stepFailed, type Step } from './transcript/row-run.ts';
-import { liveSource } from '../runs.ts';
-import type { stepInfo } from './steps.ts';
+import type { Step } from '../koa-records.ts';
 import { parseTopicId, type TopicId } from '../records.ts';
 
-type Info = ReturnType<typeof stepInfo>;
 export type WorkStep = { key: string; start: number; name: string; summary: string; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
 export type WorkLine = ({ type: 'turn' | 'command'; topics: readonly { id: TopicId; name: string; colour: string }[] } | { type: 'compaction' }) & { since: number; steps(): readonly WorkStep[] };
 
-export function workStep(step: Step, info: Info, topicLabel: (id: TopicId) => string | undefined): WorkStep {
-  const live = liveSource(step.item, step.kind === 'block' ? { kind: 'block', seq: step.item.seq, index: step.index } : { kind: 'item', seq: step.item.seq });
-  const state: WorkStep['state'] = live ? { type: 'live' } : { type: 'ended', ms: stepDuration(step, !!info.aborted), failed: !!(stepFailed(step)
-    || info.failed) };
-  const start = step.kind === 'block' ? step.block.started ?? step.item.at : step.item.at;
+export function workStep(step: Step, topicLabel: (id: TopicId) => string | undefined): WorkStep {
+  const { time, agent, post, label, detail, live, failed } = step;
+  const state: WorkStep['state'] = live ? { type: 'live' } : { type: 'ended', ms: time.type === 'span' ? time.ms : undefined, failed };
+  const start = time.type === 'span' ? time.start : time.at;
   const named = (name: string, summary: string) => ({ key: step.key, start, name, summary, state });
-  if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to; return named('@' + ref.name, info.detail || info.label); }
-  if (info.post) {
-    const { destination, name } = info.post, id = destination.type === 'name' ? parseTopicId(name) : destination.topic;
-    return named('post', (id && topicLabel(id)) ?? name);
+  if (agent) return named('@' + agent.ref.name, detail || label);
+  if (post) {
+    const id = post.type === 'name' ? parseTopicId(post.name) : post.topic;
+    return named('post', (id && topicLabel(id)) ?? (post.type === 'name' ? post.name : 'New topic'));
   }
-  switch (step.kind) {
-    case 'notice': return live ? named('compacting', '') : named(info.kind, info.label);
-    case 'job': return named('job', step.item.job.name);
-    case 'agent': return named(info.kind, info.label);
-    case 'block': {
-      const block = step.block;
-      if (block.type !== 'tool') return named(block.type, block.type === 'thinking' ? info.detail : '');
-      if (info.summary) return named('job', info.summary.replace(/^job /, ''));
-      if (info.labelClass === 'cmd' || info.labelClass === 'path') return named(block.name, info.label);
-      return named(block.name, info.label === block.name ? '' : info.label.startsWith(block.name + ' ') ? info.label.slice(block.name.length + 1) : info.label);
-    }
+  if (step.job) return named('job', step.job.name);
+  if (step.kind === 'notice') {
+    const part = step.parts.find(part => part.kind === 'notice');
+    return live ? named('compacting', '') : named(part?.row.name ?? step.kind, label);
   }
+  if (!step.tool) return named(step.kind, step.kind === 'thinking' ? detail : '');
+  const tool = step.tool;
+  if (step.labelKind === 'command' || step.labelKind === 'path') return named(tool, label);
+  return named(tool, label === tool ? '' : label.startsWith(tool + ' ') ? label.slice(tool.length + 1) : label);
 }

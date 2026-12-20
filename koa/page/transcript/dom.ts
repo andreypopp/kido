@@ -1,6 +1,6 @@
 import type { Row } from './rows.ts';
 import type { TextMemo } from './row-text.ts';
-import type { FullItem, Ref, RunsReply, RunsOperation, State, WireItem } from '../../koa-records.ts';
+import type { Ref, RunsReply, RunsOperation, State, Step, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 
 export const element = (id: string) => { const found = document.getElementById(id); if (!found) throw Error('Missing element: ' + id); return found; };
@@ -88,10 +88,9 @@ export type Ctx = {
   next(seq: number): number | undefined;
   detailScope(): string;
   refCurrent(ref: Ref): boolean;
-  details(ref: Ref): readonly FullItem[] | undefined;
+  details(ref: Ref): readonly Step[] | undefined;
   load(refs: readonly Ref[]): Promise<void>;
   readRuns(request: Exclude<RunsOperation, { type: 'details' }>): Promise<RunsReply>;
-  show(item: FullItem): FullItem;
   annotations(seq: number, block: number): Extract<WireItem, { kind: 'annotations' }> | undefined;
   folds: Map<string, boolean>;
   fences: Set<string>;

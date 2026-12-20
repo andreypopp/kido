@@ -171,8 +171,8 @@ test('history comes from the whole transcript and omits consecutive duplicates',
 
 function expand(view: ReturnType<typeof transcript>, rows: readonly WireItem[]): FullItem[] {
   const refs = rows.flatMap<Ref>(item => item.kind === 'digest' || item.kind === 'work' && item.role !== 'mixed' ? [{ seq: item.seq, revision: item.revision }] : []);
-  const data = view.readRuns(view.epoch, refs); assert.equal(data.type, 'details');
-  const groups = new Map(data.groups.map(group => [group.ref.seq, group.items]));
+  const data = view.iterateRuns(view.epoch, refs); assert.equal(data.type, 'details');
+  const groups = new Map(data.groups.map(group => [group.ref.seq, [...group.items]]));
   return rows.flatMap(item => item.kind === 'work' || item.kind === 'digest' ? groups.get(item.seq) ?? [] : [item]);
 }
 function readPage(view: ReturnType<typeof transcript>, before = 100, topic?: string) {
@@ -519,6 +519,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   assert.equal(all.more, false);
   assert.deepEqual(all.items.map((item: WireItem) => item.seq), live.map((item: WireItem) => item.seq));
   const stored = expand(view, all.items)[0]; assert.ok(stored.kind === 'assistant');
+  assert.equal(stored.topic, undefined, 'Plain output in the compact range has no topic');
   assert.equal(stored.blocks[1]?.type, 'tool', 'History retains the canonical post_message block');
   assert.equal(shownInTopic(stored, new Set([A])).blocks[1]?.type, 'text');
   assert.equal(shownInTopic(stored, new Set<TopicId>()).blocks[1]?.type, 'tool', 'A hidden destination exposes its retained tool block');
@@ -538,7 +539,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   assert.deepEqual(movedBlock.post, { type: 'topic', topic: B });
   assert.ok(movedLines().some(row => row.type === 'item' && row.item.kind === 'work' && row.item.seq === 0
     && row.item.posts?.some((post: { topic: string }) => post.topic === B)));
-  assert.equal(view.readRuns(view.epoch, [{ seq: 0, revision: rebuilt[0].revision }]).type, 'stale');
+  assert.equal(view.iterateRuns(view.epoch, [{ seq: 0, revision: rebuilt[0].revision }]).type, 'stale');
   const caught = captureFeed(view, record, { epoch: view.epoch, after: 1 })().filter(row => row.type === 'item');
   assert.deepEqual(caught.map(row => [row.item.seq, row.item.kind]), [[0, 'work'], [2, 'retopic']]);
   assert.deepEqual(view.messageAt(1), { type: 'post', call: 'post', at: 2 });
@@ -752,9 +753,9 @@ test('following saved entries seals work and replaces the running compaction wit
   assert.deepEqual(replay.flatMap(row => row.type === 'item' ? [row.item] : []), JSON.parse(JSON.stringify(live.slice(1))));
   assert.deepEqual(replay.at(-1), { type: 'resume', epoch, after: 0 });
   assert.doesNotMatch(JSON.stringify(replay), /Second private body|Private compaction body/);
-  const details = view.readRuns(epoch, live.slice(1).map(({ seq, revision }) => ({ seq, revision })));
+  const details = view.iterateRuns(epoch, live.slice(1).map(({ seq, revision }) => ({ seq, revision })));
   assert.equal(details.type, 'details');
-  assert.match(JSON.stringify(details.groups), /Second private body.*Private compaction body/);
+  assert.match(JSON.stringify(details.groups.flatMap(group => [...group.items])), /Second private body.*Private compaction body/);
   view.rebuild([first, second, compact], 'session');
   assert.deepEqual(rows(), fresh(live));
 });

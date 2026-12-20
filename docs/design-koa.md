@@ -973,6 +973,20 @@ same route counts find matches (`find`) and exports plain text for
 Select All and quote (`copy`), so the host never ships all bodies
 for a miss.
 
+`details` answers with ready steps (`Step` in `koa/koa-records.ts`),
+not items: the host makes them with the same function that the page
+uses for its unsealed work (`koa/steps.ts`), so the page renders a
+loaded run and a live run from one shape. A digest's ref answers one
+notice step. For a request in a topic the host first hides that
+topic's own posts (`shownInTopic`), as the page did; the Inbox and a
+child view hide nothing. Each fact that styles a step is a typed
+field (its kind, label kind, level, failed, aborted, live), never a
+class name, because the phone draws its own look. The facts that
+follow the state and not the item stay with the client: a post's
+topic name and colour, the displayed cwd of a bash step, the agent
+mention and the job's open link. The page keeps the answers by ref;
+only a range whose posts a topic can hide is kept for each topic.
+
 A root transcript also keeps a history index for its epoch
 (`koa/koa-history.ts`, on the weighted ordered tree of
 `koa/seq-index.ts`), so that a history window does not project the
@@ -1114,8 +1128,9 @@ not change.
 
 The grouping is independent of turn boundaries. A report received
 while idle can join the last run. Fold state is
-page-local. `koa/page/steps.ts` supplies labels and detail text to
-both rendering and find, on the page and on the host; the page never
+page-local. `koa/steps.ts` makes the steps, with their labels and
+detail text, for rendering, the work chip and find, on the page and
+on the host; the page never
 parses model-facing message headers to recover agent or job facts.
 Find matches step labels and opens the folded run; copy takes the
 steps from the model, never the run line. A folded run has no step

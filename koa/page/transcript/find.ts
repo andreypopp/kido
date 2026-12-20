@@ -1,5 +1,5 @@
-import { exportParts, findSegments, lowered, matchesIn, type Segment } from '../find.ts';
-import { runParts, sourceKey, type Source } from '../../runs.ts';
+import { exportParts, findSegments, lowered, matchesIn, stepSegments, type Segment } from '../find.ts';
+import { sourceKey, type Source } from '../../runs.ts';
 import type { Ref, WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD, markdownPlain } from '../markdown.ts';
@@ -126,16 +126,11 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
   }
   const references = (view: Transcript['view']): Referenced[] => view.rows.flatMap((row, at) =>
     row.kind === 'run' ? row.refs.map(ref => ({ row, ref, at })) : []);
-  const detailSegments = ({ row, ref }: Referenced) => (transcript.ctx.details(ref) ?? []).flatMap(raw => {
-    const item = transcript.ctx.show(raw), ctx = context();
-    const offset = ref.part ?? 0;
-    const owners = new Map(runParts(item).flatMap(part => {
-      if (part.kind === 'boundary') return [];
-      const source = part.source;
-      return [[sourceKey(source.kind === 'block' ? { ...source, index: source.index + offset } : source), row.owner]];
-    }));
-    return findSegments(item, { ...ctx, owners, open: undefined }, offset);
-  });
+  const detailSegments = ({ row, ref }: Referenced) => {
+    const steps = transcript.ctx.details(ref) ?? [], owners = new Map(steps.map(step => [step.key, row.owner]));
+    const ctx = { ...context(), owners };
+    return steps.flatMap(step => stepSegments(step, ctx));
+  };
   const joined = (parts: readonly { seq?: number; text: string }[]) => parts.map((part, at) =>
     (at === 0 ? '' : part.seq !== undefined && part.seq === parts[at - 1].seq ? '\n' : '\n\n') + part.text).join('');
   const counts = new Map<string, number>();
@@ -233,8 +228,9 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       const view = transcript.view, referenced = references(view).filter(({ ref, at }) => {
         const details = transcript.ctx.details(ref);
         if (!details) return true;
-        for (const raw of details) for (const part of exportParts(transcript.ctx.show(raw), { ...context(), open: undefined })) {
-          if (part.text) parts.push({ seq: raw.seq, text: part.text, at });
+        const ctx = context();
+        for (const step of details) for (const part of stepSegments(step, ctx, 'copy')) {
+          if (part.text) parts.push({ seq: step.source.seq, text: part.text, at });
         }
         return false;
       }), binding = transcript.ctx.detailScope();

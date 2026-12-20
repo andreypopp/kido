@@ -34,7 +34,8 @@ import { coveredHistory, createTranscriptHistory, extendHistory, historyCoverage
 import { element, firstTextBox, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
-import { entries, stepsOf, rescopeImages } from './transcript/row-run.ts';
+import { rescopeImages } from './transcript/row-run.ts';
+import { stepsOf } from '../steps.ts';
 import { workStep } from './work.ts';
 import { mountWork } from './work-view.tsx';
 import { liveSource, mergePostBuckets } from '../runs.ts';
@@ -412,7 +413,7 @@ function renderWork() {
   const commandTopic = running[0]?.topic;
   const ids = state.view.type === 'root' && 'topics' in state ? state.turn ? state.turn.topics : commandTopic ? [commandTopic] : [] : [];
   const timing = { since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps() {
-    const steps = entries(transcript.ctx, stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
+    const steps = stepsOf(seq => transcript.store.items.get(seq), open?.steps ?? []).map(step => workStep(step, topicLabel));
     for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
     return steps.sort((a, b) => a.start - b.start);
   } };

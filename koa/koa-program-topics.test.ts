@@ -242,8 +242,21 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
     const refs = page.items.flatMap(item => item.kind === 'work' ? [{ seq: item.seq, revision: item.revision }] : []);
     const detail = await app.call('runs', { type: 'details', topic, epoch: page.epoch, refs });
     assert.equal(detail.status, 200);
-    assert.match(JSON.stringify(await detail.json()), /"type":"output"/);
+    const body: RunsReply = await detail.json(); assert.equal(body.type, 'details');
+    assert.ok(body.groups.some(group => group.steps.some(step => step.kind === 'output')));
   }
+  await t.test('run details hide a post call only in its destination topic', async () => {
+    const page = await fetchItems(app, existing);
+    const refs = page.items.flatMap(item => item.kind === 'work' ? [{ seq: item.seq, revision: item.revision }] : []);
+    for (const [topic, expected] of [[existing, []], [other.id, ['Answer A']]] as const) {
+      const response = await app.call('runs', { type: 'details', topic, epoch: page.epoch, refs });
+      assert.equal(response.status, 200);
+      const body: RunsReply = await response.json(); assert.equal(body.type, 'details');
+      const posts = body.groups.flatMap(group => group.steps.flatMap(step => step.kind === 'post' && step.post?.type === 'topic'
+        && step.post.topic === existing ? step.parts.flatMap(part => part.kind === 'prose' ? [part.text] : []) : []));
+      assert.deepEqual(posts, expected);
+    }
+  });
   const entries = branch(app);
   assert.equal(entries.filter(entry => entry.type === 'custom' && entry.customType === MESSAGE && JSON.stringify(entry.data).includes('post')).length, 2);
   const context = JSON.stringify(app.provider.requests.at(-1)?.body.messages);
@@ -323,7 +336,9 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   assert.doesNotMatch(JSON.stringify(other), /B failed/);
   const detail = await app.call('runs', { type: 'details', topic: B, epoch: other.epoch, refs: [{ seq: failed.seq, revision: failed.revision }] });
   assert.equal(detail.status, 200);
-  assert.match(JSON.stringify(await detail.json()), /"error":"B failed"/);
+  const body: RunsReply = await detail.json(); assert.equal(body.type, 'details');
+  assert.deepEqual(body.groups.flatMap(group => group.steps.flatMap(step => step.kind === 'notice' ? step.parts.flatMap(part =>
+    part.kind === 'notice' && part.row.name === 'error' ? [[step.level, part.row.content]] : []) : [])), [['error', { type: 'text', text: 'B failed' }]]);
 });
 
 test('topic routes name, archive, move and merge record changes and publish state', async t => {
@@ -454,8 +469,7 @@ test('a move updates each message label in the next model request', async t => {
   const response = await app.call('runs', { type: 'details', topic: 'all', epoch: all.epoch, refs });
   assert.equal(response.status, 200);
   const detail: RunsReply = await response.json(); assert.equal(detail.type, 'details');
-  const replies = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'assistant' && !item.topic
-    ? item.blocks.flatMap(block => block.type === 'output' ? [block.text] : []) : []));
+  const replies = detail.groups.flatMap(group => group.steps.flatMap(step => step.kind === 'output' && step.body ? [step.body.text] : []));
   assert.deepEqual(replies, ['first answer', 'target answer']);
   assert.deepEqual(app.provider.violations, []);
   await finished(app, 'next', B);

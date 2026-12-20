@@ -1,9 +1,7 @@
-import { markdownLine } from '../markdown-line.ts';
-import type { TopicId } from '../records.ts';
-import { failedJob } from '../runs.ts';
-import type { AgentCall, Block, WireAssistant, WireItem } from '../koa-records.ts';
+import { markdownLine } from './markdown-line.ts';
+import { failedBlock, failedJob, liveSource, runParts, sourceKey, type Source } from './runs.ts';
+import { pathArg, toolArgs, type AgentCall, type Block, type NoticeData, type Step, type StepLabel, type StepPart, type WireAssistant, type WireItem } from './koa-records.ts';
 
-export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
 export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
   switch (item.kind) {
@@ -36,35 +34,22 @@ export function noticeText(row: NoticeData): string {
     }
   }
 }
-export type StepInput =
+type StepInput =
   | { kind: 'notice'; item: WireItem; row: NoticeData }
-  | { kind: 'block'; block: Exclude<Block, { type: 'text' }>; item: WireAssistant; index: number }
+  | { kind: 'block'; block: Exclude<Block, { type: 'text' }>; item: WireAssistant }
   | { kind: 'agent'; item: Extract<WireItem, { kind: 'agent' }> }
   | { kind: 'job'; item: Extract<WireItem, { kind: 'job' }> };
-export type AgentCard = AgentCall | Extract<WireItem, { kind: 'agent' }>;
-export type Part =
-  | { kind: 'notice'; row: NoticeData }
-  | { kind: 'redacted' | 'command' | 'cwd' | 'cut'; text: string }
-  | { kind: 'head'; text: string }
-  | { kind: 'diff'; text: string; mark: string; change: 'ctx' | 'del' | 'add' }
-  | { kind: 'log'; job: Extract<Block, { type: 'tool' }>['job'] & object; text: string }
-  | { kind: 'result'; text: string; note: boolean }
-  | { kind: 'agent' | 'prose'; text: string }
-  | { kind: 'job'; job: Extract<WireItem, { kind: 'job' }>['job']; text: string; facts: string };
+type AgentCard = AgentCall | Extract<WireItem, { kind: 'agent' }>;
 
-export function toolArgs(block: Extract<Block, { type: 'tool' }>): Record<string, unknown> {
-  try { const value = JSON.parse(block.args.text); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
-  catch { return {}; }
-}
-export function stepInfo(step: StepInput & { args: Record<string, unknown> }, topicName: (id: TopicId) => string = () => 'New topic') {
-  if (step.kind === 'notice') return { label: markdownLine(noticeText(step.row).split(/\r\n?|\n/)[0]), labelClass: 'notice' + (step.row.level ? ' ' + step.row.level : ''), detail: '', kind: step.row.name, failed: step.row.level === 'error' };
+function stepInfo(step: StepInput & { args: Record<string, unknown> }) {
+  if (step.kind === 'notice') return { label: markdownLine(noticeText(step.row).split(/\r\n?|\n/)[0]), labelKind: 'notice' as const, detail: '', failed: step.row.level === 'error' };
   const card = step.kind === 'agent' ? step.item : step.kind === 'block' && step.block.type === 'tool' ? step.block.agent : undefined;
   if (card) {
     const inbound = card.direction === 'in', ref = inbound ? card.from : card.to;
     let phrase: string = inbound ? card.inbound.form : card.call.tool === 'spawn' ? 'task' : card.call.mode === 'interrupt-and-steer' ? 'interrupt' : card.call.mode;
     if (card.direction === 'out' && card.outcome?.ok === false) phrase = card.call.tool === 'spawn' ? 'refused' : card.outcome.failure === 'refused' || card.outcome.failure === 'gone' ? card.outcome.failure : card.outcome.message;
     const direction = inbound ? 'from' : 'to';
-    return { label: phrase + ' ' + direction + ' @' + ref.name, labelClass: 'agent-name', detail: markdownLine(agentBody(card)), kind: direction + ':' + (ref.session ?? ref.name), summary: direction + ' @' + ref.name, card };
+    return { label: phrase + ' ' + direction + ' @' + ref.name, labelKind: 'agent' as const, detail: markdownLine(agentBody(card)), card };
   }
   if (step.kind === 'job') {
     const { job, event } = step.item;
@@ -77,43 +62,43 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }, to
       case 'stopped': detail = 'stopped'; break;
       case 'timeout': detail = 'timeout ' + event.end.seconds + 's'; break;
     }
-    return { label: 'job ' + job.name, labelClass: 'job-name', detail, kind: 'job:' + job.id, summary: 'job ' + job.name, failed: failedJob(step.item) };
+    return { label: 'job ' + job.name, labelKind: 'job' as const, detail, job, failed: failedJob(step.item) };
   }
   if (step.kind !== 'block') throw Error('Missing agent step');
   const { block, item } = step;
-  if (block.type === 'output') return { label: 'output', labelClass: 'name', detail: '', kind: 'output' };
+  if (block.type === 'output') return { label: 'output', labelKind: 'name' as const, detail: '' };
   if (block.type === 'thinking') {
     const first = block.text.indexOf('\n');
     const second = first < 0 ? -1 : block.text.indexOf('\n', first + 1);
-    return { label: 'thinking', labelClass: 'name', detail: block.redacted ? 'redacted' : markdownLine(second < 0 ? block.text : block.text.slice(0, second)), kind: 'thinking' };
+    return { label: 'thinking', labelKind: 'name' as const, detail: block.redacted ? 'redacted' : markdownLine(second < 0 ? block.text : block.text.slice(0, second)) };
   }
-  if (block.post) { const name = block.post.type === 'topic' ? topicName(block.post.topic) : block.post.name, prefix = 'post to '; return { label: prefix + name, post: { prefix, name, destination: block.post }, labelClass: 'post-step', detail: '', kind: 'post:' + (block.post.type === 'topic' ? block.post.topic : name) }; }
+  if (block.post) return { label: '', labelKind: 'post' as const, detail: '' };
   const values = step.args;
-  const kind = block.name;
-  if (block.name === 'async_bash' && block.job && block.state.type === 'done' && !block.state.error) return { label: 'job ' + block.job.name, labelClass: 'job-name', detail: 'started', kind: 'job:' + block.job.id, summary: 'job ' + block.job.name };
+  if (block.name === 'async_bash' && block.job && block.state.type === 'done' && !block.state.error) return { label: 'job ' + block.job.name, labelKind: 'job' as const, detail: 'started', job: block.job };
   const first = Object.values(values)[0];
-  const labelClass = block.name === 'bash' ? 'cmd' : ['read', 'edit', 'write'].includes(block.name) ? 'path' : '';
-  const label = labelClass === 'cmd' ? values.command : labelClass === 'path' ? values.path : block.name + (first === undefined ? '' : ' ' + (typeof first === 'string' ? first : JSON.stringify(first)));
+  const labelKind: StepLabel = block.name === 'bash' ? 'command' : ['read', 'edit', 'write'].includes(block.name) ? 'path' : 'plain';
+  const label = labelKind === 'command' ? values.command : labelKind === 'path' ? values.path : block.name + (first === undefined ? '' : ' ' + (typeof first === 'string' ? first : JSON.stringify(first)));
   let detail = '';
   if (block.name === 'read' && 'result' in block.state && block.state.result) {
     const image = block.state.result.images[0];
     detail = image ? image.mimeType.replace(/^image\//, '') + (image.width && image.height ? ' · ' + image.width + '×' + image.height : '') : block.state.result.text.split('\n').length + ' lines';
   }
-  let edit;
+  let edit, delta;
   if (block.name === 'edit' && typeof values.oldText === 'string' && typeof values.newText === 'string') {
     const old = values.oldText.split('\n'), next = values.newText.split('\n');
     let prefix = 0, suffix = 0;
     while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
     while (suffix < old.length - prefix && suffix < next.length - prefix && old[old.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
     edit = { old, next, prefix, suffix };
-    detail = '+' + (next.length - prefix - suffix) + ' −' + (old.length - prefix - suffix);
+    delta = { added: next.length - prefix - suffix, removed: old.length - prefix - suffix };
+    detail = '+' + delta.added + ' −' + delta.removed;
   }
-  return { edit, labelClass, label: typeof label === 'string' ? label : label === undefined ? block.name + (block.state.type === 'pending' && !item.final ? '' : ' ' + block.args.text) : JSON.stringify(label), detail, kind, aborted: item.stop === 'aborted' && block.state.type !== 'done' };
+  return { edit, delta, labelKind, label: typeof label === 'string' ? label : label === undefined ? block.name + (block.state.type === 'pending' && !item.final ? '' : ' ' + block.args.text) : JSON.stringify(label), detail, aborted: item.stop === 'aborted' && block.state.type !== 'done' };
 }
 
-export const agentBody = (card: AgentCard) => card.text.text || (card.direction === 'out' && card.outcome?.ok === false ? card.outcome.message : '');
+const agentBody = (card: AgentCard) => card.text.text || (card.direction === 'out' && card.outcome?.ok === false ? card.outcome.message : '');
 
-export function stepParts(step: StepInput & { args: Record<string, unknown> }, info: ReturnType<typeof stepInfo>, cwd: string, images: boolean): Part[] {
+function stepParts(step: StepInput & { args: Record<string, unknown> }, info: ReturnType<typeof stepInfo>, images: boolean): StepPart[] {
   if (step.kind === 'notice') return [{ kind: 'notice', row: step.row }];
   if (info.card) return [{ kind: 'agent', text: agentBody(info.card) }];
   if (step.kind === 'job') {
@@ -122,24 +107,82 @@ export function stepParts(step: StepInput & { args: Record<string, unknown> }, i
     return [{ kind: 'job', job, text: text.text, facts }];
   }
   if (step.kind !== 'block') return [];
-  const { block } = step, parts: Part[] = [];
-  const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): Part => ({ kind: 'log', job, text: 'log: ' + job.log });
+  const { block } = step, parts: StepPart[] = [];
+  const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): StepPart => ({ kind: 'log', job });
   if (block.type === 'thinking' && block.redacted) parts.push({ kind: 'redacted', text: block.text || 'Redacted thinking' });
   else if (block.type === 'tool') {
     if (block.post) return [...block.state.type === 'done' && block.state.error && block.state.result?.text ? [{ kind: 'result' as const, text: block.state.result.text, note: true }] : [], ...typeof step.args.message === 'string' ? [{ kind: 'prose' as const, text: step.args.message }] : []];
     if (info.edit) {
       const { old, next, prefix, suffix } = info.edit;
       parts.push({ kind: 'head', text: info.label });
-      old.slice(0, prefix).forEach(text => parts.push({ kind: 'diff', text, mark: '', change: 'ctx' }));
-      old.slice(prefix, old.length - suffix).forEach(text => parts.push({ kind: 'diff', text, mark: '−', change: 'del' }));
-      next.slice(prefix, next.length - suffix).forEach(text => parts.push({ kind: 'diff', text, mark: '+', change: 'add' }));
-      if (suffix) old.slice(-suffix).forEach(text => parts.push({ kind: 'diff', text, mark: '', change: 'ctx' }));
+      old.slice(0, prefix).forEach(text => parts.push({ kind: 'diff', text, change: 'ctx' }));
+      old.slice(prefix, old.length - suffix).forEach(text => parts.push({ kind: 'diff', text, change: 'del' }));
+      next.slice(prefix, next.length - suffix).forEach(text => parts.push({ kind: 'diff', text, change: 'add' }));
+      if (suffix) old.slice(-suffix).forEach(text => parts.push({ kind: 'diff', text, change: 'ctx' }));
     } else {
       if (block.name === 'async_bash') { if (typeof step.args.command === 'string') parts.push({ kind: 'command', text: step.args.command }); if (block.job) parts.push(log(block.job)); }
-      else if (block.name === 'bash') { parts.push({ kind: 'cwd', text: 'cwd ' + cwd }); if (block.job) parts.push(log(block.job)); }
+      else if (block.name === 'bash') { parts.push({ kind: 'cwd' }); if (block.job) parts.push(log(block.job)); }
       if ((block.name !== 'async_bash' || !block.job) && 'result' in block.state && block.state.result?.text) parts.push({ kind: 'result', text: block.state.result.text, note: images && block.name === 'read' });
     }
     if ('result' in block.state && block.state.result?.cut) parts.push({ kind: 'cut', text: block.state.result.cut + ' bytes omitted' });
   }
   return parts;
+}
+
+const memo = new WeakMap<WireItem | Block, { step: Step; at: number; stop?: string; endedAt?: number }>();
+
+export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: readonly Source[], offset = 0): Step[] {
+  return sources.flatMap((source): Step[] => {
+    const item = lookup(source.seq);
+    if (!item) return [];
+    const candidate = source.kind === 'block' && item.kind === 'assistant' ? item.blocks[source.index] : undefined;
+    const identity = candidate ?? item;
+    const address = source.kind === 'block' && offset ? { ...source, index: source.index + offset } : source;
+    const key = sourceKey(address), stop = item.kind === 'assistant' ? item.stop : undefined, endedAt = item.kind === 'assistant' ? item.ended : undefined;
+    const previous = memo.get(identity);
+    if (previous?.step.key === key && previous.step.final === item.final && previous.at === item.at
+      && previous.stop === stop && previous.endedAt === endedAt) return [previous.step];
+    let input: StepInput;
+    if (source.kind === 'block') {
+      if (item.kind !== 'assistant') return [];
+      const block = candidate;
+      if (!block || block.type === 'text') return [];
+      input = { kind: 'block', block, item };
+    } else if (item.kind === 'agent' || item.kind === 'job') input = item.kind === 'agent' ? { kind: 'agent', item } : { kind: 'job', item };
+    else {
+      const row = noticeOf(item);
+      if (!row) return [];
+      input = { kind: 'notice', item, row };
+    }
+    const block = input.kind === 'block' ? input.block : undefined;
+    const tool = block?.type === 'tool' ? block : undefined;
+    const value = { ...input, args: tool ? toolArgs(tool) : {} };
+    const info = stepInfo(value), card = info.card;
+    const agent: Step['agent'] = card?.direction === 'in'
+      ? { direction: 'in', ref: card.from, relation: 'relation' in card.inbound ? card.inbound.relation : undefined }
+      : card && { direction: 'out', ref: card.to };
+    const images = tool && 'result' in tool.state ? tool.state.result?.images ?? [] : [];
+    const ended = block?.ended ?? (info.aborted && input.kind === 'block' ? input.item.ended : undefined);
+    const ms = tool?.durationMs ?? (block?.started !== undefined && ended !== undefined ? ended - block.started : undefined);
+    const step: Step = {
+      key, source: address,
+      kind: agent ? 'agent' : tool?.post ? 'post' : block?.type ?? (input.kind === 'block' ? 'tool' : input.kind),
+      tool: tool?.name,
+      name: tool && !agent && (info.labelKind === 'command' || info.labelKind === 'path') ? tool.name : undefined,
+      label: info.label, labelKind: info.labelKind, level: input.kind === 'notice' ? input.row.level : undefined,
+      detail: info.detail, delta: info.delta, job: info.job,
+      failed: !!(info.failed || block && failedBlock(block)), aborted: !!info.aborted, live: liveSource(item, source),
+      time: block ? { type: 'span', start: block.started ?? item.at, ms } : { type: 'at', at: item.at },
+      final: item.final, post: tool?.post, agent, file: !!pathArg(block, value.args), images, large: !!images.length && tool?.name === 'read',
+      body: block?.type === 'output' || block?.type === 'thinking' && !block.redacted
+        ? { text: block.text, style: block.type === 'output' ? 'output' : 'plain' } : undefined,
+      parts: stepParts(value, info, images.length > 0),
+    };
+    memo.set(identity, { step, at: item.at, stop, endedAt });
+    return [step];
+  });
+}
+
+export function stepsForItem(item: WireItem, offset = 0): Step[] {
+  return stepsOf(() => item, runParts(item).flatMap(part => part.kind === 'boundary' ? [] : [part.source]), offset);
 }

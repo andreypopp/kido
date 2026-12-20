@@ -602,8 +602,10 @@ test('two jobs and a child arriving together each arrive once with their explici
     const hydrated = await app.call('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
     assert.equal(hydrated.status, 200);
     const detail: RunsReply = await hydrated.json(); assert.equal(detail.type, 'details');
-    const notices = detail.groups.flatMap(group => group.items.flatMap(item => item.kind === 'agent' && item.inbound.form === 'report'
-      ? [[item.from.name, item.topic]] : item.kind === 'job' && item.event.type === 'ended' ? [[item.job.name, item.topic]] : []));
+    const topics = new Map(items.flatMap(item => item.kind === 'work' && 'topic' in item ? [[item.seq, item.topic]] : []));
+    const notices = detail.groups.flatMap(group => group.steps.flatMap(step => step.kind === 'agent' && step.agent?.direction === 'in'
+      && step.label.startsWith('report from @') ? [[step.agent.ref.name, topics.get(group.ref.seq)]]
+      : step.kind === 'job' && step.job && !step.detail.endsWith(' lines') ? [[step.job.name, topics.get(group.ref.seq)]] : []));
     assert.deepEqual(notices.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
   } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); app.provider.release('notice3'); }
 });

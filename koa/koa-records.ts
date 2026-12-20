@@ -1,5 +1,6 @@
 import type { components } from "../webview/ko-api.d.ts";
-import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId } from "./records.ts";
+import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, Relation, TopicId } from "./records.ts";
+import type { Source } from './runs.ts';
 
 export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
 export type Topic = { id: TopicId; record?: string; name?: string; archived: boolean; at?: number; colour: Colour };
@@ -38,7 +39,8 @@ export type ImageRef = { id: string; revision: number; mimeType: string; bytes: 
 export type AgentCall = { direction: "out"; to: AgentRef; text: Text; call: { tool: "spawn"; model?: string; fork: boolean; runtime?: string } | { tool: "message"; mode: "message" | "steer" | "interrupt-and-steer" }; outcome?: AgentOutcome };
 type ToolResult = Text & { images: ImageRef[] };
 type ToolState = { type: "pending" } | { type: "running"; result?: ToolResult } | { type: "done"; result: ToolResult; error: boolean } | { type: "not_run" };
-export type Block = ((({ type: "text" } | { type: "output" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; post?: { type: 'topic'; topic: TopicId } | { type: 'name'; name: string }; agent?: AgentCall; job?: JobRef });
+export type PostTarget = { type: 'topic'; topic: TopicId } | { type: 'name'; name: string };
+export type Block = ((({ type: "text" } | { type: "output" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; post?: PostTarget; agent?: AgentCall; job?: JobRef });
 export type Annotation = { type: "question"; range: [number, number] } & ({ kind: "choice"; options: [number, number][] } | { kind: "yes_no" } | { kind: "open" });
 export type Item = { seq: number; revision: number; at: number; final: boolean; sendId?: string } & (
   { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
@@ -63,11 +65,37 @@ export type Work = Header & { kind: 'work'; id: number; through: number } & (
   | { role: 'mixed'; parts: ({ type: 'text'; index: number; text: string } | { type: 'work'; index: number; summary: Summary })[]; error?: string; ended?: number }
 );
 export type Digest = Header & { kind: 'digest'; source: 'branch' | 'compaction'; lead: string; sendId?: string };
+export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: CommandResult } };
+export type StepLabel = 'name' | 'command' | 'path' | 'plain' | 'agent' | 'job' | 'post' | 'notice';
+export type StepPart =
+  | { kind: 'notice'; row: NoticeData }
+  | { kind: 'redacted' | 'command' | 'cut' | 'head' | 'agent' | 'prose'; text: string }
+  | { kind: 'cwd' }
+  | { kind: 'diff'; text: string; change: 'ctx' | 'del' | 'add' }
+  | { kind: 'log'; job: JobRef }
+  | { kind: 'result'; text: string; note: boolean }
+  | { kind: 'job'; job: JobRef; text: string; facts: string };
+export type Step = {
+  key: string; source: Source;
+  kind: 'thinking' | 'output' | 'tool' | 'post' | 'agent' | 'job' | 'notice';
+  tool?: string; name?: string;
+  label: string; labelKind: StepLabel; level?: 'warning' | 'error';
+  detail: string; delta?: { added: number; removed: number };
+  failed: boolean; aborted: boolean; live: boolean;
+  time: { type: 'at'; at: number } | { type: 'span'; start: number; ms?: number };
+  final: boolean;
+  post?: PostTarget;
+  job?: JobRef;
+  agent?: { direction: 'in' | 'out'; ref: AgentRef; relation?: Relation };
+  file: boolean; images: ImageRef[]; large: boolean;
+  body?: { text: string; style: 'output' | 'plain' };
+  parts: StepPart[];
+};
 export type Ref = { seq: number; revision: number; part?: number };
 export type RunsOperation = { refs: Ref[] } & ({ type: 'details' } | { type: 'find'; query: string } | { type: 'copy' });
 export type RunsRequest = RunsOperation & { sessionId: string | undefined; view?: string; epoch: string; topic?: TopicId | 'all' };
 export type RunsReply = { epoch: string } & (
-  | { type: 'details'; groups: { ref: Ref; items: FullItem[] }[] }
+  | { type: 'details'; groups: { ref: Ref; steps: Step[] }[] }
   | { type: 'find'; counts: number[] }
   | { type: 'copy'; groups: { seq: number; text: string }[][] }
 );
@@ -95,9 +123,15 @@ export type RootState = StateData & { view: Extract<View, { type: 'root' }>; tur
 type OtherState = StateData & { view: Exclude<View, { type: 'root' }> };
 export type State = RootState | OtherState;
 export type StateDraft = (Omit<RootState, 'turn'> & Pick<StateData, 'turn'>) | OtherState;
-export function pathArg(block: Block | undefined): string | undefined {
-  if (block?.type !== "tool" || !["read", "edit", "write"].includes(block.name)) return;
-  try { const value = JSON.parse(block.args.text); return value && typeof value.path === "string" && value.path && !/[\p{Cc}]/u.test(value.path) ? value.path : undefined; } catch { return; }
+export function toolArgs(block: Extract<Block, { type: 'tool' }>): Record<string, unknown> {
+  try { const value = JSON.parse(block.args.text); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
+  catch { return {}; }
+}
+
+export function pathArg(block: Block | undefined, args?: Record<string, unknown>): string | undefined {
+  if (block?.type !== 'tool' || !['read', 'edit', 'write'].includes(block.name)) return;
+  const { path } = args ?? toolArgs(block);
+  return typeof path === 'string' && path && !/[\p{Cc}]/u.test(path) ? path : undefined;
 }
 
 export type Patch = { type: "patch"; seq: number; baseRevision: number; revision: number; blocks: ({ index: number; block: Block } | { index: number; suffix: string })[]; final: boolean; stop: string; error: string; ended?: number };

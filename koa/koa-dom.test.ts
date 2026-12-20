@@ -31,7 +31,8 @@ import { displayPath, pathToken } from './path-token.ts';
 import { keys, setKey } from './seq-index.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
-import { ATTACHMENT_LIMITS, pathArg, newestActivityFirst, newestTopic, through } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, pathArg, toolArgs, newestActivityFirst, newestTopic, through, type FullItem } from "./koa-records.ts";
+import { stepsForItem } from './steps.ts';
 import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
@@ -1059,7 +1060,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (_path?: string): Promise<unknown> => ({}) };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -1093,11 +1094,11 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,mergePostBuckets})', context));
-  const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(stepsSource + '\n({stepInfo,stepParts,toolArgs,agentBody,noticeOf,noticeText,sessionFields})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,liveSource,mergePostBuckets})', context));
+  const stepsSource = pageSource('steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  Object.assign(context, runInNewContext(stepsSource + '\n({stepsOf,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export \{[^}]*\} from .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, { FOLD, markdownPlain, through, queueMicrotask, keys, setKey },  runInNewContext(findSource + '\n({findSegments,matchesIn,exportParts,lowered,exportText:(item,ctx)=>exportParts(item,ctx).map(part=>part.text).join("\\n")})', context));
+  Object.assign(context, { FOLD, markdownPlain, through, queueMicrotask, keys, setKey },  runInNewContext(findSource + '\n({findSegments,matchesIn,exportParts,stepSegments,postPrefix,lowered,exportText:(item,ctx)=>exportParts(item,ctx).map(part=>part.text).join("\\n")})', context));
   {
     const moduleSource = pageSource('page/transcript-history.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
     const debugSource = moduleSource.replace('return {\n    get more()', `return { debug: {
@@ -1141,7 +1142,13 @@ function orderOf() { return [...transcript.view.items.keys()]; }
 function replyEl(topic) { return transcript.rowEl('reply:' + topic)?.firstElementChild; }
 function focusReply(first) { replyEl(first).onmousedown({ preventDefault() {} }); }
 function replyText(first) { const field = replyEl(first); if (!field) return undefined; if (field.contains(inlineHost)) return inline.text(); const rest = field.querySelector('.ko-reply-rest'); return !rest || rest.classList.contains('ko-reply-empty') ? '' : rest.textContent; }
-function run(steps, open = true) { const key = 'run:' + steps[0].key; const sources = steps.map(step => step.kind==='block'?{kind:'block',seq:step.item.seq,index:step.index}:{kind:'item',seq:step.item.seq});const rows=new Map(steps.map(step=>[step.item.seq,step.kind==='block'?{...step.item,kind:'assistant'}:step.item]));const summary=summarize(seq=>rows.get(seq),sources);const patch=()=>made.patch(summary,()=>steps,false);transcript.ctx.folds.set(key,open);const made=runView(transcript.ctx,key,patch,()=>[]);patch();return made.view; }
+function fixtureStep(step) {
+  const item = step.kind === 'block' ? {...step.item, kind:'assistant', blocks:[step.block]} : step.item;
+  const source = step.kind === 'block' ? {kind:'block',seq:item.seq,index:0} : {kind:'item',seq:item.seq};
+  const [detail] = stepsOf(() => item, [source], step.index);
+  return {...detail, key:step.key ?? detail.key};
+}
+function run(steps, open = true) { const key = 'run:' + steps[0].key; const sources = steps.map(step => step.kind==='block'?{kind:'block',seq:step.item.seq,index:step.index}:{kind:'item',seq:step.item.seq});const rows=new Map(steps.map(step=>[step.item.seq,step.kind==='block'?{...step.item,kind:'assistant'}:step.item]));const summary=summarize(seq=>rows.get(seq),sources);const patch=()=>made.patch(summary,()=>steps.map(fixtureStep),false);transcript.ctx.folds.set(key,open);const made=runView(transcript.ctx,key,patch,()=>[]);patch();return made.view; }
 const editor=bottomEditor;
 const topicHost=createTopicHost();
 const stateRecord=applyState;applyState=(record,...args)=>{if(record.view.type==='root')topicHost.accept({...record,type:'state'});stateRecord(record,...args)};
@@ -3734,7 +3741,7 @@ test('thinking Markdown renders only on expand and stays current across streamin
     put({seq:0,revision:0,at:1,kind:'assistant',final:false,blocks:[{type:'thinking',text:'**Plan**\\n\\n- Use \`code\`'}]});
     if (transcript.ctx.texts.has('0:0')) throw Error('Collapsed thinking rendered');
     const item=transcript.store.items.get(0);
-    if (stepInfo({kind:'block',index:0,block:item.blocks[0],item,args:{}}).detail!=='Plan') throw Error('Markdown syntax in summary');
+    if (fixtureStep({kind:'block',index:0,block:item.blocks[0],item}).detail!=='Plan') throw Error('Markdown syntax in summary');
     const view=openRun(runAt(0));
     const step=view.children[1].children[0];
     if (step.children[1].children.length) throw Error('Collapsed details have children');
@@ -3764,7 +3771,7 @@ test('redacted thinking stays plain text when expanded', async () => {
     transcript.ctx.folds.set('0:0',true);
     const view=run([{kind:'block',block,item,index:0,key:'0:0'}]);
     const detail=view.children[1].children[0].children[1].children[0];
-    return detail.className==='think redacted'&&detail.textContent===(text||'Redacted thinking')&&detail.children.length===0&&stepInfo({kind:'block',index:0,block,item,args:{}}).detail==='redacted';
+    return detail.className==='think redacted'&&detail.textContent===(text||'Redacted thinking')&&detail.children.length===0&&fixtureStep({kind:'block',index:0,block,item}).detail==='redacted';
   })`), true);
 });
 
@@ -3792,11 +3799,11 @@ test("a pending tool shows its name until its label arguments arrive", async () 
   assert.deepEqual(Array.from(labels), ['bashbash', 'bashmake verify']);
   assert.equal(app.run(`['bash','read','edit','write','custom'].every(name=>{
     const block={type:'tool',name,args:{text:'{}'},state:{type:'pending'}};
-    return stepInfo({kind:'block',index:0,block,item:{final:false},args:{}}).label===name;
+    return fixtureStep({kind:'block',index:0,block,item:{final:false}}).label===name;
   })`), true);
   assert.equal(app.run(`['pending','running','done','not_run'].every(type=>{
     const block={type:'tool',name:'bash',args:{text:'{}'},state:{type}};
-    return stepInfo({kind:'block',index:0,block,item:{final:true},args:{}}).label==='bash {}';
+    return fixtureStep({kind:'block',index:0,block,item:{final:true}}).label==='bash {}';
   })`), true);
 });
 
@@ -4170,9 +4177,7 @@ test('folded work has no steps or requests, and a cancelled disclosure keeps onl
   evaluate(`runAt(1).firstElementChild.onclick();runAt(1).firstElementChild.onclick()`);
   assert.equal(requests.length, 1);
   const read = evaluate(`transcript.ctx.load([{seq:1,revision:1}])`);
-  reply.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
-    { seq: 1, at: 1, revision: 1, final: true, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private thought' }] },
-  ] }] });
+  reply.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, steps: stepsForItem({ seq: 1, at: 1, revision: 1, final: true, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private thought' }] }) }] });
   await read;
   assert.equal(evaluate(`runAt(1).querySelector('.step')`), undefined);
   evaluate(`runAt(1).firstElementChild.onclick()`);
@@ -4199,9 +4204,7 @@ test('moving an item cancels its pending disclosure without discarding the canon
   const pending = evaluate(`transcript.ctx.load([{seq:1,revision:1}])`);
   evaluate(`apply({type:'item',item:{kind:'retopic',seq:3,at:3,revision:1,final:true,ranges:[[0,0]],topic:'bbbbbbbb'}});renderDirty()`);
   assert.equal(evaluate('runAt(1)'), undefined);
-  response.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, items: [
-    { kind: 'assistant', seq: 1, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] },
-  ] }] });
+  response.resolve({ type: 'details', epoch: 'one', groups: [{ ref: { seq: 1, revision: 1 }, steps: stepsForItem({ kind: 'assistant', seq: 1, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] }) }] });
   await pending;
   evaluate(`topics.show({type:'topic',topic:'bbbbbbbb'});rescope();renderDirty()`);
   assert.equal(evaluate("runAt(1).firstElementChild.getAttribute('aria-expanded')"), 'false');
@@ -4223,7 +4226,7 @@ test('an old view answer cannot open an equal run address in the new view', asyn
   const old = Promise.resolve(evaluate(`transcript.ctx.load([{seq:0,revision:1}])`));
   evaluate('window.switchRun()');
   const release = (index: number, text: string) => requests[index].release({ type: 'details', epoch: 'one', groups: [
-    { ref: { seq: 0, revision: 1 }, items: [{ kind: 'assistant', seq: 0, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text }] }] },
+    { ref: { seq: 0, revision: 1 }, steps: stepsForItem({ kind: 'assistant', seq: 0, at: 1, revision: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text }] }) },
   ] });
   release(0, 'old private detail'); await assert.rejects(old, /transcript changed/);
   assert.equal(evaluate(`runAt(0).querySelector('.step')`), undefined);
@@ -4233,7 +4236,7 @@ test('an old view answer cannot open an equal run address in the new view', asyn
   const read = evaluate(`transcript.ctx.load([{seq:0,revision:1}])`);
   release(1, 'new private detail'); await read;
   assert.equal(evaluate(`runMarks.get(runAt(0)).steps.length`), 1);
-  assert.equal(evaluate(`transcript.ctx.details({seq:0,revision:1})[0].blocks[0].text`), 'new private detail');
+  assert.equal(evaluate(`transcript.ctx.details({seq:0,revision:1})[0].body.text`), 'new private detail');
 });
 
 test('a folded digest miss and whole export do not request raw details', async () => {
@@ -6895,9 +6898,9 @@ test('find hydrates only the selected folded Markdown or digest hit', async () =
     if (request.type === 'find') return { type: 'find', epoch,
       counts: refs.map((ref: { seq: number }) => Number(ref.seq === (request.query === 'bold word' ? 1 : 3))) };
     const ref = refs[0], base = { seq: ref.seq, revision: 1, at: 2, final: true };
-    const item = ref.seq === 1 ? { ...base, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'A **bold word** here.' }] }
+    const item: FullItem = ref.seq === 1 ? { ...base, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'A **bold word** here.' }] }
       : { ...base, kind: 'summary', source: 'branch', text: 'Lead\n\nThe digest needle.' };
-    return { type: 'details', epoch, groups: [{ ref, items: [item] }] };
+    return { type: 'details', epoch, groups: [{ ref, steps: stepsForItem(item) }] };
   } });
   const user = (seq: number) => ({ kind: 'user', seq, at: seq, revision: 1, final: true, text: 'Question', images: [], attachments: [] });
   page.open([user(0), { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'work', summary: { failed: false, aborted: false } },
@@ -6916,9 +6919,9 @@ test('expanding a conditional post renders and finds its provider error once', a
   Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const { type, epoch, refs } = JSON.parse(init.body); requests.push(type);
     assert.deepEqual(refs, [{ seq: 1, revision: 1 }]);
-    return { type: 'details', epoch, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
+    return { type: 'details', epoch, groups: [{ ref: refs[0], steps: stepsForItem({ kind: 'assistant', seq: 1,
       revision: 1, at: 1, final: true, stop: 'error', error: 'Provider failed', blocks: [{ type: 'tool', id: 'post', name: 'post_message',
-        post: { type: 'topic', topic: 'bbbbbbbb' }, args: { text: '{}', cut: 0 }, state: { type: 'done', error: false, result: { text: 'Posted', cut: 0, images: [] } } }] }] }] };
+        post: { type: 'topic', topic: B }, args: { text: '{}', cut: 0 }, state: { type: 'done', error: false, result: { text: 'Posted', cut: 0, images: [] } } }] }) }] };
   } });
   page.open([{ kind: 'user', seq: 0, at: 0, revision: 1, final: true, text: 'Question', images: [], attachments: [] },
     { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'terminal', posts: [{ topic: 'bbbbbbbb' }], error: 'Provider failed' }]);
@@ -6939,8 +6942,8 @@ test('find loads a folded run before revealing its local notice match', async ()
   Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
     assert.equal(path, '/runs'); const { type, epoch, refs } = JSON.parse(init.body); requests.push(type);
     if (type === 'find') return { epoch, type, counts: [0] };
-    return { epoch, type, groups: [{ ref: refs[0], items: [{ kind: 'assistant', seq: 1,
-      revision: 1, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] }] }] };
+    return { epoch, type, groups: [{ ref: refs[0], steps: stepsForItem({ kind: 'assistant', seq: 1,
+      revision: 1, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'Private detail' }] }) }] };
   } });
   page.open([{ kind: 'user', seq: 0, at: 0, revision: 1, final: true, text: 'Question', images: [], attachments: [] },
     { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'terminal', summary: { failed: false, aborted: false } },

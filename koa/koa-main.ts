@@ -23,8 +23,10 @@ import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./te
 import type { RootStatus } from "../webview/index.ts";
 
 import { complete, findFd } from "./koa-complete.ts";
-import { exportParts, findSegments, FOLD, lowered, matchesIn } from './page/find.ts';
+import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic, type Source } from './runs.ts';
+import { stepsForItem } from './steps.ts';
+import type { Step } from './koa-records.ts';
 import { piPackage } from "./koa-child.ts";
 import { loadSdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
@@ -657,21 +659,18 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         }
         const feed = agent.view.feed;
         if (epoch !== feed.epoch) return stale();
-        if (type === 'details') {
-          const result = feed.readRuns(epoch, refs);
-          if (result.type === 'invalid') return bad();
-          if (result.type === 'stale' || !valid()) return stale();
-          return result;
-        }
-        const snapshot = agent.parent ? undefined : topicProjection(agent).snapshot;
+        const snapshot = agent.parent ? undefined : agent.view.topicsState();
         const topics = snapshot?.topics ?? [], aliases = new Map(snapshot?.merged);
         const resolve = (topic: NonNullable<ReturnType<typeof parseTopicId>>) => {
           for (let next = aliases.get(topic); next; next = aliases.get(topic)) topic = next;
           return topic;
         };
-        const visibility = selected === 'all' ? new Set(topics.filter(topic => !topic.archived).map(topic => topic.id)) : selected && resolve(selected);
+        const visibility = selected === 'all'
+          ? type === 'details' ? undefined : new Set(topics.filter(topic => !topic.archived).map(topic => topic.id))
+          : selected && resolve(selected);
         const context = { owners: new Map<string, Source>(), fold: FOLD, cwd: displayPath(state.cwd, state.home), topicName: (id: NonNullable<ReturnType<typeof parseTopicId>>) => topics.find(topic => topic.id === resolve(id))?.name ?? 'New topic' };
-        const counts: number[] = [], groups: { seq: number; text: string }[][] = [], needle = type === 'find' ? lowered(value.query) : '';
+        const counts: number[] = [], groups: { seq: number; text: string }[][] = [], details: { ref: Ref; steps: Step[] }[] = [];
+        const needle = type === 'find' ? lowered(value.query) : '';
         const data = feed.iterateRuns(epoch, refs);
         if (data.type === 'invalid') return bad();
         if (data.type === 'stale') return stale();
@@ -679,20 +678,27 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         for (const group of data.groups) {
           if (!group.current()) return stale();
           let count = 0;
-          const parts: { seq: number; text: string }[] = [];
+          const parts: { seq: number; text: string }[] = [], steps: Step[] = [];
           for (const raw of group.items) {
             if (visited++ % 64 === 63) {
               await new Promise<void>(resolve => setImmediate(resolve));
               if (signal.aborted || !valid() || !group.current()) return stale();
             }
             const item = visibility ? shownInTopic(raw, visibility) : raw;
-            if (type === 'find') for (const segment of findSegments(item, context)) count += matchesIn(segment, needle).length;
-            else for (const part of exportParts(item, context)) parts.push({ seq: item.seq, text: part.text });
+            for (const step of stepsForItem(item, group.ref.part)) {
+              if (type === 'details') steps.push(step);
+              else for (const segment of stepSegments(step, context, type)) {
+                if (type === 'find') count += matchesIn(segment, needle).length;
+                else parts.push({ seq: step.source.seq, text: segment.text });
+              }
+            }
           }
-          if (type === 'find') counts.push(count); else groups.push(parts);
+          if (type === 'find') counts.push(count);
+          else if (type === 'copy') groups.push(parts);
+          else details.push({ ref: group.ref, steps });
         }
         if (!valid() || epoch !== feed.epoch || data.groups.some(group => !group.current())) return stale();
-        return type === 'find' ? { type, epoch, counts } : { type, epoch, groups };
+        return type === 'find' ? { type, epoch, counts } : type === 'copy' ? { type, epoch, groups } : { type, epoch, groups: details };
       },
       async seen({ agent }, value) {
         const times = decodeSeenTimes(value.topics);
