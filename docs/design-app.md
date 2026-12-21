@@ -1412,7 +1412,11 @@ launch and removes at quit, as it does for dropped file promises. One
 `ImagePreview` for the app holds the one preview and is the panel's data
 source and delegate, because the panel is shared. `OwnerWindow`, not the pane,
 takes the panel's control, so the preview stays when its pane or image goes. The panel
-zooms from the placement's rect on the screen. Space and Escape close it while
+opens with no source frame, and with an alpha of 0 when an `OwnerWindow` is key
+(only it takes the panel's control, so the panel is never key and invisible): Quick Look shows a new file's panel
+at a default frame before the preview loads and resizes it later, but it sets the
+alpha to 1 only when it applies the fitted frame. A zoom from the placement's rect
+would start at the default frame, so the panel does not zoom. Space and Escape close it while
 it is key; Space never opens it. As in Finder, a click into the pane's window
 or another Kido window keeps the panel open: every `OwnerWindow` takes the
 panel's control while a preview is ready. A new preview, the panel's close and
@@ -2395,22 +2399,20 @@ and a failed navigation keeps the old generation. A bridge message or a
 core event of another generation is dropped.
 
 **Quick Look from a page.** A page asks for a preview through
-`window.ko.preview(url, rect)`, which posts the document's generation,
-the URL and the clicked element's rect to the script message handler
-`koPreview`. The handler drops the message silently, as `koSocket` does,
-unless the view is not stopped, the message is the main frame's, the
-frame's URL is allowed, the generation matches, no navigation is
-pending, the URL is on the pane's own origin, whatever its path, the
-rect is four finite numbers with a width and a height that are not
-negative, the web view is the first responder of a key window, and no
-other preview of the view is in flight. It fetches the URL through the page's own fetch path,
+`window.ko.preview(url)`, which posts the document's generation and
+the URL to the script message handler `koPreview`. The handler drops
+the message silently, as `koSocket` does, unless the view is not
+stopped, the message is the main frame's, the frame's URL is allowed,
+the generation matches, no navigation is pending, the URL is on the
+pane's own origin, whatever its path, the web view is the first
+responder of a key window, and no other preview of the view is in
+flight. It fetches the URL through the page's own fetch path,
 so a remote server and a runtime work as for the page, and stops past
 `Upload.fileLimit` or on a status other than 200 with the
 pane's notice. The file's name is the base name of the response's
 `filename*`, else `preview`. `ImagePreview` takes it as a `file` source
 beside the terminal's `pixels`, so the panel, its control, its file and
-its removal are the terminal's. The panel zooms from the clicked
-element's rect.
+its removal are the terminal's.
 
 **Focus from a page.** `window.ko.focus(pane)` posts the document's
 generation and the pane id to the script message handler `koFocus`.

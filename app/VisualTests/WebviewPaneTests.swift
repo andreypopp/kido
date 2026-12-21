@@ -963,19 +963,18 @@ import PaneGeometry
         defer { key.key = false; key.contentView = nil; key.close() }
         view.visualPreviewLimit = 8
         var prepared = 0
-        view.visualPreview = { source, rect in Task { if await ImagePreview.shared.prepare(source, rect: rect) { prepared += 1 } } }
+        view.visualPreview = { source in Task { if await ImagePreview.shared.prepare(source) { prepared += 1 } } }
         try await webviewEqual(web, "typeof window.ko.preview", "\"function\"")
-        _ = try await webviewJS(web, "(()=>{window.ko.preview('/images/nonkey',{x:0,y:0,width:10,height:10});return true})()")
+        _ = try await webviewJS(web, "(()=>{window.ko.preview('/images/nonkey');return true})()")
         key.key = true
         XCTAssertTrue(key.isKeyWindow)
         XCTAssertTrue(view.window === key)
         XCTAssertTrue(key.firstResponder === web, String(describing: key.firstResponder))
         _ = try await webviewJS(web, """
         (()=>{
-          const r={x:1,y:2,width:30,height:40};
-          webkit.messageHandlers.koPreview.postMessage({document:'wrong',url:location.origin+'/images/generation',rect:r});
-          ko.preview('ko://other/images/foreign',r);ko.preview('/images/rect',{...r,width:-1});ko.preview('/images/bool',{...r,x:true});ko.preview('/images/infinite',{...r,x:Infinity});
-          ko.preview('/files/held',r);ko.preview('/images/second',r);
+          webkit.messageHandlers.koPreview.postMessage({document:'wrong',url:location.origin+'/images/generation'});
+          ko.preview('ko://other/images/foreign');
+          ko.preview('/files/held');ko.preview('/images/second');
           return true;
         })()
         """)
@@ -993,27 +992,27 @@ import PaneGeometry
         ImagePreview.shared.close(); XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         for path in ["/images/big", "/images/missing"] {
             let notices = owner.notices.testTransients.entries.count
-            _ = try await webviewJS(web, "(()=>{ko.preview('\(path)',{x:0,y:0,width:1,height:1});return true})()")
+            _ = try await webviewJS(web, "(()=>{ko.preview('\(path)');return true})()")
             try await wait("preview failure notice") { owner.notices.testTransients.entries.count > notices }
             XCTAssertEqual(prepared, 1); XCTAssertFalse(ImagePreview.shared.ready)
             for entry in owner.notices.testTransients.entries { XCTAssertEqual(entry.title, "Kido could not preview the file"); if path.hasSuffix("big") { XCTAssertEqual(entry.detail, "The file is over 64 MB") }; owner.notices.dismiss(entry.id) }
         }
-        _ = try await webviewJS(web, "(()=>{ko.preview('/attachments/held',{x:0,y:0,width:1,height:1});return true})()")
+        _ = try await webviewJS(web, "(()=>{ko.preview('/attachments/held');return true})()")
         try await wait("preview waiting at navigation") { toy.previews.contains("/attachments/held") }
         let documents = view.visualDocuments
         web.reload()
         try await wait("new preview document") { view.visualDocuments > documents }
         toy.releasePreviews()
-        _ = try await webviewJS(web, "(()=>{ko.preview('/images/after',{x:0,y:0,width:1,height:1});return true})()")
+        _ = try await webviewJS(web, "(()=>{ko.preview('/images/after');return true})()")
         try await wait("new document preview") { prepared == 2 }
         XCTAssertEqual(prepared, 2)
         _ = web.load(URLRequest(url: try XCTUnwrap(URL(string: "ko://\(pane.pane)/held"))))
         try await wait("provisional preview navigation") { toy.heldDocumentCount == 1 }
-        _ = try await webviewJS(web, "(()=>{ko.preview('/images/provisional',{x:0,y:0,width:1,height:1});return true})()")
+        _ = try await webviewJS(web, "(()=>{ko.preview('/images/provisional');return true})()")
         let heldDocuments = view.visualDocuments
         toy.releaseDocuments()
         try await wait("held navigation committed") { view.visualDocuments > heldDocuments }
-        _ = try await webviewJS(web, "(()=>{ko.preview('/images/committed',{x:0,y:0,width:1,height:1});return true})()")
+        _ = try await webviewJS(web, "(()=>{ko.preview('/images/committed');return true})()")
         try await wait("committed document preview") { prepared == 3 }
         XCTAssertFalse(toy.previews.contains("/images/provisional"))
     }

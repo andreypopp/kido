@@ -46,7 +46,7 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; bridge?: string; run(page: Page): Promise<void> }[] = [
-    { name: "file paths open the native editor and preview", bridge: "window.ko={focus:pane=>window.openedPane=pane,preview:(url,rect)=>window.openedPreview={url,width:rect.width}}", async run(page) {
+    { name: "file paths open the native editor and preview", bridge: "window.ko={focus:pane=>window.openedPane=pane,preview:url=>window.openedPreview={url}}", async run(page) {
       const requests: { entry: number; line?: number }[] = [];
       const binary = source.entries.findIndex((entry: { binary?: unknown }) => entry.binary);
       await routeRpc(page, 'fileOpen', (route, [entry, line]) => {
@@ -68,7 +68,7 @@ try {
       assert.deepEqual(requests[0], { entry: source.entries.findIndex((entry: { path: string }) => entry.path === 'ko_server/src/router.rs'), line });
       await page.locator('file-tree-container').locator('[data-item-path="app/design/kodiff/main.png"]').click();
       await page.locator('.fh .path').filter({ hasText: 'main.png' }).click();
-      await page.waitForFunction(`window.openedPreview?.width>0 && (()=>{const url=new URL(window.openedPreview.url);return url.pathname===${JSON.stringify(rpcPath('filePreview'))}&&url.searchParams.get('a')==='[\"test\"]'})()`);
+      await page.waitForFunction(`window.openedPreview && (()=>{const url=new URL(window.openedPreview.url);return url.pathname===${JSON.stringify(rpcPath('filePreview'))}&&url.searchParams.get('a')==='[\"test\"]'})()`);
       assert.deepEqual(requests[1], { entry: binary });
     } },
     { name: "marks follow diff and composer key ownership", async run(page) {

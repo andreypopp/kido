@@ -1,7 +1,7 @@
 import { mountPreview } from './preview-view.tsx';
 
 declare global {
-  interface Window { ko?: { initialRecord?: string; preview?: (url: string, rect: DOMRect) => void; focus?: (pane: string) => void; reportRecord?: () => void }; }
+  interface Window { ko?: { initialRecord?: string; preview?: (url: string) => void; focus?: (pane: string) => void; reportRecord?: () => void }; }
 }
 
 let lightbox: { view: HTMLDivElement; unmount(): void; target: HTMLElement; onChange: () => void } | undefined;
@@ -18,7 +18,7 @@ export function previewKey(event: KeyboardEvent): boolean {
   return true;
 }
 export function preview(url: string, target: HTMLElement, kind: 'image' | 'file', onChange: () => void, name = 'Image', bytes?: number) {
-  if (window.ko?.preview) { window.ko.preview(url, target.getBoundingClientRect()); return; }
+  if (window.ko?.preview) { window.ko.preview(url); return; }
   if (kind === 'file') { window.open(url, '_blank', 'noopener'); return; }
   closeLightbox();
   const view = document.createElement('div'); view.className = 'lightbox koa-preview';

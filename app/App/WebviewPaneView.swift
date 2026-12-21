@@ -154,7 +154,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     var visualFocus: ((Snapshot.Position) -> Void)?
     var visualAttended: Bool?
     var visualUncovered: ((Bool) -> Void)?
-    var visualPreview: ((PreviewSource, NSRect) -> Void)?
+    var visualPreview: ((PreviewSource) -> Void)?
     var visualPreviewLimit = Upload.fileLimit
     var visualFeedScript: String?
     var visualFeedPath: String?
@@ -166,9 +166,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private final class Preview {
         struct File { let name: String; var data = Data() }
         let url: URL
-        let rect: NSRect
         var file: File?
-        init(url: URL, rect: NSRect) { self.url = url; self.rect = rect }
+        init(url: URL) { self.url = url }
     }
     private final class Fetch {
         enum Target { case page(any WKURLSchemeTask), preview(Preview) }
@@ -532,9 +531,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         case .preview(let preview):
             if case .success = result, let file = preview.file {
                 #if KIDO_VISUAL
-                if let visualPreview { visualPreview(.file(file.data, name: file.name), preview.rect); drain(); return }
+                if let visualPreview { visualPreview(.file(file.data, name: file.name)); drain(); return }
                 #endif
-                ImagePreview.shared.show(.file(file.data, name: file.name), rect: preview.rect)
+                ImagePreview.shared.show(.file(file.data, name: file.name))
             } else if case .failure(let error) = result, (error as? URLError)?.code == .dataLengthExceedsMaximum {
                 failPreview("The file is over 64 MB")
             } else { failPreview("The file could not be loaded.") }
@@ -827,14 +826,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private func preview(_ data: [String: Any]) {
         guard pendingDocument == nil, let raw = data["url"] as? String, let url = URL(string: raw), allowed(url),
-              let numbers = data["rect"] as? [String: NSNumber], ["x", "y", "width", "height"].allSatisfy({ numbers[$0].map { CFGetTypeID($0) != CFBooleanGetTypeID() } == true }),
-              let x = numbers["x"]?.doubleValue, let y = numbers["y"]?.doubleValue, let width = numbers["width"]?.doubleValue, let height = numbers["height"]?.doubleValue,
-              [x, y, width, height].allSatisfy({ $0.isFinite }), width >= 0, height >= 0,
               let window, window.isKeyWindow, window.firstResponder === browser,
               !tasks.values.contains(where: { if case .preview = $0.target { true } else { false } }),
               pending.count < Self.maxPendingFetches else { return }
-        let screen = window.convertToScreen(convert(NSRect(x: x, y: y, width: width, height: height), to: nil))
-        let preview = Preview(url: url, rect: screen), id = ObjectIdentifier(preview)
+        let preview = Preview(url: url), id = ObjectIdentifier(preview)
         tasks[id] = Fetch(.preview(preview)); pending.append(id); drain()
     }
 
@@ -930,7 +925,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
       window.__koFocus=(pane)=>window.webkit.messageHandlers.koFocus.postMessage({document:documentID,pane:String(pane)});
       window.__koReportRecord=()=>window.webkit.messageHandlers.koRecord.postMessage({document:documentID});
       window.__koComposer=(state)=>window.webkit.messageHandlers.koComposer.postMessage({document:documentID,state});
-      window.__koPreview=(url,rect)=>window.webkit.messageHandlers.koPreview.postMessage({document:documentID,url,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}});
+      window.__koPreview=(url)=>window.webkit.messageHandlers.koPreview.postMessage({document:documentID,url});
       const post=(s,action,args={})=>bridge.postMessage({document:documentID,id:s._id,action,...args});
       class Socket extends EventTarget {
         static CONNECTING=0;static OPEN=1;static CLOSING=2;static CLOSED=3;

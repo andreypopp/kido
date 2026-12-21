@@ -28,7 +28,7 @@ export function createView(
   metrics: { px: number; line: number; header: number; control: number; row: number },
   onFold: (index: number, folded: boolean) => void, onFileInView: (index: number) => void,
   onRowClick: (cursor: Cursor) => void, actions: CommentActions,
-  onPath?: (entry: number, line: number | undefined, anchor: DOMRect) => void,
+  onPath?: (entry: number, line: number | undefined) => void,
 ) {
   const comments = createComments(actions);
   let wrap = true;
@@ -243,7 +243,7 @@ export function createView(
         const selected = cursor;
         const line = selected.type !== "line" || selected.file !== file.index ? undefined : selected.side === "new" ? selected.line
           : selectionRegions(file, "split", loaded.get(file.index)).flatMap(region => region.rows).find(row => row.old === selected.line)?.new;
-        onPath(file.entry, line, path.getBoundingClientRect());
+        onPath(file.entry, line);
       };
     }
     path.title = file.status === "R" ? `${file.oldPath} → ${file.path}` : file.path;

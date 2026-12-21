@@ -290,7 +290,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertEqual(ghostty_surface_image_copy(try XCTUnwrap(pane.surface), &hit, &image), GHOSTTY_SUCCESS)
         defer { ghostty_image_free(&image) }
         let pixels = try XCTUnwrap(PreviewPixels(taking: &image))
-        let prepared = await ImagePreview.shared.prepare(.pixels(pixels, id: hit.image_id), rect: owner.window.frame)
+        let prepared = await ImagePreview.shared.prepare(.pixels(pixels, id: hit.image_id))
         XCTAssertTrue(prepared)
         let panel = try XCTUnwrap(QLPreviewPanel.shared())
         XCTAssertTrue(owner.window.acceptsPreviewPanelControl(panel))
@@ -313,6 +313,48 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertFalse(panel.isVisible || owner.window.isVisible || NSApp.isActive)
     }
 
+    func testQuickLookShowsThePanelOnlyAtItsFittedFrame() async throws {
+        let window = OwnerWindow(contentRect: NSRect(x: 100, y: 100, width: 500, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { ImagePreview.shared.close(); window.close(); NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await wait("owner key", within: 5) { NSApp.isActive && window.isKeyWindow }
+        let panel = try XCTUnwrap(QLPreviewPanel.shared())
+        let pdf = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let context = try XCTUnwrap(CGDataConsumer(data: pdf).flatMap { CGContext(consumer: $0, mediaBox: &box, nil) })
+        context.beginPDFPage(nil); context.fill(CGRect(x: 10, y: 10, width: 100, height: 100)); context.endPDFPage(); context.closePDF()
+        let wide = PreviewPixels(width: 800, height: 100, format: GHOSTTY_IMAGE_FORMAT_RGBA, data: Data(repeating: 200, count: 800 * 100 * 4))
+        let cases: [(name: String, source: PreviewSource, fitted: ((NSRect) -> Bool)?)] = [
+            ("image", .pixels(wide, id: 1), { $0.width > 2 * $0.height }),
+            ("pdf", .file(pdf as Data, name: "page.pdf"), { $0.height > $0.width }),
+            ("unknown type", .file(Data("bytes".utf8), name: "x.unknownext"), nil),
+            ("corrupt png", .file(Data("not a png".utf8), name: "broken.png"), nil),
+        ]
+        for (name, source, fitted) in cases {
+            let prepared = await ImagePreview.shared.prepare(source)
+            XCTAssertTrue(prepared)
+            var shown: [NSRect] = []
+            func sample() { if panel.isVisible, panel.alphaValue > 0, shown.last != panel.frame { shown.append(panel.frame) } }
+            ImagePreview.shared.open(panel)
+            sample()
+            try await wait("\(name) panel shown", within: 5) { sample(); return !shown.isEmpty }
+            // Quick Look applies the fitted frame about 0.25 to 0.5 s after it shows a default frame.
+            let late = Date().addingTimeInterval(1.5)
+            while Date() < late { sample(); try await Task.sleep(nanoseconds: 2_000_000) }
+            if let fitted {
+                XCTAssertEqual(shown.count, 1, "\(name): the panel is visible only at one frame: \(shown)")
+                XCTAssertTrue(shown.first.map(fitted) == true, "\(name): the frame has the preview's aspect: \(shown)")
+            }
+            ImagePreview.shared.close()
+            XCTAssertEqual(panel.alphaValue, 1)
+            try await wait("\(name) panel hidden", within: 5) { !panel.isVisible }
+        }
+    }
+
     func testPreviewSurvivesControlTransfersUntilEscape() async throws {
         let first = OwnerWindow(contentRect: NSRect(x: -20000, y: -20000, width: 800, height: 600), styleMask: .titled, backing: .buffered, defer: false)
         let second = OwnerWindow(contentRect: first.frame, styleMask: .titled, backing: .buffered, defer: false)
@@ -324,7 +366,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         let preview = ImagePreview.shared
         defer { preview.close(); pane.dispose(); first.close(); second.close() }
         let pixels = PreviewPixels(width: 1, height: 1, format: GHOSTTY_IMAGE_FORMAT_RGBA, data: Data([255, 0, 0, 255]))
-        let prepared = await preview.prepare(.pixels(pixels, id: 7), rect: first.frame)
+        let prepared = await preview.prepare(.pixels(pixels, id: 7))
         XCTAssertTrue(prepared)
         let panel = try XCTUnwrap(QLPreviewPanel.shared())
         XCTAssertTrue(first.acceptsPreviewPanelControl(panel))

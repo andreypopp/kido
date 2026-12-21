@@ -211,7 +211,7 @@ function setFileFolded(index: number, collapsed: boolean) {
 if (loadedState.input.type === "failed") showFailure(loadedState.input.label, loadedState.input.failure);
 else {
   const source = loadedState.input.source;
-  const bridge: { focus?(pane: string): void; preview?(url: string, rect: DOMRect): void } | undefined = Reflect.get(window, "ko");
+  const bridge: { focus?(pane: string): void; preview?(url: string): void } | undefined = Reflect.get(window, "ko");
   const editorBridge = loadedState.editor && bridge?.focus ? bridge : undefined;
   const availableBindings = editorBridge ? bindings : bindings.filter(entry => entry.action.type !== "external_editor");
   const patchText = await (await patch()).text();
@@ -223,11 +223,11 @@ else {
       setMode({ type: "diff" });
       diff?.setCursor(cursor, false);
       host.focus({ preventScroll: true });
-    }, actions, source.type === "git" && editorBridge?.preview ? (entry, line, anchor) => {
+    }, actions, source.type === "git" && editorBridge?.preview ? (entry, line) => {
       void (async () => {
         const action = await fileOpen(entry, line);
         if (action.type === "opened") editorBridge.focus?.(action.pane);
-        else if (action.type === "preview") editorBridge.preview?.(new URL(url(filePreview, action.token), location.href).href, anchor);
+        else if (action.type === "preview") editorBridge.preview?.(new URL(url(filePreview, action.token), location.href).href);
         else toast(action.message);
       })().catch(error => toast(error instanceof Error ? error.message : String(error)));
     } : undefined);

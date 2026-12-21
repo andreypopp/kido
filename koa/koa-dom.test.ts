@@ -4973,12 +4973,12 @@ test('a failed image rescope resets its loading state and stale failure text', a
 
 test('attachment preview uses the clicked chip rather than the focused composer', async () => {
   const app = await page();
-  assert.equal(app.run("window.ko={preview:(url,rect)=>{window.anchorWidth=rect.width}};draft.restore([{id:'a',kind:'image',name:'a.png',size:1}]);const clicked=node('button');clicked.getBoundingClientRect=()=>({width:17});editor.focus();window.chipsShown[0].open(clicked);window.anchorWidth"), 17);
+  assert.equal(app.run("window.ko={preview:url=>{window.previewed=url}};draft.restore([{id:'a',kind:'image',name:'a.png',size:1},{id:'b',kind:'image',name:'b.png',size:1}]);editor.focus();window.chipsShown[1].open(node('button'));window.previewed"), bytesUrl('/', 'attachment', { id: 'b' }));
 });
 
-test('thumbnails call native preview with their resource and rectangle', async () => {
+test('thumbnails call native preview with their resource', async () => {
   const app = await page();
-  assert.equal(app.run(`(()=>{window.ko={preview:(url,rect)=>{window.lastPreview={url,rect}}};const images=thumbnails(transcript.ctx,[{id:'0.0',revision:0,mimeType:'image/png',bytes:10}],new Map());images.load();const button=images.view.children[0];button.getBoundingClientRect=()=>({x:1,y:2,width:30,height:40});button.onclick();return window.lastPreview.url===url(image,sessionOf(state),'0.0',{epoch:'',revision:0})&&window.lastPreview.rect.width===30})()`), true);
+  assert.equal(app.run(`(()=>{window.ko={preview:url=>{window.lastPreview=url}};const images=thumbnails(transcript.ctx,[{id:'0.0',revision:0,mimeType:'image/png',bytes:10}],new Map());images.load();images.view.children[0].onclick();return window.lastPreview===url(image,sessionOf(state),'0.0',{epoch:'',revision:0})})()`), true);
 });
 
 test("user thumbnails reuse their image node and a failed image becomes non-interactive", async () => {

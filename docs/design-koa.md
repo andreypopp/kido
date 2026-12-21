@@ -2501,8 +2501,7 @@ host resolves the path from its own item. This lookup is host-side;
 it is not a general runtime file proxy. A routed path must be visible
 on the host for that preview to work.
 
-Kido previews use the native same-origin bridge, anchored at the
-clicked image or chip. In a browser, images open in the library's
+Kido previews use the native same-origin bridge. In a browser, images open in the library's
 Overlay, whose caption is the name, the size in pixels and the size
 in bytes when it is known, and other files open in a tab. An image
 that fails keeps its box, so the row does not change its size, and

@@ -40,22 +40,30 @@ extension PreviewPixels {
     private override init() { super.init() }
     private enum Preview {
         case writing(UUID)
-        case ready(URL, NSRect)
+        case ready(URL)
     }
     private var preview: Preview?
     nonisolated private static let files = PrivateTemporaryDirectory("kido-previews")
     nonisolated private static let stopped = Mutex(false)
     nonisolated static var directory: URL { files.directory }
 
-    func show(_ source: PreviewSource, rect: NSRect) {
+    func show(_ source: PreviewSource) {
         Task {
-            guard await prepare(source, rect: rect) else { return }
-            guard NSApp.isActive else { return close() }
-            QLPreviewPanel.shared()?.makeKeyAndOrderFront(nil)
+            guard await prepare(source) else { return }
+            guard NSApp.isActive, let panel = QLPreviewPanel.shared() else { return close() }
+            open(panel)
         }
     }
 
-    func prepare(_ source: PreviewSource, rect: NSRect) async -> Bool {
+    // Quick Look orders the panel front at a default frame when the preview is not ready within about
+    // 0.5 s, and resizes it later. It sets the alpha to 1 when it applies the fitted frame, unless it
+    // zooms from a source frame, which starts at the default frame.
+    func open(_ panel: QLPreviewPanel) {
+        if !panel.isVisible, NSApp.keyWindow is OwnerWindow { panel.alphaValue = 0 }
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func prepare(_ source: PreviewSource) async -> Bool {
         close()
         let token = UUID()
         preview = .writing(token)
@@ -66,7 +74,7 @@ extension PreviewPixels {
         }
         switch result {
         case .success(let url):
-            preview = .ready(url, rect)
+            preview = .ready(url)
             return true
         case .failure(let error):
             preview = nil
@@ -91,10 +99,11 @@ extension PreviewPixels {
         preview = nil
         if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.delegate === self {
             panel.orderOut(nil)
+            panel.alphaValue = 1
             panel.dataSource = nil
             panel.delegate = nil
         }
-        if case .ready(let url, _) = old { Self.remove(url) }
+        if case .ready(let url) = old { Self.remove(url) }
     }
 
     func sweep() { Self.files.sweep() }
@@ -113,13 +122,8 @@ extension PreviewPixels {
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        if case .ready(let url, _) = preview { return url as NSURL }
+        if case .ready(let url) = preview { return url as NSURL }
         return nil
-    }
-
-    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
-        if case .ready(_, let rect) = preview { return rect }
-        return .zero
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
@@ -213,8 +217,7 @@ extension PaneView.TerminalContent {
             guard ghostty_surface_image_copy(surface, &hit, &image) == GHOSTTY_SUCCESS else { return }
             defer { ghostty_image_free(&image) }
             guard let pixels = PreviewPixels(taking: &image), paneView.window != nil else { return }
-            let rect = screenRect(paneView: paneView, NSRect(x: hit.rect.x, y: hit.rect.y, width: hit.rect.width, height: hit.rect.height))
-            ImagePreview.shared.show(.pixels(pixels, id: hit.image_id), rect: rect)
+            ImagePreview.shared.show(.pixels(pixels, id: hit.image_id))
         }
     }
 }
