@@ -4,6 +4,10 @@ import { posted, realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { TOPIC } from './koa-topics.ts';
 import { A, B, send, state, branch, finished } from './testdata/topic-program.ts';
+import type { RowModel } from './row-client.ts';
+import type { RunsReply } from './koa-records.ts';
+
+const warnings = (model: RowModel) => [...model.scopes.values()].flatMap(({ list }) => list.rows.filter(row => row.kind === 'notice' && row.notice.name === 'notify' && row.notice.level === 'warning'));
 
 test('the small model names new topics with one tool-free low-reasoning request each', async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted('cccccccc', 'C'), {model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}, {model:'small',when:'First turn after command',text:'Model subject'}]});
@@ -30,17 +34,34 @@ for(const action of ['rename','merge','navigate'])test(`an in-flight topic name 
 
 
 for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`, async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await app.untilRows(model => warnings(model)[0]);const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(warnings(app.readRows()).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
 });
 
 for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`, async t=>{
   const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [...posted(A, 'One answer'), ...posted(B, 'Two answers')] });
   await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
-  await pollUntil(() => app.records().some(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')));
-  assert.equal(app.records().filter(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')).length, 1);
+  await app.untilRows(model => warnings(model)[0]);
+  assert.equal(warnings(app.readRows()).length, 1);
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
 });
 
 test('off makes no small-model call or warning for names and peer messages', async t=>{
-  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
+  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [...posted(A, 'A'), ...posted(B, 'B'), { text: 'Peer' }] });
+  await finished(app, 'A', A); await finished(app, 'B', B);
+  const cursor = app.count();
+  await app.feed({ id: 'off-peer', kind: 'message', text: 'Peer report', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
+  await app.until(ofType('state', record => !!record.turn), cursor);
+  const settled = await app.until(ofType('state', record => !record.turn), cursor + 1);
+  assert.ok('topics' in settled);
+  const topic = settled.topics.find(row => row.name === '@Reporter')?.id;
+  assert.ok(topic && topic !== A && topic !== B);
+  const model = app.readRows();
+  const parts = model.scopes.get(topic)?.list.rows.flatMap(row => row.kind === 'run' ? row.parts : []) ?? [];
+  const response = await app.call('runs', { type: 'details', topic, epoch: model.epoch, refs: parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) });
+  assert.equal(response.status, 200);
+  const details: RunsReply = await response.json(); assert.equal(details.type, 'details');
+  const steps = [...parts.flatMap(part => part.type === 'step' ? [part.step] : []), ...details.groups.flatMap(group => group.steps)];
+  assert.ok(steps.some(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === 'Peer report')));
+  assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
+  assert.equal(warnings(app.readRows()).length, 0);
 });

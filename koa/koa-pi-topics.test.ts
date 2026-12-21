@@ -6,9 +6,11 @@ import { loadSdk } from './koa-sdk.ts';
 import { sessionEntryToContextMessages, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { transcript } from './koa-transcript.ts';
-import { foldTopics, BASH, TOPIC } from './koa-topics.ts';
+import { foldTopics, topicSnapshot, BASH, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId } from './records.ts';
-import { selectTopicRows } from './runs.ts';
+import { captureFeed } from './koa-feed-fixture.ts';
+import type { RowFeedRecord } from './koa-records.ts';
+import { stateIdle } from './testdata/scenario-parts.ts';
 import type { Reply } from './koa-fake-provider.ts';
 import { startProvider, writeAgentDir } from './koa-fake-provider.ts';
 import { pollUntil } from './koa-agent-fixture.ts';
@@ -73,7 +75,7 @@ test('real pi supplies partial tool arguments in updates and clears them on abor
 });
 
 test('real pi abort inside a tool stores a terminal step, so the next delivery starts a turn', { timeout: 15000 }, async t => {
-  const B = parseTopicId('bbbbbbbb'); assert.ok(B);
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
   let entered = false;
   const { session, manager, dir } = await fixture(t, [{ tools: [{ name: 'gated', args: {} }] }, { text: 'reply to delivery' }], pi => {
     pi.registerTool({ name: 'gated', label: 'gated', description: 'Wait for abort', parameters: Type.Object({}),
@@ -85,21 +87,37 @@ test('real pi abort inside a tool stores a terminal step, so the next delivery s
       },
     });
   }, ['gated']);
-  manager.appendCustomEntry(TOPIC, { topic: B, change: { type: 'made' } });
+  for (const topic of [A, B]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
   manager.appendCustomEntry(BASH, { topic: B });
   const running = session.prompt('run a tool');
   await pollUntil(() => entered, 5000, 'tool execution');
   await session.abort(); await running;
   const saved = manager.getBranch().flatMap(entry => entry.type === 'message' ? [entry.message] : []);
   assert.deepEqual(saved.map(message => message.role === 'assistant' ? [message.role, message.stopReason] : message.role), ['system', 'user', ['assistant', 'toolUse'], 'toolResult', ['assistant', 'aborted']]);
+  const input = saved.find(message => message.role === 'user'); assert.ok(input);
+  manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: input.timestamp, index: 0 });
   await session.sendCustomMessage({ customType: 'koa.notice', content: 'report', display: true,
     details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: B } }, { triggerTurn: true });
   const branch = manager.getBranch(), topics = foldTopics(branch);
   const view = transcript({ dir, sessionEntryToContextMessages, flushMs: 1, topics: () => topics }); t.after(() => view.close());
   view.rebuild(branch);
-  const rows = selectTopicRows(view.page(99, B).items, () => undefined, B);
-  assert.equal(rows.find(row => row.kind === 'work')?.role, 'start');
-  assert.equal(rows.some(row => row.seq === 1 && row.kind === 'work'), false, 'B excludes the aborted turn’s tool step');
+  view.state({ ...stateIdle(dir), ...topicSnapshot(topics) });
+  const feed = captureFeed<RowFeedRecord>({ open: view.openRows }, JSON.parse); t.after(feed.close);
+  const reset = feed.drain().find(record => record.type === 'reset');
+  const list = reset?.lists.find(list => list.scope.type === 'topic' && list.scope.topic === B);
+  assert.ok(reset && list);
+  const refs = list.rows.flatMap(row => row.kind === 'run' ? row.parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) : []);
+  assert.ok(refs.length);
+  const report = view.items().find(item => item.kind === 'agent' && item.text.text === 'probe done');
+  assert.ok(report?.kind === 'agent' && report.starts);
+  const filing = view.filing([1, report.seq]);
+  assert.ok(filing);
+  assert.notEqual(filing.segments.get(1), filing.segments.get(report.seq), 'the aborted tool belongs to the preceding turn');
+  const details = view.iterateRuns(reset.epoch, refs);
+  assert.equal(details.type, 'details');
+  const shown = [...list.rows.flatMap(row => row.kind === 'run' ? row.parts.flatMap(part => part.type === 'step' ? [part.step] : []) : []), ...details.groups.flatMap(group => [...group.items])];
+  assert.match(JSON.stringify(shown), /probe done/);
+  assert.doesNotMatch(JSON.stringify(shown), /gated|tool observed abort/);
 });
 
 test('real pi hidden custom messages append without starting a turn, including compaction', { timeout: 15000 }, async t => {

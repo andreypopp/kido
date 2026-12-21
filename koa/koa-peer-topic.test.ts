@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, ToolResultMessage } from '@earendil-works/pi-ai';
 import { captureFeed } from './koa-feed-fixture.ts';
-import type { PageRecord } from './koa-records.ts';
+import type { RowFeedRecord, RunsReply } from './koa-records.ts';
 import { postTool, realFixture } from './koa-program-fixture.ts';
 import { agentPane, makeFixture, mountTopicView, ofType, pollUntil, selfPane, startSession } from './koa-agent-fixture.ts';
 import { MESSAGE, TOPIC, messageTopic } from './koa-topics.ts';
+import { parseTopicId } from './records.ts';
 import { isRecord } from './text.ts';
 import { A, B, branch, finished, state } from './testdata/topic-program.ts';
-import type { Api } from './koa-program.ts';
 
 const from = { type: 'pane' as const, pane: 'pane_2', session: 'peer-session', name: 'Reporter' };
 const models = [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }];
@@ -47,8 +47,25 @@ test('a peer reply takes the topic of the outbound call and can restore it', asy
   const root = state(app); assert.ok('topics' in root && root.sessionFile);
   assert.deepEqual([...root.topics].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(row => row.id), [A, B]);
   const checkRows = async (texts: string[]) => {
-    const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: B, before: Number.MAX_SAFE_INTEGER })).json();
-    assert.deepEqual(page.items.flatMap(row => row.kind === 'agent' && row.topic === B && texts.includes(row.text.text) ? [row.text.text] : []), texts);
+    let actual: string[] = [], version: number | undefined;
+    await pollUntil(async () => {
+      const model = app.readRows();
+      if (model.version === version) return false;
+      version = model.version;
+      const topic = parseTopicId(B); assert.ok(topic);
+      const list = model.scopes.get(topic)?.list;
+      assert.ok(list && model.epoch);
+      const refs = list.rows.flatMap(row => row.kind === 'run' ? row.parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) : []);
+      const response = await app.call('runs', { type: 'details', topic: B, epoch: model.epoch, refs });
+      assert.equal(response.status, 200);
+      const details: RunsReply = await response.json();
+      assert.equal(details.type, 'details');
+      const inbound = details.groups.flatMap(group => group.steps.flatMap(step => step.agent?.direction === 'in'
+        ? step.parts.flatMap(part => part.kind === 'agent' ? [part.text] : []) : []));
+      actual = inbound.filter(body => texts.includes(body));
+      return actual.length >= texts.length;
+    }, 5000, 'all delivery rows are filed and sealed');
+    assert.deepEqual(actual, texts);
   };
   const texts = ['Details received', 'Details received again'];
   for (const [index, text] of texts.entries()) {
@@ -98,7 +115,7 @@ test('a saved result preserves its revision and an open post segment identifies 
   });
   t.after(() => view.close());
   const manager = saved; assert.ok(manager);
-  captureFeed<PageRecord>(view.feed, JSON.parse);
+  const rows = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(rows.close);
   view.post('post', B, 'Work in B');
   const outgoing: AssistantMessage = {
     role: 'assistant', api: 'openai-completions', provider: 'test', model: 'test', timestamp: Date.now(), stopReason: 'toolUse',

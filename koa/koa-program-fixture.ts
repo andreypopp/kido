@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { buildId, share } from './koa-build-fixture.ts';
 
-import type { FeedCursor } from './koa-records.ts';
+import type { JobCursor, RowCursor, RowFeedRecord } from './koa-records.ts';
 
-export function eventsUrl(base: string, view: string | null = null, cursor: FeedCursor | null = null, build = buildId()): string {
+export function eventsUrl(base: string, view: string | null = null, cursor: JobCursor | null = null, build = buildId()): string {
   return rpcUrl(base, 'koa-events/events', [view, cursor], build);
 }
-import { newestTopic, type PageRecord } from './koa-records.ts';
+export function feedUrl(base: string, view: string | null = null, cursor: RowCursor | null = null, build = buildId()): string {
+  return rpcUrl(base, 'koa-events/feed', [view, cursor], build);
+}
+import { newestTopic } from './koa-records.ts';
+import { applyRows, createRowModel, type RowModel } from './row-client.ts';
 import { newTopicId } from './records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
@@ -137,12 +141,12 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     });
     return (await import('../webview/app/app-fixture.ts')).buildId(text);
   };
-  const response = await fetch(eventsUrl(base, null, null, await activeBuild(SERVE_TIMEOUT_MS)), { signal: controller.signal });
+  const response = await fetch(feedUrl(base, null, null, await activeBuild(SERVE_TIMEOUT_MS)), { signal: controller.signal });
   assert.ok(response.body);
-  const { state: stream, until } = sse(Readable.from(response.body));
+  const { state: stream, until, readRows, untilRows } = rowFeed(Readable.from(response.body));
   const mintedTopic = newTopicId();
 
-  const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
+  const withTopic = (path: string, body: object, records: readonly RowFeedRecord[]): object => {
     if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;
     const latest = records.filter(record => record.type === 'state').at(-1);
     if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
@@ -161,23 +165,47 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     }
     return reply;
   };
-  const subscribe = async (view: string, cursor: FeedCursor | null = null) => {
+  const subscribe = async (view: string, url: string) => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
-    const named = await fetch(eventsUrl(base, view, cursor), { signal: viewer.signal });
-    const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
+    const named = await fetch(url, { signal: viewer.signal });
+    const opened = rowFeed(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
     return {
-      status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
+      status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, readRows: opened.readRows, untilRows: opened.untilRows, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
       call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
     };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT') => child.kill(signal), pid: child.pid, writeStdin: (text: string) => child.stdin.write(text), endStdin: () => child.stdin.end(), post, call, callUnacknowledged, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, urls, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT') => child.kill(signal), pid: child.pid, writeStdin: (text: string) => child.stdin.write(text), endStdin: () => child.stdin.end(), post, call, callUnacknowledged,
+    subscribe: (view: string, cursor?: RowCursor | null) => subscribe(view, feedUrl(base, view, cursor)),
+    subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, urls, base };
 }
+function rowFeed(input: NodeJS.ReadableStream) {
+  const stream = sse(input), model = createRowModel();
+  let next = 0;
+  const readRows = () => {
+    while (next < stream.state.records.length) {
+      const record = stream.state.records[next++];
+      switch (record.type) {
+        case 'reset': case 'resume': case 'rows': case 'text': case 'threads': case 'work': applyRows(model, record); break;
+      }
+    }
+    return model;
+  };
+  const untilRows = async <T>(select: (model: RowModel) => T | undefined): Promise<T> => {
+    let result = select(readRows());
+    if (result !== undefined) return result;
+    await stream.until(() => (result = select(readRows())) !== undefined, next);
+    if (result === undefined) throw Error('The row feed returned no result');
+    return result;
+  };
+  return { ...stream, readRows, untilRows };
+}
+
 export async function fresh(app: { base: string }, t: After) {
   const controller = new AbortController();
   t.after(() => controller.abort());
-  return sse(Readable.from((await fetch(eventsUrl(app.base), { signal: controller.signal })).body ?? []));
+  return rowFeed(Readable.from((await fetch(feedUrl(app.base), { signal: controller.signal })).body ?? []));
 }
 
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };

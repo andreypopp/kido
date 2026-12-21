@@ -1,5 +1,6 @@
 import { next, expect, same, anything, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord, WireItem } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { WireItem } from "../../koa-records.ts";
 import { stateIdleFourth, assistantVerifiedEveryStageSeq1Rev0 } from "../scenario-parts.ts";
 
 const recordsFromResetOf2ItemsSecond = (dir: string): PageRecord[] => ([

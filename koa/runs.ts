@@ -1,4 +1,5 @@
 import type { Block, FullItem, Item, Ref, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
+import { sourceKey } from './row-wire.ts';
 import type { TopicId } from './records.ts';
 
 export type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
@@ -212,7 +213,6 @@ export function finalItemRef(item: Item | WireItem | undefined): Ref | undefined
       return { seq: item.seq, revision: item.revision };
   }
 }
-export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart> {
   switch (item?.kind) {
     case 'annotations': case 'retopic': return;
@@ -252,7 +252,7 @@ export function firstRunPart(item: WireItem | undefined, final?: boolean): RunPa
   const first = parts(item, final).next();
   if (!first.done) return first.value;
 }
-export type Runs = { owners: Map<string, Source>; trailing: Map<number, Source>; steps: Map<string, Source[]> };
+type Runs = { owners: Map<string, Source>; trailing: Map<number, Source>; steps: Map<string, Source[]> };
 export function liveSource(item: WireItem, source: Source): boolean {
   if (item.kind === 'command') return item.result.type === 'compaction' && item.result.state.type === 'running';
   if (item.kind !== 'assistant' || source.kind !== 'block' || item.stop === 'aborted') return false;

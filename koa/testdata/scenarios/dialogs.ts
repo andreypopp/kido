@@ -1,5 +1,6 @@
 import { next, expect, same, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord, WireItem, Block, Text } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { WireItem, Block, Text } from "../../koa-records.ts";
 import { stateIdle, nextStateWithWorkingAndSince, nextAssistantEmptySeq1Rev1, nextPatchSeq1Rev3Second, userMakeTheSweep, resetOf1ItemsSecond, assistantTheSweepNeedsSeq1Rev2Second, thinkingTheSweepNeedsSecond, toolBashMakeCargoARGS, thinkingTheSweepNeedsThird, patchSeq1Rev4Fourth, patchSeq1Rev5, patchSeq1Rev7, toolBashMakeCargoARGSSecond, toolStateDone, toolStateDoneSecond, assistantDoneDueNowSeq2Rev2, assistantTheSweepNeedsSeq1Rev0, assistantReadSeq2Rev0, assistantBashSeq4Rev0, assistantDoneDueNowSeq5Rev0, nextStateWithWorkingAndSinceFourth } from "../scenario-parts.ts";
 
 const textKoServerSrcSecond: Text = { text: "{\"path\":\"ko_server/src/sweep.rs\",\"newText\":\"    fn due(&self, now: Instant) -> bool {\\n        match self.close {\\n            Close::Exit => self.exited && !self.failed,\\n            Close::OnExit => self.dead_since.is_some_and(|t| now - t > self.linger),\\n        }\\n    }\",\"oldText\":\"    fn due(&self, now: Instant) -> bool {\\n        self.exited && self.close == Close::Exit\\n    }\"}", cut: 0 };

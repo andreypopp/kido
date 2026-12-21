@@ -2,7 +2,8 @@ import type { NoticeData, QueuedPrompt, Ref, RowScope, Step, WireRow } from '../
 import type { TopicId } from '../../records.ts';
 import { threadRows, type RowModel } from '../../row-client.ts';
 import { liveKey, rowScopeKey } from '../../row-wire.ts';
-import { keyForSend, replyKey, runKey, type InboxTopic } from '../../rows.ts';
+import type { InboxTopic } from '../../rows.ts';
+import { keyForSend, replyKey, runKey } from '../../row-wire.ts';
 import { isUnread, type Ledger } from './unread.ts';
 
 export type RowKey = string;

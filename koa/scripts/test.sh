@@ -58,7 +58,12 @@ visual)
 	./node_modules/.bin/playwright install webkit
 	exec node --experimental-import-text visual/main.ts
 	;;
-test|measure) ;;
+measure)
+	if [ -n "${KOA_MEASURE_SESSION:-}" ]; then
+		exec node --experimental-import-text scripts/measure-feed.ts --out ../build/koa-measure
+	fi
+	;;
+test) ;;
 *) echo "unknown check: $mode" >&2; exit 1 ;;
 esac
 make --no-print-directory -C ../webview/app node_modules/.package-lock.json

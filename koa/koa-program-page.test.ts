@@ -108,7 +108,7 @@ test("stdin end shuts down a page koa and its live registry job's descendant", a
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id.includes("/j/"))), 5000, "accepted live job status");
   const jobRecord = (await app.statusRevisions()).flatMap(revision => revision.status.records).find(record => record.id.includes("/j/"));
   assert.ok(jobRecord);
-  const job = await app.subscribe(jobRecord.id);
+  const job = await app.subscribeJob(jobRecord.id);
   const viewing = await job.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
   assert.equal(viewing.dialogs.length, 1);
   assert.equal((await job.call("dialog", { id: asking.dialogs[0].id, sessionId: "stale", type: 'cancelled' })).status, 200);

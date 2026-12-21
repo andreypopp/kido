@@ -1,4 +1,5 @@
-import type { PageRecord, RootState, WireItem } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { RootState, WireItem } from "../../koa-records.ts";
 import { parseTopicId } from '../../records.ts';
 import { isRecord } from '../../text.ts';
 import { expect, next, type Scenarios, type Step } from "../scenario.ts";
@@ -20,10 +21,10 @@ function sent(item: Extract<WireItem, { kind: 'user' }>): [ReturnType<typeof exp
   next([{ type: 'item', item: row }])];
 }
 
-const older = expect({ on: { fn: "items" }, reply: { json: { epoch: "e1", from: 0, more: false, items: [
+const older = expect({ on: { fn: 'rows' }, reply: { json: { window: { epoch: "e1", from: 0, more: false, items: [
   { seq: 8, revision: 0, at: stamp - 2, final: true, kind: "user", text: Array(60).fill("Oldest message").join("\n\n"), images: [], attachments: [] },
   { seq: 9, revision: 0, at: stamp - 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(30).fill("Oldest reply").join("\n\n") }], stop: "stop", error: "" },
-] } } });
+] } } } });
 
 const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, items: [{ kind: 'user', seq: 0, revision: 0, at: stamp, final: true, text: 'Keep this pane.', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: 'Keep the composer in this pane.\n\nA second quote follows the text that you type.' }], stop: 'stop', error: '' }, { kind: 'assistant', seq: 2, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: '```js\nconst value = 1;\n```' }], stop: 'stop', error: '' }] } : record);
 
@@ -49,9 +50,9 @@ export const scenarios: Scenarios = {
       text: (seq < 30 ? 'Restored ' : 'Recent ') + seq, topic: seq % 2 ? a : b, images: [], attachments: [] });
     return { open: [state, { type: 'reset', epoch: 'paint-restore', more: true, items: Array.from({ length: 60 }, (_, i) => row(i + 30)) }],
       steps: [
-        expect({ on: { fn: 'items', body: value => value !== null && typeof value === 'object' && 'topic' in value && value.topic === b },
-          reply: { json: {
-          epoch: 'paint-restore', from: 0, more: false, items: Array.from({ length: 15 }, (_, i) => row(i * 2)) } } }),
+        expect({ on: { fn: 'rows', body: value => value !== null && typeof value === 'object' && 'scope' in value && (value.scope as { topic?: string }).topic === b },
+          reply: { json: { window: {
+          epoch: 'paint-restore', from: 0, more: false, items: Array.from({ length: 15 }, (_, i) => row(i * 2)) } } } }),
       ], files: {} };
   },
   ExplicitRowExtents: () => ({ open, steps: [job('extent-job', 'idle')], files: {} }),

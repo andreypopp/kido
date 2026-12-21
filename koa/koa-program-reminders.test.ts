@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { visibleRows } from './testdata/row-assertions.ts';
 import { postTool, realFixture } from './koa-program-fixture.ts';
-import { ofType, pollUntil } from './koa-agent-fixture.ts';
+import { pollUntil } from './koa-agent-fixture.ts';
 import { contentText } from './text.ts';
 import { A, branch, send, waitForTurns } from './testdata/topic-program.ts';
 
@@ -29,6 +30,6 @@ for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) 
   assert.equal(notices.length, nudged ? 1 : 0);
   assert.ok(notices.every(entry => entry.type === 'custom_message' && !entry.display));
   assert.equal(app.provider.requests.length, outcome === 'recovers' ? 3 : outcome === 'aborts' ? 1 : 2);
-  const posts = app.records().filter(ofType('item', record => record.item.kind === 'assistant' && !!record.item.post));
-  assert.equal(new Set(posts.map(record => record.item.seq)).size, outcome === 'recovers' || outcome === 'posts' ? 1 : 0);
+  const posts = visibleRows(app.readRows()).flatMap(row => row.kind === 'text' && row.post ? [row.item] : []);
+  assert.equal(new Set(posts).size, outcome === 'recovers' || outcome === 'posts' ? 1 : 0);
 });

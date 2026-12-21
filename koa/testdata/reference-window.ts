@@ -45,7 +45,7 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
     if (selection.type === 'all') {
       const tail = selected.slice(start), from = start > 0 ? tail[0]?.seq ?? 0 : 0, answer = new Map(tail.map(row => [row.seq, row]));
       for (const row of tail) for (const seq of segmentContext(filing.segments.get(row.seq) ?? joinedPosts.get(row.seq))) { const item = items[seq]; if (item) answer.set(item.seq, item); }
-      return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), from, more: start > 0 };
+      return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), visible: tail.map(wireItem), from, more: start > 0 };
     }
     const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.segments.get(item.seq)) });
     const own = (item: Item) => placeInTopic(filed(item), topic) === 'own';
@@ -59,5 +59,5 @@ export function referenceWindow(items: readonly Item[], topics: Topics, before: 
     const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
     for (const row of rows) for (const seq of segmentContext(isWork(placed(row)) ? filing.segments.get(row.seq) : joinedPosts.get(row.seq))) { const item = items[seq]; if (item && !shown.has(seq)) edges.set(seq, item); }
     const answer = [...rows, ...edges.values()].sort((a, b) => a.seq - b.seq);
-    return { items: answer.map(row => wireItem(row)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
+    return { items: answer.map(wireItem), visible: rows.map(wireItem), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
 }

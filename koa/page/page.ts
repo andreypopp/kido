@@ -23,7 +23,7 @@ import { sessionOf } from '../koa-records.ts';
 import { events, feed } from '../koa-events.ts';
 import { bashCommand } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
-import { sourceKey } from '../runs.ts';
+import { sourceKey } from '../row-wire.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, newestActivityFirst } from '../koa-records.ts';
@@ -45,7 +45,8 @@ import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { isUnread, seenReport, settleSeen } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
-import { replyKey, userKey, type Done, type InboxTopic } from '../rows.ts';
+import type { Done, InboxTopic } from '../rows.ts';
+import { replyKey, userKey } from '../row-wire.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
 const bottomTarget = (): DraftTarget => { const topic = activeTopic(); return state.view.type !== 'root' ? { type: 'agent', view: state.view.id } : topic ? { type: 'topic', topic } : { type: 'new' }; };
@@ -1568,7 +1569,7 @@ function connect(stream = rootStream, reset = false) {
     try {
       if (viewingJob) {
         for await (const record of events(stream.view ?? null, jobCursor ?? null, abort.signal)) {
-          if (record.type !== 'item' && record.type !== 'patch' && record.type !== 'reset' && record.type !== 'resume' && !source.take(record)) break;
+          if (!source.take(record)) break;
         }
       } else for await (const record of feed(stream.view ?? null, cursor, abort.signal)) {
         if (!source.take(record)) break;

@@ -9,24 +9,30 @@ import { once } from "node:events";
 import { ofType } from "./koa-agent-fixture.ts";
 import { share } from "./koa-build-fixture.ts";
 import { follow, queueFeed, send, type Subscriber } from "./koa-feed.ts";
+import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
 import { realFixture, rpcUrl, stopChild } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
+  const start = app.count();
   assert.equal((await app.call('prompt', { text: 'Read it', mode: 'prompt', attachments: [] })).status, 200);
-  const record = await app.until(ofType('item', record => record.item.kind === 'work'));
-  assert.equal(record.item.kind, 'work');
+  const record = await app.until(ofType('rows', value => value.changes.some(change => change.rows.some(row => row.kind === 'run' && row.parts.some(part => part.type === 'ref')))));
+  const ref = record.changes.flatMap(change => change.rows.flatMap(row => row.kind === 'run'
+    ? row.parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) : []))[0];
+  assert.ok(ref);
   const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
-  const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, after: -1 });
-  assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, after: -1 });
+  const active = await app.until(ofType('state', value => !!value.turn), start);
+  await app.until(ofType('state', value => !value.turn), app.records().indexOf(active) + 1);
+  const scope = record.changes.find(change => change.rows.some(row => row.kind === 'run'))?.scope;
+  assert.ok(scope);
+  const top = await app.call('rows', { type: 'top', scope }); assert.equal(top.status, 200);
+  const { version } = await top.json();
+  const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, version });
+  assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, version });
   const history = await (await app.call('history', { topic: 'all' })).json();
   assert.deepEqual(history.entries, ['Read it']);
-
-
-
-  const ref = { seq: record.item.seq, revision: record.item.revision };
   const request = { epoch: reset.epoch, view: state.view.id, topic: 'all', refs: [ref] };
-  assert.doesNotMatch(JSON.stringify(record), /private thought|the words/);
+  assert.doesNotMatch(JSON.stringify(record.changes.flatMap(change => change.rows.filter(row => row.kind === 'run'))), /private thought|the words/);
   const details = await app.call('runs', { ...request, type: 'details' });
   const body = await details.json();
   assert.equal(details.status, 200, JSON.stringify(body));
@@ -91,7 +97,8 @@ test("metrics are opt-in and record frame samples with stream counters", async t
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "metrics.jsonl");
   const on = await realFixture(t, {replies: [], args: ["--metrics", file], env: { KOA_METRICS_MODE: "frame" } });
-  const flush = await on.until(ofType("flush"));
+  assert.equal((await on.call('prompt', { text: '!true', mode: 'prompt', attachments: [] })).status, 200);
+  const flush = await on.until(ofType('flush'));
   assert.equal(typeof flush.t, "number");
   assert.ok(flush.bytes > 0);
   const hello = on.records()[0]; assert.ok(hello?.type === 'hello' && hello.process);
@@ -124,7 +131,6 @@ test('excess RPC stream arguments do not open a feed', async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'metrics');
   const app = await realFixture(t, { replies: [], args: ['--metrics', file] });
-  await app.until(ofType('flush'));
   const response = await fetch(rpcUrl(app.base, 'koa-events/events', [null, null, null]), { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'event: fail\ndata: {"message":"Invalid RPC stream arguments"}\n\n');
@@ -137,7 +143,7 @@ test('excess RPC stream arguments do not open a feed', async t => {
 test('the program feed sends a burst of notices in order', async t => {
   const messages = Array.from({ length: 32 }, (_, i) => `burst ${i}: ${'é'.repeat(300)}`);
   const app = await realFixture(t, {
-    replies: [],
+    replies: [], setup: sessionWithTopic,
     extensions: { 'burst.ts': `export default function(pi) {
       pi.registerCommand('burst', { handler: async (_args, ctx) => {
         for (const text of ${JSON.stringify(messages)}) ctx.ui.notify(text, 'info');
@@ -146,8 +152,8 @@ test('the program feed sends a burst of notices in order', async t => {
   });
   await app.until(ofType('state', record => record.life.type === 'ready'));
   assert.equal((await app.call('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
-  await app.until(ofType('item', ({ item }) => item.kind === 'notify' && item.text.text === messages.at(-1)));
-  assert.deepEqual(app.records().flatMap(record => record.type === 'item' && record.item.kind === 'notify' && record.item.text.text.startsWith('burst ') ? [record.item.text.text] : []), messages);
+  await waitNotice(app, row => row.content.type === 'text' && row.content.text === messages.at(-1));
+  assert.deepEqual((await allNotices(app)).flatMap(row => row.content.type === 'text' && row.content.text.startsWith('burst ') ? [row.content.text] : []), messages);
 });
 
 test('a consumed reset no longer increases the cap of a stalled queue', () => {

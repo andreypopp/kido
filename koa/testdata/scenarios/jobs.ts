@@ -1,7 +1,7 @@
 import { type Scenarios } from "../scenario.ts";
 import { fixtureTopic } from '../single-topic.ts';
 import { stateIdle } from "../scenario-parts.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import type { JobSnapshot } from "../../records.ts";
 
 const root = { id: "00000000-0000-7000-8000-000000000001", name: "ko" };

@@ -1,18 +1,16 @@
-import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, sourceKey, visibleText, countedMessage,
+import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, visibleText, countedMessage,
   isInput, firstRunPart, runParts, summarize, postTopic,
   type Filing, type Open, type Source } from './runs.ts';
 import { noticeOf } from './steps.ts';
 import { through, type Bash, type Ref, type RowScope, type State, type Summary, type QueuedPrompt, type WireItem } from './koa-records.ts';
+import { runKey, keyForSend, userKey, replyKey, sourceKey, refKey, decoration } from './row-wire.ts';
 import type { TopicId } from './records.ts';
 
-export type RowKey = string;
-export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
+type RowKey = string;
+type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
   { span?: Summary['span']; elapsed?: never } | { span?: never; elapsed: number });
-export const keyForSend = (id: string) => 's' + id;
-export const userKey = (seq: number, sendId?: string) => sendId ? keyForSend(sendId) : 'u' + seq;
 export const noticeKey = (seq: number) => 'n' + seq;
 export const textKey = (seq: number, block: number) => 't' + seq + '.' + block;
-export const replyKey = (topic: TopicId) => 'reply:' + topic;
 type Preview = { topic: TopicId; type: 'user' | 'read' | 'unread' };
 export type Row =
   | { kind: 'user'; key: RowKey; seq: number; preview?: Preview }
@@ -55,9 +53,6 @@ export type Projection = {
   turn: number | undefined; job: boolean;
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
-export const runKey = (source: Source) => 'r' + source.seq + (source.kind === 'block' ? '.' + source.index : '');
-export const runFold = (key: RowKey) => 'run:' + (key.includes('.') ? key.slice(1).replace('.', ':') : key.slice(1) + ':item');
-export const refKey = (ref: Ref) => ref.seq + ':' + ref.revision + ':' + (ref.part ?? 'all');
 export function sourceRef(item: WireItem | undefined, source: Source): Ref | undefined {
   if (item?.kind === 'digest') return { seq: item.seq, revision: item.revision };
   if (item?.kind === 'work') {
@@ -71,8 +66,6 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
     const part = item.parts.find(part => part.index === index); return part?.type === 'text' ? part.text : undefined;
   }
 }
-export const decoration = (row: { kind: Row['kind'] | 'warning' }): row is { kind: 'title' | 'reply' | 'unread' | 'ending' } =>
-  row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
 export function lastWorkTopic(items: readonly WireItem[]) {
   let joined: TopicId | undefined;

@@ -156,7 +156,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   const frames = (count: number) => js(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
   const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[2],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
   await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
-  await frames(4);
+  await context.until(web, "document.querySelector('#items').textContent.includes('Reply 43.')");
   await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000046,count:1,first:47}]})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Reply 47.')&&!!document.querySelector('.ko-unread')");
   await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));return true})()");

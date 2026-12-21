@@ -1,5 +1,5 @@
 import { next, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import { stateIdleFourth } from "../scenario-parts.ts";
 import { fixtureTopic } from '../single-topic.ts';
 

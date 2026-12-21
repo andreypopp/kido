@@ -1,5 +1,5 @@
 import { type Scenarios } from "../scenario.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import { stateIdle, userMakeTheSweep } from "../scenario-parts.ts";
 
 const recordsFromResetOf2ItemsThird = (dir: string): PageRecord[] => ([

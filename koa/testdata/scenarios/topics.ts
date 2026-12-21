@@ -1,4 +1,5 @@
-import type { PageRecord, WireItem } from '../../koa-records.ts';
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { WireItem } from '../../koa-records.ts';
 import { parseTopicId } from '../../records.ts';
 import { same, expect, next, type Scenarios } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';

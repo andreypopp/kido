@@ -11,7 +11,7 @@ import { createView, type TopicModels } from './koa-view.ts';
 import { attachments } from './koa-attach.ts';
 import type { CompletionContext } from "./completion-context.ts";
 import { createPublisher, deriveRecords, jobRecord, workTopics } from "./koa-status.ts";
-import type { PageRecord } from "./koa-records.ts";
+import type { RowFeedRecord } from "./koa-records.ts";
 
 import assert from "node:assert/strict";
 
@@ -598,15 +598,15 @@ export function savedSession(dir: string, cwd: string, id: string, name?: string
   return path;
 }
 
-type Of<T extends PageRecord["type"]> = Extract<PageRecord, { type: T }>;
+type Of<T extends RowFeedRecord["type"]> = Extract<RowFeedRecord, { type: T }>;
 
-export const isType = <T extends PageRecord["type"]>(record: PageRecord, type: T): record is Of<T> => record.type === type;
+export const isType = <T extends RowFeedRecord["type"]>(record: RowFeedRecord, type: T): record is Of<T> => record.type === type;
 
-export const ofType = <T extends PageRecord["type"]>(type: T, where: (record: Of<T>) => unknown = () => true) => (record: PageRecord): record is Of<T> => isType(record, type) && !!where(record);
+export const ofType = <T extends RowFeedRecord["type"]>(type: T, where: (record: Of<T>) => unknown = () => true) => (record: RowFeedRecord): record is Of<T> => isType(record, type) && !!where(record);
 
-export const lastOf = <T extends PageRecord["type"]>(records: PageRecord[], type: T): Of<T> => at(records.filter(ofType(type)), -1);
+export const lastOf = <T extends RowFeedRecord["type"]>(records: RowFeedRecord[], type: T): Of<T> => at(records.filter(ofType(type)), -1);
 
-export function sse<Record extends { type: string } = PageRecord>(input: NodeJS.ReadableStream, state: { text: string; records: Record[]; ended: boolean } = { text: "", records: [], ended: false }) {
+export function sse<Record extends { type: string } = RowFeedRecord>(input: NodeJS.ReadableStream, state: { text: string; records: Record[]; ended: boolean } = { text: "", records: [], ended: false }) {
   const changes = new EventEmitter();
   const decoder = new TextDecoder();
   let partial = "";
@@ -627,11 +627,12 @@ export function sse<Record extends { type: string } = PageRecord>(input: NodeJS.
   function until<T extends Record>(predicate: (record: Record) => record is T, after?: number): Promise<T>;
   function until(predicate: (record: Record) => boolean, after?: number): Promise<Record>;
   async function until(predicate: (record: Record) => boolean, after = 0): Promise<Record> {
+    const signal = AbortSignal.timeout(5000);
     for (;;) {
       const record = state.records.slice(after).find(predicate);
       if (record) return record;
       if (state.ended) throw new Error("SSE stream ended before the expected record");
-      try { await once(changes, "record", { signal: AbortSignal.timeout(5000) }); }
+      try { await once(changes, "record", { signal }); }
       catch (cause) {
         throw new Error(`SSE wait timed out (after=${after}, count=${state.records.length}, last types: ${state.records.slice(-4).map(record => record.type).join(', ')})`, { cause });
       }

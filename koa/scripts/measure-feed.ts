@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { webkit, type Browser } from 'playwright';
 import { ofType, pollUntil, selfPane } from '../koa-agent-fixture.ts';
-import { buildId, share } from '../koa-build-fixture.ts';
 import { postTool, realFixture, writeSession, type Real } from '../koa-program-fixture.ts';
 import type { LoopSample } from '../koa-loop.ts';
 import type { MetricsSample, Observation } from '../koa-records.ts';
 import { sharedFixture } from '../koa-shared-fixture.ts';
 import { newTopicId } from '../records.ts';
+import { SessionManager, sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
+import { transcript } from '../koa-transcript.ts';
+import { foldTopics, topicSnapshot } from '../koa-topics.ts';
+import { foldSeen, seenAt } from '../koa-seen.ts';
+import { captureFeed } from '../koa-feed-fixture.ts';
+import type { RowFeedRecord, RunsReply } from '../koa-records.ts';
+import { stateIdle } from '../testdata/scenario-parts.ts';
 
 const cases = ['A', 'B', 'C', 'D'] as const;
 const modes = ['applied', 'frame'] as const;
@@ -91,7 +97,18 @@ async function run(browser: Browser, file: string, scenario: Case, mode: Mode) {
         const active = await app.until(ofType('state', record => record.turn !== undefined), from);
         let before: number | undefined;
         if (scenario === 'C') {
-          await app.until(ofType('patch', row => row.blocks.some(block => 'suffix' in block && block.suffix.includes('Part200'))), from);
+          let version: number | undefined;
+          await pollUntil(async () => {
+            const model = app.readRows(), work = model.work.get('session');
+            if (!model.epoch || !work || version === model.version) return false;
+            version = model.version;
+            const keys = work.steps.filter(step => step.name === 'output').map(step => step.key);
+            if (!keys.length) return false;
+            const response = await app.call('runs', { type: 'work', scope: { type: 'session' }, epoch: model.epoch, keys });
+            if (!response.ok) return false;
+            const detail: RunsReply = await response.json();
+            return detail.type === 'work' && detail.steps.some(step => step.body?.text.includes('Part200'));
+          }, 5000, 'the first half of the reply');
           before = (await waitFeed(undefined, latestFlush(), 'the page applied the first half of the reply')).cursors;
           await page.evaluate(() => {
             window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
@@ -163,136 +180,32 @@ function summary(values: number[][]) {
   return `${fmt(pooled.median)}/${fmt(pooled.p95)} [${spread('median')}/${spread('p95')}]`;
 }
 
-const burstRecords = 20000;
-
-async function burstProgram(dir: string) {
-  await cp(share, dir, { recursive: true });
-  const rewrite = async (name: string, marker: RegExp, insert: (line: string) => string) => {
-    const path = join(dir, name), source = await readFile(path, 'utf8');
-    const matches = [...source.matchAll(marker)];
-    assert.equal(matches.length, 1, `burst marker in ${name}`);
-    const match = matches[0]; assert.ok(match);
-    const indent = match[1];
-    const replacement = insert(match[0].slice(indent.length)).replace(/^(?=.)/gm, indent);
-    await writeFile(path, source.replace(match[0], () => replacement));
-  };
-  await rewrite('server.js', /^([ \t]*)async metrics\(_req, value\) \{$/gm, line => `${line}
-  if (value.burst === true) return root().view.feed.measureBurst();`);
-  const server = await readFile(join(dir, 'server.js'), 'utf8'), items = [...server.matchAll(/^[ \t]*let (items\d*) = \[\];$/gm)];
-  assert.equal(items.length, 1);
-  await rewrite('server.js', /^([ \t]*)historyEntries,$/gm, line => `async measureBurst() {
-  if (!counters || subscribers.size !== 1 || ${items[0][1]}.length !== 0) throw new Error('burst needs one reader and an empty transcript');
-  const bytes = counters.bytes, started = performance.now();
-  let busy = 0;
-  broadcast({ type: 'item', item: { kind: 'assistant', seq: 0, at: Date.now(), revision: 0, final: false, stop: '', error: '', blocks: [{ type: 'text', text: '' }] } });
-  for (let first = 1; first <= ${burstRecords}; first += 256) {
-    const enqueue = performance.now();
-    for (let revision = first; revision < Math.min(first + 256, ${burstRecords + 1}); revision++) {
-      broadcast({ type: 'patch', seq: 0, baseRevision: revision - 1, revision, blocks: [{ index: 0, block: { type: 'text', text: 'sample '.repeat(11) + revision } }], final: false, stop: '', error: '' });
-    }
-    busy += performance.now() - enqueue;
-    const last = first + 256 > ${burstRecords};
-    do {
-      if (performance.now() - started > 10000) throw new Error('burst writer did not drain');
-      await new Promise(resolve => setImmediate(resolve));
-    } while ([...subscribers].some(subscriber => subscriber.bytes > (last ? 0 : 65536)));
-  }
-  return { busy, total: performance.now() - started, bytes: counters.bytes - bytes, caps: counters.caps };
-},
-${line}`);
-  await rewrite('index.html', /^([ \t]*)function receive\(\w+, record\) \{$/gm, line => `let burstStart, burstCount = 0;
-function receive(stream, record) {
-  const measured = record.type === 'patch' && record.seq === 0;
-  if (measured && record.revision === 1) burstStart = performance.now();
-  receiveRecord(stream, record);
-  if (measured && ++burstCount === ${burstRecords}) {
-    window.koaBurst = { total: performance.now() - burstStart, count: burstCount, revision: transcript.store.items.get(0)?.revision };
-  }
-}
-` + line.replace('receive(', 'receiveRecord('));
-  return join(dir, 'server.js');
-}
-
-type Burst = { page: number; server: number; wall: number; bytes: number; caps: number };
-
-async function burstRun(browser: Browser, program: string, file: string): Promise<Burst> {
-  const hooks: (() => unknown)[] = [];
-  try {
-    const app = await realFixture({ after: hook => { hooks.push(hook); } }, {
-      program, replies: [], args: ['--metrics', file], env: { KOA_METRICS_MODE: 'applied' },
-    });
-    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
-    hooks.push(() => page.close());
-    const deadline = setTimeout(() => { void page.close().catch(error => console.error(error)); }, 20000);
-    hooks.push(() => clearTimeout(deadline));
-    page.setDefaultTimeout(5000);
-    page.on('pageerror', error => console.error(error));
-    await page.goto(app.base, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(`window.koaMetrics && ${ready}`);
-    app.disconnect();
-    await pollUntil(async () => {
-      assert.equal((await app.call('metrics', { samples: [], observations: [] })).status, 200);
-      const line = (await read(file)).at(-1);
-      return line?.resets === 2 && line.subscribers === 1;
-    }, 5000, 'only the measured page is subscribed');
-    const result = await page.evaluate<{ busy: number; total: number; bytes: number; caps: number }>(`fetch('/@rpc/koa-api/metrics', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': ${JSON.stringify(buildId())} }, body: '[{"burst":true}]'
-    }).then(async response => {
-      if (!response.ok) throw new Error(await response.text());
-      return response.json();
-    })`);
-    await page.waitForFunction('window.koaBurst', undefined, { timeout: 10000 });
-    const applied = await page.evaluate<{ total: number; count: number; revision: number }>('window.koaBurst');
-    assert.equal(applied.count, burstRecords);
-    assert.equal(applied.revision, burstRecords);
-    return { page: applied.total, server: result.busy, wall: result.total, bytes: result.bytes, caps: result.caps };
-  } finally {
-    let failed: unknown;
-    for (const hook of hooks.reverse()) try { await hook(); } catch (error) { failed ??= error; }
-    if (failed) throw failed;
-  }
-}
-
-async function burst(out: string) {
-  const dir = await mkdtemp('/tmp/koa-burst-');
-  try {
-    const program = await burstProgram(dir);
-    const browser = await webkit.launch({ headless: true });
-    const runs: Burst[] = [];
-    try {
-      for (let i = 1; i <= trials; i++) {
-        console.log(`RUN E-applied-${i}`);
-        runs.push(await burstRun(browser, program, join(out, `E-applied-${i}.jsonl`)));
-      }
-    } finally { await browser.close(); }
-    const table = ['E: 20,000 patches; median [min–max]; A/A = even median − odd median', 'metric | RPC | RPC A/A'];
-    const row = (metric: keyof Burst, label: string, scale = 1) => {
-      const values = runs.map(run => run[metric] * scale);
-      const median = stats(values)!.median;
-      const delta = stats(values.filter((_, i) => i % 2 !== 0))!.median - stats(values.filter((_, i) => i % 2 === 0))!.median;
-      table.push(`${label} | ${fmt(median)} [${fmt(Math.min(...values))}–${fmt(Math.max(...values))}] | ${fmt(delta)}`);
-    };
-    for (const [metric, label] of [['page', 'page applied'], ['server', 'server enqueue/write'], ['wall', 'server wall including drain']] as const) {
-      row(metric, `${label} ms`);
-      row(metric, `${label} µs/record`, 1000 / burstRecords);
-    }
-    row('bytes', 'feed bytes incl. seed');
-    row('caps', 'caps');
-    await writeFile(join(out, 'burst-runs.json'), JSON.stringify(runs));
-    const report = table.join('\n') + '\n';
-    await writeFile(join(out, 'report-burst.txt'), report);
-    process.stdout.write(report);
-    if (runs.some(run => run.caps !== 0)) process.exitCode = 1;
-  } finally { await rm(dir, { recursive: true, force: true }); }
-}
-
 const [, , option, path] = process.argv;
 assert.equal(option, '--out');
 assert.ok(path);
 const out = resolve(path);
-await mkdir(out, { recursive: true });
-if (process.env.KOA_MEASURE_CASE === 'E') await burst(out);
-else if (process.env.KOA_MEASURE_CASE === 'S') {
+if (process.env.KOA_MEASURE_SESSION) {
+  const file = resolve(process.env.KOA_MEASURE_SESSION);
+  const entries = SessionManager.open(file).getBranch();
+  const dir = await mkdtemp('/tmp/koa-measure-session-'), topics = foldTopics(entries), seen = foldSeen(entries);
+  const host = transcript({ dir, flushMs: 1, sessionEntryToContextMessages, topics: () => topics, topicSeenAt: topic => seenAt(seen, topics, topic) });
+  try {
+    const state = { ...stateIdle(dir), ...topicSnapshot(topics) };
+    host.state(state);
+    host.rebuild(entries, file);
+    host.state(state);
+    const feed = captureFeed({ open: host.openRows }, String);
+    try {
+      const reset = feed.drain().find(raw => {
+        const record: RowFeedRecord = JSON.parse(raw);
+        return record.type === 'reset';
+      });
+      if (reset === undefined) throw Error(`No row reset for ${file}`);
+      process.stdout.write(`${file}: row reset ${Buffer.byteLength(reset)} B\n`);
+    } finally { feed.close(); }
+  } finally { host.close(); await rm(dir, { recursive: true, force: true }); }
+} else if (process.env.KOA_MEASURE_CASE === 'S') {
+  await mkdir(out, { recursive: true });
   const one = await sharedLoop(out, 1), seven = await sharedLoop(out, 7);
   const ceiling = Math.max(16, 2 * one.p99);
   const pass = seven.p99 <= ceiling && seven.max <= 100;
@@ -304,7 +217,10 @@ else if (process.env.KOA_MEASURE_CASE === 'S') {
   await writeFile(join(out, 'shared-loop.txt'), report);
   process.stdout.write(report);
   if (!pass) process.exitCode = 1;
-} else await measure(out);
+} else {
+  await mkdir(out, { recursive: true });
+  await measure(out);
+}
 
 async function sharedLoop(out: string, count: number) {
   console.log(`RUN S-${count}`);

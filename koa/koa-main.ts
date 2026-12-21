@@ -638,7 +638,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         return snapshotFile(await openFile(target.job.mode.log), basename(target.job.mode.log));
       },
       async history({ agent }, { topic }) { return agent.view.feed.historyEntries(topic); },
-      async items({ agent }, { before, topic, inbox }) { return agent.view.feed.page(before, topic, inbox); },
       async rows({ agent }, request) {
         return request.type === 'page' ? agent.view.feed.rowsPage(request.scope, request.before) : agent.view.feed.rowsTop(request.scope);
       },
@@ -998,7 +997,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const id = view ?? tree?.root.id ?? '';
         const open = (feed: AgentView['feed']) => {
           if (request.type === 'rows') feed.openRows(subscriber, id, request.cursor ?? undefined);
-          else feed.open(subscriber, id, request.cursor ?? undefined);
+          else feed.openEvents(subscriber, id);
         };
         if (!tree && !id) { open(rootView.feed); return; }
         const target = tree?.resolveView(id);
@@ -1008,7 +1007,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         }
         if (facts.insideKo && !root().extension?.paneScopeLive()) scopeGeneration++;
         refreshRows(target.agent);
-        if (target.type === 'job') jobFeed(target).open(subscriber, id, request.type === 'items' ? request.cursor ?? undefined : undefined);
+        if (target.type === 'job') jobFeed(target).open(subscriber, id, request.type === 'events' ? request.cursor ?? undefined : undefined);
         else open(target.agent.view.feed);
       },
     });

@@ -2,7 +2,7 @@ import { lowered, matchesIn, noticeSegments, plainSegments, proseSegments, stepS
 import type { Ref, Step } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD } from '../markdown.ts';
-import { refKey, runFold } from '../../rows.ts';
+import { refKey, runFold } from '../../row-wire.ts';
 import { refsOf, sourceSeq, type Row } from './view.ts';
 import type { Transcript } from './engine.ts';
 

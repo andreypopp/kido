@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from "node:fs";
 import { marked } from './page/session-match.ts';
 import { listKey } from '../webview/ui/list-key.ts';
-import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
-import { captureFeed } from "./koa-feed-fixture.ts";
-import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
-import { sessionOf, type FeedCursor, type RowCursor, type PageRecord, type WireItem } from './koa-records.ts';
+import { sessionOf, type JobCursor, type RowCursor, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { calls } from './koa-calls.ts';
@@ -37,11 +32,11 @@ import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelec
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
-import { createRowHarness, itemAnswer, itemRequest } from './testdata/row-harness.ts';
+import { createRowHarness, itemAnswer, itemRequest, type FixtureRecord } from './testdata/row-harness.ts';
+type PageRecord = FixtureRecord;
 import { applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf } from './row-client.ts';
-import { liveKey, rowScopeKey } from './row-wire.ts';
+import { decoration, keyForSend, liveKey, refKey, replyKey, rowScopeKey, runFold, runKey, sourceKey, userKey } from './row-wire.ts';
 import { postTopic } from './runs.ts';
-import { decoration, keyForSend, refKey, replyKey, runFold, runKey, userKey } from './rows.ts';
 import { sorted } from './row-store.ts';
 import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, resolveSelection, topicKids } from './page/topics.ts';
@@ -1115,13 +1110,13 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     attachment, image, stepFile, pathPreview, jobLog, onProgress() {},
     url: (fn: { name: string }, ...args: unknown[]) => bytesUrl('/', fn.name, ...args),
   });
-  const feeds: { view: string | null; cursor: FeedCursor | RowCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
+  const feeds: { view: string | null; cursor: JobCursor | RowCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
   const invoke = async (path: string, body: object, signal?: AbortSignal) => {
     const result = await Reflect.apply(context.rpc, context, [path, { body: JSON.stringify(body), signal }]);
     if (result instanceof RpcError) throw result;
     return result;
   };
-  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
+  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, sourceKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1139,7 +1134,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,sourceKey,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,liveSource,mergePostBuckets})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,liveSource,mergePostBuckets})', context));
   const stepsSource = pageSource('steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(stepsSource + '\n({stepsOf,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export \{[^}]*\} from .*;\n/gm, '').replace(/^export /gm, '');
@@ -1310,7 +1305,7 @@ function fixtureMemory(record) {
 let fixtureSession=state.sessionId;
 function fixtureSync(){if(!fixture)return;state=fixtureState({...state,type:'state'});fixtureMemory(state);if(state.view.type==='root'&&state.sessionId!==fixtureSession){fixtureSession=state.sessionId;topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()))}}
 function fixtureUI(run){return(...args)=>{fixtureSync();return run(...args)}}
-function normalizeItems(answer) { return fixture?.response(answer) ?? answer; }
+function normalizeItems(answer) { return fixture?.response({window:answer}).window ?? answer; }
 function fixtureState(record) {
   if (record.type !== 'state') return record;
   if (record.view.type === 'root') return fixture?.records([{ topics: [], merged: [], ...record }])[0] ?? record;
@@ -2078,11 +2073,11 @@ test('topic drops cannot insert text in the composer but external text can', asy
 test('widget derivation is deferred and does not run for typing or unchanged frames',async()=>{
   const app=await page({scroll:{positions:[]},topics: [[session, { type: 'topic', topic: A }]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);frame();frame();renderTopics();window.derived=0;const ordered=topics.ordered;topics.ordered=(...args)=>{window.derived++;return ordered(...args)};editor.setText('typing');editor.setText('typing more');frame();frame()`);assert.equal(evaluate('window.derived'),0);
 });
-function addressedTopicRecords(): PageRecord[] {
+function addressedTopicRecords(): FixtureRecord[] {
   return idleTopicRecords().map(record => record.type === 'state' && 'topics' in record
     ? { ...record, topics: record.topics.map(row => ({ ...row, record: 'topic/' + row.id })), children: [{ id: 'topic/bbbbbbbb/a/child', view: 'agent', kind: 'agent', name: 'child', state: 'idle', topic: B }] } : record);
 }
-function idleTopicRecords(): PageRecord[] {
+function idleTopicRecords(): FixtureRecord[] {
   return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state'
     ? { ...record, turn: undefined, dialogs: [], queue: { steering: [], followUp: [] } }
     : record.type === 'reset' ? { ...record, items: record.items.map((item): WireItem => item.kind === 'assistant' && !item.final
@@ -2596,31 +2591,6 @@ test('attachment drafts move into an active or hidden destination', async () => 
   const result = evaluate(`const from=draftKey({type:'agent',view:'from'}),to=draftKey({type:'agent',view:'to'}),hidden=draftKey({type:'agent',view:'hidden'});draft.view(from);draft.restore([{id:'a',name:'a.txt',path:'/tmp/a.txt',kind:'file',mimeType:'text/plain',size:1}]);draft.view(to);draft.restore([{id:'b',name:'b.txt',path:'/tmp/b.txt',kind:'file',mimeType:'text/plain',size:1}]);draft.move(from,to);const joined=draft.files.map(file=>file.id);draft.move(to,hidden);draft.view(hidden);const moved=draft.files.map(file=>file.id);draft.view(to);JSON.stringify([joined,moved,draft.files])`);
   assert.deepEqual(JSON.parse(String(result)), [['b', 'a'], ['b', 'a'], []]);
 });
-test('quota history keeps the complete leading run like the live feed', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'koa-run-window-'));
-  const view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
-  t.after(() => { view.close(); rmSync(dir, { recursive: true, force: true }); });
-  const feed = captureFeed(view, String);
-  const tool = (id: string) => ({ type: 'toolCall' as const, id, name: 'read', arguments: { path: id } });
-  const reply = { role: 'assistant' as const, api: 'openai-completions' as const, provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-  view.message({ role: 'user', content: 'Start', timestamp: 1 }, 'end');
-  view.message({ ...reply, content: [tool('earlier')], stopReason: 'toolUse', timestamp: 2 }, 'end');
-  view.notify('Joined earlier notice', 'info');
-  view.message({ ...reply, stopReason: 'stop', content: [tool('cutoff'), { type: 'text', text: 'Cutoff prose' }], timestamp: 3 }, 'end');
-  view.toolDone('cutoff', [{ type: 'text', text: 'done' }], false, 3, undefined, undefined, {});
-  for (let index = 0; index < 99; index++) view.message({ role: 'user', content: 'Later ' + index, timestamp: 4 + index }, 'end');
-  captureFeed(view, String);
-  const live = (await page()).repl(), historyPage = await page(), loaded = historyPage.repl();
-
-  for (const line of feed()) live(`apply(${line});`);
-  const newest = view.page(100000);
-  loaded(`apply(${JSON.stringify({ type: 'reset', ...newest })});renderDirty();`);
-  const snapshot = "renderDirty();const projected=harness.view({type:'topic',topic:fixtureTopic});JSON.stringify([...projected.items.keys()].map(seq=>({seq,item:harness.store.items.get(seq),rows:projected.messages.get(seq)})))";
-  assert.equal(String(loaded(snapshot)), String(live(snapshot)), 'quota page must keep the earlier run owner');
-  assert.equal(loaded("sameRowKeys({type:'topic',topic:fixtureTopic})"), true);
-  assert.equal(live("sameRowKeys({type:'topic',topic:fixtureTopic})"), true);
-});
-
 test('row identities keep block order and distinguish item sources', async () => {
   const app = await page(), evaluate = app.repl();
   evaluate(`accept({kind:'assistant',seq:0,blocks:[{type:'thinking',text:'work'},{type:'text',text:'answer'},{type:'thinking',text:'more'}]});

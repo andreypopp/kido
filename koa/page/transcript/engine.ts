@@ -3,7 +3,7 @@ import type { TopicId } from '../../records.ts';
 import type { PromptResult } from '../../koa-records.ts';
 import { applyRows, createRowModel, workOf, type RowModel } from '../../row-client.ts';
 import { rowScopeKey } from '../../row-wire.ts';
-import { runFold } from '../../rows.ts';
+import { runFold } from '../../row-wire.ts';
 import { present, refsOf, sendIds, sourceSeq, type InboxVisit, type LocalSend, type SendPlacement,
   type Row, type RowKey, type View, type ViewScope } from './view.ts';
 import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';

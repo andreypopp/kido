@@ -35,7 +35,7 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   assert.match(output, new RegExp(`\\x1b\\]7577;pid=${one.pid}:time=\\d+:argv=`));
   const cursor = one.state.records.length;
   assert.equal((await one.call('prompt', prompt('first only'))).status, 200);
-  await one.until(ofType('item', ({ item }) => item.kind === 'assistant' && !!item.post && JSON.stringify(item).includes('first tree answer')), cursor);
+  await one.until(ofType('rows', record => record.changes.some(change => change.rows.some(row => row.kind === 'text' && row.post && row.text.includes('first tree answer')))), cursor);
   assert.equal((await two.call('history', { topic: 'all' })).status, 200);
   assert.equal(JSON.stringify(two.state.records).includes('first tree answer'), false);
   await pollUntil(() => fx.provider.requests.length === 2, 5000, 'the first tree to finish its post');
@@ -151,7 +151,7 @@ test('both local shell paths use the attached tree environment', { timeout: 1500
   ] }, { when: 'check shell', text: '' }], 1, async () => ({ KO_TEST_SHARED_ENV: 'host' }));
   const tree = await fx.attach(1, { topic, env: { KO_TEST_SHARED_ENV: 'tree' } });
   assert.equal((await tree.call('prompt', prompt('check shell'))).status, 200);
-  await tree.until(ofType('item', ({ item }) => item.kind === 'assistant' && !!item.post));
+  await tree.until(ofType('rows', record => record.changes.some(change => change.rows.some(row => row.kind === 'text' && row.post))));
   assert.equal((await tree.call('prompt', prompt('!printf "%s\\n" "$KO_TEST_SHARED_ENV" > user-env'))).status, 200);
   const tool = join(tree.cwd, 'tool-env'), user = join(tree.cwd, 'user-env');
   await pollUntil(async () => (await readFile(user, 'utf8').catch(() => '')).endsWith('\n'), 5000, 'user shell output');

@@ -1,5 +1,5 @@
 import { countedMessage, failedBlock, hasRunStep, mergePostBuckets, visibleText } from './runs.ts';
-import { through, type Patch, type WireItem } from './koa-records.ts';
+import { through, type Block, type WireItem } from './koa-records.ts';
 import { keys, setKey, type Order } from './seq-index.ts';
 
 import type { TopicId } from './records.ts';
@@ -129,7 +129,9 @@ export function retopic(store: Store, item: Extract<WireItem, { kind: 'retopic' 
   }
 }
 
-export function patchStore(store: Store, record: Patch): { type: 'applied'; item: WireItem; previous: WireItem } | { type: 'stale' | 'missing' | 'gap' } {
+export type ItemPatch = { type: 'patch'; seq: number; baseRevision: number; revision: number; blocks: ({ index: number; block: Block } | { index: number; suffix: string })[]; final: boolean; stop: string; error: string; ended?: number };
+
+export function patchStore(store: Store, record: ItemPatch): { type: 'applied'; item: WireItem; previous: WireItem } | { type: 'stale' | 'missing' | 'gap' } {
   const current = store.items.get(record.seq);
   if (!current) return { type: containing(store, record.seq)?.kind === 'work' ? 'stale' : 'missing' };
   if (current.kind === 'work') return { type: 'stale' };

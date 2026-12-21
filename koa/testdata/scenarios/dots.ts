@@ -1,4 +1,4 @@
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import type { Scenarios } from "../scenario.ts";
 
 const stamp = 1700000000000;

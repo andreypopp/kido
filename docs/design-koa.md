@@ -753,9 +753,9 @@ origin.
 The page holds the root's stream for the life of the document and,
 while it shows a subagent or a job, one stream of that view (`Stream`
 in `koa/page/page.ts`). Each stream reconnects on its own, with its
-own backoff and cursor: an agent stream with its store's epoch and
-the last item of its final prefix, answered by the catch-up and a
-`resume` record; a job stream with its epoch and byte offset; a
+own backoff and cursor: an agent stream with its epoch and the
+feed's version, answered by a `resume` record at an equal version
+or else by a reset; a job stream with its epoch and byte offset; a
 stream that has installed nothing opens cold. A failure of one
 stream does not close the other. `pagehide` closes both, and a
 persisted `pageshow` opens both again.
@@ -925,7 +925,9 @@ thinking, output, reports and job facts) stay on the host until the
 reader opens the run. Compaction summaries, not tools, were most of
 the bytes: on a long session the two summaries of one reset were
 1.2 MB of its 2 MB. `koa/koa-records.ts` defines the three kinds of
-a feed item: a full item, a `work` item and a `digest`.
+the transcript's item: a full item, a `work` item and a `digest`.
+Items are internal to the host: the stage turns them into rows
+("The row feed"), and no client reads an item.
 
 A `work` item replaces one maximal stretch of final items that have
 the same filing and display behaviour, from `seq` to `through`,
@@ -962,11 +964,9 @@ publication there, and it removes the full items of the range. A
 correction of any member (a result, a `retopic`) publishes the owner
 again with a higher revision, never an inner item or a patch. A
 settle seals the remaining final work even when nothing else
-changed. A reset, a replay and a catch-up use the same split; a
-catch-up holds every range that touches its suffix, also when its
-owner is below the cursor. A history page cut inside a stretch moves
-the cut to the stretch's first seq, so no answer holds a part of a
-stretch, and its context rows never move a cursor.
+changed. A reset and a history page use the same split. A history
+page cut inside a stretch moves the cut to the stretch's first seq,
+so no answer holds a part of a stretch.
 
 The page reads the details with the call `runs` of koa (not of ko),
 on the same session and view gates as the other koa calls. A request
@@ -1018,10 +1018,10 @@ synchronous listener; a rename or alias changes no postings. A
 rebuild builds the index in bulk from the active branch, and the old
 fold and index stay paired until the new epoch replaces them. The
 index also keeps each topic's activity maxima, so a clean flush does
-no scan. The page's projection (groups, breaks, runs and open work)
-is not indexed: it depends on the page's loaded coverage, so the page
-computes it with the batch functions of `koa/runs.ts`. A test keeps
-the previous batch window as a reference and compares the two over
+no scan. The projection (groups, breaks, runs and open work) is not
+indexed: the stage computes it with the batch functions of
+`koa/runs.ts` and takes its filing from the index. A test keeps the
+previous batch window as a reference and compares the two over
 fixtures and random edit sequences.
 Image bytes are stored separately. Constants and the item vocabulary
 belong to the source, not a second table here.
@@ -1033,61 +1033,151 @@ outcome at the same position with the saved summary. It does not
 rebuild the earlier transcript, so scroll anchors remain valid.
 
 Each rebuild makes a new epoch. Within an epoch, every published
-change increments an item's revision. A patch states the revision it
-needs. History snapshots flush first and contain published state only.
-The page ignores an older patch, applies a matching patch, and resets
-on a revision gap. It holds patches for missing items while a history
-request is pending. A reset invalidates that request even when an old
-answer later arrives, and so does an anchor load of a restore: the
-new snapshot starts its own load.
+change of an item increments its revision; the stage reads the
+revisions to keep an encoded row while its sources hold.
 
-A connection, as a view switch, gets the state before the reset or
-the catch-up, so the page knows the view before its snapshot. A
-restore waits for the snapshot that follows its switch, except at
-the start of a page: a snapshot that arrives before the first state
-can only be of that state's view.
+A connection, as a view switch, gets the state before the reset, so
+the page knows the view before its snapshot. A restore waits for the
+snapshot that follows its switch, except at the start of a page: a
+snapshot that arrives before the first state can only be of that
+state's view.
 
-A reconnect sends the epoch and the last final item, not
-Last-Event-ID. Patches change unfinished items, so an event id would
-be the wrong cursor. A current cursor gets the missing items; another
-epoch gets a reset window. A window, and each older page, holds the
-newest records back to and including the hundredth counted message,
-with every record between them, and back to the start of the run that
-holds the first of them, so a page does not cut a run. A user message and an assistant
-message with visible text count; tool steps, agent and job items,
-notices and metadata records do not, so a tool-heavy turn does not
-fill a page by itself. A page has no byte limit: the per-field cuts
-of tool arguments and results bound its records.
-`koa/page/transcript-history.ts` owns the page's older-history
-requests: the cursor, the pending request and the patches that it
-holds. The page's lowest loaded item is a separate fact of the page,
-not this cursor. The cursor for the next older page is the seq that
-the answer names as its lowest, so a page of only metadata, and an
-empty page, still move it. In the root view the request names a
-topic, the answer holds that topic's rows with the same rule (the
-hundredth counted message of the topic, a whole run of its own
-order) and the session-wide rows that it shows, and the page keeps
-one cursor for each topic ("Topics", "The page"). A page, a reset
-and a live record take the same path: they change the page's store,
-and the next frame projects and places once ("Windowing, scrolling,
-find and copy"). The page asks for older history when its top comes into view. After
-the first page (also when the initial state that follows the reset
-moves the scroll) and each older page, it asks for the
-next older page while its top is still in view, so a window that the
-rows do not fill fills itself; a failed page stops this until the next
-scroll. A slow page whose output queue exceeds the feed cap is
-disconnected and can catch up; it does not block other pages. A
-reset (a first connection, a view switch, a resync or a job's reset)
-is always written whole, because its window has no byte limit. The
-catch-up of a reconnect or a root return with a matching epoch is written whole in the
-same way: its corrected items do not move the page's cursor, so a
-capped catch-up would reconnect in a loop. The cap counts only the
-live records queued after the undrained reset or catch-up.
+#### The row feed
+
+The host composes the rows; the page and the phone only show them
+(user decision: one composition, and the page's behaviour is the
+reference). The host owns which rows exist, in which order and with
+which content: filing, the topic selection, `shownInTopic`, the run
+breaks and merges, the run's time, notice visibility, the open work,
+the `!` cards, the waiting rows, the step and notice texts, the
+Inbox's candidates, the window and the history pages. A client owns
+how a row looks and where the view stands: Markdown, measurement,
+the layout table and scroll, folds and "show more" by key, the
+selection, the local row of a send, the "new messages" line and the
+read ledger, the Inbox's order, titles and reply fields, the mark,
+find over the shown rows, copy, and the job view.
+
+The stage (`koa/row-stage.ts`) stands behind the transcript. It
+takes the transcript's internal item records and the state's facts
+(topics, merges, the first topic, the turn, the queue, the `!`
+commands) and makes the row records, with the store
+(`koa/row-store.ts`), the projection (`project` in `koa/rows.ts`),
+the filing of `koa/runs.ts` and the encoder of `koa/row-wire.ts`.
+The wire types are in `koa/koa-records.ts`; the page's reducer of
+the feed is `koa/row-client.ts`. The page's bundle holds no
+projection: it imports from those host modules only the key and
+fold helpers that `koa/row-wire.ts` exports, and types.
+
+The row feed is one stream for each view, `feed` of
+`koa/koa-events.ts`. A child's feed has one list. The root's feed
+has one list for each topic that has a row in the window, and the
+Inbox's threads: one stream for each shown topic was rejected (user
+decision), because a selection switch must cost no request and a
+send from the Inbox must land in its topic in the frame after the
+Enter. A job's view has its own stream, `events`, with its job
+records and its byte cursor.
+
+A row is a tagged union on `kind`, with a `key` and a `seq`. The
+`seq` is the row's place, the seq of the source at which it stands,
+and never decreases in a list, so it orders the rows and addresses
+ranges. Keys name the source (`u`, `s`, `t`, `r`, `n`, `b`, `c` with
+the seq, block or send id), so a measured height, a fold and an
+anchor survive every record and a reset of the same epoch. Each row
+carries its content, so no client reads an item. A run's part is a
+`Ref` whose details load later, or a ready `Step` when it is not
+final: a final item that is never sealed, such as an agent's message
+with no topic, would else repeat its whole text in every topic that
+shows it. A merged run whose last run is a turn's tail carries
+`split`, the two rows that stand in its place when the "new
+messages" line is at that post: the client chooses and computes
+nothing. A row has no revision: a stream is ordered, so a client has
+no gap case and compares a range by key and value.
+
+The records beside `hello`, `state`, `unread`, `flush`, `reload`
+and `view_gone`: a `reset` with the epoch, `version`, `through`, the
+lists, the threads and the work; `rows`, a list of changes, each a
+range `[from, to)` of a scope's row seqs and the rows that now stand
+there, which the client replaces, and the scopes whose history
+changed; `text`, a suffix of a streaming block, the one patch;
+`threads`; `work`, the next work's topic and the ready steps of the
+open work, for the working chip; and `resume`. `version` counts the
+records of a view's feed in one epoch, and `through` is the highest
+item seq that a record reflects. A reconnect sends the epoch and its
+version; the host continues at an equal version and else sends a
+reset. A reset of the same epoch keeps heights, folds and anchors by
+key; a reset is always written whole, and the 1 MiB cap of
+`koa/koa-feed.ts` counts only the live records queued after it.
+
+The `rows` call pages history: a scope and `before`, tagged `page`,
+or `top` for a stale scope. Its cut is the hundredth counted message
+of the scope. No cut is clean for every row (a run at the bottom of
+a client's list can merge with the page below it), so the host
+projects the scope twice under one upper bound, with the client's
+coverage and with the new one, and answers with the difference: the
+older rows and the restated rows above them up to where both agree;
+when they do not agree under the bound, the bound grows. The client
+installs the answer with no projection of its own. A page takes its
+filing from the index, and a run's time reads every input of the
+projected range as context, so a page's answer and the feed agree.
+The feed owns a scope's rows only from its first cut row in the
+window; history owns the rows under it. A quiet topic whose last
+run takes a wide item at the tail is named stale, with no
+projection, and only a client that shows or holds the run asks for
+the top. A `rows` record names each scope whose history changed:
+gone (a merge), reopened (the client drops its rows under the given
+start and loads them again: the target of a move or a merge, and a
+late record under the floor), stale, or the feed's own start moved.
+While a request is pending, the client holds the changes of that
+scope that lie under its history and applies, after the page, those
+with a higher version.
+
+A window, and each older page, holds the newest rows back to and
+including the hundredth counted message. A user message and an
+assistant message with visible text count; tool steps, agent and job
+items, notices and metadata records do not, so a tool-heavy turn
+does not fill a page by itself. A page has no byte limit: the
+per-field cuts of tool arguments and results bound its rows. The
+page asks for older history when its top comes into view; after the
+first page and each older page it asks again while its top is still
+in view, so a window that the rows do not fill fills itself, and a
+failed page stops this until the next scroll. A slow page whose
+output queue exceeds the feed cap is disconnected and reconnects; it
+does not block other pages.
+
+Each list names its live row, the first row that holds a moving
+item; for the zone that history owns the feed sends the moving
+seqs, and the client finds the row that holds one.
+
+The Inbox's threads come from the host: each thread holds its
+topic's last delivered user message, its last post, each post later
+than the host's read time of the topic, and its waiting prompts. The
+client shows the posts that its ledger calls unread, or with none
+the last post when it stands after the user message, because its
+pending read report must apply before the host's answer.
+
+The place of a send belongs to one client, with no help from the
+host (user decision). The client holds the local row and the keys of
+the rows that it had at the submit; the local row stands after
+those, and a row with a new key goes under it. When the send's own
+row arrives, the local row goes. Another client and a reload show
+the session's order. One difference to an exact place was accepted
+(user decision): while a send waits, sealed work that joins a run
+row that the client already had grows that row above the local row.
+
+The stage's cost does not grow with the session. It holds the items
+of the tail window only and installs a new window when the tail is
+twice as long. A suffix makes one `text` record with no projection.
+A flush that touches only open work projects nothing; otherwise the
+stage projects only the scopes whose membership changed, each from
+its last message row below the change with the index's filing, and
+keeps each encoded row while its sources' revisions hold. The
+stage's `verify` mode runs the plain projection beside these and
+fails on a difference; the tests turn it on.
 
 An exception while applying a record is different from a transport
 failure. The page closes the feed and asks for a reload. Automatic
 reconnect would apply the same bad record over partly changed state.
-Transport loss and revision gaps have their explicit recovery paths.
+Transport loss has its explicit recovery path.
 
 ### Runs, Markdown and rendering
 
@@ -1112,10 +1202,9 @@ joins steps over the hidden rows of another topic, and the root's
 work shows in the topics that the projection files it into ("Topics",
 "Where the work shows"). The feed has no hole in its seqs, so the one real gap is the
 unloaded history above the lowest shown row, where the walk ends.
-A run is one row of the projection (`project` in
-`koa/rows.ts`), built by one walk over the shown
-parts; the host's "a page does not cut a run" reads the same rule in
-`koa/runs.ts`. Its key
+A run is one row of the host's projection (`project` in
+`koa/rows.ts`, run by the stage), built by one walk over the shown
+parts with the rules of `koa/runs.ts`. Its key
 names its first work message and the stretch's original index, also
 when a first block is hidden, and the live and the sealed run have
 the same key, so its fold and its measured height survive every new
@@ -1161,8 +1250,9 @@ stretches it. A merged row says the union of its runs' spans: an
 overlap counts once, and the idle time between two runs does not
 count. The host
 computes the span of a sealed stretch with the same rules
-(`summarize` and `combine` in `koa/runs.ts`), and the page applies
-the closing edge, so a full and a compact run give the same line. A
+(`summarize` and `combine` in `koa/runs.ts`), and the projection
+applies the closing edge, so a full and a compact run give the same
+line; the run row carries the result. A
 run of only moment steps reads "Worked for 1s"; a run with no known
 time reads "Worked". The line reads
 "Worked for", in the error colour when a step of
@@ -1197,9 +1287,9 @@ answer. A row that a revision or a reset changes while open loads
 again.
 
 Running work is not in the chat: the working chip shows it ("The
-chips line"). A step is in the chat once it ended, so `View.open`
-(`openWork` in `koa/runs.ts`) holds the steps that still run, and
-the projection, find and copy leave them out. A segment's run enters
+chips line"). A step is in the chat once it ended, so the open work
+(`openWork` in `koa/runs.ts`) goes to the chip in the feed's `work`
+record, and the rows, find and copy leave it out. A segment's run enters
 the chat when the segment closes (the model's prose or a post starts,
 a message arrives, the turn ends or is aborted), in the frame of the
 row that closed it, also when its only step still runs. A step that
@@ -1287,7 +1377,7 @@ No dots stand in the chat.
 #### Waiting messages
 
 A steer or a follow-up that the user sends while the session works
-is a row of the chat at once, a `waiting` row of the projection
+is a row of the chat at once, a `waiting` row of the host's rows
 (`koa/rows.ts`), not a row of the dock. The design is
 in `app/design/koa2/NOTES.md`, "A waiting message in the chat", with
 the order that the user set after the demo: the chat
@@ -1296,10 +1386,10 @@ content that the page knew at the submit, and all later work and
 output of the agent come under it, in the order they arrive. Several
 sends stand in send order, each where it was sent; a steer and a
 follow-up are not sorted. The page keeps each own send's place (the
-last seq it knew at the submit) in the transcript's memory, keyed by
-the send's id, and the projection puts the waiting row, and later the
-delivered user item, at that place, so a topic's chat treats it as
-an ordinary item there. The place is not saved: a
+keys of the rows that it had at the submit) in the transcript's
+memory, keyed by the send's id, and shows the waiting row, and later
+the delivered user row, after those rows ("The row feed"). The place
+is not saved: a
 reload, a reset or another epoch shows the session's order, and a
 queued prompt with no known place (a reload, another client) stands
 at the end (user decision). A topic that a new-topic send made
@@ -1360,7 +1450,7 @@ return the prompt to the draft.
 **The local row.** A send is a row of the chat in the frame after
 the Enter, with no wait for the server (user decision, after a report
 of a delay). The page mounts it from its own text and attachments
-(`koa/rows.ts`). It has no feed sequence. While the session
+(`present` in `koa/page/transcript/view.ts`). It has no feed sequence. While the session
 works it is the waiting row above, and in an idle session it is the
 delivered user row at once, in the topic's band and ink with the
 local clock as its time, because the agent takes it at once (design
@@ -1382,30 +1472,26 @@ is the landing's row, and find and copy read it as the final row.
 ### Windowing, scrolling, find and copy
 
 The transcript is one data flow, in `koa/page/transcript/`. Records
-change the store (`koa/row-store.ts`); a pure projection
-(`koa/rows.ts`) turns
-the store, the scope, the topics, the ended `!` cards, the "new messages"
-line and the open work into the final list of rows and the work
-line's steps; a prefix sum
+change the row model (`koa/row-client.ts`); `present`
+(`koa/page/transcript/view.ts`) adds the client's rows to the host's
+list of the scope: the local send, the "new messages" line and its
+choice of `split`, the warnings, the Inbox's titles, its read choice
+and reply fields, and the ending slot. A prefix sum
 (`layout.ts`) gives every row its top from a map of heights; the
 scroll state (`scroll.ts`) places the view over that table; the
 engine (`engine.ts`) mounts the rows near the place and writes. The
 DOM gives back one fact: the height of a row that was marked. No
 position comes from the DOM.
 
-The projection runs at most once in a frame, and only when what it
-reads changed: the store counts changes of an item's *shape* (its
-kind, topic, end, and the kind and visibility of each block), and a
-suffix of streamed text is no shape change. So a token does not
-project again, and a live record and a rebuild give the same rows,
-because only one path exists. Every row has a key that names its
-source, not its place, so the same source has the same key in every
-projection: a selection switch, a history page and a regroup keep
-every measured height and fold. The rows of the transcript, the
-Inbox's titles and reply fields, the "new messages" line, the `!`
-cards and the ending slot are all rows of that one list.
+The view is made at most once in a frame, and only when what it
+reads changed; a `text` record changes one row's text and no list.
+Every row has a key that names its source, not its place, so the
+same source has the same key in every list: a selection switch, a
+history page and a reset of the same epoch keep every measured
+height and fold. All rows of the chat, the client's own ones
+included, are rows of that one list.
 
-The page keeps every loaded item in the store but mounts only the
+The page keeps every loaded row in the model but mounts only the
 rows in the view, the live tail, a focused reply field and the rows
 of a drag selection. Each mounted row is positioned absolutely at
 its top from the table, in row order for selection and the
@@ -1469,7 +1555,7 @@ selection switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
-history and catch-up are loaded, the target is resolved and
+history is loaded, the target is resolved and
 mounted, and no marked row waits for measurement. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
@@ -1667,7 +1753,7 @@ newest post of its topic, keeps only a later time, so between
 clients the newest wins and no report makes a post unread, and
 appends one entry only when a time moves. The feed sends the
 `unread` record (`koa/koa-records.ts`) on every root stream before
-the rows of each reset and catch-up, and again when it changes. It
+the rows of each reset, and again when it changes. It
 gives the count and the first unread seq of each topic with unread
 posts, so a client counts and lands also outside its window, and its
 size does not grow with the messages. A move keeps the post's time,
@@ -1867,8 +1953,8 @@ the prompts of that topic, by the transcript's current filing, so a
 merged topic includes the prompts of the topic merged into it and a
 retagged prompt belongs to its new topic (user decision). The
 Inbox's top composer and the new-topic screen browse the whole
-session. The `history` call takes the same topic scope as `items`,
-and the host filters. Up and Down browse it (user decision). In a draft of
+session. The `history` call takes a topic scope, and the host
+filters. Up and Down browse it (user decision). In a draft of
 several lines Up first moves the caret one line up; on the first
 visual line it moves the caret to the line's start and then starts
 the history. Down acts only while the history is browsed; else it
@@ -1976,15 +2062,12 @@ pi saved it, never from the card, with the
 owner that `pairedBashTopic` gives by ordinal, as a rebuild does.
 A saved message waits while the oldest card still runs, and later
 entries wait behind it. The host removes the card after it appends
-the item. The page hides one completed card for each new live bash
+the item. The stage hides one completed card for each new live bash
 item, until a state no longer lists that card: the card with the
 item's send id, or else the oldest completed card when it has no
-send id either. The rows of a catch-up (a reconnect or a return to a
-parked root, which end with the resume record) and the rows that a
-switch buffers hide no card, and a reset still hides every completed
-card while koa is not working. A late ownership entry corrects the
-bash row of its ordinal in place, and a catch-up includes such
-corrections also below the reconnect cursor. So the
+send id either. A reset still hides every completed card while koa
+is not working. A late ownership entry corrects the bash row of its
+ordinal in place. So the
 card and its finished row of a matched live handoff never show
 together, and no frame shows neither.
 
@@ -2447,9 +2530,9 @@ transcript.
 
 Annotations arrive as custom session entries. The transcript validates
 them against the active branch and projected reply, and drops invalid
-or stale spans. Annotations are separate final items: changing a
-final reply in place would be invisible to a reconnect cursor that
-had passed it. The page uses the newest annotation for a reply block.
+or stale spans. Annotations are separate final items, so a reply
+stays final when an annotation comes; the stage puts the newest on
+its `text` row. The page uses the newest annotation for a reply block.
 An annotation whose block is a `post_message` call belongs to that
 call's post item, and its length is checked against the post's text.
 The producer contract remains in
@@ -2654,10 +2737,10 @@ merge.
 
 The root agent's work is partitioned between topics when a chat is
 projected, from the order of the rows (`fileSegments` and
-`selectTopicRows` in `koa/runs.ts`, which the page uses). The host
+`selectTopicRows` in `koa/runs.ts`, which the stage uses). The host
 files the same segments one row at a time, with the same step of
-`koa/runs.ts` (`fileStep`), into its history index ("Transcript
-model").
+`koa/runs.ts` (`fileStep`), into its history index, and the stage's
+projection takes its filing from that index ("Transcript model").
 
 - A turn is the root's work from one starting row to the next. A
   starting row is a user's message (also a steer, and a queued
@@ -2730,24 +2813,20 @@ step of the rendering. The Inbox shows no work ("The page" under
 
 The host's segments cover all its items, not only the window, so
 the end of a history page does not hide the message that ends its
-last segment. Because a topic's pages are sparse, the history
-answer for a topic also holds, for each segment that it returns, the
-messages that start and end it, the deliveries that joined it, and
-the tail of a joined segment, when those are rows of another topic or have no topic: whole rows, so the page's projection of its loaded
-rows gives the host's answer. Such a row does not move the cursor of
-its own topic, is never appended and never unread, and does not count
-for the page's `more` or its next cursor. The Inbox does not page
-its history: one `items` call with `inbox` fills each thread ("The
-page" under "Topics"). A page that holds a post also holds the
-work of the tail that joined that post's segment, so the run row
-before the post shows also when the post ends the page. A restore,
-a new live topic, a merge or a move opens the affected coverage again from the reset's boundary. The reset's window starts at
-the message that starts its lowest segment. A topic's page ends at its hundredth counted
-message and holds its messages and the work filed to it. When a
-message ends the open segment, its work leaves every other chat:
-the page projects the rows back to the previous message again ("The
-scroll contract"). A run joins the steps that are adjacent in the
-chat's own order. Find matches a step only in the chats that show it.
+last segment: the projection of a page reads its filing from the
+index, which knows every item, so a run never holds work that
+belongs to another topic ("The row feed"). The Inbox does not page
+its history: the host's threads hold each thread's rows ("The page"
+under "Topics"). A page that holds a post also holds the work of the
+tail that joined that post's segment, so the run row before the post
+shows also when the post ends the page. A restore, a new live topic,
+a merge or a move reopens the affected history from the feed's start.
+A topic's page ends at its hundredth counted message and holds its
+messages and the work filed to it. When a message ends the open
+segment, its work leaves every other chat: the host's rows go back
+to the previous message again ("The scroll contract"). A run joins
+the steps that are adjacent in the chat's own order. Find matches a
+step only in the chats that show it.
 
 `fileSegments` gives the topic that the next work joins with the
 segments (`nextWork`): the last post that ends the newest segment,
@@ -2852,7 +2931,7 @@ call is a plain tool step. A subagent has neither `post_message` nor
 A post is an item of the existing kind `assistant`, with one `text`
 block and `post` naming its call, placed after the model's item. So
 the page handles it as it handles prose: rendering, the reveal,
-patches with a suffix, unread, the counted message of a history page,
+`text` records with a suffix, unread, the counted message of a history page,
 find, copy and quote. Its call stays a `tool` block with `post` and
 its topic. The text is stored once, as the call's `message` argument;
 the topic is the call's `koa.message` entry. A rebuild makes a post
@@ -3006,7 +3085,7 @@ and restores it. With `off`, a failure, a timeout or an unusable
 answer, the message goes to the topic "@NAME" of its sender, or
 "from ko prompt" for a `ko prompt` (user decision), made when
 absent; under `off` this happens at once. The answer
-is a `koa.message` entry, as a user's move writes, and the page gets
+is a `koa.message` entry, as a user's move writes, and the stage gets
 the `retopic` item of a move; a rebuild reads the entry, so a replay
 never asks. The view places the message after the fold has stepped
 its saved entry, so the first topic's claim has fired where it
@@ -3062,38 +3141,30 @@ appends a `koa.message` entry with
 the new topic. Each message moves alone: an answer does not follow
 its question, and the steps follow their messages by the filing
 rules ("Where the work shows"). A move puts one
-`retopic` item in the feed, as a metadata item for the cursor's sake,
-with the one row and its new topic. A merge has no item: the state
-lists each merged topic with its target, and the page sets the topic
-of its loaded rows through that list, when it changes and for each
-row that it installs later. Two things take no such pass, because the
-host wrote them with the fold of that moment: the rows of a reset,
-and the destination of a `retopic`, so a move back into a topic that
-was hidden as empty is not sent on through that topic's old alias.
-So no order of the state, a replay and a history answer leaves an
-old id, and a page that shows a merged topic goes to its target from
-the state alone. The pass also sets the topic of a post's call block,
-so the step names the target and is hidden in the target's chat.
+`retopic` item in the transcript, with the one row and its new topic;
+the stage restates the rows of both topics and names the move in the
+`rows` record (`moved`), which the page's landing reads. A merge has
+no item: the state lists each merged topic with its target, the
+host's rows already carry the target, and the merged topic's scope
+is gone. The page keeps the aliases for its selection and drafts.
+A page that shows a merged topic goes to its target from the state
+alone.
 
 ### The page
 
-The page keeps one store of every loaded row and shows a projection
-of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, and the
-thread projection of the Inbox in `koa/rows.ts`). The host
-does not project: it keeps an index of the same filing
-(`koa/koa-history.ts`) and answers a topic's window from it. Both
-use the filing rules of `koa/runs.ts`, so they agree. Runs, the layout table, find
-and copy work on the projection.
+The page keeps the host's row lists of every topic and the Inbox's
+threads ("The row feed"), and shows the list of the selection. The
+host projects: its stage takes the filing of its index
+(`koa/koa-history.ts`) and the rules of `koa/runs.ts`
+(`selectTopicRows`, `shownInTopic`). Runs, the layout table, find and
+copy work on the shown rows.
 
-History is per selection. The reset's window and the live feed stay
-unfiltered, because the page needs every topic's rows for the
-marks; under that window the page asks for the older rows of all
-topics or of one topic, and keeps for each the seq down to which it
-holds every row of it (`koa/page/transcript-history.ts`). That cursor is what was fetched, not the lowest row: a row
-that a move puts under it waits for the history between. A move or
-a merge can end a topic's exhaustion, so the page asks again. The
-reconnect cursor starts from the reset's window, because a topic's
-older pages are sparse.
+History is per selection. The reset's lists and the live feed hold
+every topic, because the page needs every topic's rows for the marks
+and a selection switch must cost no request; under a list's start
+the page asks for the older rows of that topic with the `rows` call,
+and the host's answer joins the list with no projection in the page.
+A move or a merge reopens a topic's history, so the page asks again.
 
 The root's selection (`RootSelection` in `koa/records.ts`) is the
 Inbox (the selection `all`) or one topic; the Inbox is never a topic
@@ -3115,13 +3186,13 @@ its row; only the Inbox and Control-Tab leave it out.
 The Inbox shows one thread for each live topic; the mockup
 `app/design/koa2/inbox.html` draws its states, and
 `app/design/koa2/NOTES.md` ("Inbox: All topics as threads", with
-its rounds) gives the rules. The thread projection
-(`koa/rows.ts`) makes, for each topic, a title row
+its rounds) gives the rules. The page makes, for each topic, a title row
 (the name, its unread count and the time of its last activity), the
 topic's last delivered user message, its unread posts, or with none
 the one last post when it comes after that user message, the
 topic's waiting prompts ("Waiting messages") and a one-line reply
-field. Messages stand oldest first. Only posts and user messages
+field. The thread's candidate rows come from the host; the page's
+read ledger chooses among them. Messages stand oldest first. Only posts and user messages
 show: no run, step, notice or topicless row, and no chips line, no
 "new messages" line and no Latest (user decisions). The user
 message and a read post are cut after 3 lines and an unread post
@@ -3162,17 +3233,10 @@ from it. A selection switch, a session switch and a
 child view end the visit. The Inbox opens at its top as a reader;
 it does not follow its end and keeps no saved position.
 
-The reset's window can start after a topic's last user message or
-last post. The Inbox then asks once for those rows: the `items`
-call with `inbox` (`koa/koa-transcript.ts`, `inbox` in
-`koa/koa-history.ts`) gives, for each live topic, its last user
-message, its last post, its unread posts and their annotations below
-the cursor. The answer has the shape of a history page, so the feed
-does not change, but it does not move any chat's cursor
-(`koa/page/transcript-history.ts`). A failed request is asked again
-on the next visit. A topic's chat that opens on an unread post
-loads its own history first, also when the Inbox's request put that
-post in the store.
+The host's threads hold a topic's last user message and posts also
+when the reset's lists start after them, so the Inbox asks for
+nothing. A topic's chat that opens on an unread post loads its own
+history first.
 
 The Inbox's composer is neutral and
 makes a new topic with each send, a prompt or a `!` command, and the
@@ -3519,17 +3583,23 @@ reply that arrives meanwhile is unread, and the counts go on.
 
 ### Limits
 
-- The phone's decoder (the `ios-native` branch) does not know the
-  `retopic` item, the required topic of a prompt or the session-wide
-  steps. Until it reads `starts` and files a turn's set, its chats
-  can differ from the page's for a turn that a delivery starts.
+- The phone (the `ios-native` branch) shows the host's rows and
+  replays `koa/testdata/rows-vectors.json` in its tests. It refuses
+  a feed whose `hello` names another schema hash.
+- A reconnect after a short gap gets a reset, not the missed
+  records: the feed has no replay ring.
+- While a send waits, its place is the client's own; the exact place
+  would need a list for one subscriber on the host.
+- The host's `Step` is the authority for a step's content: the cut
+  bytes of a notify, and a tool part that is pending against one
+  that did not run when both are empty, are not on the wire.
 - A reply annotation accepts a `text` block only, and a root's model
   item has none, so the questions of a root's model text are not
   annotated.
 - After a merge, a new send in the target replaces every pending
   record of that topic for the "own row" rule.
-- The landing at a moved message needs the `retopic` item before the
-  state. On a reconnect the state comes first, so a page that showed
+- The landing at a moved message needs the `rows` record that names
+  the move before the state. On a reconnect the state comes first, so a page that showed
   the emptied topic shows the receiving topic with its normal
   landing: that user did not see the move happen.
 - Rename, archive, merge and a message's move have no keys.

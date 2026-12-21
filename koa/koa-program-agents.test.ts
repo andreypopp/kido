@@ -8,7 +8,8 @@ import { connect } from "node:net";
 import { join } from "node:path";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import type { PageRecord, RunsReply, WireItem } from "./koa-records.ts";
+import type { RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
+import type { RowModel } from "./row-client.ts";
 import { buildId } from './koa-build-fixture.ts';
 import { rpc, fresh, postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
@@ -28,7 +29,34 @@ const viewOf = (record: Listing, name: string): string => {
 };
 const listed = (name: string) => ofType("state", record => record.agents.some(agent => agent.name === name));
 const sidebarId = (app: App, name: string): string => app.records().flatMap(record => record.type === 'state' && 'children' in record ? record.children ?? [] : []).findLast(child => child.name === name)?.id ?? `unpublished/${name}`;
-const items = (record: { items: object[] }) => JSON.stringify(record.items);
+type Viewer = Pick<App, 'call' | 'readRows'>;
+const allRows = (model: RowModel) => [...model.scopes.values()].flatMap(({ list }) => list.rows);
+const partsOf = (rows: WireRow[]) => rows.flatMap(row => row.kind === 'run' ? row.parts : []);
+
+async function stepsIn(view: Viewer, topic?: ReturnType<typeof parseTopicId>, changing = false): Promise<Step[]> {
+  const model = view.readRows(), parts = partsOf(topic ? model.scopes.get(topic)?.list.rows ?? [] : allRows(model));
+  const refs = [...new Map(parts.flatMap(part => part.type === 'ref' ? [[part.ref.seq + ':' + (part.ref.part ?? 'all'), part.ref] as const] : [])).values()];
+  const inline = parts.flatMap(part => part.type === 'step' ? [part.step] : []);
+  if (!refs.length) return inline;
+  const response = await view.call('runs', { type: 'details', topic: topic ?? (model.scopes.has('agent') ? undefined : 'all'), epoch: model.epoch, refs });
+  const detail = await response.json();
+  if (changing && !response.ok && isRecord(detail) && isRecord(detail.data) && detail.data.kind === 'stale') return [];
+  assert.equal(response.status, 200, JSON.stringify(detail));
+  const reply: RunsReply = detail; assert.equal(reply.type, 'details');
+  return [...new Map([...inline, ...reply.groups.flatMap(group => group.steps)].map(step => [step.key, step])).values()];
+}
+
+async function waitForReport(app: App) {
+  await pollUntil(async () => {
+    for (const [topic] of app.readRows().scopes) {
+      if ((await stepsIn(app, topic === 'agent' ? undefined : topic, true)).some(step => step.kind === 'agent' && step.label.startsWith('report from @'))) return true;
+    }
+    return false;
+  }, 5000, 'report row');
+}
+
+const notice = (model: RowModel, text: string) => allRows(model).find(row =>
+  row.kind === 'notice' && row.notice.name === 'notify' && row.notice.content.type === 'text' && row.notice.content.text === text);
 const spawn = (name: string, task: string) => ({ tools: [postTool("Work", "Started"), { name: "spawn_agent", args: { topic: 'Work', name, task } }], when: "spawn" });
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
@@ -51,12 +79,21 @@ test('two custom deliveries waiting for one settled event both send exactly once
     await app.call('complete', { text: '', pos: 0 });
     await writeFile(join(app.cwd, 'release-settled'), 'release');
     app.provider.release('first'); app.provider.release('second');
-    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.text.text === 'first waiter'), cursor);
-    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.text.text === 'second waiter'), cursor);
+    const deliveries = (steps: Step[], text: string) => steps.filter(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === text));
+    const texts = ['first waiter', 'second waiter'];
+    let steps: Step[] = [];
+    await pollUntil(async () => {
+      steps = await stepsIn(app, undefined, true);
+      return texts.every(text => deliveries(steps, text).length);
+    }, 5000, 'both delivery rows');
     const records = app.records().slice(cursor);
-    const indices = ['first waiter', 'second waiter'].map(text => {
-      const matching = records.flatMap((record, index) => record.type === 'item' && record.item.kind === 'agent' && record.item.text.text === text ? [index] : []);
-      assert.deepEqual(matching.length, 1); return matching[0];
+    const indices = texts.map(text => {
+      const matching = deliveries(steps, text);
+      assert.equal(matching.length, 1);
+      const seq = matching[0].source.seq;
+      const index = records.findIndex(record => record.type === 'rows' && record.through >= seq);
+      assert.ok(index >= 0);
+      return index;
     }).sort((a,b) => a-b);
     assert.ok(records.slice(0, indices[0]).some(ofType('state', record => !record.turn)));
     assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.turn)), []);
@@ -190,13 +227,13 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   const edges = (await readFile(join(app.agentDir, "ko-subagents", directory ?? "", file ?? ""), "utf8")).split("\n").filter(line => line.includes('"koa.edge"')).map(line => JSON.parse(line).data);
   assert.deepEqual(edges.map(edge => [edge.owner, edge.parent]), [[kid, rootId]]);
   assert.deepEqual(state(app).view.path.map(node => node.id), [rootId]);
-  await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
+  await waitForReport(app);
   assert.match(JSON.stringify(app.provider.requests.find(request => request.body.messages.at(-1)?.role === "tool")?.body.messages.at(-1)), /spawned kid \(session [0-9a-f]{32}\)/);
   const child = await app.subscribe(kid);
   const switched = await child.until(ofType('state'));
   assert.deepEqual(switched.view.path.map(node => node.name), ["koa", "kid"]);
-  const reset = await child.until(ofType('reset', record => items(record).includes('kid done')));
-  assert.ok(!items(reset).includes("spawn one"));
+  const rows = await child.untilRows(model => seen(allRows(model), 'kid done') ? allRows(model) : undefined);
+  assert.ok(!seen(rows, "spawn one"));
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === sidebarId(app, 'kid') && record.state === "done")), 5000, "the child's first done record");
   const posts = await statusPosts(app);
   assert.deepEqual(posts[0], { type: "replace_subtrees", roots: ["topic", "z"], records: [] });
@@ -290,11 +327,9 @@ test("a submitted prompt warns about each @name that is no agent and no path, an
   await app.until(listed("kid"));
   const text = "look at @kid, @real.txt, @typo and @ghost.";
   await send(app, text);
-  const warn = ofType("item", record => record.item.kind === "notify" && record.item.text.text === "@typo, @ghost match no agent");
-  await app.until(warn);
-  const items = app.records().filter(ofType("item")).map(record => record.item.kind);
-  const at = items.indexOf("notify");
-  assert.deepEqual(items.slice(at - 1, at + 1), ["user", "notify"], items.join());
+  const warning = await app.untilRows(model => notice(model, "@typo, @ghost match no agent"));
+  const rows = allRows(app.readRows()), at = rows.indexOf(warning);
+  assert.deepEqual(rows.slice(at - 1, at + 1).map(row => row.kind), ["user", "notice"]);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes(text)), 10000, "the unchanged prompt");
 });
 
@@ -366,7 +401,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
     ],
   });
   await send(app, "spawn one");
-  await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
+  await waitForReport(app);
   const urls = () => app.urls();
   assert.equal((await send(app, '/restart')).status, 200);
   await pollUntil(() => urls().length === 2, 15000, "the new koa incarnation");
@@ -376,7 +411,10 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   const page = await fresh({ base }, t);
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
-  await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));
+  const restarted = "restarted · 1 subagent ended";
+  const view = { readRows: page.readRows, call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: ready.sessionId, ...body }) };
+  await pollUntil(async () => !!notice(page.readRows(), restarted) || (await stepsIn(view, undefined, true)).some(step =>
+    step.parts.some(part => part.kind === 'notice' && part.row.name === 'notify' && part.row.content.type === 'text' && part.row.content.text === restarted)), 5000, 'restart notice row');
   const prompt = (text: string) => rpc(base, 'koa-api/prompt', { sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: 'prompt', attachments: [] });
   assert.equal((await prompt("list them")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
@@ -392,7 +430,7 @@ test("opening a child cannot change a delayed root request", async t => {
   const app = await realFixture(t, { replies: kidScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
-  await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
+  await waitForReport(app);
   const rootSession = state(app).sessionId;
   const url = new URL(app.base);
   const body = JSON.stringify([{ sessionId: rootSession, text: '/he', pos: 3 }]);
@@ -409,9 +447,8 @@ test("opening a child cannot change a delayed root request", async t => {
   assert.match(answer, /^HTTP\/1\.1 200/);
   assert.equal((await app.call('history', { sessionId: rootSession, topic: 'all' })).status, 200);
   assert.equal((await child.call('history')).status, 200);
-  const command = child.records().length;
   assert.equal((await child.call('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
-  await child.until(ofType('item', record => record.item.kind === 'notify' && record.item.text.text === "/new: only in @koa's view"), command);
+  await child.untilRows(model => notice(model, "/new: only in @koa's view"));
   assert.equal((await child.call('sessionsNew')).status, 500);
   assert.equal((await child.call('quit')).status, 500);
 });
@@ -475,13 +512,13 @@ test("a view request cannot move a root subscriber", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: pingScript });
   await send(app, "spawn one");
   const kid = viewOf(await app.until(listed("kid")), "kid");
-  await app.until(ofType("item", record => record.item.kind === "agent" && record.item.inbound.form === "report"));
+  await waitForReport(app);
   const rootId = state(app).view.id;
   const rootView = await app.subscribe(rootId), kidView = await app.subscribe(kid);
   assert.deepEqual([rootView.status, kidView.status], [200, 200]);
-  const kidReset = await kidView.until(ofType("reset", record => items(record).includes("kid done")));
-  assert.ok(!items(kidReset).includes("spawn one"));
-  assert.ok(items(await rootView.until(ofType("reset"))).includes("spawn one"));
+  const kidRows = await kidView.untilRows(model => seen(allRows(model), "kid done") ? allRows(model) : undefined);
+  assert.ok(!seen(kidRows, "spawn one"));
+  assert.ok(seen(allRows(rootView.readRows()), "spawn one"));
   assert.equal((await kidView.until(ofType("state"))).view.id, kid);
   assert.equal((await rootView.until(ofType("state"))).view.id, rootId);
   const before = app.count();
@@ -493,8 +530,10 @@ test("a view request cannot move a root subscriber", async t => {
   const kidHistory: { entries: string[] } = await (await kidView.call('history')).json();
   const rootHistory: { entries: string[] } = await (await rootView.call('history', { topic: 'all' })).json();
   assert.ok(kidHistory.entries.includes("ping kid") && !rootHistory.entries.includes("ping kid"));
-  const kidItems: { items: object[] } = await (await kidView.call('items', { before: 100 })).json();
-  assert.ok(seen(kidItems.items, "pong"));
+  const response = await kidView.call('rows', { type: 'page', scope: { type: 'agent' }, before: Number.MAX_SAFE_INTEGER });
+  assert.equal(response.status, 200);
+  const page: RowsPage = await response.json();
+  assert.ok(seen(page.change.rows, "pong"));
   const mark = rootView.records().length, rootMark = app.count();
   assert.equal((await app.post('view', { type: 'record', id: kid })).status, 404);
   await send(app, 'root barrier');
@@ -506,13 +545,6 @@ test("a view request cannot move a root subscriber", async t => {
   assert.equal(kidView.records().filter(ofType("state")).at(-1)?.view.id, kid);
   assert.equal(kidView.records().filter(record => record.type === "state" && "edit" in record).length, 0);
 });
-
-const jobIdIn = (records: PageRecord[]): string | undefined => {
-  for (const record of records) {
-    const blocks = record.type === "patch" ? record.blocks.flatMap(entry => "block" in entry ? [entry.block] : []) : (record.type === "reset" ? record.items : record.type === "item" ? [record.item] : []).flatMap(item => item.kind === "assistant" ? item.blocks : []);
-    for (const block of blocks) if (block.type === "tool" && block.job) return block.job.id;
-  }
-};
 
 test("stopping an agent ends the named streams of its grandchild and its job with view_gone naming the surviving parent", async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [
@@ -530,9 +562,9 @@ test("stopping an agent ends the named streams of its grandchild and its job wit
   const rootId = state(app).view.id;
   const kidView = await app.subscribe(kid);
   const gk = viewOf(await kidView.until(listed("gk")), "gk");
-  await pollUntil(() => jobIdIn(kidView.records()) !== undefined, 15000, "the kid's job");
-  const job = jobIdIn(kidView.records()) ?? "";
-  const gkView = await app.subscribe(gk), jobStream = await app.subscribe(job);
+  const job = await kidView.until(ofType('state', record => record.jobs.length)).then(record => record.jobs[0]);
+  await pollUntil(async () => (await stepsIn(kidView, undefined, true)).some(step => step.tool === 'async_bash' && step.job?.id === job), 5000, 'the job row');
+  const gkView = await app.subscribe(gk), jobStream = await app.subscribeJob(job);
   assert.deepEqual([gkView.status, jobStream.status], [200, 200]);
   await jobStream.until(ofType("job-reset"));
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
@@ -561,7 +593,7 @@ test('two jobs and a child arriving together each arrive once with their explici
     await app.until(ofType('state', record => !record.turn && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
     if (index < 2) { const job = state(app).jobs.find(id => !jobs.includes(id)); assert.ok(job); jobs.push(job); }
   }
-  const jobViews = await Promise.all(jobs.map(job => app.subscribe(job)));
+  const jobViews = await Promise.all(jobs.map(job => app.subscribeJob(job)));
   const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('wait child')), 5000, 'waiting child');
   const baseline = app.provider.requests.findLast(request => JSON.stringify(request.body.messages.filter(message => message.role === 'user').at(-1)?.content).includes('start C'));
@@ -595,17 +627,9 @@ test('two jobs and a child arriving together each arrive once with their explici
     assert.deepEqual(markers.length, 3);
     const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
     assert.deepEqual(deliveries.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
-    const response = await app.call('items', { topic: "all", before: Number.MAX_SAFE_INTEGER });
-    assert.equal(response.status, 200);
-    const { epoch, items }: { epoch: string; items: WireItem[] } = await response.json();
-    const refs = items.flatMap(item => item.kind === 'work' && (item.role === 'start' || item.role === 'report') ? [{ seq: item.seq, revision: item.revision }] : []);
-    const hydrated = await app.call('runs', { type: 'details', topic: 'all', epoch, view: state(app).view.id, refs });
-    assert.equal(hydrated.status, 200);
-    const detail: RunsReply = await hydrated.json(); assert.equal(detail.type, 'details');
-    const topics = new Map(items.flatMap(item => item.kind === 'work' && 'topic' in item ? [[item.seq, item.topic]] : []));
-    const notices = detail.groups.flatMap(group => group.steps.flatMap(step => step.kind === 'agent' && step.agent?.direction === 'in'
-      && step.label.startsWith('report from @') ? [[step.agent.ref.name, topics.get(group.ref.seq)]]
-      : step.kind === 'job' && step.job && !step.detail.endsWith(' lines') ? [[step.job.name, topics.get(group.ref.seq)]] : []));
+    const notices = (await Promise.all(ids.map(async topic => (await stepsIn(app, parseTopicId(topic))).flatMap(step =>
+      step.kind === 'agent' && step.agent?.direction === 'in' && step.label.startsWith('report from @') ? [[step.agent.ref.name, topic]]
+        : step.kind === 'job' && step.job && !step.detail.endsWith(' lines') ? [[step.job.name, topic]] : [])))).flat();
     assert.deepEqual(notices.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
   } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); app.provider.release('notice3'); }
 });

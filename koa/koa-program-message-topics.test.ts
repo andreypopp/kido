@@ -5,10 +5,32 @@ import { upload, realFixture, posted } from './koa-program-fixture.ts';
 import { makeFixture, mountTopicView, ofType, pollUntil, selfPane, startSession } from './koa-agent-fixture.ts';
 import { MESSAGE, TOPIC, allTopics } from './koa-topics.ts';
 import { isRecord } from './text.ts';
-import { state, branch, finished } from './testdata/topic-program.ts';
+import { state, branch, finished, type App } from './testdata/topic-program.ts';
+import type { RowsPage, RunsReply, Step, WireRow } from './koa-records.ts';
+import type { RowModel } from './row-client.ts';
 import { parseTopicId } from './records.ts';
-import { selectTopicRows } from './runs.ts';
-import type { Api } from './koa-program.ts';
+
+const visible = (model: RowModel, name: string) => {
+  const topic = parseTopicId(name); assert.ok(topic);
+  return model.scopes.get(topic)?.list.rows ?? [];
+};
+const users = (rows: WireRow[]) => rows.filter(row => row.kind === 'user');
+const inbound = (step: Step, message: string) => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === message);
+
+async function projection(app: App, topic: string) {
+  const page = await app.call('rows', { type: 'page', scope: { type: 'topic', topic }, before: Number.MAX_SAFE_INTEGER });
+  assert.equal(page.status, 200);
+  const { epoch, change }: RowsPage = await page.json();
+  assert.deepEqual(change.scope, { type: 'topic', topic });
+  const parts = change.rows.flatMap(row => row.kind === 'run' ? row.parts : []);
+  const refs = [...new Map(parts.flatMap(part => part.type === 'ref' ? [[part.ref.seq + ':' + (part.ref.part ?? 'all'), part.ref] as const] : [])).values()];
+  const inline = parts.flatMap(part => part.type === 'step' ? [part.step] : []);
+  if (!refs.length) return { epoch, rows: change.rows, steps: inline };
+  const response = await app.call('runs', { type: 'details', topic, epoch, refs });
+  assert.equal(response.status, 200);
+  const details: RunsReply = await response.json(); assert.equal(details.type, 'details');
+  return { epoch, rows: change.rows, steps: [...inline, ...details.groups.flatMap(group => group.steps)] };
+}
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type InputMode = 'number' | 'new' | 'bad' | 'off-prompt' | 'off-peer';
@@ -47,12 +69,10 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
     return app.feed({ id: `unbound-${mode}-${n}`, kind: prompt ? 'user' : 'message', text: inputText(mode, n),
       ...(prompt ? { record: '' } : { from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } }) });
   };
-  const pageFor = async (topic: string): Promise<Awaited<ReturnType<Api['items']>>> => (await app.call('items', { topic, before: Number.MAX_SAFE_INTEGER })).json();
-  const projection = async (topic: string) => {
-    const id = parseTopicId(topic); assert.ok(id);
-    return selectTopicRows((await pageFor(topic)).items, () => undefined, id);
-  };
-  const inputOwners = (values: Awaited<ReturnType<typeof projection>>) => values.flatMap(row => row.seq >= 3 && (row.kind === 'user' || row.kind === 'agent' || row.kind === 'work' && row.role === 'start') ? [row.topic] : []);
+  const inputOwners = (values: Awaited<ReturnType<typeof projection>>, topic: string) => [
+    ...users(values.rows).filter(row => row.text.startsWith('unbound ')).map(row => row.topic),
+    ...values.steps.filter(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text.startsWith('unbound '))).map(() => topic),
+  ];
   const checks = new Map<InputMode, { topic: string; owners: (string | undefined)[]; label: string }>();
   const contextStamp = (messages: unknown) => Number(/Delivery stamp (\d+)/.exec(JSON.stringify(messages))?.[1]);
   const mainCalls = () => app.provider.requests.filter(request => request.body.model === 'fake-model').length;
@@ -70,12 +90,20 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
         const classifier = app.provider.requests.slice(requests).find(request => request.body.model === 'small'); assert.ok(classifier);
         if (mode === 'number') assert.match(JSON.stringify(classifier.body.messages), /Beta latest context.*Alpha latest context/);
         assert.doesNotMatch(JSON.stringify(classifier.body.messages), /Secret archived/);
-        const early = app.records().slice(count).filter(ofType('item')).find(({ item }) => prompt ? item.kind === 'user' && item.text === inputText(mode, 1) : item.kind === 'agent');
-        assert.ok(early && (early.item.kind === 'user' || early.item.kind === 'agent'));
-        assert.equal(early.item.topic, undefined);
+        const root = state(app); assert.ok('topics' in root);
+        const early = await Promise.all(root.topics.map(({ id }) => projection(app, id)));
+        const user = early.flatMap(page => users(page.rows)).find(row => row.text === inputText(mode, 1));
+        if (prompt) assert.ok(user && user.topic === undefined);
+        else assert.ok(early.flatMap(page => page.steps).filter(step => inbound(step, inputText(mode, 1))).every(step => step.move?.topic === undefined));
+        assert.ok(!branch(app).some(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data)
+          && typeof entry.data.at === 'number' && entry.data.at > 3 && entry.data.type === (prompt ? 'user' : 'delivery') && entry.data.topic));
         app.provider.release('classifier-' + mode);
       }
-      await pollUntil(() => !!target() && (off || app.records().slice(count).some(ofType('item', ({ item }) => item.kind === 'retopic' && item.topic === target()))), 5000, `input placed in ${name}`);
+      await pollUntil(() => {
+        const topic = target();
+        return !!topic && (off || branch(app).some(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data)
+          && typeof entry.data.at === 'number' && entry.data.at > 3 && entry.data.topic === topic && entry.data.type === (prompt ? 'user' : 'delivery')));
+      }, 5000, `input placed in ${name}`);
     } finally { app.provider.release('classifier-' + mode); app.provider.release(gate); }
     await app.until(ofType('state', record => !record.turn && mainCalls() === main + 2), count);
     const topic = target(); assert.ok(topic);
@@ -89,9 +117,9 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
       assert.deepEqual(root.topics.filter(row => row.name === name).map(row => row.id), [topic]);
     }
     assert.deepEqual(entries().map(row => row.type), gated ? [prompt ? 'user' : 'delivery'] : Array(2).fill(prompt ? 'user' : 'delivery'));
-    const live = await projection(topic), owners = inputOwners(live), label = `[topic ${topic}: ${name}]`;
+    const live = await projection(app, topic), owners = inputOwners(live, topic), label = `[topic ${topic}: ${name}]`;
     assert.deepEqual(owners, Array(gated ? 1 : 2).fill(topic));
-    assert.ok(live.some(row => row.seq >= 3 && row.kind === 'work' && (row.role === 'work' || row.role === 'terminal')));
+    assert.ok(live.steps.some(step => step.kind === 'output' && step.body?.text === 'Finished'));
     const context = app.provider.requests.filter(request => request.body.model === 'fake-model')[main + (off ? 0 : 1)];
     assert.ok(JSON.stringify(context.body.messages).includes(label));
     if (clock) {
@@ -105,7 +133,7 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
   const reopen = app.count();
   assert.equal((await app.call('sessionsSwitch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), reopen);
-  for (const { topic, owners } of checks.values()) assert.deepEqual(inputOwners(await projection(topic)), owners);
+  for (const { topic, owners } of checks.values()) assert.deepEqual(inputOwners(await projection(app, topic), topic), owners);
   assert.equal(app.provider.requests.length, before);
   const peer = checks.get('off-peer');
   if (peer) {
@@ -119,9 +147,9 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
   assert.deepEqual(app.provider.violations, []);
   const made = checks.get('new');
   if (made) {
-    const page = await pageFor(made.topic), start = page.items.find(row => row.kind === 'agent' && row.movable); assert.ok(start);
-    assert.equal((await app.call('topicsTurn', { epoch: page.epoch, seq: start.seq, topic: A })).status, 200);
-    assert.ok((await projection(A)).some(row => row.seq === start.seq && 'topic' in row && row.topic === A));
+    const page = await projection(app, made.topic), start = page.steps.find(step => inbound(step, inputText('new', 1)) && step.move); assert.ok(start);
+    assert.equal((await app.call('topicsTurn', { epoch: page.epoch, seq: start.source.seq, topic: A })).status, 200);
+    assert.ok((await projection(app, A)).steps.some(step => step.source.seq === start.source.seq && inbound(step, inputText('new', 1)) && step.move?.topic === A));
   }
 });
 
@@ -154,21 +182,18 @@ for (const mode of ['first-prompt', 'first-peer', 'composer-first'] as const) te
   if (mode === 'first-peer') assert.equal(topic, branch(app)[0].id);
   assert.ok(owned?.type === 'custom' && isRecord(owned.data));
   assert.equal(owned.data.topic, topic);
-  const getInput = async () => {
-    const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic, before: Number.MAX_SAFE_INTEGER })).json();
-    return page.items.find(row => row.kind === 'user' ? row.text === 'Input without a topic' : row.kind === 'agent' && row.text.text === 'Input without a topic');
+  const checkInput = async () => {
+    const page = await projection(app, topic);
+    if (mode === 'first-peer') assert.ok(page.steps.some(step => inbound(step, 'Input without a topic')));
+    else assert.equal(users(page.rows).find(row => row.text === 'Input without a topic')?.topic, topic);
   };
-  const input = await getInput();
-  assert.ok(input && 'topic' in input);
-  assert.equal(input.topic, topic);
+  await checkInput();
   const before = app.provider.requests.length, reopen = app.count(); assert.ok(root.sessionFile);
   assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
   const rebuilt = await app.until(ofType('state', row => row.life.type === 'ready'), reopen);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics.map(row => row.id), [topic]);
-  const replayed = await getInput();
-  assert.ok(replayed && 'topic' in replayed);
-  assert.equal(replayed.topic, topic);
+  await checkInput();
   assert.equal(app.provider.requests.length, before);
 });
 
@@ -178,9 +203,8 @@ for (const mode of ['existing', 'new'] as const) test(`a peer after the first pa
     settings: { koa: { topics: { model: 'fake/small' } } }, replies: [
       { when: 'Peer after shell', text: 'Done' }, { model: 'small', when: 'Peer after shell', text: answer },
     ] });
-  const start = app.count();
   assert.equal((await app.call('prompt', { text: '! printf first', mode: 'prompt', attachments: [], topic: A })).status, 200);
-  await app.until(ofType('item', ({ item }) => item.kind === 'bash'), start);
+  await app.untilRows(model => visible(model, A).find(row => row.kind === 'bash'));
   const calls = app.provider.requests.length, cursor = app.count();
   await app.feed({ id: `shell-peer-${mode}`, kind: 'message', text: 'Peer after shell', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
   await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
@@ -197,8 +221,8 @@ for (const mode of ['existing', 'new'] as const) test(`a peer after the first pa
   const saved = assignment(); assert.ok(saved?.type === 'custom' && isRecord(saved.data));
   assert.equal(saved.data.topic, owner.id);
   const checkRow = async () => {
-    const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: owner.id, before: Number.MAX_SAFE_INTEGER })).json();
-    assert.ok(page.items.some(row => row.kind === 'agent' && row.topic === owner.id && row.text.text === 'Peer after shell'));
+    const page = await projection(app, owner.id);
+    assert.ok(page.steps.some(step => inbound(step, 'Peer after shell')));
   };
   await checkRow();
   assert.ok(root.sessionFile);
@@ -265,24 +289,33 @@ test('another chat steers the same run and each user message owns its topic', as
   assert.deepEqual(queued.queue.steering.map(row => 'topic' in row ? row.topic : undefined), [B]);
   const id = queued.queue.steering[0].id;
   const accepted = app.records().findIndex((record, index) => index >= accepting && record.type === 'state' && record.queue.steering.some(row => row.topic === B));
+  const waiting = await app.untilRows(model => visible(model, B).find(row => row.kind === 'waiting' && row.prompt.id === id));
   const cursor = app.count(); app.provider.release('first');
-  const delivered = await app.until(ofType('item', record => record.item.kind === 'user' && record.item.sendId === id), accepted);
-  assert.equal(delivered.item.kind === 'user' && delivered.item.text, 'beta question');
+  const delivered = await app.untilRows(model => users(visible(model, B)).find(row => row.sendId === id));
+  assert.equal(delivered.text, 'beta question');
+  assert.equal(delivered.key, waiting.key);
+  assert.ok(!visible(app.readRows(), B).some(row => row.kind === 'waiting' && row.prompt.id === id));
   await app.until(ofType('state', record => record.queue.steering.length === 0), accepted);
   const idle = await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2), cursor);
   const frames = app.records().slice(accepted, app.records().indexOf(idle) + 1);
-  const itemIndex = frames.indexOf(delivered);
-  assert.ok(itemIndex > 0);
-  for (const record of frames.slice(0, itemIndex)) if (record.type === 'state') assert.equal(record.queue.steering.some(row => row.id === id), true);
+  const rowIndex = frames.findIndex(record => record.type === 'rows' && record.changes.some(change => users(change.rows).some(row => row.sendId === id)));
+  assert.ok(rowIndex > 0);
+  assert.ok(frames.slice(0, rowIndex).some(ofType('state', record => record.queue.steering.some(row => row.id === id))));
+  for (const record of frames.slice(0, rowIndex)) if (record.type === 'rows') for (const change of record.changes) {
+    if (change.scope.type === 'topic' && change.scope.topic === B && change.from <= waiting.seq && (change.to === undefined || change.to > waiting.seq)) {
+      assert.ok(change.rows.some(row => row.kind === 'waiting' && row.prompt.id === id));
+    }
+  }
   for (const record of frames) if (record.type === 'state' && 'topics' in record) assert.equal(record.topics.some(row => row.id === B), true);
   assert.ok(idle.sessionFile);
   const branch = SessionManager.open(idle.sessionFile).getBranch();
   const entries = branch.filter(entry => entry.type === 'custom' && entry.customType === 'koa.message');
   assert.equal(entries.length, 2);
   assert.match(JSON.stringify(app.provider.requests[1].body.messages), /\[topic bbbbbbbb: New topic\]/);
-  const page: Awaited<ReturnType<Api['items']>> = await (await app.call('items', { topic: B, before: Number.MAX_SAFE_INTEGER })).json();
-  assert.ok(page.items.some(item => item.kind === 'user' && item.text === 'beta question' && item.topic === B));
-  assert.ok(page.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
+  const page = await projection(app, B);
+  assert.ok(users(page.rows).some(row => row.text === 'beta question' && row.topic === B));
+  assert.ok(page.rows.filter(row => row.kind === 'text').every(row => row.topic === undefined));
+  assert.ok(page.steps.some(step => step.kind === 'output' && step.body?.text === 'second output'));
 });
 
 test('a stop takes back only its chats prompts and resends other chats in order', async t => {
@@ -300,8 +333,8 @@ test('a stop takes back only its chats prompts and resends other chats in order'
   assert.deepEqual(state.queue.followUp.map(row => [row.text, row.topic]), [['other second', B]]);
   app.provider.release('initial'); app.provider.release('other');
   await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 3));
-  const users = app.records().filter(ofType('item', record => record.item.kind === 'user')).map(record => record.item).filter(item => item.kind === 'user');
-  assert.deepEqual(users.map(item => [item.text, item.topic]), [['initial', A], ['other first', B], ['other second', B]]);
+  const delivered = [A, B].flatMap(topic => users(visible(app.readRows(), topic))).sort((a, b) => a.item - b.item);
+  assert.deepEqual(delivered.map(row => [row.text, row.topic]), [['initial', A], ['other first', B], ['other second', B]]);
 });
 
 test('pending prompts occupy a topic through removal and merge', async t => {
@@ -370,7 +403,7 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
   const queued = await app.until(ofType('state', record => record.queue.steering.length === 1));
   assert.equal((await app.call('queueRemove', { topic: A, id: queued.queue.steering[0].id })).status, 200);
   app.provider.release('hold');
-  await app.until(ofType('item', record => record.item.kind === 'user' && record.item.text === 'External prompt kept'));
+  await app.untilRows(model => [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).find(row => row.text === 'External prompt kept'));
   await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });

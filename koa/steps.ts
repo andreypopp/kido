@@ -1,5 +1,6 @@
 import { markdownLine } from './markdown-line.ts';
-import { failedBlock, failedJob, liveSource, runParts, sourceKey, type Source } from './runs.ts';
+import { failedBlock, failedJob, liveSource, runParts, type Source } from './runs.ts';
+import { sourceKey } from './row-wire.ts';
 import { pathArg, toolArgs, type AgentCall, type Block, type NoticeData, type Step, type StepLabel, type StepPart, type WireAssistant, type WireItem, type WorkStep } from './koa-records.ts';
 
 export function workStep(step: Step, revision: number): WorkStep {

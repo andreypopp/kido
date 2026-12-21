@@ -1,5 +1,5 @@
 import { next, expect, same, anything, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import { textReadAndChange, stateIdle } from "../scenario-parts.ts";
 
 const stateIdleFifth = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), agents: [{ name: "kido-app", target: { type: "pane", pane: "pane_1" } }, { name: "sidebar-right", target: { type: "pane", pane: "pane_2" } }, { name: "simplify-reuse", target: { type: "pane", pane: "pane_4" } }, { name: "simplify-altitude", target: { type: "pane", pane: "pane_5" } }] });

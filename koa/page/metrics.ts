@@ -1,8 +1,8 @@
 import { Lexer } from 'marked';
-import type { Observation, PageRecord, WriteSource } from '../koa-records.ts';
+import type { Observation, ProbeRecord, WriteSource } from '../koa-records.ts';
 import { fallbacks, instrument } from './markdown.ts';
 
-type Label = { type: 'frame'; gap?: number } | { type: 'apply'; record: PageRecord['type'] };
+type Label = { type: 'frame'; gap?: number } | { type: 'apply'; record: ProbeRecord };
 type Scope = { kind: Label['type']; source: WriteSource; lex: number; strays: number; by: Partial<Record<WriteSource, number>> };
 
 export function strayReads(schedule: () => void) {
@@ -115,5 +115,5 @@ export function install(tick: () => void, probe: boolean) {
 
   }
 
-  return { within: <T>(name: WriteSource, body: () => T): T => { source = name; if (name === 'ResizeObserver') laidOut(); try { return body(); } finally { source = 'other'; } }, applying: <T>(record: PageRecord['type'], body: () => T) => run({ type: 'apply', record }, body), request: () => fired, pending: () => observations.length, drain: (max: number) => observations.splice(0, max) };
+  return { within: <T>(name: WriteSource, body: () => T): T => { source = name; if (name === 'ResizeObserver') laidOut(); try { return body(); } finally { source = 'other'; } }, applying: <T>(record: ProbeRecord, body: () => T) => run({ type: 'apply', record }, body), request: () => fired, pending: () => observations.length, drain: (max: number) => observations.splice(0, max) };
 }

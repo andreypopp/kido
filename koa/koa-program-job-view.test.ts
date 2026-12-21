@@ -34,7 +34,7 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
 
 test("subscribing to a job record sends its state, then its tail, with no float", async t => {
   const f = await viewing(t);
-  const job = await f.app.subscribe(f.record);
+  const job = await f.app.subscribeJob(f.record);
   const state = await job.until(ofType("state", record => record.view.type === "job"));
   assert.equal(state.view.id, f.id);
   assert.deepEqual(state.view.path.map(entry => [entry.type, entry.name]).at(-1), ["job", "one"]);
@@ -55,9 +55,9 @@ test("subscribing to a job record sends its state, then its tail, with no float"
 
 test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", async t => {
   const f = await viewing(t, "y".repeat(200000) + "\n");
-  const probe = await f.app.subscribe(f.id);
+  const probe = await f.app.subscribeJob(f.id);
   await probe.until(record => isReset(record) && record.end === 200001 || isAppend(record) && record.start + Buffer.from(record.data, 'base64').length === 200001);
-  const job = await f.app.subscribe(f.id);
+  const job = await f.app.subscribeJob(f.id);
   const reset = await job.until(isReset);
   assert.equal(reset.end, 200001);
   probe.close();
@@ -87,7 +87,7 @@ test("a job end expires every subscriber without resetting the root", async t =>
   await pollUntil(async () => (await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record) ?? false);
   await f.app.until(ofType("state", record => record.view.type === "root" && record.jobs.includes(f.id)));
   const revisions = (await f.app.statusRevisions()).length;
-  const named = await f.app.subscribe(f.id), byRecord = await f.app.subscribe(f.record);
+  const named = await f.app.subscribeJob(f.id), byRecord = await f.app.subscribeJob(f.record);
   await Promise.all([named.until(isReset), byRecord.until(isReset)]);
   const cursor = f.app.count();
   await f.release();
@@ -108,7 +108,7 @@ test("a job end expires every subscriber without resetting the root", async t =>
 
 for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a subscribed job and removes its record from the root`, async t => {
   const f = await viewing(t), root = (await f.app.until(ofType('state', record => record.view.type === 'root' && !!record.view.id))).view.id;
-  const job = await f.app.subscribe(f.id);
+  const job = await f.app.subscribeJob(f.id);
   await job.until(isReset);
   const cursor = f.app.count();
   if (action === 'job/stop') assert.equal((await job.call('jobStop', { id: f.id })).status, 200);
@@ -121,7 +121,7 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
 
 test("two subscribers share a job feed and receive the same output", async t => {
   const f = await viewing(t);
-  const one = await f.app.subscribe(f.id), two = await f.app.subscribe(f.id);
+  const one = await f.app.subscribeJob(f.id), two = await f.app.subscribeJob(f.id);
   assert.deepEqual([one.status, two.status], [200, 200]);
   assert.equal((await one.until(isReset)).epoch, (await two.until(isReset)).epoch);
   const named = await one.until(ofType("state", record => record.view.type === "job"));
@@ -136,23 +136,23 @@ test("two subscribers share a job feed and receive the same output", async t => 
 
 test("a job feed ends with the last subscriber and a new subscription has a new epoch", async t => {
   const f = await viewing(t);
-  const sole = await f.app.subscribe(f.id);
+  const sole = await f.app.subscribeJob(f.id);
   const oldEpoch = (await sole.until(isReset)).epoch;
   await pollUntil(() => received(sole.records()) === "hello\n", 5000, "the output arrives");
   await sole.until(ofType("state"));
   sole.close();
   await pollUntil(async () => (await sole.call("jobEarlier", { id: f.id, epoch: oldEpoch, before: 6 })).status === 500, 5000, "koa to retire the feed");
-  const one = await f.app.subscribe(f.id);
+  const one = await f.app.subscribeJob(f.id);
   const epoch = (await one.until(isReset)).epoch;
   assert.notEqual(epoch, oldEpoch);
-  const two = await f.app.subscribe(f.id);
+  const two = await f.app.subscribeJob(f.id);
   await pollUntil(() => received(two.records()) === "hello\n", 5000, "the output arrives");
   one.close();
-  const resumed = await f.app.subscribe(f.id, { epoch, after: 6 });
+  const resumed = await f.app.subscribeJob(f.id, { epoch, after: 6 });
   await resumed.until(ofType("state"));
   assert.deepEqual(resumed.records().filter(isReset), [], "the first disconnect keeps the feed");
   two.close(); resumed.close();
   await pollUntil(async () => (await two.call('jobEarlier', { id: f.id, epoch, before: 6 })).status === 500, 5000, 'koa to retire the feed');
-  const fresh = await f.app.subscribe(f.id, { epoch, after: 6 });
+  const fresh = await f.app.subscribeJob(f.id, { epoch, after: 6 });
   assert.notEqual((await fresh.until(isReset)).epoch, epoch);
 });

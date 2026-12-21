@@ -1,7 +1,7 @@
 import type { BackgroundJob } from "./koa-agent.ts";
 import { send, follow, expire, closeFeeds, type Subscriber } from "./koa-feed.ts";
 import { LOG_CHUNK, readLog } from "./koa-job-log.ts";
-import type { FeedCursor, LogChunk, PageRecord } from "./koa-records.ts";
+import type { JobCursor, LogChunk, PageRecord } from "./koa-records.ts";
 import { mintId } from "./text.ts";
 
 type Cursor = { sent: number; busy: boolean; stateDue: boolean };
@@ -49,7 +49,7 @@ export function jobView(source: Source, empty: () => void = () => {}) {
       if (owned() && cursor.stateDue) { cursor.stateDue = false; sendState(response); }
     }
   };
-  const open = (response: Subscriber, view: string, cursor?: FeedCursor): void => {
+  const open = (response: Subscriber, view: string, cursor?: JobCursor): void => {
     follow(subscribers, response, view, empty);
     if (cursor?.epoch === epoch && Number.isSafeInteger(cursor.after) && cursor.after >= 0 && cursor.after <= source.logged()) {
       cursors.set(response, { sent: cursor.after, busy: false, stateDue: true });

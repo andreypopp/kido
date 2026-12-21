@@ -9,7 +9,7 @@ import type { Surface } from '../webview/index.ts';
 import { ofType, pollUntil, selfPane, sse } from './koa-agent-fixture.ts';
 import { buildId, share } from './koa-build-fixture.ts';
 import { startProvider, writeAgentDir, type Reply } from './koa-fake-provider.ts';
-import { apiCalls, eventsUrl, linkFakeKo, realPi, stopChild, writeSession, type After } from './koa-program-fixture.ts';
+import { apiCalls, feedUrl, linkFakeKo, realPi, stopChild, writeSession, type After } from './koa-program-fixture.ts';
 import { newTopicId, type TopicId } from './records.ts';
 
 export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string) => Promise<Record<string, string>>) {
@@ -68,7 +68,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
       } }, resolve);
       req.on('error', reject).end(body);
     });
-    const feed = await send(eventsUrl('/', null));
+    const feed = await send(feedUrl('/', null));
     scope.after(() => { feed.destroy(); });
     assert.equal(feed.statusCode, 200);
     const stream = sse(feed);

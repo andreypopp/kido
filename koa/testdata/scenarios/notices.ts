@@ -1,5 +1,5 @@
 import { type Scenarios } from "../scenario.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import { stateIdle } from "../scenario-parts.ts";
 
 const stateIdleTenth = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), name: "sidebar-right", context: { tokens: null, window: 200000, percent: null } });

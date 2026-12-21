@@ -8,7 +8,7 @@ import { sessionEntryToContextMessages, SessionManager, type AgentSession, type 
 import { attachments } from './koa-attach.ts';
 import { createView, type Own } from './koa-view.ts';
 import { allTopics, foldTopics, topicSnapshot, MESSAGE, TOPIC } from './koa-topics.ts';
-import type { PageRecord } from './koa-records.ts';
+import type { RowFeedRecord } from './koa-records.ts';
 import { parseTopicId, parseTopicName } from './records.ts';
 
 
@@ -88,10 +88,12 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock);
   clock += 1000; view.feed.notify('Session warning', 'warning');
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
   const published = publications;
   for (const before of [view.feed.items().length, view.feed.items().length - 1]) {
-    const body = JSON.stringify(view.feed.page(before, topic));
-    assert.ok(JSON.parse(body).items.some((item: { sendId?: string; text?: { text: string } }) => item.text?.text === 'Owned warning'));
+    const page = view.feed.rowsPage({ type: 'topic', topic }, before);
+    assert.ok(page.change.rows.some(row => row.kind === 'notice'
+      && row.notice.content.type === 'text' && row.notice.content.text === 'Owned warning'));
   }
   assert.equal(publications, published);
   view.feed.rebuild(manager.getBranch(), 'session');
@@ -173,22 +175,25 @@ test('the published turn retains its topics beyond a new subscriber’s reset wi
   const dir = mkdtempSync('/tmp/koa-view-turn-'), manager = SessionManager.inMemory(dir);
   const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close());
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }),
+    compose: own => ({ ...compose(own), first: A, topics: [A, B, C].map(id => ({ id, archived: false, colour: 0 })) }),
+    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
+  t.after(() => view.close());
   for (const topic of [A, B, C]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
   view.refresh();
-  const active = captureFeed<PageRecord>(view.feed, JSON.parse);
+  const active = captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(active.close);
   view.hooks.onEvent({ type: 'agent_start' });
   manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
   manager.appendMessage({ role: 'user', content: 'Start in A', timestamp: 1 });
   manager.appendCustomMessageEntry('ko-notice', 'Work in B', true, { topic: B, agent: { name: 'kid' }, body: 'Work in B', inbound: { form: 'report', relation: 'child' } });
   view.refresh();
   for (let index = 0; index < 101; index++) view.post(`call-${index}`, C, `Posted ${index}`);
-  const late = captureFeed<PageRecord>(view.feed, JSON.parse)();
-  const reset = late.find(row => row.type === 'reset');
-  assert.ok(reset?.more);
-  assert.equal(reset.items.some(item => item.kind === 'user' || item.kind === 'agent' || item.kind === 'work' && item.role === 'report'), false);
+  const other = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(other.close);
+  const late = other.drain(), reset = late.find(row => row.type === 'reset');
+  assert.ok(reset && reset.lists.some(list => list.more));
+  assert.equal(reset.lists.some(list => list.rows.some(row => row.kind === 'user'
+    || row.kind === 'run' && row.parts.some(part => (part.type === 'ref' ? part.ref.seq : part.step.source.seq) === 1))), false);
   const state = late.find(row => row.type === 'state');
   assert.ok(state && 'topics' in state);
   assert.deepEqual(state.turn?.topics, [A, B, C]);
@@ -261,19 +266,21 @@ test('saved compaction adds one summary without resetting the live transcript', 
   t.after(() => view.close());
   view.refresh();
   const branch = t.mock.method(session.sessionManager, 'getBranch');
-  const records = captureFeed<{ type: string; epoch?: string; items?: { seq: number; revision: number }[]; item?: { kind: string; seq: number; revision: number; at: number } }>(view.feed, JSON.parse);
-  const initial = records()[0];
+  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
+  const initial = view.feed.items()[0]?.revision;
   view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
+  const running = view.feed.items().at(-1);
+  assert.ok(running?.kind === 'command');
+  const before = { seq: running.seq, revision: running.revision };
   entries.push({ type: 'compaction', id: 'compact', parentId: 'user', timestamp: new Date(3).toISOString(), summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' });
   view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' }, aborted: false, willRetry: false });
   assert.equal(records().filter(record => record.type === 'reset').length, 1);
-  const updates = records().filter(record => record.type === 'item').map(record => record.item);
-  assert.deepEqual(updates.map(item => item?.kind), ['command', 'digest']);
-  assert.equal(updates[0]?.seq, updates[1]?.seq);
-  assert.equal(updates[1]?.revision, (updates[0]?.revision ?? 0) + 1);
-  assert.equal(updates[1]?.at, 3);
-  assert.equal(records()[0], initial);
-  assert.ok(!updates.some(item => item?.seq === initial.items?.[0].seq));
+  const compacted = view.feed.items().at(-1);
+  assert.ok(compacted?.kind === 'summary' && compacted.source === 'compaction');
+  assert.equal(compacted.seq, before.seq);
+  assert.equal(compacted.revision, before.revision + 1);
+  assert.equal(compacted.at, 3);
+  assert.equal(view.feed.items()[0]?.revision, initial);
   view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
   view.state.bash.push({ id: 'bash', command: 'pwd', excludeFromContext: false, started: 4, phase: 'completed', ended: 5, result: { output: { text: dir, cut: 0 }, exit: 0, cancelled: false, truncated: false } });
   entries.push({ type: 'message', id: 'bash', parentId: 'compact', timestamp: new Date(5).toISOString(), message: { role: 'bashExecution', command: 'pwd', output: dir, exitCode: 0, cancelled: false, truncated: false, timestamp: 5 } });
@@ -287,9 +294,11 @@ test('a persisted command appends before the state that removes its live card', 
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
   const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:entriesManager(entries)});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose,status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),
+    compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, view: { type: 'subagent', id: 'child', path: [] } }),
+    status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},changed(){}});
   t.after(()=>view.close());view.refresh();
-  const records = captureFeed<{type:string;items?:{kind:string}[];bash?:unknown[]}>(view.feed, JSON.parse);
+  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
   records().length = 0;
   view.state.bash.push({id:'command',command:'pwd',excludeFromContext:false,started:4,phase:'completed',ended:5,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}});
   const finished = view.state.bash[0];
@@ -301,18 +310,22 @@ test('a persisted command appends before the state that removes its live card', 
   assert.deepEqual(view.feed.items(), [], 'the notice waits behind the persisted command');
   view.state.bash[0] = finished;
   view.settleBash();
-  assert.deepEqual(records().map(record=>record.type),['item','item','state']);
+  const published = records();
+  const bash = published.findIndex(record => record.type === 'rows' && record.changes.some(change => change.rows.some(row => row.kind === 'bash')));
+  assert.ok(bash >= 0);
   assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice']);
-  assert.deepEqual(records()[2].bash,[]);
+  const state = published.findLast(record => record.type === 'state');
+  assert.ok(state && published.indexOf(state) > bash);
+  assert.deepEqual(state.bash, []);
   view.hooks.onEvent({type:'agent_start'});
   view.state.bash.push({id:'A',command:'pwd',excludeFromContext:false,started:6,phase:'completed',ended:7,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}},{id:'B',command:'make',excludeFromContext:false,started:8,phase:'running',output:{text:'running',cut:0}});
   entries.push({type:'message',id:'A',parentId:'notice',timestamp:new Date(7).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:7}});
   records().length=0;view.hooks.onEvent({type:'agent_settled',aborted:false});
-  const append=records().findIndex(record=>record.type==='item');
+  const append = records().findIndex(record => record.type === 'rows' && record.changes.some(change => change.rows.some(row => row.kind === 'bash' && row.item === 2)));
   assert.ok(append>=0,'settling publishes a completed execution while another command runs');
   assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice','bash']);
   assert.deepEqual(view.state.bash.map(card=>card.id),['B']);
-  assert.deepEqual(records().slice(append).map(record=>record.type),['item','state']);
+  assert.ok(records().slice(append + 1).some(record => record.type === 'state' && record.bash.length === 1));
 });
 
 test('root status keeps the latest visible message through work, errors and resume', t => {

@@ -8,20 +8,22 @@ import { appendFile, mkdtemp, open, readFile, rm, stat, writeFile, type FileHand
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { selfPane, pollUntil, ofType, withEnv } from "./koa-agent-fixture.ts";
+import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
 import { realFixture, linkFakeKo } from "./koa-program-fixture.ts";
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-const f_notified = (app: Awaited<ReturnType<typeof realFixture>>, text: string) => app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === text));
+const f_notified = (app: Awaited<ReturnType<typeof realFixture>>, text: string) => waitNotice(app, row => row.content.type === 'text' && row.content.text === text);
 
 async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string[] = [], initialPanes = [selfPane()], replies: Parameters<typeof realFixture>[1]['replies'] = []) {
   const dir = await mkdtemp(join(tmpdir(), "koa-editor-test-"));
   const panes = join(dir, "panes.json"), feed = join(dir, "feed"), apiLog = join(dir, "api");
-  const app = await realFixture(t, { replies, args, setup: async () => {
+  const app = await realFixture(t, { replies, args, setup: async ({ cwd, sessions }) => {
     await linkFakeKo(dir);
     await writeFile(panes, JSON.stringify(initialPanes));
     await writeFile(feed, "");
-  }, env: { KO_PANE: "pane_1", KO_SOCKET: "", KO_PANE_TOKEN: "", KO_RUNTIME: "", KO_FAKE_PANES: panes, KO_FAKE_CLIENT_FEED: feed, KO_FAKE_API_LOG: apiLog, KO_FAKE_INSTANCE: "a".repeat(32), KO_FAKE_CLIENT_DROP: join(dir, "client-drop"), KO_FAKE_PUT_STALE: join(dir, "stale"), ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}), VISUAL: "", EDITOR: "myeditor --flag", PATH: `${dir}:${process.env.PATH}`, ...env, ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}) } })
+    return sessionWithTopic({ cwd, sessions });
+  }, env: { KO_PANE: "pane_1", KO_SOCKET: "", KO_PANE_TOKEN: "", KO_RUNTIME: "", KO_FAKE_PANES: panes, KO_FAKE_CLIENT_FEED: feed, KO_FAKE_CLIENT_LAYOUTS: join(dir, 'layouts'), KO_FAKE_API_LOG: apiLog, KO_FAKE_INSTANCE: "a".repeat(32), KO_FAKE_CLIENT_DROP: join(dir, "client-drop"), KO_FAKE_PUT_STALE: join(dir, "stale"), ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}), VISUAL: "", EDITOR: "myeditor --flag", PATH: `${dir}:${process.env.PATH}`, ...env, ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}) } })
     .finally(() => t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 })));
   const api = async () => (await readFile(apiLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => { const call: { method: string; path: string; body: string } = JSON.parse(line); return call; });
   const rows = async (): Promise<{ id: string; command?: string[]; parent?: string; runtime?: string; cwd?: string; close?: string; fixed_title?: string; close_confirm?: string; float?: { cols: number; rows: number; x: number; y: number; border: boolean } }[]> => JSON.parse(await readFile(panes, "utf8"));
@@ -187,10 +189,11 @@ test("a failed or unchanged edit keeps the draft", async t => {
   let pane = await f.float(), file = pane.file;
   let cursor = f.app.count();
   await writeFile(file, "typed in the editor\n");
+  await pollUntil(async () => (await readFile(join(f.dir, 'layouts.koa-editor'), 'utf8').catch(() => '')).includes(JSON.stringify(pane.id)), 5000, 'the observer has seen the editor');
   await writeFile(f.panes, JSON.stringify((await f.rows()).filter(row => row.id !== pane.id)));
-  await f.app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "editor closed · the draft is as before"), cursor);
+  await f.notified('editor closed · the draft is as before');
   await f.closed(pane.id); await f.gone(dirname(file));
-  const notices = f.app.records().slice(cursor).flatMap(record => record.type === "item" && record.item.kind === "notify" ? [[record.item.level, record.item.text.text]] : []);
+  const notices = (await allNotices(f.app)).flatMap(row => row.content.type === 'text' ? [[row.level ?? 'info', row.content.text]] : []);
   assert.deepEqual(notices, [["info", "editor closed · the draft is as before"]]);
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
   const removed = pane.id;
@@ -210,13 +213,13 @@ test("a failed or unchanged edit keeps the draft", async t => {
   await writeFile(file, "same\n");
   await f.dead(pane.id, { type: "exited", code: 0 });
   await f.closed(pane.id); await f.gone(dirname(file));
-  assert.equal(f.app.records().filter(record => record.type === "item" && record.item.kind === "notify" && record.item.text.text.startsWith("Editor exited")).length, 0);
+  assert.equal((await allNotices(f.app)).filter(row => row.content.type === 'text' && row.content.text.startsWith('Editor exited')).length, 0);
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
   assert.equal((await f.reopen("lost")).status, 200);
   pane = await f.float(); file = pane.file;
   cursor = f.app.count();
   await writeFile(join(f.dir, "client-drop"), "");
-  await f.app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "Editor link lost; draft kept"), cursor);
+  await f.notified('Editor link lost; draft kept');
   await f.closed(pane.id); await f.gone(dirname(file));
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
 });

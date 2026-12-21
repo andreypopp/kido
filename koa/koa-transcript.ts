@@ -1,7 +1,7 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
-import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
+import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { countedMessage, finalItemRef, firstRunPart, isInput, isInputForm, liveSource, openWork, runParts, terminalStop } from './runs.ts';
 import { digest, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
@@ -15,7 +15,7 @@ import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, through, type Annotation } from "./koa-records.ts";
 import { isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope, RowWorkScope, MovedTurn } from "./koa-records.ts";
+import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, RowFeedRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, RowCursor, RowScope, RowWorkScope, MovedTurn } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import { agentRef, agentDetails } from './koa-delivery.ts';
 import type { AgentRef, JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
@@ -114,7 +114,7 @@ function notRun(item: Assistant): void {
 }
 
 export function transcript({ dir, flushMs, metrics = false, verifyRows = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
-  const bashRows: number[] = [], bashCorrections = new Set<number>();
+  const bashRows: number[] = [];
   let bound = topics?.();
   const userIndices = new Map<number, number>(), deliveryIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
@@ -234,7 +234,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const seq = bashRows[change.index], item = items[seq], owner = pairedBashTopic(bound, change.index);
       if (item?.kind === 'bash' && owner) {
         item.topic = owner.topic; item.sendId = owner.sendId;
-        bashCorrections.add(seq); publish(item); corrected = true;
+        publish(item); corrected = true;
       }
     }
     refreshThreads();
@@ -336,7 +336,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const savedPeerCalls = new Set<string>();
   const pendingTools = new Map<string, { type: "running"; content: Content } | { type: "done"; content: Content; error: boolean; at?: number; durationMs?: number; structuredContent?: unknown; details?: unknown }>();
   let flushTimer: NodeJS.Timeout | null = null;
-  const body = (req: Subscriber, text: string | string[], mode: "live" | "reset" | "end"): void => send(req, text, mode, counters);
+  const body = (req: Subscriber, text: string | string[], mode: "live" | "reset"): void => send(req, text, mode, counters);
   const applyRowsInput = (record: Parameters<ReturnType<typeof createStage>['apply']>[0]) => {
     if (!stage) return;
     const start = rowTimes && performance.now();
@@ -349,26 +349,16 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     stage.apply(record);
     if (start !== undefined) rowApplyMs += performance.now() - start;
   };
-  const broadcast = (record: PageRecord): void => {
-    const json = subscribers.size || rowSubscribers.size && record.type !== 'item' && record.type !== 'patch' ? JSON.stringify(record) : undefined;
-    if (json !== undefined && subscribers.size) broadcastRecord(subscribers, json, counters);
-    switch (record.type) {
-      case 'item': case 'patch': applyRowsInput(record); break;
-      case 'unread': case 'state':
-        applyRowsInput(record);
-        if (json !== undefined && rowSubscribers.size) broadcastRecord(rowSubscribers, json, counters);
-        break;
-      case 'flush': if (json !== undefined && rowSubscribers.size) broadcastRecord(rowSubscribers, json, counters); break;
-      default: break;
-    }
+  const broadcast = (record: Extract<PageRecord, { type: 'unread' | 'state' }>): void => {
+    applyRowsInput(record);
+    if (!subscribers.size && !rowSubscribers.size) return;
+    const json = JSON.stringify(record);
+    broadcastRecord(subscribers, json, counters);
+    broadcastRecord(rowSubscribers, json, counters);
   };
-  const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
-  const window = (before: number, selection?: RootSelection) => {
+  const flushRecord = (bytes: number, id: number): Extract<RowFeedRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
+  const window = (before: number) => {
     before = head(before);
-    if (history && selection) {
-      const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES);
-      return { items: published(rows), from: head(from), more };
-    }
     const end = Math.min(before, items.length);
     let start = end, messages = 0;
     while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
@@ -405,10 +395,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     unreadChanged?.();
   };
   const snapshot = () => ({ type: 'reset' as const, epoch, ...window(items.length) });
-  const reset = (record = snapshot()): string[] => {
-    const { items, more } = record;
-    return [...unreadRecords(), JSON.stringify({ type: 'reset', epoch, items, more })];
-  };
   const inboxItems = (before: number) => history ? published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))) : [];
   const refreshThreads = () => { if (stage && history) stage.threads(inboxItems(stage.floor)); };
   const emitRows = (sendChanges = true, moved?: MovedTurn) => {
@@ -451,10 +437,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     emitRows(false);
   };
   const resetSubscribers = () => {
-    const record = snapshot(), json = reset(record);
-    for (const req of subscribers) body(req, json, 'reset');
+    for (const req of subscribers) body(req, unreadRecords(), 'live');
     if (!stage) return;
-    installRows(record);
+    installRows(snapshot());
     const rows = [...unreadRecords(), JSON.stringify(stage.reset())];
     for (const req of rowSubscribers) body(req, rows, 'reset');
   };
@@ -615,7 +600,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const item = items[seq];
       if (!item) continue;
       const compact = ranges.get(seq);
-      if (compact) { broadcast({ type: 'item', item: compact }); continue; }
+      if (compact) { applyRowsInput({ type: 'item', item: compact }); continue; }
       if (bound && item.kind === 'assistant' && item.post && postMessage(bound, item.post.call)) unreadDirty = true;
       const previous = sent.get(seq);
       if (item.kind === "assistant" && previous && previous.topic === itemTopic(item) && item.blocks.length === previous.blocks.length) {
@@ -627,13 +612,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         });
         if (blocks.length || item.final !== previous.final || item.stop !== previous.stop || item.error !== previous.error || item.ended !== previous.ended) {
           const baseRevision = item.revision++;
-          broadcast({ type: "patch", seq, baseRevision, revision: item.revision, blocks, final: item.final, stop: item.stop, error: item.error, ended: item.ended });
+          applyRowsInput({ type: "patch", seq, baseRevision, revision: item.revision, blocks, final: item.final, stop: item.stop, error: item.error, ended: item.ended });
         }
-      } else { item.revision++; broadcast({ type: "item", item: wireItem(item) }); }
+      } else { item.revision++; applyRowsInput({ type: "item", item: wireItem(item) }); }
       if (item.kind === "assistant" && !item.final) sent.set(seq, { ...item, topic: itemTopic(item), blocks: item.blocks.map((block) => ({ ...block })) });
       else sent.delete(seq);
     }
-    if (counters && dirty.size) { counters.flushes++; broadcast(flushRecord(counters.bytes, counters.flushes)); }
+    if (counters && dirty.size) { counters.flushes++; if (rowSubscribers.size) broadcastRecord(rowSubscribers, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), counters); }
     dirty.clear();
     notifyTurnTopics();
     updateUnread(true);
@@ -790,7 +775,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
-    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.length = 0; bashCorrections.clear(); ordinal.clear();
+    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.length = 0; ordinal.clear();
     ranges.clear(); heads.clear(); heldWork.clear(); blocked.clear();
     assistant = undefined; idle = true;
     sent.clear();
@@ -837,23 +822,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     resetSubscribers();
   };
 
-  const catchUp = (after: number): string[] => {
-    const replay = unreadRecords();
-    const corrected = new Set<number>();
-    for (const seq of bashCorrections) if (seq <= after) corrected.add(seq);
-    for (let seq = after + 1; seq < items.length; seq++) {
-      const item = items[seq];
-      if (item.kind === 'retopic') for (const [first, last] of item.ranges) for (let moved = first; moved <= last; moved++) {
-        const row = items[moved];
-        const tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
-        if (tool) corrected.add(tool.item.seq);
-      }
-      corrected.add(seq);
-    }
-    for (const item of published(corrected)) replay.push(JSON.stringify({ type: 'item', item } satisfies PageRecord));
-    replay.push(JSON.stringify({ type: 'resume', epoch, after } satisfies PageRecord));
-    return replay;
-  };
   const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => Item | undefined = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
@@ -890,18 +858,11 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     closeFeeds(subscribers);
     closeFeeds(rowSubscribers);
   };
-  const open = (subscriber: Subscriber, view: string, cursor?: FeedCursor): void => {
-    if (counters) counters.opens++;
+  const openEvents = (subscriber: Subscriber, view: string): void => {
     flush();
-    if (currentState) body(subscriber, JSON.stringify(currentState), "live");
-    if (cursor?.epoch === epoch) {
-      if (counters) counters.cursors++;
-      if (!Number.isSafeInteger(cursor.after) || cursor.after < -1) { body(subscriber, [], "end"); return; }
-      body(subscriber, catchUp(cursor.after), "reset");
-    } else { if (counters) counters.resets++; body(subscriber, reset(), "reset"); }
-    if (subscriber.closed) return;
-    follow(subscribers, subscriber, view);
-    if (counters) body(subscriber, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), "live");
+    if (currentState) body(subscriber, JSON.stringify(currentState), 'live');
+    body(subscriber, unreadRecords(), 'live');
+    if (!subscriber.closed) follow(subscribers, subscriber, view);
   };
   const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): void => {
     if (counters) counters.opens++;
@@ -934,14 +895,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
     return { entries };
   };
-  const page = (before: number, selection?: string, inbox?: true) => {
-    flush();
-    const topic = parseRootSelection(selection);
-    if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : selection !== undefined)
-      || inbox !== undefined && (inbox !== true || !history || topic?.type !== 'all')) throw new Error('The history scope is invalid');
-    if (inbox && history) return { epoch, items: inboxItems(before), from: before, more: false };
-    return { epoch, ...window(before, topic) };
-  };
   const rowWindow = (scope: RowScope, from: number, end: number, more: boolean, selection = { until: from, seqs: new Set<number>() }) => {
     const start = selection.until;
     const selected = history && scope.type === 'topic'
@@ -963,7 +916,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (!Number.isSafeInteger(before) || before < 0 || (topics ? selection?.type !== 'topic' : scope?.type !== 'agent'))
       throw Error('The history scope is invalid');
     if (!stage || !rowSubscribers.size) throw refuse('The row feed is not open', { kind: 'stale' });
-    const covered = window(before, selection), selected = { until: covered.from, seqs: new Set<number>() };
+    const covered = history && selection?.type === 'topic' ? history.coverage(head(before), selection.topic, MAX_WEBVIEW_WINDOW_MESSAGES) : window(before);
+    covered.from = head(covered.from);
+    const selected = { until: covered.from, seqs: new Set<number>() };
     for (let count = 2;; count *= 2) {
       const upper = pageUpper(scope, before, count), b = rowWindow(scope, covered.from, upper, covered.more, selected);
       const { answer, common } = stage.page(scope, before, b);
@@ -1162,6 +1117,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         if (rowMoves && result) rowMoves[result]++;
       }, moved);
     },
-    open, openRows, historyEntries, page, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    openEvents, openRows, historyEntries, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
     expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, recordSavedResult, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
 }

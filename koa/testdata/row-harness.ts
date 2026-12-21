@@ -1,6 +1,6 @@
-import { type PageRecord, type RowRecord, type RowScope, type RowsRequest, type RunsReply, type RunsRequest, type WireItem, through } from '../koa-records.ts';
+import { type PageRecord, type RowFeedRecord, type RowRecord, type RowScope, type RowsRequest, type RunsReply, type RunsRequest, type WireItem, through } from '../koa-records.ts';
 import { canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from '../row-store.ts';
-import { createStage } from '../row-stage.ts';
+import { createStage, type StageInput } from '../row-stage.ts';
 import { rowScopeKey } from '../row-wire.ts';
 import { project } from '../rows.ts';
 import { finalItemRef, postTopic, shownInTopic } from '../runs.ts';
@@ -10,14 +10,15 @@ import { displayPath } from '../path-token.ts';
 import { isRecord } from '../text.ts';
 
 type State = Extract<PageRecord, { type: 'state' }>;
-type Patch = Extract<PageRecord, { type: 'patch' }>;
+export type FixtureRecord = PageRecord | StageInput | Extract<RowFeedRecord, { type: 'flush' }>;
+type Patch = Extract<StageInput, { type: 'patch' }>;
 export type ItemsAnswer = { epoch: string; from: number; more: boolean; items: WireItem[] };
 export const itemAnswer = (value: unknown): value is ItemsAnswer => isRecord(value) && typeof value.epoch === 'string'
   && typeof value.from === 'number' && typeof value.more === 'boolean' && Array.isArray(value.items);
 export const itemRequest = ({ scope, ...request }: RowsRequest) => ({ ...(request.type === 'page' && { before: request.before }),
   ...(scope.type === 'topic' && { topic: scope.topic }) });
 
-export function movedTurn(record: PageRecord, lookup: (seq: number) => WireItem | undefined): Extract<RowRecord, { type: 'rows' }>['moved'] {
+export function movedTurn(record: StageInput, lookup: (seq: number) => WireItem | undefined): Extract<RowRecord, { type: 'rows' }>['moved'] {
   if (record.type !== 'item' || record.item.kind !== 'retopic') return;
   const seq = record.item.ranges[0]?.[0], to = record.item.topic;
   const old = seq === undefined ? undefined : lookup(seq);
@@ -37,7 +38,7 @@ export function createRowHarness() {
     if (item.kind === 'retopic') { retopic(store, item); covered.delete(item.topic); }
     putItem(store, item);
   };
-  function reference(record: PageRecord) {
+  function reference(record: FixtureRecord) {
     switch (record.type) {
       case 'state': {
         const previous = currentAliases();
@@ -58,7 +59,7 @@ export function createRowHarness() {
       case 'unread': unread = record; break;
     }
   }
-  function feed(record: PageRecord, threads?: WireItem[], moved?: Extract<RowRecord, { type: 'rows' }>['moved']): RowRecord[] {
+  function feed(record: FixtureRecord, threads?: WireItem[], moved?: Extract<RowRecord, { type: 'rows' }>['moved']): RowRecord[] {
     switch (record.type) {
       case 'state': case 'unread': case 'reset': case 'item': case 'patch': {
         stage.apply(record);
@@ -68,7 +69,6 @@ export function createRowHarness() {
         resetSeen = true;
         return [stage.reset()];
       }
-      case 'resume': return [{ type: 'resume', epoch: stage.epoch, version: stage.version }];
       default: return [];
     }
   }
@@ -83,7 +83,7 @@ export function createRowHarness() {
   return {
     store, accept,
     get state() { return state; }, get unread() { return unread; },
-    apply(record: PageRecord, threads?: WireItem[], resync?: () => void) {
+    apply(record: FixtureRecord, threads?: WireItem[], resync?: () => void) {
       if (record.type === 'patch') {
         const result = patchStore(store, record);
         switch (result.type) {
@@ -95,7 +95,7 @@ export function createRowHarness() {
         }
       }
       const current = record.type === 'item' ? { ...record, item: canonicalItem(record.item, currentAliases()) } : record;
-      const moved = movedTurn(current, seq => store.items.get(seq));
+      const moved = current.type === 'item' ? movedTurn(current, seq => store.items.get(seq)) : undefined;
       const corrections = current.type === 'item' && current.item.kind !== 'retopic' && through(current.item) < stage.floor
         ? stage.scopes().flatMap(scope => {
           const topic = 'topic' in current.item ? current.item.topic : undefined;

@@ -72,6 +72,7 @@ export function closeFeeds(set: Set<Subscriber>): void {
 }
 
 export function broadcastRecord(set: Set<Subscriber>, json: string, counters?: FeedCounters): void {
+  if (!set.size) return;
   const record = { json, bytes: Buffer.byteLength(json) + FRAME_BYTES, reset: false };
   const records = [record];
   for (const subscriber of set) if (!subscriber.closed) enqueue(subscriber, records, record.bytes, 'live', counters);

@@ -787,9 +787,8 @@ the subscriber's queue always closes with the request.
 `make -C koa measure` (`koa/scripts/measure-feed.ts`) measures the
 feed in headless WebKit with `--metrics`: a streamed answer, a cold
 open of a long session, a resume with a cursor, a switch to a
-subagent's view and back, and a burst of patches through the real
-broadcast path (`KOA_MEASURE_CASE=E`). The result that guides the
-design is the burst's: with one write for each value, the server's
+subagent's view and back. The result that guided the design was a
+burst of records through the real broadcast path: with one write for each value, the server's
 delivery was the limit, and the page applied a record more slowly
 than on a plain event stream. With the collected writes ("The
 wire") the page applies a record in 2.25 µs (median, on a loaded

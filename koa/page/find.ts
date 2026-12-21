@@ -1,4 +1,4 @@
-import { runFold, runKey } from '../rows.ts';
+import { runFold, runKey } from '../row-wire.ts';
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 export { FOLD } from './markdown.ts';

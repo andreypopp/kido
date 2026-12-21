@@ -1,5 +1,6 @@
 import { next, expect, same, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord, Block } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { Block } from "../../koa-records.ts";
 import { stateIdle, modelsStep, nextStateWithWorkingAndSince, nextAssistantEmptySeq1Rev1, nextPatchSeq1Rev3Second, thinkingTheSweepNeedsThird, toolEdit, nextPatchSeq1Rev4, toolReadKoServerSrc, patchSeq1Rev9, toolStateDoneSecond, assistantDoneDueNowSeq2Rev2, resetOf6Items, nextResetOf5ItemsSecond, nextStateWithWorkingAndSinceSecond, toolReadKoServerSrcSecond, patchSeq1Rev9Second, nextStateWithWorkingAndSinceThird } from "../scenario-parts.ts";
 
 const toolBashMakeCargoARGSThird: Block = { type: "tool", id: "call_2_2", name: "bash", args: { text: "{\"command\":\"make cargo ARGS='test -p ko_server sweep'\"}", cut: 0 }, state: toolStateDoneSecond, started: 1794177120000, exit: 0, ended: 1794177120000, durationMs: 499 };

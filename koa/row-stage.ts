@@ -1,15 +1,19 @@
 import { lowerBound } from './seq-index.ts';
 import { through, type PageRecord, type MovedTurn, type RowChange, type RowList, type RowLive, type RowRecord, type RowScope, type RowWorkScope, type ScopeHistory, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
 import type { TopicId } from './records.ts';
-import { canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
+import { type ItemPatch, canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
 import { appendText, encodeRows, endRow, highestSource, noticeRow, rowCut, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
 import { lastWorkTopic, movingItem, noticeKey, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
-import { filedPlacement, fileSegments, filingRole, firstRunPart, openWork, postTopic, runParts, sourceKey, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
+import { filedPlacement, fileSegments, filingRole, firstRunPart, openWork, postTopic, runParts, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
+import { sourceKey } from './row-wire.ts';
 import { workOf } from './row-client.ts';
 import { stepsOf, workStep } from './steps.ts';
 
 type StageState = Pick<State, 'queue' | 'bash'> & Partial<Pick<RootState, 'topics' | 'first'>> & { turn?: { from: number; topics: TopicId[] } };
-type Input = Extract<PageRecord, { type: 'reset' | 'item' | 'patch' | 'unread' | 'state' }>;
+export type StageInput = Extract<PageRecord, { type: 'unread' | 'state' }>
+  | { type: 'reset'; epoch: string; more: boolean; items: WireItem[] }
+  | { type: 'item'; item: WireItem }
+  | ItemPatch;
 type Window = { items: readonly WireItem[]; more: boolean };
 type PageWindow = Window & { from: number; filing?: Filing };
 type LiveKeys = { idle?: string; busy?: string };
@@ -102,7 +106,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       sessionStart = items.every((item, at) => item.seq === (at ? through(items[at - 1]) + 1 : 0));
     }
   };
-  const apply = (record: Input) => {
+  const apply = (record: StageInput) => {
     switch (record.type) {
       case 'reset':
         if (record.epoch !== store.epoch) { version = startVersion; projectedThrough = -1; }

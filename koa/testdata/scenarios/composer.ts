@@ -1,5 +1,5 @@
 import { next, expect, same, anything, sequence, type Step, type Scenarios } from "../scenario.ts";
-import type { PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
 import { stateIdle, modelsStep } from "../scenario-parts.ts";
 
 const stateIdleSixth = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84005, window: 200000, percent: 42.0025 } });

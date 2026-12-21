@@ -1,4 +1,5 @@
-import type { RootState, PageRecord, WireItem, Block, Text } from "../koa-records.ts";
+import type { FixtureRecord as PageRecord } from './row-harness.ts';
+import type { RootState, WireItem, Block, Text } from "../koa-records.ts";
 import { next, expect, type Step } from "./scenario.ts";
 
 export const textImplementTheSidebar = "Implement the **sidebar** indicators with `SidebarRow.swift`; see [the reference](https://example.com/sidebar).\n\n- Keep the **status** at the right.\n- Update `SidebarView.swift`.\n\nRules from the approved mockup (app/design/sidebar/mockup.html, NOTES.md \"Indicator on the right\"):\n1. status and the hover-close × share one 12pt trailing slot centred 18pt from the row's right edge;\n2. title, activity and folded circles start at 12pt;\n3. nesting stays 15pt per level;\n4. the session + aligns with the rightmost indicator;\n5. idle indicators are muted gray at 50% on every row.\n\nAdd snapshot tests for every state of the mockup (light and dark, docked and floating). Run the app's make test; report the pre-fix failures and the diff summary. Do not commit.";

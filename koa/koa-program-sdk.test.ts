@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
+import { waitNotice } from './testdata/row-assertions.ts';
 import { realFixture } from "./koa-program-fixture.ts";
 
 const prompt = (app: { call(name: string, body?: object): Promise<Response> }, text: string) => app.call("prompt", { text, mode: "prompt", attachments: [] });
@@ -24,5 +25,5 @@ test("an extension hook error becomes a page notice", async t => {
     extensions: { "bad.ts": "export default function (pi) { pi.on('agent_start', () => { throw new Error('hook-failed'); }); }\n" },
   });
   await prompt(app, "go");
-  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes("hook-failed")));
+  await waitNotice(app, row => row.content.type === 'text' && row.content.text.includes('hook-failed'));
 });

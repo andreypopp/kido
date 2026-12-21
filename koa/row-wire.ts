@@ -1,10 +1,20 @@
 import type { RowModel } from './row-client.ts';
-import type { RowScope, RowWork, RunPart, RunTime, WireItem, WireRow, WireRun } from './koa-records.ts';
+import type { Ref, RowScope, RowWork, RunPart, RunTime, WireItem, WireRow, WireRun } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import type { Store } from './row-store.ts';
-import { indexedProse, keyForSend, mergeRuns, refKey, rowIsMoving, runSends, sourceRef, textKey, userKey, type Row, type RunRow, type View } from './rows.ts';
-import { countedMessage, finalItemRef, postTopic, visibleText } from './runs.ts';
+import { indexedProse, mergeRuns, rowIsMoving, runSends, sourceRef, textKey, type Row, type RunRow, type View } from './rows.ts';
+import { countedMessage, finalItemRef, postTopic, visibleText, type Source } from './runs.ts';
 import { noticeOf, stepsOf } from './steps.ts';
+
+export const keyForSend = (id: string) => 's' + id;
+export const userKey = (seq: number, sendId?: string) => sendId ? keyForSend(sendId) : 'u' + seq;
+export const replyKey = (topic: TopicId) => 'reply:' + topic;
+export const runKey = (source: Source) => 'r' + source.seq + (source.kind === 'block' ? '.' + source.index : '');
+export const runFold = (key: string) => 'run:' + (key.includes('.') ? key.slice(1).replace('.', ':') : key.slice(1) + ':item');
+export const refKey = (ref: Ref) => ref.seq + ':' + ref.revision + ':' + (ref.part ?? 'all');
+export const decoration = (row: { kind: Row['kind'] | 'warning' }): row is { kind: 'title' | 'reply' | 'unread' | 'ending' } =>
+  row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
+export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 
 export function userRow(item: Extract<WireItem, { kind: 'user' }>, seq = item.seq): Extract<WireRow, { kind: 'user' }> {
   const { at, text, images, attachments, topic, sendId } = item;

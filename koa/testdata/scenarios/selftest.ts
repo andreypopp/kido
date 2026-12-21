@@ -1,4 +1,5 @@
-import type { Attachment, Block, PageRecord, State, WireItem } from '../../koa-records.ts';
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { Attachment, Block, State, WireItem } from '../../koa-records.ts';
 import { expect, type Scenarios, type Scenario } from '../scenario.ts';
 
 const state: State = { jobs: [], topics: [], merged: [], pathEditor: false, compaction: 'idle', view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' as const }, agents: [], bash: [], aborted: false, name: 'pi', levels: ['off'], cwd: '/work', home: '/home', sessionId: 's1', sessionFile: '/work/s1.jsonl', queue: { steering: [], followUp: [] }, dialogs: [], statuses: {}, life: { type: 'ready' } };

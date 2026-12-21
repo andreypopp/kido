@@ -8,7 +8,7 @@ import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
-import { runFold } from '../../rows.ts';
+import { runFold } from '../../row-wire.ts';
 import { refsOf, runSteps, type Row } from './view.ts';
 
 type StepMarks = {

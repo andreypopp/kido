@@ -124,7 +124,7 @@ export type RowRecord =
   | { type: 'work'; version: number; scope: RowWorkScope; value?: RowWorkValue }
   | { type: 'resume'; epoch: string; version: number };
 export type RowCursor = { epoch: string; version: number };
-export type RowFeedRecord = Exclude<PageRecord, { type: 'reset' | 'resume' | 'item' | 'patch' }> | RowRecord;
+export type RowFeedRecord = PageRecord | RowRecord | { type: 'flush'; id: number; bytes: number; t: number };
 export type RowsRequest = { type: 'page'; scope: RowScope; before: number } | { type: 'top'; scope: RowScope };
 export type RowsTop = { type: 'top'; epoch: string; version: number; change: RowChange };
 export type RowsPage = { type: 'page'; before: number; epoch: string; version: number; from: number; more: boolean; change: RowChange };
@@ -173,10 +173,9 @@ export function pathArg(block: Block | undefined, args?: Record<string, unknown>
   return typeof path === 'string' && path && !/[\p{Cc}]/u.test(path) ? path : undefined;
 }
 
-export type Patch = { type: "patch"; seq: number; baseRevision: number; revision: number; blocks: ({ index: number; block: Block } | { index: number; suffix: string })[]; final: boolean; stop: string; error: string; ended?: number };
-export type FeedCursor = { epoch: string; after: number };
+export type JobCursor = { epoch: string; after: number };
 export type DialogAnswer = { type: 'cancelled' } | { type: 'confirmed'; confirmed: boolean } | { type: 'value'; value: string };
-export type PageRecord = { type: 'hello'; process: string; schema: string; metrics?: MetricsMode } | { type: "resume"; epoch: string; after: number } | { type: "reset"; epoch: string; more: boolean; items: WireItem[] } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number }[] } | { type: "item"; item: WireItem } | Patch | ({ type: "state" } & State) | { type: "flush"; id: number; bytes: number; t: number } | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
+export type PageRecord = { type: 'hello'; process: string; schema: string; metrics?: MetricsMode } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number }[] } | ({ type: "state" } & State) | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
 export type ViewRequest = { view?: string };
 export type SeenTime = { topic: TopicId; at: number };
 export type Session = { sessionId: string | undefined } & ViewRequest;
@@ -184,13 +183,14 @@ export const sessionOf = ({ sessionId, view }: Pick<State, 'sessionId' | 'view'>
 export type Refusal = { kind: 'view_gone'; view: string } | { kind: 'topic_required' } | { kind: 'stale' } | { kind: 'unsent'; steering: QueuedPrompt[]; followUp: QueuedPrompt[] };
 
 const pageSources = { frame: true, key: true, scroll: true, pointer: true, animationend: true, ResizeObserver: true, other: true };
-export type WriteSource = keyof typeof pageSources | `apply:${PageRecord["type"]}`;
+export type ProbeRecord = PageRecord['type'] | 'flush' | 'item' | 'patch' | 'reset' | 'resume';
+export type WriteSource = keyof typeof pageSources | `apply:${ProbeRecord}`;
 export type MetricsMode = "applied" | "frame" | "probe";
 export type Stages = { id: number; received: number; visibility: "visible" | "hidden"; request?: { at: number; fired: number } };
 export type MetricsSample = { t: number; bytes: number; clockError: number; applied?: number; frame?: number; stages?: Stages };
 export type Observation =
   | { type: "frame"; at: number; duration: number; gap?: number; lex: number; strays: number; by: Partial<Record<WriteSource, number>> }
-  | { type: "apply"; at: number; duration: number; record: PageRecord["type"]; lex: number; strays: number; by: Partial<Record<WriteSource, number>> }
+  | { type: "apply"; at: number; duration: number; record: ProbeRecord; lex: number; strays: number; by: Partial<Record<WriteSource, number>> }
   | { type: "markdown"; at: number; words: number; lex: number; fallbacks: number }
   | { type: "stray"; at: number; source: WriteSource }
   | { type: "key"; at: number; latency: number }

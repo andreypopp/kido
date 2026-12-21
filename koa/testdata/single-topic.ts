@@ -1,8 +1,8 @@
-import type { PageRecord, WireItem } from '../koa-records.ts';
-import type { Api } from '../koa-program.ts';
+import type { FixtureRecord as PageRecord } from './row-harness.ts';
+import type { WireItem } from '../koa-records.ts';
 import { parseTopicId } from '../records.ts';
 import { isRecord } from '../text.ts';
-import type { Batch, Input, Scenario, Step, StepPath } from './scenario.ts';
+import type { Batch, Input, Scenario, ScenarioAnswer, Step } from './scenario.ts';
 
 const parsed = parseTopicId('00000000');
 if (!parsed) throw Error('Invalid fixture topic');
@@ -37,7 +37,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   }
   function request(path: string, value: unknown, accept?: (value: unknown) => boolean): boolean {
     if (scope.type !== 'single') return accept?.(value) ?? true;
-    if (['prompt', 'queueClear', 'queueRemove', 'items', 'runs'].includes(path)) {
+    if (['prompt', 'queueClear', 'queueRemove', 'runs'].includes(path)) {
       if (!isRecord(value) || value.topic !== fixtureTopic) return false;
       const body = { ...value }; delete body.topic;
       return accept?.(body) ?? true;
@@ -50,9 +50,9 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
     }
     return accept?.(value) ?? true;
   }
-  function response(value: Awaited<ReturnType<Api[StepPath]>>): Awaited<ReturnType<Api[StepPath]>> {
+  function response(value: ScenarioAnswer): ScenarioAnswer {
     if (scope.type === 'single' && 'steering' in value && 'followUp' in value) return { ...value, steering: value.steering.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })), followUp: value.followUp.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })) };
-    if ('epoch' in value && typeof value.epoch === 'string' && 'from' in value && typeof value.from === 'number' && 'more' in value && typeof value.more === 'boolean' && 'items' in value && Array.isArray(value.items)) return { epoch: value.epoch, from: value.from, more: value.more, items: value.items.map(item) };
+    if ('window' in value) return { window: { ...value.window, items: value.window.items.map(item) } };
     return value;
   }
   return { records, request, response };

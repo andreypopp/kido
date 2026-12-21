@@ -1,4 +1,5 @@
-import type { Attachment, PageRecord, Refusal } from '../koa-records.ts';
+import type { Attachment, Refusal } from '../koa-records.ts';
+import type { FixtureRecord as PageRecord, ItemsAnswer } from './row-harness.ts';
 import type { Api } from '../koa-program.ts';
 
 export type StepPath = keyof typeof import('../koa-api.ts');
@@ -6,8 +7,9 @@ export type Input = { body: unknown; attachments: Attachment[] };
 export type Batch = PageRecord[] | ((input: Input) => PageRecord[]);
 type Expect<P extends StepPath = StepPath> = { fn: P; body?: (value: unknown) => boolean };
 
+export type ScenarioAnswer<P extends StepPath = StepPath> = Awaited<ReturnType<Api[P]>> | (P extends 'rows' ? { window: ItemsAnswer } : never);
 type Json<T> = T | ((input: Input) => T);
-type Reply<P extends StepPath = StepPath> = ({ json: Json<Awaited<ReturnType<Api[P]>>> } | { error: Json<{ message: string; data?: Refusal }> }) & { hold?: string };
+type Reply<P extends StepPath = StepPath> = ({ json: Json<ScenarioAnswer<P>> } | { error: Json<{ message: string; data?: Refusal }> }) & { hold?: string };
 type Expected<P extends StepPath> = { on: Expect<P>; before?: Batch; reply: Reply<P>; after?: Batch };
 export type Step = { on: 'next'; view?: string; records: PageRecord[] } | { on: 'events'; view: string; records: PageRecord[] } | Expected<StepPath>;
 export const next = (records: PageRecord[], view?: string): Step => ({ on: 'next', view, records });
@@ -26,11 +28,9 @@ export function sequence(phases: Scenario[]): Scenario {
       steps: phase.steps.map((step): Step => {
         if (step.on === 'next' || step.on === 'events') return { ...step, records: records(step.records) };
         let reply = step.reply;
-        if (step.on.fn === 'items' && 'json' in reply) {
-          const history = (value: Awaited<ReturnType<Api[StepPath]>>): Awaited<ReturnType<Api['items']>> => {
-            if (!('epoch' in value) || typeof value.epoch !== 'string' || !('items' in value) || !Array.isArray(value.items) || !('more' in value) || typeof value.more !== 'boolean' || !('from' in value) || typeof value.from !== 'number') throw new Error('Invalid history scenario response');
-            return { epoch: `${index}:${value.epoch}`, from: value.from, items: value.items, more: value.more };
-          };
+        if (step.on.fn === 'rows' && 'json' in reply) {
+          const history = (value: ScenarioAnswer): ScenarioAnswer => 'window' in value
+            ? { window: { ...value.window, epoch: `${index}:${value.window.epoch}` } } : value;
           const original = reply.json;
           reply = { ...reply, json: typeof original === 'function' ? input => history(original(input)) : history(original) };
         }

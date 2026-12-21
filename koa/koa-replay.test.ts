@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { buildId } from './koa-build-fixture.ts';
 import { bytesUrl, upload, eventsUrl, rpc, rpcUrl, serveChild } from "./koa-program-fixture.ts";
-import type { PageRecord, RowFeedRecord, RowRecord, RowScope, RowsPage, RowsTop, WireItem, Work } from './koa-records.ts';
+import type { RowFeedRecord, RowRecord, RowScope, RowsPage, RowsTop, WireItem, Work } from './koa-records.ts';
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
 import { singleTopicScenario, singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
-import { createRowHarness } from './testdata/row-harness.ts';
+import { createRowHarness, type FixtureRecord } from './testdata/row-harness.ts';
 import { trailingRows, trailingTopic, trailingOther } from './testdata/trailing.ts';
 
 type VectorStep = { record: RowRecord } | { page: { request: { scope: RowScope; before: number }; answer: RowsPage } } | { top: RowsTop };
@@ -22,12 +22,12 @@ type VectorStep = { record: RowRecord } | { page: { request: { scope: RowScope; 
 test('item fixtures produce the published row protocol vectors', async () => {
   const A = trailingTopic, B = trailingOther;
   const expected: { name: string; steps: VectorStep[] }[] = JSON.parse(await readFile(new URL('./testdata/rows-vectors.json', import.meta.url), 'utf8'));
-  const state = { ...stateIdle('/tmp/rows-vectors'), topics: [{ id: A, archived: false, colour: 0 }, { id: B, archived: false, colour: 1 }], first: A } satisfies PageRecord;
+  const state = { ...stateIdle('/tmp/rows-vectors'), topics: [{ id: A, archived: false, colour: 0 }, { id: B, archived: false, colour: 1 }], first: A } satisfies FixtureRecord;
   const [user, work, post, tail] = trailingRows('work');
   assert.equal(post.kind, 'assistant'); assert.equal(user.kind, 'user');
   const scope = { type: 'topic', topic: A } as const, epoch = 'rows-vectors';
-  const snapshot = (items: WireItem[], more = false): PageRecord => ({ type: 'reset', epoch, items, more });
-  const item = (item: WireItem): PageRecord => ({ type: 'item', item });
+  const snapshot = (items: WireItem[], more = false): FixtureRecord => ({ type: 'reset', epoch, items, more });
+  const item = (item: WireItem): FixtureRecord => ({ type: 'item', item });
   const summary = { failed: false, aborted: false, span: { start: 1000, end: 2000 } };
   const sealed: Work = { kind: 'work', role: 'work', seq: 1, through: 1, id: 1, revision: 1, final: true, at: 1000, summary };
   const report: Work = { ...sealed, role: 'report', topic: A, summary };
@@ -46,7 +46,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
     const harness = createRowHarness(), steps: VectorStep[] = [];
     actual.push({ name, steps });
     return {
-      send(record: PageRecord, threads?: WireItem[], only?: RowRecord['type']) {
+      send(record: FixtureRecord, threads?: WireItem[], only?: RowRecord['type']) {
         for (const value of harness.apply(record, threads)) if (!only || value.type === only) steps.push({ record: value });
       },
       page(before: number, from: number, items: WireItem[]) {
@@ -59,7 +59,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
       },
     };
   }
-  function add(name: string, ...records: PageRecord[]) {
+  function add(name: string, ...records: FixtureRecord[]) {
     const out = vector(name);
     for (const record of [state, ...records]) out.send(record);
   }
@@ -71,7 +71,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
   add('wide notice after a folded post', snapshot([user, work, post, tail]), item(wide));
   const moved = vector('retopic into a new list with history');
   for (const record of [onlyA, snapshot([report, post], true), state, item({ kind: 'retopic', seq: 3, at: 4000, final: true, revision: 1, topic: B, ranges: [[2, 2]] }),
-    { ...onlyA, merged: [[B, A]] } satisfies PageRecord]) moved.send(record);
+    { ...onlyA, merged: [[B, A]] } satisfies FixtureRecord]) moved.send(record);
   const paging = vector('history restates a run');
   paging.send(state); paging.send(snapshot([report, post, tail], true), [user, post]); paging.page(4, 0, [user, report, post, tail]);
   const boundaries = vector('history elapsed across a hidden input');
@@ -138,7 +138,7 @@ async function start(t: TestContext, name: string, module = 'selftest') {
   return { base, json, events, feed, status: () => json("replay/status"), dir };
 }
 
-test('row replay serves the boot window and translates an older items answer', async t => {
+test('row replay serves the boot window and projects an older fixture window', async t => {
   const app = await start(t, 'testKoaWebviewOlderHistoryKeepsTheReaderAnchor', 'scroll-follow');
   const events = await app.events();
   await events.until(ofType('state'));
@@ -262,8 +262,8 @@ test('scenario sequences remap static and computed history replies without chang
   const matches = (value: unknown) => value === 'exact';
   const input = { body: 'exact', attachments: [] };
   const history = { epoch: 'same', from: 0, more: false, items: [] };
-  const staticStep = expect({ on: { fn: 'items', body: matches }, reply: { json: history } });
-  const computedStep = expect({ on: { fn: 'items', body: matches }, before: () => [{ type: 'reset', epoch: 'same', more: false, items: [] }], reply: { json: () => history }, after: [{ type: 'reset', epoch: 'same', more: false, items: [] }] });
+  const staticStep = expect({ on: { fn: 'rows', body: matches }, reply: { json: { window: history } } });
+  const computedStep = expect({ on: { fn: 'rows', body: matches }, before: () => [{ type: 'reset', epoch: 'same', more: false, items: [] }], reply: { json: () => ({ window: history }) }, after: [{ type: 'reset', epoch: 'same', more: false, items: [] }] });
   const combined = sequence([{ open: [], steps: [staticStep], files: {} }, { open: [], steps: [computedStep], files: {} }]);
   const first = combined.steps[0], last = combined.steps[2];
   assert.ok(typeof first.on === 'object' && typeof last.on === 'object');
@@ -271,10 +271,10 @@ test('scenario sequences remap static and computed history replies without chang
   assert.equal(last.on.body, matches);
   assert.equal(last.on.body?.('wrong'), false);
   assert.ok('json' in first.reply && 'json' in last.reply);
-  assert.deepEqual(first.reply.json, { ...history, epoch: '0:same' });
+  assert.deepEqual(first.reply.json, { window: { ...history, epoch: '0:same' } });
   assert.equal(typeof last.reply.json, 'function');
   if (typeof last.reply.json !== 'function') throw Error('Missing computed reply');
-  assert.deepEqual(last.reply.json(input), { ...history, epoch: '1:same' });
+  assert.deepEqual(last.reply.json(input), { window: { ...history, epoch: '1:same' } });
   assert.equal(typeof last.before, 'function');
   if (typeof last.before !== 'function') throw Error('Missing computed records');
   assert.deepEqual(last.before(input), [{ type: 'reset', epoch: '1:same', more: false, items: [] }]);

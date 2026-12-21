@@ -1,4 +1,5 @@
-import type { PageRecord, RootState } from '../koa-records.ts';
+import type { FixtureRecord as PageRecord } from './row-harness.ts';
+import type { RootState } from '../koa-records.ts';
 import { decodeSeenTimes } from '../koa-seen.ts';
 import { isRecord } from '../text.ts';
 import { createStore, installStore, patchStore, putItem, retopic, sorted } from '../row-store.ts';

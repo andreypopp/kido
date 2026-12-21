@@ -20,13 +20,13 @@ Start at these owners rather than duplicating their contracts:
   the entries, the fold, the agent's topic references and the small
   model; what a topic
   shows; the page's selection.
-- `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the item
-  store, the projection of rows and their wire form, shared by the
-  page and the host. `koa/row-stage.ts` is the host's stage: it
-  takes the item records and makes the row feed (`feed` of
+- `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the host's
+  item store, the projection of rows and their wire form.
+  `koa/row-stage.ts` is the host's stage: it takes the transcript's
+  item records and makes the row feed (`feed` of
   `koa/koa-events.ts`). `koa/row-client.ts` is a client's reducer of
-  that feed. The page does not read the row feed yet
-  (plans/koa-server-rows.md).
+  that feed. The page imports only keys, fold helpers and types from
+  `koa/row-wire.ts` (design-koa.md, "The row feed").
 - `koa/page/`: page composition, editor, Markdown and pure rendering models.
   `koa/page/page.html` is the real DOM structure used by tests.
 - `koa/scripts/`: the check entry `test.sh`, the Node gate `node.sh`, the
@@ -197,31 +197,18 @@ Write the narrowest test that observes the rule:
 - Native behaviour (focus, menus, floats, the bridge): the app's
   tests, not koa's. Browser mode does not replace them.
 
-## Row parity
+## Row stage
 
-`koa/koa-rows-parity.test.ts` compares the page's model (the item
-store, its history and `project`) with the reducer of the row feed
-(`koa/row-client.ts`), on every scenario, the transcript fixtures with
-random edits and the scripted program. Its stage runs with `verify`,
-which compares each optimised flush with a full projection. Under
-`KOA_UPDATE_VECTORS=1` it writes `koa/testdata/rows-vectors.json`, the
-feed records and the lists that they make, which the phone's tests
-replay; otherwise it compares them. Under
-`KOA_PARITY_SESSIONS=DIR` it also rebuilds each session file in `DIR`,
-pages every topic to its start, appends a scripted turn and prints the
-compared rows, the reset bytes of both feeds and the stage's time for
-each flush. Use copies of sessions, never the files of
-`~/.pi/agent/sessions`; this mode does not run in CI.
-
-The page's model is the reference, with two known faults that unit 4
-of the plan fixes: the Inbox's answer and another topic's history
-change the filing and the run times of a topic in the page's one
-store. So a difference is accepted only under a named condition that
-the test checks: the reference's list before the Inbox load equals
-the subject (I); the reference's store projected with the index's
-filing equals the subject (F); or the subject equals a projection of
-all the session's items from its first cut (T). The test prints the
-count of each for each session, and any other difference fails.
+`koa/koa-row-stage.test.ts` runs the stage with `verify`, which
+compares each optimised flush with a full projection, and holds the
+regression cases of the stage and the reducer: the filing under a
+page's base, the Inbox's threads, the window cut, a wide tail, the
+turn's tail and the warnings, and a history page that joins the
+client's list with no projection in the client.
+`koa/koa-row-harness.test.ts`, under `KOA_UPDATE_VECTORS=1`, writes `koa/testdata/rows-vectors.json`,
+the feed records and the lists that they make, which the phone's
+tests replay; otherwise it compares them. A change of that file is a
+wire change for the phone.
 
 ## Fake ko and fake model
 
@@ -350,8 +337,14 @@ The layers for a topic rule:
 (`koa/page/metrics.ts`); `KOA_METRICS_MODE` in the environment
 selects the measure.
 `make -C koa measure` measures the feed in headless WebKit and
-writes its report to `build/koa-measure/`; `KOA_MEASURE_CASE=E`
-runs only the burst (design-node-app.md, "koa's measured slice").
+writes its report to `build/koa-measure/` (design-node-app.md,
+"koa's measured slice"). `KOA_MEASURE_SESSION=FILE` rebuilds one
+session file through the transcript and the stage and prints the
+bytes of the stage's encoded reset; use a copy of a session, never
+a file of `~/.pi/agent/sessions`. The budget: the reset of the
+largest copied session, 2026-10-05 with 29 topics, is at most
+127,583 bytes, its size when the page moved to the host's rows; a
+larger value needs a reason.
 Under `--metrics` each tree also writes a `loop` record each second
 with the delay of the host's loop (`koa/koa-loop.ts`).
 `KOA_MEASURE_CASE=S` measures that delay in a fresh shared host with

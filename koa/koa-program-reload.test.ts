@@ -6,10 +6,16 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { eventsUrl, postTool, realFixture, upload, uploadOpen, writeSession } from "./koa-program-fixture.ts";
+import { feedUrl, postTool, realFixture, upload, uploadOpen } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
-const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text === text);
+import { applyRows, createRowModel } from './row-client.ts';
+import type { NoticeData } from './koa-records.ts';
+import { RpcError } from '../webview/app/types.ts';
+import { isRecord } from './text.ts';
+import { allNotices, runSteps, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
+
+const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text === text;
 const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
 const urls = (app: App) => app.urls().length;
 
@@ -25,12 +31,12 @@ const updatePage = async (dir: string) => {
   await writeFile(path, (await readFile(path, 'utf8')).replace(prior.build, build).replace('<title>koa</title>', '<title>RELOADED-MARKER</title>'));
   await writeFile(join(dir, 'build.json'), JSON.stringify({ ...prior, build }));
 };
-const saved = async ({ cwd, sessions }: { cwd: string; sessions: string }) => ["--session", await writeSession(cwd, sessions, 1, "saved")];
+const saved = sessionWithTopic;
 
 async function pageStream(t: TestContext, app: App, build: string) {
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const response = await fetch(eventsUrl(app.base, null, null, build), { signal: controller.signal });
+  const response = await fetch(feedUrl(app.base, null, null, build), { signal: controller.signal });
   assert.ok(response.body);
   return sse(Readable.from(response.body));
 }
@@ -45,7 +51,7 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
     await app.call("prompt", { text: "start", mode: "prompt", attachments: [] });
     await pollUntil(() => app.provider.requests.length >= (mode === "job" ? 2 : 1), 10000, "the model request");
     if (mode === "job") {
-      await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
+      await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'started'), 5000, 'the completed reply');
       await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
     }
   }
@@ -73,7 +79,7 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
   const refused = await fetch(app.base + '@rpc/koa-api/models', { method: 'POST', headers: { 'X-App-Build': before, 'Content-Type': 'application/json' }, body: '[{}]' });
   assert.equal(refused.status, 409);
   assert.deepEqual(await refused.json(), { reload: true });
-  const staleStream = await fetch(eventsUrl(app.base, null, null, before));
+  const staleStream = await fetch(feedUrl(app.base, null, null, before));
   assert.equal(await staleStream.text(), "event: reload\ndata:\n\n");
   if (oldUpload) {
     const chunk = await oldUpload.uploadCall.step('0?last=1', new Blob(['xy']));
@@ -84,10 +90,38 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
   }
   const newStream = await pageStream(t, app, manifest(dir).build);
   const message = mode === "turn" ? "new page · agents not reloaded: a turn, a command, a queue, a dialog or an editor is open" : "reloaded · new page";
-  const reset = await newStream.until(ofType('reset'));
-  assert.ok(reset.items.some(item => item.kind === 'notify' && item.text.text === message));
+  await newStream.until(ofType('reset'));
+  const model = createRowModel();
+  let next = 0;
+  const readRows = () => {
+    while (next < newStream.state.records.length) {
+      const record = newStream.state.records[next++];
+      switch (record.type) {
+        case 'reset': case 'rows': case 'text': case 'threads': case 'work': case 'resume': applyRows(model, record); break;
+      }
+    }
+    return model;
+  };
+  const reopened = await newStream.until(ofType('state'));
+  const call = (name: string, value: object = {}) => fetch(app.base + '@rpc/koa-api/' + name, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': manifest(dir).build },
+    body: JSON.stringify([{ sessionId: reopened.sessionId, ...value }]),
+  });
+  let notices: NoticeData[] | undefined, attempted = -1;
+  await pollUntil(async () => {
+    readRows();
+    if (attempted === next) return false;
+    attempted = next;
+    try { notices = await allNotices({ call, readRows }); }
+    catch (error) {
+      if (error instanceof RpcError && isRecord(error.data) && error.data.kind === 'stale') return false;
+      throw error;
+    }
+    return notices.some(note(message));
+  }, 5000, 'the reloaded reader can read its notice at the current revision');
+  assert.ok(notices);
   assert.equal(urls(app), 1);
-  assert.equal(app.records().some(ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes("a newer koa"))), false);
+  assert.equal(notices.some(row => row.content.type === 'text' && row.content.text.includes('a newer koa')), false);
   if (mode === "turn") app.provider.release("finish");
 });
 
@@ -98,7 +132,7 @@ test("an unreadable page keeps the old document", async t => {
   await rm(join(dir, "build.json"));
   assert.equal((await (await reload(app)).json()).row, true);
   assert.equal(await (await fetch(app.base)).text(), before);
-  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.level === "warning" && record.item.text.text.includes("page could not be read")));
+  await waitNotice(app, row => row.level === 'warning' && row.content.type === 'text' && row.content.text.includes('page could not be read') );
 });
 
 test("/reload keeps the process and page when the program changed", async t => {
@@ -108,7 +142,7 @@ test("/reload keeps the process and page when the program changed", async t => {
   const installed = manifest(dir);
   await writeFile(join(dir, 'build.json'), JSON.stringify({ ...installed, server: 'replacement' }));
   assert.deepEqual((await (await reload(app)).json()).action, { type: "none" });
-  await app.until(note("reloaded · /restart needed to load the new koa"));
+  await waitNotice(app, note("reloaded · /restart needed to load the new koa"));
   assert.equal(urls(app), 1);
   assert.equal(await (await fetch(app.base)).text(), before);
 });
@@ -130,7 +164,7 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   assert.deepEqual(await opened(), [app.base]);
   await app.call("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the tool result request");
-  await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
+  await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'started'), 5000, 'the completed reply');
   await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
@@ -168,9 +202,11 @@ async function checkout(t: TestContext) {
 test('watch restarts koa on the current session after a server edit', async t => {
   const { source, program, cache, scope } = await checkout(t);
   const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
+  const cursor = app.count();
   assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
-  const replied = await app.until(ofType('item', record => record.item.kind === 'assistant' && JSON.stringify(record.item.blocks).includes('watch response')));
-  const ready = await app.until(ofType('state', record => record.life?.type === 'ready' && !record.turn), app.records().indexOf(replied) + 1);
+  await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'watch response'), 5000, 'the completed reply');
+  const active = await app.until(ofType('state', record => !!record.turn), cursor);
+  const ready = await app.until(ofType('state', record => record.life.type === 'ready' && !record.turn), app.records().indexOf(active) + 1);
   assert.ok(ready.sessionId);
   const main = join(source, 'koa-main.ts');
   await writeFile(main, `${await readFile(main, 'utf8')}\nprocess.stdout.write('watch edited\\n');\n`);
@@ -181,7 +217,7 @@ test('watch restarts koa on the current session after a server edit', async t =>
   const html = await (await fetch(restarted, { signal })).text();
   const build = /const __APP_BUILD__ = "([a-f0-9]+)";/.exec(html)?.[1];
   assert.ok(build);
-  const response = await fetch(eventsUrl(restarted, null, null, build), { signal });
+  const response = await fetch(feedUrl(restarted, null, null, build), { signal });
   assert.ok(response.body);
   const stream = sse(Readable.from(response.body));
   const after = await stream.until(ofType('state', record => record.life?.type === 'ready'));
@@ -205,7 +241,7 @@ test("/restart without koa on PATH keeps serving", async t => {
   const app = await realFixture(t, { replies: [], setup: saved, env: { PATH: bin } });
   const response = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.deepEqual((await response.json()).action, { type: "none" });
-  await app.until(ofType("item", record => record.item.kind === "notify" && record.item.level === "error" && record.item.text.text === "/restart: koa was not found on PATH"));
+  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text === '/restart: koa was not found on PATH' );
   assert.equal(urls(app), 1);
   assert.equal((await fetch(app.base)).status, 200);
 });

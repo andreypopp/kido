@@ -1,5 +1,5 @@
 import { rowAt, type Layout } from './layout.ts';
-import { decoration } from '../../rows.ts';
+import { decoration } from '../../row-wire.ts';
 import { sourceSeq, type RowKey, type View } from './view.ts';
 import type { RootSelection } from '../../records.ts';
 

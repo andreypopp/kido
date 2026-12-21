@@ -1,4 +1,5 @@
-import { type Digest, type FullItem, type PageRecord, type Ref, type Work } from '../../koa-records.ts';
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import { type Digest, type FullItem, type Ref, type Work } from '../../koa-records.ts';
 import { expect, next, same, type Scenarios } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';
 import { fixtureTopic } from '../single-topic.ts';

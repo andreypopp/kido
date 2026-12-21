@@ -1,5 +1,6 @@
 import { next, type Step, type Scenario, type Scenarios } from "../scenario.ts";
-import type { WireItem, Block, Text, PageRecord } from "../../koa-records.ts";
+import type { FixtureRecord as PageRecord } from '../row-harness.ts';
+import type { WireItem, Block, Text } from "../../koa-records.ts";
 import { fixtureTopic } from "../single-topic.ts";
 import { stateIdle, modelsStep, userExplainHowThe, nextStateWithWorkingAndSince, assistantWhatTheSweepSeq1Rev2, nextAssistantEmptySeq1Rev1, nextPatchSeq1Rev3Second, userMakeTheSweep, resetOf1ItemsSecond, assistantTheSweepNeedsSeq1Rev2Second, thinkingTheSweepNeedsSecond, toolBashMakeCargoARGS, assistantTheSweepNeedsSeq1Rev3, thinkingTheSweepNeedsThird, patchSeq1Rev4Fourth, patchSeq1Rev5, patchSeq1Rev6, patchSeq1Rev7, toolEdit, toolBashMakeCargoARGSSecond, patchSeq1Rev8, nextPatchSeq1Rev4, toolReadKoServerSrc, patchSeq1Rev9, toolStateDoneSecond, assistantDoneDueNowSeq2Rev2, assistantTheSweepNeedsSeq1Rev0, assistantReadSeq2Rev0, assistantBashSeq4Rev0, assistantDoneDueNowSeq5Rev0, resetOf6Items, nextResetOf5ItemsSecond, assistantEmptySeq5Rev1, assistantReadSeq1Rev0Second, assistantBashSeq2Rev0Second, assistantTheLingerTestSeq3Rev0, nextStateWithWorkingAndSinceSecond, toolReadKoServerSrcSecond, patchSeq1Rev9Second, nextStateWithWorkingAndSinceThird, nextStateWithWorkingAndSinceFourth } from "../scenario-parts.ts";
 

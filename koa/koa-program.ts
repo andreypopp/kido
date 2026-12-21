@@ -1,6 +1,6 @@
 import { RpcError } from '../webview/app/types.ts';
 import type { Subscriber } from './koa-feed.ts';
-import type { FeedCursor, Refusal, RowCursor, Session } from './koa-records.ts';
+import type { JobCursor, Refusal, RowCursor, Session } from './koa-records.ts';
 
 export type Api = typeof import('./koa-api.ts');
 export type PickerRpc = Pick<Api, 'sessionsList' | 'sessionsSwitch' | 'sessionsNew'>;
@@ -16,7 +16,7 @@ export type Program<Req, Picker> = {
   closeDialog(request: Parameters<Api['dialog']>[0]): { token?: string } | undefined;
   api: Handlers<Rpc, Req>;
   picker: Handlers<PickerRpc, Picker>;
-  events(subscriber: Subscriber, view: string | null, request: { type: 'items'; cursor: FeedCursor | null } | { type: 'rows'; cursor: RowCursor | null }): void;
+  events(subscriber: Subscriber, view: string | null, request: { type: 'events'; cursor: JobCursor | null } | { type: 'rows'; cursor: RowCursor | null }): void;
 };
 
 type Bound = Pick<Program<never, never>, 'agentStart' | 'closeDialog' | 'events'> & {
