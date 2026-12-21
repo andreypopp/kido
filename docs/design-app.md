@@ -1375,7 +1375,10 @@ attached frames in Ghostty's renderer, with no app code.
 The surface's `image-storage-limit` is the server's
 `kitty_images_max_bytes` from `welcome` (`ko_client_limits`), not the
 user's setting, so the mirror evicts what the pane evicts and a restore
-keeps every image that the snapshot holds.
+keeps every image that the snapshot holds. An image that the mirror
+cannot read yet (a shared-memory medium) takes the same replacement,
+eviction and orphan rules as a read image, so the mirror's store stays
+the pane's store until the pixels arrive.
 
 ### Image preview
 
@@ -1693,7 +1696,8 @@ changed gets no contents.
 
 Snapshot restore explicitly resets Ghostty's parser before it writes the
 snapshot, including when its old state was mid-OSC. MANUAL_MIRROR
-suppresses every other parser reply.
+suppresses every other parser reply and every resize request
+(design-ko.md, 4.3).
 
 The server's election makes one answerer per read, so two attached apps
 do not both answer.

@@ -313,15 +313,22 @@ fn client_split_dividers_input_mouse_wheel_and_zoom() {
     o.detach();
 }
 
+fn split_prompt_server() -> Server {
+    let s = start(&[]);
+    std::fs::write(s.dir.join(".profile"), "PS1='SPLIT> '\n").unwrap();
+    s
+}
+
 #[test]
 fn client_float_toggle_and_break_pane() {
-    let s = start(&[]);
+    let s = split_prompt_server();
     s.pane(&format!("exec python3 -u -c {} one", quote(SPLIT_ECHO)));
     let o = Outer::new(&s.dir, Keys::Extended);
     o.resize(105, 25);
     o.attach("cat");
     o.contains("READY-one");
     o.prefix("%");
+    o.contains("SPLIT>");
     o.line(&format!("exec python3 -u -c {} two", quote(SPLIT_ECHO)));
     o.contains("READY-two");
     o.prefix("*");
@@ -365,16 +372,18 @@ fn client_float_toggle_and_break_pane() {
 
 #[test]
 fn client_splits_zoom_and_directional_select() {
-    let s = start(&[]);
+    let s = split_prompt_server();
     s.pane(&format!("exec python3 -u -c {} one", quote(SPLIT_ECHO)));
     let o = Outer::new(&s.dir, Keys::Extended);
     o.resize(105, 25);
     o.attach("cat");
     o.contains("READY-one");
     o.prefix("%");
+    o.contains("SPLIT>");
     o.line(&format!("exec python3 -u -c {} two", quote(SPLIT_ECHO)));
     o.contains("READY-two");
     o.prefix("\"");
+    o.contains("SPLIT>");
     o.line(&format!("exec python3 -u -c {} three", quote(SPLIT_ECHO)));
     o.contains("READY-three");
     let d = s.doc();

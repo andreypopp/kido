@@ -311,7 +311,11 @@ allocates nothing on the heap for each record in steady state;
 allocator and prints `allocations/record`.
 
 A resize, a reset and the pane's death are **markers** in the ring at
-their byte offset. A mirror applies them in order.
+their byte offset. A mirror applies them in order. The layout alone
+sizes a pane: a program's resize request (CSI 8 t, or DECCOLM, which
+libghostty-vt sends as a resize request) has no effect, because ko
+registers no resize callback and a mirror drops the request. DECCOLM
+still clears the screen.
 
 The foreground process of the pty, which the status model reads, comes
 from `ko-pane` (`ko_pane/src/foreground.rs`): it reads `tcgetpgrp` only
