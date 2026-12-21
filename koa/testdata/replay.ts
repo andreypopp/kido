@@ -16,19 +16,21 @@ const respond = (response: ServerResponse, status: number, body: string, type = 
 };
 import { fileBlob } from '../koa-file.ts';
 import { stepFileAt } from '../koa-editor.ts';
-import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type WireItem } from "../koa-records.ts";
+import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type RowCursor, type RowFeedRecord, type RowsRequest, type RunsRequest, type Session, type WireItem } from "../koa-records.ts";
 import { findOnPath } from "../../webview/app/path.ts";
 import { errorText, isRecord } from "../text.ts";
 import { calls } from "../koa-calls.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
 import { createTopicHost } from './topic-host.ts';
 import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
+import { createRowHarness, itemAnswer, itemRequest } from './row-harness.ts';
 
 const argv = process.argv.slice(2);
 const presentation = argv[0] !== "--ko-browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
 const args = argv.slice(presentation === "pane" ? 0 : presentation === "headless" ? 2 : 1);
-const [module, method, dir] = args;
-if (!module || !method || !dir || args.length !== 3) throw Error("usage: replay.ts [--ko-browser [--headless]] <module> <test-method> <asset-dir>");
+const rows = args[0] === '--rows';
+const [module, method, dir, extra] = rows ? args.slice(1) : args;
+if (!module || !method || !dir || extra !== undefined) throw Error("usage: replay.ts [--ko-browser [--headless]] [--rows] <module> <test-method> <asset-dir>");
 const loaded: { scenarios: Scenarios } = await import(new URL(`./scenarios/${module}.ts`, import.meta.url).href);
 const build = loaded.scenarios[method];
 if (!build) throw Error(`${module} has no scenario ${method}`);
@@ -57,21 +59,22 @@ let tail: Promise<unknown> = Promise.resolve();
 const serial = <T>(run: () => Promise<T>): Promise<T> => { const result = tail.then(run); tail = result.catch(() => {}); return result; };
 const changed = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); waiting.add(() => { clearTimeout(timer); resolve(); }); });
 const held = new Map<string, () => void>();
-const subscribers = new Map<Subscriber, string | null>();
-const views = new Map<string | null, { rows: Map<number, WireItem>; queued: QueuedPrompt[] }>();
+const subscribers = new Map<Subscriber, { view: string | null; stream: 'events' | 'feed' }>();
+const views = new Map<string | null, { harness: ReturnType<typeof createRowHarness>; items: Map<number, WireItem>; queued: QueuedPrompt[] }>();
+const eventRecord = (record: PageRecord) => !rows || record.type !== 'reset' && record.type !== 'resume' && record.type !== 'item' && record.type !== 'patch';
 const topicHost = createTopicHost();
 
 const push = (records: PageRecord[], target: string | null = null) => {
   let view = views.get(target);
-  if (!view) { view = { rows: new Map(), queued: [] }; views.set(target, view); }
-  const { rows } = view;
+  if (!view) { view = { harness: createRowHarness({ rows }), items: new Map(), queued: [] }; views.set(target, view); }
+  const { items, harness } = view;
   for (const record of records) {
     if (target === null) topicHost.accept(record);
-    if (record.type === "reset") { rows.clear(); for (const item of record.items) rows.set(item.seq, item); }
+    if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
     else if (record.type === "state") view.queued = [...record.queue.steering, ...record.queue.followUp];
-    else if (record.type === "item") rows.set(record.item.seq, record.item);
+    else if (record.type === "item") items.set(record.item.seq, record.item);
     else if (record.type === "patch") {
-      const item = rows.get(record.seq);
+      const item = items.get(record.seq);
       if (item?.kind === "assistant") {
         const blocks = [...item.blocks];
         for (const change of record.blocks) {
@@ -79,15 +82,18 @@ const push = (records: PageRecord[], target: string | null = null) => {
           if ("block" in change) blocks[change.index] = change.block;
           else if (block && block.type !== "tool") blocks[change.index] = { ...block, text: block.text + change.suffix };
         }
-        rows.set(record.seq, { ...item, blocks });
+        items.set(record.seq, { ...item, blocks });
       }
     }
-    const json = JSON.stringify(record);
-    for (const [subscriber, view] of subscribers) if (view === target) send(subscriber, json, "live");
+    const projected = harness.apply(record).map(value => JSON.stringify(value));
+    for (const [subscriber, { view, stream }] of subscribers) if (view === target) {
+      if (stream === 'events' && eventRecord(record)) send(subscriber, JSON.stringify(record), 'live');
+      else if (stream === 'feed') for (const json of projected) send(subscriber, json, 'live');
+    }
   }
 };
 const pathAt = (view: string | null, seq: number, block: number) => {
-  const item = views.get(view)?.rows.get(seq);
+  const item = views.get(view)?.items.get(seq);
   if (item?.kind === "assistant") return pathArg(item.blocks[block]);
   if (item?.kind === "command" && item.result.type === "export" && block === 0) return item.result.path;
 };
@@ -96,29 +102,37 @@ const mismatch = (response: ServerResponse, text: string) => { mismatches++; las
 
 push(open);
 
-async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+async function* subscribe(stream: 'events' | 'feed', view: string | null, cursor: FeedCursor | RowCursor | null, signal: AbortSignal) {
   yield { type: 'hello', process: processId, schema: 'replay' } satisfies PageRecord;
   const queue = queueFeed(signal);
   try {
     await serial(async () => {
       if (signal.aborted) return;
-      if (view !== null) {
+      if (stream === 'feed') {
+        subscribers.set(queue.subscriber, { view, stream });
+        const reset = views.get(view)?.harness.reset();
+        if (reset) {
+          const record = cursor && 'version' in cursor && cursor.epoch === reset.epoch && cursor.version === reset.version
+            ? { type: 'resume', epoch: reset.epoch, version: reset.version } satisfies RowFeedRecord : reset;
+          send(queue.subscriber, JSON.stringify(record), 'reset');
+        }
+      } else if (view !== null) {
         const step = steps[index];
         if (step?.on !== 'events' || step.view !== view) {
           mismatches++; last = `expected ${step ? describe(step) : 'no subscription'}, got events(${view})`;
           throw new Error(last);
         }
-        subscribers.set(queue.subscriber, view);
+        subscribers.set(queue.subscriber, { view, stream });
         index++; push(step.records, view); advanced();
       } else {
-        subscribers.set(queue.subscriber, null);
-        if (!cursor?.epoch) for (const record of open) {
+        subscribers.set(queue.subscriber, { view, stream });
+        if (!cursor?.epoch) for (const record of open.filter(eventRecord)) {
           const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
           send(queue.subscriber, JSON.stringify(current), 'reset');
         }
       }
     });
-    for await (const record of queue) yield encoded<PageRecord>(record);
+    for await (const record of queue) yield encoded<PageRecord | RowFeedRecord>(record);
   } finally { subscribers.delete(queue.subscriber); queue.close(); }
 }
 
@@ -162,7 +176,7 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
   respond(response, 404, "{}");
 };
 
-async function call(fn: string, value: unknown, signal: AbortSignal) {
+async function call(fn: string, value: unknown, signal: AbortSignal, request?: RowsRequest) {
   const result = await serial(async () => {
     const topic = topicHost.request('/' + fn, value);
     if (topic) {
@@ -171,13 +185,17 @@ async function call(fn: string, value: unknown, signal: AbortSignal) {
       push(topic.records);
       return { result: Promise.resolve({}) };
     }
-    const step = steps[index];
+    const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
+    const view = views.get(target), step = steps[index];
+    if (rows && view && request?.type === 'top') return { result: Promise.resolve(view.harness.rows(request)) };
+    if (rows && view && fn === 'runs' && (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn)) {
+      return { result: Promise.resolve(view.harness.runs(value as RunsRequest)) };
+    }
     if (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn || step.on.body && !step.on.body(value)) {
       const text = `expected ${step ? describe(step) : "no request"}, got ${fn} ${JSON.stringify(value)}`;
       mismatches++; last = text; throw new Error(text);
     }
-    const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
-    const queued = views.get(target)?.queued ?? [];
+    const queued = view?.queued ?? [];
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
     let uploads: Attachment[] = [];
     if (fn === "prompt") uploads = (await attached.prepare(ids)).files;
@@ -198,7 +216,11 @@ async function call(fn: string, value: unknown, signal: AbortSignal) {
         const disposition = 'disposition' in json ? json.disposition : undefined;
         if (fn === "prompt" && (disposition === "started" || disposition === "queued")) attached.consume(ids, disposition === "queued" ? "queued" : "used");
         else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads.map(file => file.id));
-        response.resolve(json);
+        if (fn === 'items' && view && itemAnswer(json)) {
+          const answer = request ? view.harness.rows(request, json) : json;
+          view.harness.history(json, request?.scope);
+          response.resolve(answer);
+        } else response.resolve(json);
       }
       push(resolve(step.after, input), target);
     };
@@ -215,6 +237,10 @@ async function call(fn: string, value: unknown, signal: AbortSignal) {
 }
 
 const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, { values: 1, run: (value: unknown, signal: AbortSignal) => call(fn, value, signal) }]));
+if (rows) replayCalls.rows = { values: 1, run: (value: unknown, signal: AbortSignal) => {
+  const { view, sessionId, ...request } = value as Session & RowsRequest;
+  return call('items', { view, sessionId, ...itemRequest(request) }, signal, request);
+} };
 const fileCalls = {
   attach: { values: 1, run: (upload: Upload, signal: AbortSignal) => attached.add(upload, signal) },
   detach: { values: 1, async run({ id }: { id: string }) { attached.remove(id); return {}; } },
@@ -231,7 +257,10 @@ const rpc = dispatcher({ 'koa-files': {
     } },
     stepFile: { values: 3, run: ({ view }: { view?: string }, seq: number, index: number) => stepFileAt(pathAt(view ?? null, seq, index), dir, dir) },
   },
-}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: { events: { values: 2, run: events } }, bytes: {} } }, pageBuild);
+}, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: {
+  events: { values: 2, run: (view: string | null, cursor: FeedCursor | null, signal: AbortSignal) => subscribe('events', view, cursor, signal) },
+  ...(rows && { feed: { values: 2, run: (view: string | null, cursor: RowCursor | null, signal: AbortSignal) => subscribe('feed', view, cursor, signal) } }),
+}, bytes: {} } }, pageBuild);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });
 const view = await webview(server, { target: presentation === "pane" ? "pane" : "browser", ...(presentation === "pane" ? { ko: findOnPath("ko") ?? undefined } : {}) });

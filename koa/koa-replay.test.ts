@@ -8,11 +8,96 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { buildId } from './koa-build-fixture.ts';
-import { bytesUrl, upload, eventsUrl, rpc, serveChild } from "./koa-program-fixture.ts";
+import { bytesUrl, upload, eventsUrl, rpc, rpcUrl, serveChild } from "./koa-program-fixture.ts";
+import type { PageRecord, RowFeedRecord, RowRecord, RowScope, RowsPage, RowsTop, WireItem, Work } from './koa-records.ts';
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
 import { singleTopicScenario, singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
+import { createRowHarness } from './testdata/row-harness.ts';
+import { trailingRows, trailingTopic, trailingOther } from './testdata/trailing.ts';
+
+type VectorStep = { record: RowRecord } | { page: { request: { scope: RowScope; before: number }; answer: RowsPage } } | { top: RowsTop };
+
+test('item fixtures produce the published row protocol vectors', async () => {
+  const A = trailingTopic, B = trailingOther;
+  const expected: { name: string; steps: VectorStep[] }[] = JSON.parse(await readFile(new URL('./testdata/rows-vectors.json', import.meta.url), 'utf8'));
+  const state = { ...stateIdle('/tmp/rows-vectors'), topics: [{ id: A, archived: false, colour: 0 }, { id: B, archived: false, colour: 1 }], first: A } satisfies PageRecord;
+  const [user, work, post, tail] = trailingRows('work');
+  assert.equal(post.kind, 'assistant'); assert.equal(user.kind, 'user');
+  const scope = { type: 'topic', topic: A } as const, epoch = 'rows-vectors';
+  const snapshot = (items: WireItem[], more = false): PageRecord => ({ type: 'reset', epoch, items, more });
+  const item = (item: WireItem): PageRecord => ({ type: 'item', item });
+  const summary = { failed: false, aborted: false, span: { start: 1000, end: 2000 } };
+  const sealed: Work = { kind: 'work', role: 'work', seq: 1, through: 1, id: 1, revision: 1, final: true, at: 1000, summary };
+  const report: Work = { ...sealed, role: 'report', topic: A, summary };
+  const onlyA = { ...state, topics: state.topics.filter(topic => topic.id === A) };
+  const latest = { ...post, seq: 3, at: post.at + 1 };
+  const annotation: WireItem = { kind: 'annotations', seq: 4, revision: 1, at: 4000, final: true, reply: { seq: 3, block: 0 },
+    annotations: [{ type: 'question', kind: 'open', range: [0, 3] }] };
+  const other = { ...user, seq: 5, revision: 1, at: 5000, text: 'Other topic', topic: B };
+  const hidden = { ...user, seq: 2, at: 1700, topic: B }, nextUser = { ...user, seq: 4, at: 4000 };
+  const laterWork: Work = { ...report, seq: 3, through: 3, at: 2100, summary: { ...summary, span: { start: 2000, end: 2600 } } };
+  const digest = (seq: number): WireItem => ({ kind: 'digest', seq, at: seq + 10, revision: 1, final: true, source: 'compaction', lead: 'Digest' });
+  const current = { ...user, seq: 2, topic: B }, old = [{ ...user, seq: 0 }, digest(1), current], appended = digest(3);
+  const wide: WireItem = { kind: 'notify', seq: 4, revision: 1, final: true, at: 6000, level: 'warning', text: { text: 'Wide notice', cut: 0 } };
+  const actual: typeof expected = [];
+  function vector(name: string) {
+    const harness = createRowHarness({ rows: true }), steps: VectorStep[] = [];
+    actual.push({ name, steps });
+    return {
+      send(record: PageRecord, threads?: WireItem[], only?: RowRecord['type']) {
+        for (const value of harness.apply(record, threads)) if (!only || value.type === only) steps.push({ record: value });
+      },
+      page(before: number, from: number, items: WireItem[]) {
+        const request = { scope, before }, answer = harness.rows({ type: 'page', ...request }, { epoch, from, more: false, items });
+        assert.equal(answer.type, 'page'); steps.push({ page: { request, answer } });
+      },
+      top(items: WireItem[]) {
+        const top = harness.rows({ type: 'top', scope }, { epoch, from: 0, more: false, items });
+        assert.equal(top.type, 'top'); steps.push({ top });
+      },
+    };
+  }
+  function add(name: string, ...records: PageRecord[]) {
+    const out = vector(name);
+    for (const record of [state, ...records]) out.send(record);
+  }
+  add('streamed post', snapshot([user, { ...post, final: false, blocks: [{ type: 'text', text: 'Ready' }] }]),
+    { type: 'patch', seq: post.seq, baseRevision: 0, revision: 1, blocks: [{ index: 0, suffix: ' now.' }], final: false, stop: '', error: '' });
+  add('run seals', { ...state, turn: { from: 0, since: 1000, topics: [A] } }, snapshot([user, work]), item(sealed), item(post));
+  add('adjacent runs merge', snapshot([user, report, post]), item(tail));
+  add('tail-only split', snapshot([user, report, post, tail]));
+  add('wide notice after a folded post', snapshot([user, work, post, tail]), item(wide));
+  const moved = vector('retopic into a new list with history');
+  for (const record of [onlyA, snapshot([report, post], true), state, item({ kind: 'retopic', seq: 3, at: 4000, final: true, revision: 1, topic: B, ranges: [[2, 2]] }),
+    { ...onlyA, merged: [[B, A]] } satisfies PageRecord]) moved.send(record);
+  const paging = vector('history restates a run');
+  paging.send(state); paging.send(snapshot([report, post, tail], true), [user, post]); paging.page(4, 0, [user, report, post, tail]);
+  const boundaries = vector('history elapsed across a hidden input');
+  boundaries.send(state); boundaries.send(snapshot([nextUser], true), [hidden]); boundaries.page(4, 1, [report, hidden, laterWork, nextUser]);
+  const pending = vector('pending read removes the older unread post'), inbox = [user, post, latest, annotation, other];
+  pending.send(state); pending.send(snapshot([other], true), inbox);
+  pending.send({ type: 'unread', epoch, topics: [{ topic: A, at: 0, count: 2, first: 2 }] }, inbox);
+  add('waiting prompt', snapshot([user]), { ...state, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [] }], followUp: [] } });
+  const leading = vector('top extends the run in a scope with no cut');
+  leading.send({ ...state, first: B }, undefined, 'reset'); leading.send(snapshot([current], true));
+  leading.page(3, 0, old); leading.send(item(appended), undefined, 'rows'); leading.top([...old, appended]);
+  assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected.map(({ name, steps }) => ({ name, steps })));
+});
+
+test('a buffered retopic moves an item that lands at the same revision', () => {
+  const harness = createRowHarness();
+  const [user] = trailingRows('only');
+  assert.equal(user.kind, 'user');
+  const move: WireItem = { kind: 'retopic', seq: 4, revision: 1, at: 4, final: true, topic: trailingOther, ranges: [[user.seq, user.seq]] };
+  harness.apply({ type: 'reset', epoch: 'history', items: [{ ...user, seq: 3 }], more: true });
+  harness.apply({ type: 'item', item: move });
+  harness.history({ epoch: 'history', from: 0, more: false, items: [user] });
+  assert.equal(harness.store.items.get(user.seq), user);
+  harness.accept(move, true);
+  assert.deepEqual(harness.store.items.get(user.seq), { ...user, topic: trailingOther });
+});
 
 test('single-topic adapter scopes a reset before its first root state', () => {
   const scenario: Scenario = {open:[{type:'reset',epoch:'e',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'First',images:[],attachments:[]}]},stateIdle('/tmp')],steps:[],files:{}};
@@ -23,12 +108,12 @@ test('single-topic adapter scopes a reset before its first root state', () => {
 });
 const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 
-async function start(t: TestContext, name: string, module = 'selftest') {
+async function start(t: TestContext, name: string, module = 'selftest', rows = false) {
   const dir = await mkdtemp(join(tmpdir(), "koa-replay-test-"));
   let shutdown: (() => unknown) | undefined;
   t.after(async () => { try { await shutdown?.(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const scope = { after(hook: () => unknown) { shutdown = hook; } };
-  const { base } = await serveChild(scope, dir, ["--experimental-import-text", replay, "--ko-browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
+  const { base } = await serveChild(scope, dir, ["--experimental-import-text", replay, "--ko-browser", ...(rows ? ['--rows'] : []), module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
     const isCall = body !== undefined && !path.includes('/');
     const response = isCall ? await rpc(base, 'koa-api/' + path, body)
@@ -45,6 +130,25 @@ async function start(t: TestContext, name: string, module = 'selftest') {
   };
   return { base, json, events, status: () => json("replay/status"), dir };
 }
+
+test('row replay serves the boot window and translates an older items answer', async t => {
+  const app = await start(t, 'testKoaWebviewOlderHistoryKeepsTheReaderAnchor', 'scroll-follow', true);
+  const events = await app.events();
+  await events.until(ofType('state'));
+  assert.deepEqual(events.state.records.map(record => record.type), ['hello', 'state']);
+  const controller = new AbortController(); t.after(() => controller.abort());
+  const response = await fetch(rpcUrl(app.base, 'koa-events/feed', [null, null]), { signal: controller.signal });
+  assert.equal(response.status, 200); assert.ok(response.body);
+  const feed = sse<RowFeedRecord>(Readable.from(response.body));
+  const reset = await feed.until((record): record is Extract<RowFeedRecord, { type: 'reset' }> => record.type === 'reset');
+  const list = reset.lists.find(list => list.scope.type === 'topic' && list.scope.topic === fixtureTopic);
+  assert.equal(list?.from, 10); assert.equal(list.more, true);
+  const page = await app.json('rows', { sessionId: 's1', type: 'page', scope: list.scope, before: list.from });
+  assert.equal(page.status, 200);
+  const answer: RowsPage = page.body;
+  assert.deepEqual([answer.epoch, answer.before, answer.from, answer.more, answer.change.rows.map(row => row.seq)], ['e1', 10, 0, false, [8, 9]]);
+  assert.deepEqual((await app.status()).body, { step: 1, total: 1, mismatches: 0, pending: [] });
+});
 
 test('topic side channels validate their scope without consuming replay steps', async t => {
   const app = await start(t, 'hold'), feed = await app.events();
