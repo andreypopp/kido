@@ -308,6 +308,12 @@ tagged `page` or `top`. The waiting rows and the cards come from
 the state, stand at a list's end in every scope and are not cuts; a
 history answer never removes them.
 
+A list's live row is a row that the feed owns, or the case
+"history": the turn's open work continues the run that ends the
+zone that history owns. The stage knows only that the open work
+shows in the scope; the client finds the run, its last row under
+the feed's start, when it holds it.
+
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
 two projections. The destination of a move and the target of a
