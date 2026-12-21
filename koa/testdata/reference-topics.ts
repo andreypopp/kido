@@ -15,7 +15,7 @@ type Data = {
   aliases: Map<string, TopicId>;
   receivers: Map<TopicId, TopicId>;
   bash: number[];
-  pairs: { topic: TopicId; sendId?: string }[];
+  pairs: { at: number; topic: TopicId; start?: number }[];
   firstEntry?: TopicId;
   first?: TopicId;
   sessionName?: string;
@@ -70,10 +70,6 @@ export function firstTopic(topics: Topics, keep?: ReadonlySet<TopicId>): TopicId
   const visible = new Set(topicList(topics, keep).map(row => row.id));
   for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
 }
-export function pairedBashTopic(topics: Topics, index: number): { topic: TopicId; sendId?: string } | undefined {
-  const pair = topics[state].pairs[index];
-  return pair && { ...pair, topic: resolveTopic(topics, pair.topic) };
-}
 export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()): Topic[] {
   const { rows, occupied } = topicRows(topics);
   for (const id of keep) occupied.add(resolveTopic(topics, id));
@@ -94,8 +90,15 @@ function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   };
   if (data.first) touch(resolveTopic(topics, data.first), data.firstAt);
   for (const message of data.messages.values()) touch(resolveTopic(topics, message.topic), message.at);
-  for (const pair of data.pairs) touch(resolveTopic(topics, pair.topic));
-  data.bash.forEach((at, index) => touch(pairedBashTopic(topics, index)?.topic, at));
+  let previous: number | undefined;
+  for (const pair of data.pairs.toSorted((a, b) => a.at - b.at)) {
+    const id = resolveTopic(topics, pair.topic);
+    touch(id);
+    const candidates = data.bash.filter(time => (previous === undefined || time > previous) && time <= pair.at
+      && (pair.start === undefined || time >= pair.start));
+    if (candidates.length) touch(id, Math.max(...candidates));
+    previous = pair.at;
+  }
   return { rows: [...rows.values()], occupied };
 }
 export function hasTopic(topics: Topics, topic: TopicId): boolean {
@@ -148,7 +151,9 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       data.messages.set(key, message);
     } else if (entry.customType === BASH && isRecord(entry.data)) {
       const topic = parseTopicId(entry.data.topic);
-      if (topic) data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
+      const at = Date.parse(entry.timestamp);
+      const { start } = entry.data;
+      if (topic && Number.isFinite(at)) data.pairs.push({ at, topic, start: typeof start === 'number' && Number.isFinite(start) && start <= at ? start : undefined });
     }
   } else if (entry.type === 'custom_message' && entry.display && isRecord(entry.details) && !parseTopicId(entry.details.topic)
     && isRecord(entry.details.inbound) && (entry.details.inbound.form === 'message' || entry.details.inbound.form === 'steer') && typeof entry.details.body === 'string') {

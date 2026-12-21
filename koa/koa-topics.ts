@@ -5,12 +5,14 @@ import { agentDetails } from './koa-delivery.ts';
 import { isInputForm } from './runs.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { contentText, isRecord, utf8Prefix } from './text.ts';
-import { adjustWeight, seek, setKey, weights, type Order } from './seq-index.ts';
+import { adjustWeight, lowerBound, seek, setKey, weights, type Order } from './seq-index.ts';
 
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash';
 type MessageTopic = MessageKey & { topic: TopicId; at: number };
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
-export type TopicChange = { type: 'message'; key: MessageKey } | { type: 'bash'; index: number } | { type: 'listing'; topic: TopicId } | { type: 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
+export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
+type BashMarker = { at: number; topic: TopicId; sendId?: string; start?: number; execution?: BashExecution };
+export type TopicChange = { type: 'message'; key: MessageKey } | { type: 'bash'; execution: BashExecution } | { type: 'listing'; topic: TopicId } | { type: 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
 type TopicData = Omit<Topic, 'at' | 'name' | 'record'> & { position: number; naming?: { name: TopicName; by: 'user' | 'model' | 'command' }; dropped?: true };
 type Contributions = { messages: number; pairs: number; order: Order };
 type Data = {
@@ -29,8 +31,8 @@ type Data = {
   aliases: Map<string, TopicId>;
   names: Map<string, Set<TopicId>>;
   receivers: Map<TopicId, TopicId>;
-  bash: number[];
-  pairs: { topic: TopicId; sendId?: string }[];
+  bash: BashExecution[];
+  markers: BashMarker[];
   firstEntry?: TopicId;
   first?: TopicId;
   sessionName?: string;
@@ -41,7 +43,7 @@ const topicName = (data: Data, row: TopicData): string | undefined => row.naming
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), deliveries: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, workTopics: new Set(), aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], pairs: [] } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), deliveries: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, workTopics: new Set(), aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], markers: [] } };
 }
 export type MessageKey = { type: 'user'; at: number; index: number } | { type: 'delivery'; at: number; index: number } | { type: 'post'; call: string };
 export const messageKey = (message: MessageKey) => message.type === 'post' ? `post:${message.call}` : `${message.type}:${message.at}:${message.index}`;
@@ -112,9 +114,15 @@ export function firstTopic(topics: Topics): TopicId | undefined {
   const data = topics[state], first = data.firstPositions.root?.first;
   return first === undefined ? undefined : resolveTopic(topics, data.positions[first].id);
 }
-export function pairedBashTopic(topics: Topics, index: number): { topic: TopicId; sendId?: string } | undefined {
-  const pair = topics[state].pairs[index];
-  return pair && { ...pair, topic: resolveTopic(topics, pair.topic) };
+function bashMarkerIndex(markers: readonly BashMarker[], at: number): number {
+  const last = markers.at(-1), previous = markers.at(-2);
+  if (!last || at > last.at) return markers.length;
+  if (!previous || at > previous.at) return markers.length - 1;
+  return lowerBound(markers.length, index => markers[index].at, at);
+}
+export function pairedBashTopic(topics: Topics, execution: BashExecution): { topic: TopicId; sendId?: string } | undefined {
+  const { markers } = topics[state], marker = markers[bashMarkerIndex(markers, execution.timestamp)];
+  if (marker?.execution === execution) return { topic: resolveTopic(topics, marker.topic), sendId: marker.sendId };
 }
 export function topicList(topics: Topics): Topic[] { return allTopics(topics).filter(row => topicListing(topics, row.id) !== 'unlisted'); }
 export function liveTopicPosition(topics: Topics, id: TopicId): number | undefined {
@@ -208,7 +216,7 @@ function contributors(data: Data, id: TopicId): Contributions {
   if (!value) data.contributions.set(id, value = { messages: 0, pairs: 0, order: {} });
   return value;
 }
-export const canClaimFirstTopic = (topics: Topics): boolean => !topics[state].pairs.length && !topics[state].knownMessages;
+export const canClaimFirstTopic = (topics: Topics): boolean => !topics[state].markers.length && !topics[state].knownMessages;
 export function stepTopics(topics: Topics, entry: SessionEntry): void {
   const data = topics[state], changes: TopicChange[] = [];
   const touched = new Map<TopicId, { listing: ReturnType<typeof topicListing>; name?: { before: string | undefined } }>();
@@ -226,6 +234,20 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
     if (before !== after) changes.push({ type: listingChanged ? 'listing' : 'archive', topic: id });
   }
   if (changes.length) data.sink?.(changes);
+  function pairBash(index: number) {
+    const marker = data.markers[index];
+    if (!marker) return;
+    const lower = data.markers[index - 1]?.at, last = data.bash.at(-1);
+    const candidate = last && last.timestamp <= marker.at ? last : data.bash[lowerBound(data.bash.length, index => data.bash[index].timestamp, marker.at + 1) - 1];
+    const execution = candidate && (lower === undefined || candidate.timestamp > lower)
+      && (marker.start === undefined || candidate.timestamp >= marker.start) ? candidate : undefined;
+    const previous = marker.execution;
+    if (previous === execution) return;
+    marker.execution = execution;
+    const order = contributors(data, resolveTopic(topics, marker.topic)).order;
+    if (previous) { adjustWeight(order, previous.timestamp, -1); changes.push({ type: 'bash', execution: previous }); }
+    if (execution) { adjustWeight(order, execution.timestamp, 1); changes.push({ type: 'bash', execution }); }
+  }
   function claim(at: number, text?: string) {
     if (!canClaimFirstTopic(topics) || !data.firstEntry) return;
     const first = data.first ?? data.firstEntry;
@@ -306,11 +328,15 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       if (!previous || target !== resolveTopic(topics, previous.topic)) changes.push({ type: 'message', key: message });
     } else if (entry.customType === BASH && isRecord(entry.data)) {
       const topic = parseTopicId(entry.data.topic);
-      if (topic) {
-        const index = data.pairs.length, id = resolveTopic(topics, topic), at = data.bash[index], value = contributors(data, id);
-        touch(id); value.pairs++;
-        if (at !== undefined) { adjustWeight(value.order, at, 1); changes.push({ type: 'bash', index }); }
-        data.pairs.push({ topic, ...(typeof entry.data.sendId === 'string' ? { sendId: entry.data.sendId } : {}) });
+      const at = Date.parse(entry.timestamp);
+      if (topic && Number.isFinite(at)) {
+        const id = resolveTopic(topics, topic);
+        touch(id); contributors(data, id).pairs++;
+        const { sendId, start } = entry.data, index = bashMarkerIndex(data.markers, at + 1);
+        data.markers.splice(index, 0, { at, topic, ...(typeof sendId === 'string' ? { sendId } : {}),
+          ...(typeof start === 'number' && Number.isFinite(start) && start <= at ? { start } : {}) });
+        pairBash(index + 1);
+        pairBash(index);
       }
     }
   } else if (entry.type === 'custom_message' && entry.display && isRecord(entry.details)) {
@@ -328,9 +354,10 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
     if (message.role === 'user') claim(message.timestamp, contentText(message.content));
     if (message.role === 'assistant') claim(message.timestamp);
     if (message.role === 'bashExecution') {
-      const pair = pairedBashTopic(topics, data.bash.length);
-      if (pair) adjustWeight(contributors(data, pair.topic).order, message.timestamp, 1);
-      data.bash.push(message.timestamp);
+      const at = message.timestamp, last = data.bash.at(-1);
+      const index = !last || at >= last.timestamp ? data.bash.length : lowerBound(data.bash.length, index => data.bash[index].timestamp, at + 1);
+      data.bash.splice(index, 0, message);
+      pairBash(bashMarkerIndex(data.markers, at));
     }
   }
   }

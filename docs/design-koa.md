@@ -2059,15 +2059,15 @@ during a turn it queues it and flushes the queue later, at the
 latest at settlement. The view's cursor finds the saved message
 ("Transcript model") and appends it as an item in the order in which
 pi saved it, never from the card, with the
-owner that `pairedBashTopic` gives by ordinal, as a rebuild does.
+owner that `pairedBashTopic` gives, as a rebuild does.
 A saved message waits while the oldest card still runs, and later
 entries wait behind it. The host removes the card after it appends
 the item. The stage hides one completed card for each new live bash
 item, until a state no longer lists that card: the card with the
 item's send id, or else the oldest completed card when it has no
 send id either. A reset still hides every completed card while koa
-is not working. A late ownership entry corrects the bash row of its
-ordinal in place. So the
+is not working. A late ownership entry, or a saved message that
+changes the pairing, corrects the bash rows that it pairs in place. So the
 card and its finished row of a matched live handoff never show
 together, and no frame shows neither.
 
@@ -2712,9 +2712,19 @@ branch's order, as the live path does. The kinds:
 - A `!` command belongs to the topic in which it was typed: it runs
   at once, also while the session works. pi records its message
   later, in the order of completion, with no place for koa's data;
-  so koa appends the command's topic at its completion, and the fold
-  pairs the n-th such entry with the n-th command message. A command
-  with no pair is session-wide. From the Inbox's
+  so koa appends the command's topic at its completion, before the
+  next command can start. The fold pairs each such entry with the
+  command message that has the latest timestamp (pi's time of
+  completion) that is not after the entry, after the previous entry
+  and not before the command's start that the entry records, in
+  either save order: during a turn the entry comes before the
+  message, and the start keeps an older command with no entry from
+  taking the topic until pi saves the message. An entry from before
+  the start was recorded has only the previous entry as its bound. A count does not pair them, because
+  commands with no entry exist (history from before topics, a
+  session change during the command, a child's command), and one of
+  them would take a later command's topic. A command with no pair
+  is session-wide. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
 - A row that a typed built-in command writes (`/model`, `/session`,

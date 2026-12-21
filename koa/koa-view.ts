@@ -593,8 +593,8 @@ export function createView(options: ViewOptions) {
         if (name) editTopic({ topic, change: { type: 'name', name, by: 'command' } });
       }
     },
-    completeCommand(topic?: TopicId, sendId?: string) {
-      if (topic) appendTopic(BASH, { topic, ...(sendId ? { sendId } : {}) });
+    completeCommand(topic: TopicId | undefined, sendId: string | undefined, start: number) {
+      if (topic) appendTopic(BASH, { topic, start, ...(sendId ? { sendId } : {}) });
     },
     async abort(target: AbortTarget): Promise<'done' | 'missing'> {
       const { session } = options.agent();

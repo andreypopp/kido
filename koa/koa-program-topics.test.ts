@@ -593,20 +593,25 @@ test('a command in B during A has B on its live card and rebuilt row', async t =
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
-  await send(app, '!printf from-B', B);
+  assert.equal((await send(app, '!printf from-B', B)).status, 200);
   const completed = await app.until(ofType('state', record => record.bash.some(card => card.phase === 'completed' && card.command === 'printf from-B')));
   assert.deepEqual(completed.bash.find(card => card.command === 'printf from-B')?.topic, B);
+  assert.equal((await send(app, '!!printf from-A', A)).status, 200);
+  await app.until(ofType('state', record => record.bash.some(card => card.phase === 'completed' && card.command === 'printf from-A')));
   assert.deepEqual(app.provider.requests.length, 1);
   app.provider.release('A');
-  const command = await app.untilRows(model => visible(model, B).find(row => row.kind === 'bash'));
-  assert.ok(command.kind === 'bash');
-  assert.deepEqual(command.topic, B);
+  const bashRows = (model: RowModel) => [A, B].map(topic => visible(model, topic).flatMap(row =>
+    row.kind === 'bash' ? [[row.command, row.topic, row.excludeFromContext]] : []));
+  const expected = [[['printf from-A', A, true]], [['printf from-B', B, false]]];
+  const finishedRows = (model: RowModel) => {
+    const rows = bashRows(model);
+    if (rows.flat().length >= 2) return rows;
+  };
+  assert.deepEqual(await app.untilRows(finishedRows), expected);
   const file = state(app).sessionFile;
   assert.ok(file);
   const resumed = await realFixture(t, { replies: [], args: ['--session', file] });
-  const row = await resumed.untilRows(model => visible(model, B).find(row => row.kind === 'bash'));
-  assert.ok(row?.kind === 'bash');
-  assert.deepEqual(row.topic, B);
+  assert.deepEqual(await resumed.untilRows(finishedRows), expected);
 });
 
 test('a forked child receives no root topic labels', async t => {

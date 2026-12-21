@@ -1,4 +1,4 @@
-import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
@@ -114,7 +114,7 @@ function notRun(item: Assistant): void {
 }
 
 export function transcript({ dir, flushMs, metrics = false, verifyRows = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
-  const bashRows: number[] = [];
+  const bashRows = new Map<BashExecution, number>();
   let bound = topics?.();
   const userIndices = new Map<number, number>(), deliveryIndices = new Map<number, number>();
   const itemTopic = (item: Item): TopicId | undefined => {
@@ -231,9 +231,10 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     history?.foldChanged(changes, key => key.type === 'post' ? posts.get(key.call)?.seq : inputs.get(messageKey(key)), classify, activityBefore);
     let corrected = false;
     for (const change of changes) if (change.type === 'bash' && bound) {
-      const seq = bashRows[change.index], item = items[seq], owner = pairedBashTopic(bound, change.index);
-      if (item?.kind === 'bash' && owner) {
-        item.topic = owner.topic; item.sendId = owner.sendId;
+      const seq = bashRows.get(change.execution), item = seq === undefined ? undefined : items[seq];
+      if (item?.kind === 'bash') {
+        const owner = pairedBashTopic(bound, change.execution);
+        item.topic = owner?.topic; item.sendId = owner?.sendId;
         publish(item); corrected = true;
       }
     }
@@ -693,8 +694,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         break;
       }
       case "bashExecution": {
-        const owner = bound ? pairedBashTopic(bound, bashRows.length) : send ? { sendId: send.id } : undefined;
-        bashRows.push(seq);
+        const owner = bound ? pairedBashTopic(bound, message) : send ? { sendId: send.id } : undefined;
+        bashRows.set(message, seq);
         item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...owner, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
       }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
@@ -775,7 +776,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
     items = [];
-    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.length = 0; ordinal.clear();
+    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.clear(); ordinal.clear();
     ranges.clear(); heads.clear(); heldWork.clear(); blocked.clear();
     assistant = undefined; idle = true;
     sent.clear();

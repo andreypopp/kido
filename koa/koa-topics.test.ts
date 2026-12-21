@@ -196,13 +196,13 @@ test('dropping requires no owned message or paired command', () => {
   assert.equal(hasTopic(foldTopics([made(A), edit(A, { type: 'dropped' })]), A), false);
 });
 test('a command pair protects its topic before and after the execution message', () => {
-  const execution: SessionEntry = { type: 'message', id: '12345678', parentId: null, timestamp: new Date(8).toISOString(), message: { role: 'bashExecution', timestamp: 8, command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false } };
-  const sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba', pair = entry(BASH, { topic: A, sendId });
+  const execution = { type: 'message', id: '12345678', parentId: null, timestamp: new Date(8).toISOString(), message: { role: 'bashExecution', timestamp: 8, command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false } } satisfies SessionEntry;
+  const sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba', pair = { ...entry(BASH, { topic: A, sendId }), timestamp: new Date(9).toISOString() };
   for (const records of [[pair, execution], [execution, pair]]) {
     const topics = foldTopics([made(A), ...records, edit(A, { type: 'dropped' })]);
-    assert.equal(hasTopic(topics, A), true); assert.deepEqual(pairedBashTopic(topics, 0), { topic: A, sendId });
+    assert.equal(hasTopic(topics, A), true); assert.deepEqual(pairedBashTopic(topics, execution.message), { topic: A, sendId });
   }
-  assert.equal(pairedBashTopic(foldTopics([execution]), 0), undefined);
+  assert.equal(pairedBashTopic(foldTopics([execution]), execution.message), undefined);
 });
 test('a made edit for the first entry id does not duplicate the first topic', () => {
   const topics = foldTopics([user('First'), made('12345678')]);
@@ -221,9 +221,26 @@ test('activity follows message timestamps through moves and merges', () => {
   stepTopics(topics, owned(A, 7)); stepTopics(topics, edit(B, { type: 'merge', into: A }));
   assert.deepEqual(topicList(topics).map(row => [row.id, row.at]), [[A, 9]]);
 });
-test('bash pairs follow completion order and aliases while an unpaired command stays session-wide', () => {
-  const topics = foldTopics([made(A), made(B), entry(BASH, { topic: B }), entry(BASH, { topic: A }), edit(A, { type: 'merge', into: B })]);
-  assert.deepEqual([pairedBashTopic(topics, 0), pairedBashTopic(topics, 1), pairedBashTopic(topics, 2)], [{ topic: B }, { topic: B }, undefined]);
+test('bash markers follow completion times even when executions are saved out of order', () => {
+  const execution = (timestamp: number, excludeFromContext: boolean) => ({
+    ...entry(BASH, {}), type: 'message' as const,
+    message: { role: 'bashExecution' as const, timestamp, command: String(timestamp), output: '', exitCode: 0, cancelled: false, truncated: false, excludeFromContext },
+  });
+  const old = execution(10, false), slow = execution(50, true), fast = execution(30, false), unpaired = execution(40, false);
+  const first = { ...entry(BASH, { topic: B, sendId: 'fast' }), timestamp: new Date(30).toISOString() };
+  const second = { ...entry(BASH, { topic: A, sendId: 'slow' }), timestamp: new Date(51).toISOString() };
+  const duplicate = { ...entry(BASH, { topic: C }), timestamp: new Date(52).toISOString() };
+  const topics = foldTopics([made(A), made(B), made(C), old, first, fast, second]);
+  assert.deepEqual([old, fast].map(({ message }) => pairedBashTopic(topics, message)), [undefined, { topic: B, sendId: 'fast' }]);
+  assert.equal(topicList(topics).find(row => row.id === A)?.at, undefined);
+  for (const record of [slow, unpaired, duplicate, edit(A, { type: 'merge', into: B })]) stepTopics(topics, record);
+  assert.deepEqual([old, slow, fast, unpaired].map(({ message }) => pairedBashTopic(topics, message)),
+    [undefined, { topic: B, sendId: 'slow' }, { topic: B, sendId: 'fast' }, undefined]);
+  assert.deepEqual(topicList(topics).find(row => row.id === B)?.at, 50);
+
+  const deferred = foldTopics([old, made(A), made(B), first, second, slow, fast]);
+  assert.deepEqual([old, slow, fast].map(({ message }) => pairedBashTopic(deferred, message)),
+    [undefined, { topic: A, sendId: 'slow' }, { topic: B, sendId: 'fast' }]);
 });
 test('empty and incremental folds agree across messages edits pairs and session info', () => {
   const branch = [made(A), made(B), owned(A), user('Message'), named(A, 'Named'), entry(BASH, { topic: B }), owned(B), edit(A, { type: 'merge', into: B })];

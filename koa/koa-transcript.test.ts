@@ -785,7 +785,7 @@ test('a message move changes one user row and rebuild keeps the same projection'
   stepTopics(topics, entry('00000010', TOPIC, { topic: B, change: { type: 'merge', into: A } }));
   assert.deepEqual(view.historyEntries(A).entries, ['third', 'second', 'first']);
 });
-test('late bash ownership corrects the persisted row at its ordinal', t => {
+test('a late command marker owns its execution, not older unpaired commands', t => {
   const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
   const execution = { role: 'bashExecution' as const, timestamp: 1, command: 'old', output: '', exitCode: 0, cancelled: false, truncated: false };
   const first = { type: 'message' as const, id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), message: execution };
@@ -796,15 +796,33 @@ test('late bash ownership corrects the persisted row at its ordinal', t => {
   const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
   view.rebuild([first], 'session');
   const epoch = view.epoch;
-  for (const entry of [made, next, owner]) stepTopics(topics, entry);
-  view.message(next.message, 'end', undefined, [], { id: 'sent', text: 'new' });
+  for (const entry of [made, next]) stepTopics(topics, entry);
+  view.message(next.message, 'end');
+  stepTopics(topics, owner);
   const rows = () => readItems(view);
   const live = rows();
-  assert.deepEqual(live.flatMap((row: WireItem) => row.kind === 'bash' ? [[row.seq, row.topic, row.sendId]] : []), [[0, topic, 'sent'], [1, undefined, undefined]]);
+  assert.deepEqual(live.flatMap((row: WireItem) => row.kind === 'bash' ? [[row.seq, row.topic, row.sendId]] : []), [[0, undefined, undefined], [1, topic, 'sent']]);
   assert.equal(view.epoch, epoch);
   view.rebuild([first, made, next, owner], 'session');
   assert.deepEqual(rows(), fresh(live));
-  assert.deepEqual(view.historyEntries(topic).entries, ['!old']);
+  assert.deepEqual(view.historyEntries(topic).entries, ['!new']);
+});
+
+test('a command marker waits for its deferred execution without claiming older history', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  const old = { type: 'message' as const, id: '00000001', parentId: null, timestamp: new Date(10).toISOString(),
+    message: { role: 'bashExecution' as const, timestamp: 10, command: 'old', output: '', exitCode: 0, cancelled: false, truncated: false } };
+  const made: SessionEntry = { type: 'custom', id: '00000002', parentId: old.id, timestamp: new Date(20).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } };
+  const marker: SessionEntry = { ...made, id: '00000003', parentId: made.id, timestamp: new Date(30).toISOString(), customType: BASH, data: { topic, start: 20 } };
+  const deferred = { ...old, id: '00000004', parentId: marker.id, timestamp: new Date(40).toISOString(), message: { ...old.message, command: 'deferred', timestamp: 30 } };
+  const topics = foldTopics([old, made]);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.rebuild([old, made], 'session');
+  const owners = () => readItems(view).flatMap(item => item.kind === 'bash' ? [[item.command, item.topic]] : []);
+  stepTopics(topics, marker);
+  assert.deepEqual(owners(), [['old', undefined]]);
+  stepTopics(topics, deferred); view.appendEntry(deferred);
+  assert.deepEqual(owners(), [['old', undefined], ['deferred', topic]]);
 });
 
 test('following saved entries seals work and replaces the running compaction with a digest', t => {

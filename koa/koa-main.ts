@@ -772,7 +772,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
               v.state.bash.push(running); v.publish();
               const result = await runBash(owner, shellCommand, excludeFromContext, id);
               if (owner !== agent.session || ownerSession !== v.state.sessionId || !running || !v.state.bash.includes(running)) return;
-              v.completeCommand(topic, prompt.sendId);
+              v.completeCommand(topic, prompt.sendId, running.started);
               const completed: Bash = { id: running.id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
               v.state.bash = v.state.bash.map(item => item === running ? completed : item);
               v.clearBashTimer(); v.publish();

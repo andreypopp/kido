@@ -5666,6 +5666,20 @@ test('a completed command lands and holds its row through the feed handoff', asy
   assert.equal(key(), page.evaluate("'s'+window.sent.sendId"));
 });
 
+test('a command from the Inbox composer uses a new topic, not a listed topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for (const record of records) apply(record); renderDirty();
+    callApi=async(path,body)=>{if(path==='/prompt')window.sent=body;return {disposition:'handled',row:true,action:{type:'none'}}};
+    bottomEditor.setText('!!pwd')`);
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  await evaluate('send(activeBinding())');
+  const topic = evaluate('window.sent.topic');
+  assert.equal(typeof topic === 'string' && /^[0-9a-f]{8}$/.test(topic), true);
+  assert.equal(evaluate('state.topics.some(row=>row.id===window.sent.topic)'), false);
+  assert.equal(evaluate('window.sent.text'), '!!pwd');
+});
+
 test('a finished command opens at the tail of its output', async () => {
   const page = await revealPage();
   page.evaluate("put({seq:1,at:1,kind:'bash',final:true,revision:0,command:'done',excludeFromContext:false,result:{exit:0,output:{text:'finished',cut:0}}})"); page.step(0);
