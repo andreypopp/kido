@@ -662,8 +662,7 @@ The planner stays as the advisor of all units.
 Both start when 3b-2 is on `main`, each in its own worktree. No
 file belongs to both. The harness lands first.
 
-**4-harness** owns `koa/koa-dom.test.ts`, `koa/koa-page.test.ts`,
-`koa/koa-scroll.test.ts`, `koa/koa-replay.test.ts`,
+**4-harness** owns `koa/koa-dom.test.ts`, `koa/koa-replay.test.ts`,
 `koa/koa-feed-fixture.ts`, `koa/testdata/` and `koa/visual/`, and
 the new `koa/testdata/row-harness.ts`. It changes no product file.
 
@@ -689,7 +688,13 @@ the new `koa/testdata/row-harness.ts`. It changes no product file.
 **4-page** owns `koa/page/`, `koa/row-client.ts`, `koa/row-wire.ts`
 and the host files of the feed (`koa/koa-events.ts`,
 `koa/koa-main.ts`, `koa/koa-api.ts`) where the switch needs them.
-It edits no test file until the harness is on `main`; then it
+It also owns the unit tests of the page's modules, which follow
+their functions: `koa/koa-page.test.ts`, `koa/koa-scroll.test.ts`,
+`koa/koa-unread.test.ts`, and `koa/koa-rows-parity.test.ts`, whose
+reference imports the item history of
+`koa/page/transcript-history.ts`: that code moves beside the
+parity test, with the reference, until unit 5 deletes both. It
+edits no file of the harness until the harness is on `main`; then it
 rebases, turns the flag on, and deletes the flag and the item path
 of the harness in the same unit.
 
@@ -710,8 +715,9 @@ of the harness in the same unit.
   child views' records that are not rows; the item records of the
   root and of a child are no longer read.
 - Check: `docs/dev-koa.md`, with the flag on; the copied real
-  sessions once; the visual references change only for the two
-  filing faults.
+  sessions once, the 12-18 copy included, which the last run of
+  3b-2 did not finish; the visual references change only for the
+  two filing faults.
 
 
 Unit 3 adds `koa/koa-rows-parity.test.ts`. It runs two models side
