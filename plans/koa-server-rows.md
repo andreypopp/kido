@@ -626,8 +626,11 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    with the index's filing gives them. A DOM test or a visual
    reference changes only for these two cases; every other
    expectation stays as it is.
-5. **The item wire goes.** The item stream `events`, `items`, the
-   context rows and the page's item types are deleted. The parity
+5. **The item wire goes.** The item records of `events`, `items`,
+   the context rows and the page's item types are deleted. A job's
+   view stays on `events`, for the page and for the phone, so
+   `events` keeps its job records and its `state` and `unread`
+   records, with the job's cursor. The parity
    check goes with the page's projection; the test that pages join
    without a new projection stays as a host test. The manager
    writes docs/design-koa.md ("Transcript model", "Runs, Markdown
@@ -780,6 +783,14 @@ The user decided these. None is open.
   the reason to add the ring.
 - The exact place of a send while it waits, through a list for one
   subscriber on the host ("The place of a send").
+- Content that the host's `Step` does not carry and the phone
+  showed: the cut bytes of a notify, and a tool part that is
+  pending against one that did not run when both are empty. The
+  host's `Step` is the authority; a visible difference gets a
+  decision.
+- Incremental facts (3b-2's open item): the stage updates the
+  facts of only the items that changed, instead of computing them
+  again. Deferred, because the timing budgets hold without it.
 
 - The host trusts the shape of a request, because the page's types
   prove it. The phone's requests have no such proof.
