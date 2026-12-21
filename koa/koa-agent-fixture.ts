@@ -624,11 +624,11 @@ export function sse<Record extends { type: string } = RowFeedRecord>(input: Node
   });
   const end = () => { state.ended = true; changes.emit("record"); };
   input.once("end", end); input.once("error", end); input.once("close", end);
-  function until<T extends Record>(predicate: (record: Record) => record is T, after?: number): Promise<T>;
-  function until(predicate: (record: Record) => boolean, after?: number): Promise<Record>;
-  async function until(predicate: (record: Record) => boolean, after = 0): Promise<Record> {
-    const signal = AbortSignal.timeout(5000);
+  function until<T extends Record>(predicate: (record: Record) => record is T, after?: number, signal?: AbortSignal): Promise<T>;
+  function until(predicate: (record: Record) => boolean, after?: number, signal?: AbortSignal): Promise<Record>;
+  async function until(predicate: (record: Record) => boolean, after = 0, signal = AbortSignal.timeout(5000)): Promise<Record> {
     for (;;) {
+      signal.throwIfAborted();
       const record = state.records.slice(after).find(predicate);
       if (record) return record;
       if (state.ended) throw new Error("SSE stream ended before the expected record");

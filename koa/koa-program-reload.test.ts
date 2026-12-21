@@ -4,16 +4,12 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
-import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
+import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { feedUrl, postTool, realFixture, upload, uploadOpen } from "./koa-program-fixture.ts";
-
-type App = Awaited<ReturnType<typeof realFixture>>;
-import { applyRows, createRowModel } from './row-client.ts';
+import { feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen } from "./koa-program-fixture.ts";
 import type { NoticeData } from './koa-records.ts';
-import { RpcError } from '../webview/app/types.ts';
-import { isRecord } from './text.ts';
-import { allNotices, runSteps, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
+import { allNotices, sessionWithTopic, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
+import { waitForTurns, type App } from './testdata/topic-program.ts';
 
 const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text === text;
 const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
@@ -38,7 +34,7 @@ async function pageStream(t: TestContext, app: App, build: string) {
   t.after(() => controller.abort());
   const response = await fetch(feedUrl(app.base, null, null, build), { signal: controller.signal });
   assert.ok(response.body);
-  return sse(Readable.from(response.body));
+  return rowFeed(Readable.from(response.body));
 }
 
 for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps the document with ${mode}`, async t => {
@@ -48,11 +44,12 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
     program: join(dir, "server.js"), setup: saved,
   });
   if (mode === "job" || mode === "turn") {
+    const cursor = app.count();
     await app.call("prompt", { text: "start", mode: "prompt", attachments: [] });
     await pollUntil(() => app.provider.requests.length >= (mode === "job" ? 2 : 1), 10000, "the model request");
     if (mode === "job") {
-      await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'started'), 5000, 'the completed reply');
-      await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
+      await waitForTurns(app, cursor, false);
+      await waitRunStep(app, step => step.body?.text === 'started');
     }
   }
   const before = manifest(dir).build;
@@ -91,35 +88,15 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
   const newStream = await pageStream(t, app, manifest(dir).build);
   const message = mode === "turn" ? "new page · agents not reloaded: a turn, a command, a queue, a dialog or an editor is open" : "reloaded · new page";
   await newStream.until(ofType('reset'));
-  const model = createRowModel();
-  let next = 0;
-  const readRows = () => {
-    while (next < newStream.state.records.length) {
-      const record = newStream.state.records[next++];
-      switch (record.type) {
-        case 'reset': case 'rows': case 'text': case 'threads': case 'work': case 'resume': applyRows(model, record); break;
-      }
-    }
-    return model;
-  };
   const reopened = await newStream.until(ofType('state'));
-  const call = (name: string, value: object = {}) => fetch(app.base + '@rpc/koa-api/' + name, {
+  const call = (name: string, value: object = {}, signal?: AbortSignal) => fetch(app.base + '@rpc/koa-api/' + name, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': manifest(dir).build },
-    body: JSON.stringify([{ sessionId: reopened.sessionId, ...value }]),
+    body: JSON.stringify([{ sessionId: reopened.sessionId, ...value }]), signal,
   });
-  let notices: NoticeData[] | undefined, attempted = -1;
-  await pollUntil(async () => {
-    readRows();
-    if (attempted === next) return false;
-    attempted = next;
-    try { notices = await allNotices({ call, readRows }); }
-    catch (error) {
-      if (error instanceof RpcError && isRecord(error.data) && error.data.kind === 'stale') return false;
-      throw error;
-    }
-    return notices.some(note(message));
-  }, 5000, 'the reloaded reader can read its notice at the current revision');
-  assert.ok(notices);
+  const reader = { call, readRows: newStream.readRows, until: newStream.until, records: () => newStream.state.records };
+  const deadline = AbortSignal.timeout(5000);
+  await waitNotice(reader, note(message), deadline);
+  const notices = await allNotices(reader, deadline);
   assert.equal(urls(app), 1);
   assert.equal(notices.some(row => row.content.type === 'text' && row.content.text.includes('a newer koa')), false);
   if (mode === "turn") app.provider.release("finish");
@@ -162,10 +139,11 @@ test("/restart runs koa on PATH even while a job runs", async t => {
     throw Error(`${error.message}; log=${JSON.stringify(await opened())}; stderr=${app.stderr()}`);
   });
   assert.deepEqual(await opened(), [app.base]);
+  const cursor = app.count();
   await app.call("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the tool result request");
-  await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'started'), 5000, 'the completed reply');
-  await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
+  await waitForTurns(app, cursor, false);
+  await waitRunStep(app, step => step.body?.text === 'started');
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
   const addresses = app.urls();
@@ -204,10 +182,10 @@ test('watch restarts koa on the current session after a server edit', async t =>
   const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
   const cursor = app.count();
   assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
-  await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'watch response'), 5000, 'the completed reply');
   const active = await app.until(ofType('state', record => !!record.turn), cursor);
   const ready = await app.until(ofType('state', record => record.life.type === 'ready' && !record.turn), app.records().indexOf(active) + 1);
   assert.ok(ready.sessionId);
+  await waitRunStep(app, step => step.body?.text === 'watch response');
   const main = join(source, 'koa-main.ts');
   await writeFile(main, `${await readFile(main, 'utf8')}\nprocess.stdout.write('watch edited\\n');\n`);
   await pollUntil(() => urls(app) === 2, 10000, 'the watch restart');
@@ -219,7 +197,7 @@ test('watch restarts koa on the current session after a server edit', async t =>
   assert.ok(build);
   const response = await fetch(feedUrl(restarted, null, null, build), { signal });
   assert.ok(response.body);
-  const stream = sse(Readable.from(response.body));
+  const stream = rowFeed(Readable.from(response.body));
   const after = await stream.until(ofType('state', record => record.life?.type === 'ready'));
   assert.equal(after.sessionId, ready.sessionId);
   app.signal('SIGTERM');

@@ -11,7 +11,8 @@ import { bytesUrl, fresh, posted, realFixture } from "./koa-program-fixture.ts";
 import type { RunsReply } from './koa-records.ts';
 
 import type { NoticeData } from './koa-records.ts';
-import { allNotices, runSteps, sessionWithTopic, visibleRows, waitNotice } from './testdata/row-assertions.ts';
+import { allNotices, runSteps, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
+import { waitForTurns } from './testdata/topic-program.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { newTopicId } from './records.ts';
 
@@ -205,8 +206,10 @@ test("/reload reloads the extensions of the running agent in place", async t => 
 
 test("restart keeps the session, the model and the thinking level", async t => {
   const app = await realFixture(t, { replies: [{ text: "ok" }] });
+  const cursor = app.count();
   await send(app, "persist me");
-  await pollUntil(async () => (await runSteps(app)).some(step => step.body?.text === 'ok'), 5000, 'the persisted reply');
+  await waitForTurns(app, cursor, false);
+  await waitRunStep(app, step => step.body?.text === 'ok');
   await send(app, "/thinking high");
   await app.until(ofType("state", record => record.thinking === "high"));
   const before = app.records().filter(record => record.type === "state").at(-1);

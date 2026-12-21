@@ -34,8 +34,8 @@ export function rpcUrl(base: string, endpoint: string, args: unknown[], build = 
   return base + `@rpc/${endpoint}?a=${encodeURIComponent(JSON.stringify(args))}&b=${encodeURIComponent(build)}`;
 }
 
-function rpcCall(base: string, name: string, build: string, args: unknown[]) {
-  return fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': build }, body: JSON.stringify(args) });
+function rpcCall(base: string, name: string, build: string, args: unknown[], signal?: AbortSignal) {
+  return fetch(base + '@rpc/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': build }, body: JSON.stringify(args), signal });
 }
 
 export const rpc = (base: string, name: string, ...args: unknown[]) => rpcCall(base, name, buildId(), args);
@@ -134,14 +134,14 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
-  const activeBuild = async (timeout = 2000) => {
+  const activeBuild = async (signal = AbortSignal.timeout(2000)) => {
     if (typeof program === 'string') return buildId();
-    const text = await fetch(base, { signal: AbortSignal.timeout(timeout) }).then(response => response.text()).catch(cause => {
+    const text = await fetch(base, { signal }).then(response => response.text()).catch(cause => {
       throw new Error(`koa fixture: could not read the page at ${base}\n${stderr()}`, { cause });
     });
     return (await import('../webview/app/app-fixture.ts')).buildId(text);
   };
-  const response = await fetch(feedUrl(base, null, null, await activeBuild(SERVE_TIMEOUT_MS)), { signal: controller.signal });
+  const response = await fetch(feedUrl(base, null, null, await activeBuild(AbortSignal.timeout(SERVE_TIMEOUT_MS))), { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until, readRows, untilRows } = rowFeed(Readable.from(response.body));
   const mintedTopic = newTopicId();
@@ -154,11 +154,11 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   };
   const post = (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-  const callUnacknowledged = async (name: string, body: object = {}) => rpcCall(base, 'koa-api/' + name, await activeBuild(), [{
+  const callUnacknowledged = async (name: string, body: object = {}, signal?: AbortSignal) => rpcCall(base, 'koa-api/' + name, await activeBuild(signal), [{
     sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
-  }]);
-  const call = async (name: string, body: object = {}) => {
-    const reply = await callUnacknowledged(name, body);
+  }], signal);
+  const call = async (name: string, body: object = {}, signal?: AbortSignal) => {
+    const reply = await callUnacknowledged(name, body, signal);
     if (reply.ok && (name === 'quit' || name === 'prompt' || name === 'dialog')) {
       const { token } = await reply.clone().json();
       if (token) assert.equal((await callUnacknowledged('leave', { token })).status, 200);
@@ -180,7 +180,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     subscribe: (view: string, cursor?: RowCursor | null) => subscribe(view, feedUrl(base, view, cursor)),
     subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, urls, base };
 }
-function rowFeed(input: NodeJS.ReadableStream) {
+export function rowFeed(input: NodeJS.ReadableStream) {
   const stream = sse(input), model = createRowModel();
   let next = 0;
   const readRows = () => {
