@@ -1,6 +1,6 @@
 import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit } from './koa-seen.ts';
 import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
-import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type Relation, type TopicId, type TopicName } from './records.ts';
+import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -23,6 +23,7 @@ type Replaced = "new" | "resume" | "fork" | undefined;
 type Message = Extract<AgentSessionEvent, { type: 'message_end' }>['message'];
 type Cursor = { manager: AgentSession['sessionManager']; leaf: SessionEntry | null; count: number };
 type FeedWork = { type: 'entry'; entry: SessionEntry } | { type: 'event'; event: AgentSessionEvent }
+  | { type: 'saved-result'; message: Extract<Message, { role: 'toolResult' }> }
   | { type: 'input'; key: Extract<MessageKey, { type: 'user' }>; text: string };
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 
@@ -252,7 +253,9 @@ export function createView(options: ViewOptions) {
         if (options.root) { stepTopics(topics, saved); stepSeen(seen, saved); }
         if (saved.type === 'session_info') state.name = options.name ?? saved.name?.trim() ?? '';
         const alreadyShown = saved.type === 'message' && (saved.message === live || delivered.delete(saved.message));
-        if (!alreadyShown && !(saved.type === 'custom_message' && !saved.display)) deferred.push({ type: 'entry', entry: saved });
+        if (alreadyShown) {
+          if (options.root && saved.type === 'message' && saved.message.role === 'toolResult') deferred.push({ type: 'saved-result', message: saved.message });
+        } else if (!(saved.type === 'custom_message' && !saved.display)) deferred.push({ type: 'entry', entry: saved });
         if (user && key && !messageTopic(topics, key)) deferred.push({ type: 'input', key, text: contentText(user.content) });
       }
     }
@@ -264,6 +267,7 @@ export function createView(options: ViewOptions) {
       while (next < deferred.length) {
         const work = deferred[next];
         if (work.type === 'event') { next++; dispatch(work.event); continue; }
+        if (work.type === 'saved-result') { next++; feed.recordSavedResult(work.message); continue; }
         if (work.type === 'input') { next++; classifyInput(work.key, work.text); continue; }
         const { entry } = work;
         if (entry.type === 'message' && entry.message.role === 'bashExecution') {
@@ -275,7 +279,7 @@ export function createView(options: ViewOptions) {
           if (options.root && entry.type === 'custom_message' && entry.display) {
             const details = agentDetails(entry.details), at = Date.parse(entry.timestamp);
             if (details && !details.topic && isInputForm(details.inbound.form)) classifyInput({ type: 'delivery', at, index: feed.deliveryIndex(at) }, details.body,
-              { name: details.agent.name, relation: 'relation' in details.inbound ? details.inbound.relation : undefined });
+              { ...details.agent, relation: 'relation' in details.inbound ? details.inbound.relation : undefined });
           }
           for (const item of feed.appendEntry(entry)) {
             const line = itemLine(item);
@@ -474,7 +478,7 @@ export function createView(options: ViewOptions) {
     while (hasTopic(topics, topic) || resolveTopic(topics, topic) !== topic) topic = newTopicId();
     ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
   };
-  const classifyInput = (key: Extract<MessageKey, { index: number }>, text: string, from?: { name: string; relation?: Relation }) => {
+  const classifyInput = (key: Extract<MessageKey, { index: number }>, text: string, from?: AgentRef & { relation?: Relation }) => {
     const occupied = () => messageTopic(topics, key);
     if (occupied()) return;
     const fallback = from ? '@' + utf8Prefix(replaceControlCharacters(from.name), 199) : 'from ko prompt';
@@ -492,15 +496,27 @@ export function createView(options: ViewOptions) {
       if (first) place(first); else placeFallback();
       return;
     }
+    if (from) {
+      const topic = feed.lastPeerTopic(from);
+      if (topic && hasTopic(topics, topic)) { place(topic); return; }
+    }
     const config = options.root?.(), small = config?.small;
     if (!small) { placeFallback(); return; }
     const owner = options.agent().session, epoch = feed.epoch, controller = new AbortController(); choosing.add(controller);
     const current = () => !controller.signal.aborted && !stopping() && feed.epoch === epoch && options.agent().session === owner && !occupied();
     const sender = from ? `${from.name}${from.relation ? ` (${relationWords[from.relation]})` : ''}` : 'ko prompt';
+    const candidates = listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, 30);
+    const rows = candidates.map(row => ({ name: row.name, messages: feed.recentTopicMessages(row.id) }));
+    const context = from && feed.peerContext(from);
+    const exchanges = context && from && {
+      name: from.name,
+      groups: ([['from', context.inbound], ['to', context.outbound]] as const).map(([direction, entries]) => ({ direction, entries: entries.map(({ topic, text }) => {
+        const index = candidates.findIndex(row => row.id === topic);
+        return { topic: topicRow(topics, topic)?.name ?? topic, ...(index >= 0 ? { number: index + 1 } : {}), text };
+      }) })),
+    };
     void Promise.resolve().then(() => {
-      const candidates = listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, 30);
-      const lines = feed.latestTopicLines(candidates.map(row => row.id));
-      return classifyMessage(small, sender, text, candidates.map(row => ({ name: row.name, text: lines.get(row.id) ?? '' })), controller.signal, config.namingDeadlineMs)
+      return classifyMessage(small, sender, text, rows, exchanges, controller.signal, config.namingDeadlineMs)
         .then(answer => serial(async () => {
           if (!current()) return;
           if (answer.type === 'new') place(answer.name);

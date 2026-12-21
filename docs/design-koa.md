@@ -2980,9 +2980,23 @@ navigation drop the answer. A replay never asks: only a live move
 starts it.
 
 The topic of a message with no chat (a peer's message, a `ko
-prompt`). It reads the sender's name and relation (or "ko prompt"),
-the message and the live topics, newest activity first, at most 30,
-and answers with a number or with `new:` and a name. An archived
+prompt`). A peer's message first takes an exact fact and no call:
+the root's newest successful `message_agent` or `spawn_agent` call
+to that peer before the message. The peer matches by session id when
+both sides have one; else two different panes are two peers; else
+the names decide. The message goes to the first topic of the call's
+segment, or, while that segment is open, to the topic of the
+segment's start (its starting row or the post that started it). A
+reply belongs where the root asked (user decision); the user's move
+corrects a wrong guess. Only the saved rows before the message take
+part, so a rebuild gives the same topic. With no such call, the small
+model reads the sender's name and relation (or "ko prompt"), the
+message, and the live topics, newest activity first, at most 30, each
+with its last three user messages and posts. For a peer, it also
+reads the topics and the start of the peer's last five messages and
+of the root's last five messages to it. The prompt has a fixed byte
+bound, and the topics' messages are cut first. The model answers with
+a number or with `new:` and a name. An archived
 topic is no candidate, because a guess must not restore what the
 user put away; a new name that a topic has resolves to that topic,
 and restores it. With `off`, a failure, a timeout or an unusable

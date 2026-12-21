@@ -18,7 +18,7 @@ import { decodePrompt } from "./prompt.ts";
 import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import { agentRef, agentDetails } from './koa-delivery.ts';
-import type { JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
+import type { AgentRef, JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
 import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -104,6 +104,8 @@ function sameAgent(a: AgentCall | undefined, b: AgentCall | undefined): boolean 
     && (a.call.tool === 'spawn' && b.call.tool === 'spawn' ? a.call.model === b.call.model && a.call.fork === b.call.fork && a.call.runtime === b.call.runtime : a.call.tool === 'message' && b.call.tool === 'message' && a.call.mode === b.call.mode)
     && (a.outcome === b.outcome || !!a.outcome && !!b.outcome && a.outcome.ok === b.outcome.ok && (a.outcome.ok || !b.outcome.ok && a.outcome.failure === b.outcome.failure && a.outcome.message === b.outcome.message));
 }
+
+const samePeer = (a: AgentRef, b: AgentRef) => a.session && b.session ? a.session === b.session : !(a.pane && b.pane && a.pane !== b.pane) && a.name === b.name;
 
 const assistantText = (item: Assistant) => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
 
@@ -331,6 +333,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const sent = new Map<number, Assistant & { topic?: TopicId }>();
   const pending = new Map<number, { message: Extract<AgentMessage, { role: "assistant" }>; phase: "update" | "end" }>();
   const pendingTimes: { seq: number; index: number; edge: 'started' | 'ended'; at: number }[] = [];
+  const savedPeerCalls = new Set<string>();
   const pendingTools = new Map<string, { type: "running"; content: Content } | { type: "done"; content: Content; error: boolean; at?: number; durationMs?: number; structuredContent?: unknown; details?: unknown }>();
   let flushTimer: NodeJS.Timeout | null = null;
   const body = (req: Subscriber, text: string | string[], mode: "live" | "reset" | "end"): void => send(req, text, mode, counters);
@@ -565,7 +568,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
 
           const done = outcome(details?.outcome), card = found.block.agent;
           if (card && done) {
-            const to = card.call.tool === 'spawn' ? agentRef(details) ?? card.to : { ...card.to, ...(typeof details?.to === 'string' ? { name: details.to } : {}) };
+            const to = agentRef(details?.agent) ?? (typeof details?.to === 'string' ? { name: details.to } : card.to);
             found.block.agent = { ...card, to, text: !done.ok && (card.call.tool === 'spawn' || !card.text.text) ? cap(done.message, MAX_WEBVIEW_RESULT_BYTES) : card.text, outcome: done };
           } else if (card) delete found.block.agent;
           if ((found.block.name === 'async_bash' || found.block.name === 'bash') && details) { const job = jobRef(details.job); if (job) found.block.job = job; }
@@ -763,11 +766,18 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
     return sessionEntryToContextMessages(entry).map(message => ({ type: 'message', message }));
   };
+  const recordSavedResult = (message: AgentMessage) => {
+    if (history && message.role === 'toolResult' && !message.isError && (message.toolName === 'message_agent' || message.toolName === 'spawn_agent')) savedPeerCalls.add(message.toolCallId);
+  };
+  const applySavedMessage = (message: AgentMessage, phase: 'end' | 'branch', send?: { id: string; text: string }) => {
+    recordSavedResult(message);
+    applyMessage(message, phase, undefined, [], send);
+  };
   const appendEntry = (entry: SessionEntry, send?: { id: string; text: string }): Item[] => {
     const start = items.length;
     for (const value of saved(entry)) {
       if (value.type === 'annotation') annotation(value.entry);
-      else applyMessage(value.message, 'end', undefined, [], send);
+      else applySavedMessage(value.message, 'end', send);
     }
     return items.slice(start);
   };
@@ -785,7 +795,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     sent.clear();
     dirty.clear();
     pending.clear(); pendingTimes.length = 0;
-    pendingTools.clear();
+    pendingTools.clear(); savedPeerCalls.clear();
     tools.clear(); posts.clear(); postStarts.clear(); completedCalls.clear();
     try {
       const events = branch.flatMap(saved);
@@ -805,7 +815,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       for (const event of replay) {
         switch (event.type) {
           case 'message': {
-            applyMessage(event.message, 'branch');
+            applySavedMessage(event.message, 'branch');
             break;
           }
           case 'notice': items.push({ ...event.notice, seq: items.length, revision: 0 }); break;
@@ -1028,6 +1038,19 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
     return { type: 'details' as const, epoch, groups };
   };
+  function* peerRows(peer: AgentRef) {
+    for (let seq = items.length - 1; seq >= 0; seq--) {
+      const item = items[seq];
+      if (item.kind === 'agent' && samePeer(item.from, peer)) yield { type: 'in' as const, topic: itemTopic(item), text: item.text.text };
+      if (item.kind !== 'assistant' || item.post) continue;
+      for (let index = item.blocks.length - 1; index >= 0; index--) {
+        const block = item.blocks[index];
+        if (block.type === 'tool' && savedPeerCalls.has(block.id) && block.agent?.outcome?.ok && samePeer(block.agent.to, peer)) {
+          yield { type: block.agent.call.tool, topic: history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq), text: block.agent.text.text };
+        }
+      }
+    }
+  }
   return {
     iterateRuns, filing: (seqs: Iterable<number>) => history?.filing(seqs), items: (): readonly Item[] => items,
     turnTopicIds,
@@ -1056,13 +1079,28 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     deliveryIndex(at: number) { return deliveryIndices.get(at) ?? 0; },
     messageAt,
     inputSeq(key: MessageKey): number | undefined { return inputs.get(messageKey(key)); },
-    latestTopicLines(ids: readonly TopicId[]): Map<TopicId, string> {
-      const lines = new Map<TopicId, string>();
-      for (const id of ids) {
-        const seq = history?.newestMessage(id), row = seq === undefined ? undefined : items[seq];
-        if (row?.kind === 'user' || row?.kind === 'assistant') lines.set(id, (row.kind === 'user' ? row.text : assistantText(row)).split('\n', 1)[0]);
+    lastPeerTopic(peer: AgentRef): TopicId | undefined {
+      flush();
+      for (const row of peerRows(peer)) if (row.type !== 'in') return row.topic;
+    },
+    peerContext(peer: AgentRef) {
+      const inbound: { topic: TopicId; text: string }[] = [], outbound: typeof inbound = [];
+      for (const row of peerRows(peer)) {
+        const list = row.type === 'in' ? inbound : row.type === 'message' ? outbound : undefined;
+        if (list && list.length < 5 && row.topic) list.push({ topic: row.topic, text: row.text });
+        if (inbound.length === 5 && outbound.length === 5) break;
       }
-      return lines;
+      return { inbound, outbound };
+    },
+    recentTopicMessages(topic: TopicId) {
+      const messages: { role: 'user' | 'agent'; text: string }[] = [];
+      for (const seq of history?.recentMessages(topic) ?? []) {
+        const row = items[seq];
+        if (row.kind === 'user') messages.push({ role: 'user', text: row.text });
+        if (row.kind === 'assistant') messages.push({ role: 'agent', text: assistantText(row) });
+        if (messages.length === 3) break;
+      }
+      return messages.reverse();
     },
     post(call: string, topic: TopicId, text: string, at: number) { flush(); post(call, topic, text, at); flush(); },
     completeToolCall(call: string) { completedCalls.add(call); flush(); },
@@ -1119,5 +1157,5 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       });
     },
     open, openRows, historyEntries, page, rowsPage, rowsTop, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
-    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
+    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, recordSavedResult, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
 }

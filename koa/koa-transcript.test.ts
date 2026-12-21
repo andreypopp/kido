@@ -1245,7 +1245,7 @@ test('agent tool cards keep full capped arguments and typed outcomes on live and
   const before = row.blocks[0]; assert.equal(before.type, 'tool');
   assert.deepEqual(before.agent?.text, { text: 'x'.repeat(16384), cut: 3616 }); assert.equal(before.agent?.outcome, undefined);
   const results: Extract<AgentMessage, { role: 'toolResult' }>[] = [
-    { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', content: [{ type: 'text', text: 'do not parse this result' }], isError: false, timestamp: 200, details: { name: 'worker', session: 'worker-id', pane: 'pane_2', outcome: { ok: true } } },
+    { role: 'toolResult', toolCallId: 'spawn', toolName: 'spawn_agent', content: [{ type: 'text', text: 'do not parse this result' }], isError: false, timestamp: 200, details: { agent: { name: 'worker', session: 'worker-id', pane: 'pane_2' }, outcome: { ok: true } } },
     { role: 'toolResult', toolCallId: 'send', toolName: 'message_agent', content: [], isError: false, timestamp: 201, details: { to: 'worker', outcome: { ok: false, failure: 'refused', message: 'Not now' } } },
     { role: 'toolResult', toolCallId: 'job', toolName: 'async_bash', content: [], isError: false, timestamp: 202, details: { job: { id: 'j1', name: 'build', log, service: true, command: 'make', startedAt: 1, place: { type: 'mac' as const } }, stream: false } },
   ];

@@ -379,13 +379,17 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     owner(seq: number) { const entry = entries[seq]; return entry && allOwner(entry.topic, entry.segment?.segment); },
     topicRows: (topic: TopicId): Iterable<number> => byTopic.get(topic) ?? [],
     turnTopics: (from?: number): readonly TopicId[] => from === undefined || seek(inputs, from, 'lower') !== undefined ? [...frontier.turn ?? []] : [],
-    newestMessage(topic: TopicId): number | undefined {
+    *recentMessages(topic: TopicId): Iterable<number> {
       const direct = chats.get(topic)?.own.direct;
       if (!direct) return;
       for (let seq = seek(direct, Infinity, 'previous'); seq !== undefined; seq = seek(direct, seq, 'previous')) {
         const entry = entries[seq];
-        if (entry.kind === 'user' || entry.postAt !== undefined) return seq;
+        if (entry.kind === 'user' || entry.postAt !== undefined) yield seq;
       }
+    },
+    segmentStartTopic(seq: number): TopicId | undefined {
+      const segment = entries[seq]?.segment?.segment;
+      if (segment?.end.type === 'open') return segment.start?.topic;
     },
     membership(seq: number): ReturnType<typeof topicMembership> {
       let entry = entries[seq];

@@ -403,9 +403,25 @@ export async function chooseTopic(small: Small, command: string, rows: readonly 
   if (index === undefined) throw Error('Invalid topic number: ' + JSON.stringify(utf8Prefix(reply, 200)));
   return index;
 }
-export async function classifyMessage(small: Small, sender: string, text: string, rows: readonly Candidate[], signal: AbortSignal, deadlineMs: number): Promise<{ type: 'topic'; index: number } | { type: 'new'; name: TopicName }> {
-  const systemPrompt = "A message reached an agent that works in a chat with topics. Choose the topic that the message belongs to. Answer with the number of the topic, or, when none fits, with 'new: ' and a topic name of 2 to 6 words. Answer with nothing else.";
-  const content = `From ${sender}:\n${utf8Prefix(text, 2000)}\n\n${candidatesText(rows, 200)}`;
+export async function classifyMessage(small: Small, sender: string, text: string,
+  rows: readonly { name?: string; messages: readonly { role: 'user' | 'agent'; text: string }[] }[],
+  peer: { name: string; groups: readonly { direction: 'from' | 'to'; entries: readonly { topic: string; number?: number; text: string }[] }[] } | undefined,
+  signal: AbortSignal, deadlineMs: number): Promise<{ type: 'topic'; index: number } | { type: 'new'; name: TopicName }> {
+  const systemPrompt = "A message reached an agent that works in a chat with topics. Choose the topic that the message belongs to. Use each topic's recent messages and the sender history as context. A previous exchange with the sender is strong evidence for its topic. Answer with the number of the topic, or, when none fits, with 'new: ' and a topic name of 2 to 6 words. Answer with nothing else.";
+  const prefix = `From ${utf8Prefix(sender, 300)}:\n${utf8Prefix(text, 2000)}\n\n`;
+  const names = rows.map(row => row.name ?? 'New topic');
+  const format = (messageBytes: number, nameBytes: number) => prefix + rows.map((row, index) =>
+    [`${index + 1}. ${utf8Prefix(names[index], nameBytes)}`, ...row.messages.map(message => `${message.role}: ${utf8Prefix(message.text, messageBytes)}`)].join('\n')).join('\n\n')
+    + (peer?.groups.map(group => `\n\nEarlier messages ${group.direction} ${utf8Prefix(peer.name, 300)}:` + group.entries.map(entry =>
+      `\n${entry.number === undefined ? '' : `${entry.number}. `}${utf8Prefix(entry.topic, nameBytes)}: ${utf8Prefix(entry.text, 150).replace(/[\r\n]/g, ' ')}`).join('')).join('') ?? '');
+  const limit = 16 * 1024, size = (value: string) => Buffer.byteLength(value);
+  let content = format(300, Infinity);
+  if (size(content) > limit) {
+    const fixed = size(format(0, Infinity));
+    const messages = rows.reduce((count, row) => count + row.messages.length, 0);
+    content = fixed <= limit ? format(Math.floor((limit - fixed) / messages), Infinity)
+      : format(0, Math.floor((limit - size(format(0, 0))) / (rows.length + (peer?.groups.reduce((count, group) => count + group.entries.length, 0) ?? 0))));
+  }
   const reply = (await completeSmall(small, { systemPrompt, messages: [{ role: 'user', content, timestamp: Date.now() }] }, signal, deadlineMs)).trim();
   signal.throwIfAborted();
   const index = answerIndex(reply, rows.length);
