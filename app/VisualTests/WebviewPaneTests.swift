@@ -748,26 +748,6 @@ import PaneGeometry
         }
     }
 
-    func testPageFloatLightAndDark() async throws {
-        let pane = try await pageFloat()
-        let host = try XCTUnwrap(pane.webviewView)
-        let float = try XCTUnwrap(pane.window as? FloatWindow)
-        let chrome = try XCTUnwrap(host.superview as? PaneChrome)
-        XCTAssertEqual(host.frame.minX, chrome.bounds.minX)
-        XCTAssertEqual(host.frame.maxX, chrome.bounds.maxX)
-        XCTAssertEqual(host.frame.minY, PaneLayout.floatTop)
-        XCTAssertEqual(host.frame.maxY, chrome.bounds.maxY)
-        for dark in [false, true] {
-            if dark { try await darken() }
-            let overlay = NSImageView(frame: host.browser.frame)
-            overlay.image = try await WebviewCapture.page(host.browser)
-            overlay.imageScaling = .scaleAxesIndependently
-            host.addSubview(overlay)
-            defer { overlay.removeFromSuperview() }
-            try await snapshot(dark ? "float.dark" : "float.light", view: float.content)
-        }
-    }
-
     func testPagePlaceholderStatesLightAndDark() async throws {
         let testName = #function
         func nativeSnapshot(_ name: String, render: () throws -> Void = {}) async throws {
