@@ -19,8 +19,12 @@ class OwnerWindow: NSWindow {
         else { super.performDrag(with: event) }
     }
     #endif
-    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { ImagePreview.shared.ready }
-    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { ImagePreview.shared.begin(panel) }
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        MainActor.assumeIsolated { ImagePreview.shared.ready }
+    }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated { ImagePreview.shared.begin(panel) }
+    }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {}
 
     var allowsPaneInput: Bool {
@@ -568,7 +572,9 @@ private class AlertEscape: NSView {
         let scheme = url?.scheme?.lowercased()
         let fileHost = url?.host ?? ""
         var hostname = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN))
-        let ownHost = gethostname(&hostname, hostname.count) == 0 ? String(cString: hostname) : nil
+        let ownHost = gethostname(&hostname, hostname.count) == 0
+            ? String(decoding: hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            : nil
         let localFile = host == .local && scheme == "file" && url?.path.hasPrefix("/") == true
             && url?.user == nil && url?.password == nil && url?.port == nil
             && (fileHost.isEmpty || fileHost == "localhost" || fileHost == ownHost)

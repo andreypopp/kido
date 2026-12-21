@@ -473,7 +473,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         var installedSurface: IOSurfaceRef? {
             for layer in [backing.layer].compactMap({ $0 }) + (backing.layer?.sublayers ?? []) {
                 guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { continue }
-                return contents as! IOSurfaceRef
+                return (contents as! IOSurfaceRef)
             }
             return nil
         }
@@ -1151,7 +1151,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             alert.accessoryView = scroll
             paste = (alert, state)
             alert.beginSheetModal(for: window) { [weak self, weak paneView] response in
-                guard let self, let paneView, let paste, paste.alert === alert else { return }
+                guard let self, paneView != nil, let paste, paste.alert === alert else { return }
                 self.paste = nil
                 complete(paste.state, response == .alertFirstButtonReturn ? text : "")
             }
@@ -1776,13 +1776,13 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 case 0x7B: !event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
                 default: false
                 }
-                if replay { keyAction(action, event: event, translationMods: translationEvent.modifierFlags) }
+                if replay { _ = keyAction(action, event: event, translationMods: translationEvent.modifierFlags) }
             } else if !accumulated.isEmpty {
                 for text in accumulated where !PaneView.isComposingControl(text, composing: composing) {
-                    keyAction(action, event: event, translationMods: translationEvent.modifierFlags, text: text)
+                    _ = keyAction(action, event: event, translationMods: translationEvent.modifierFlags, text: text)
                 }
             } else if !PaneView.isComposingControl(event.characters, composing: composing) {
-                keyAction(
+                _ = keyAction(
                     action,
                     event: event,
                     translationMods: translationEvent.modifierFlags,
@@ -1800,7 +1800,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             paneView.visualKeyUps += 1
             #endif
             guard copyMode == nil else { return }
-            keyAction(GHOSTTY_ACTION_RELEASE, event: event)
+            _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
         }
 
         func flagsChanged(paneView: PaneView, with event: NSEvent) {
@@ -1823,7 +1823,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             guard !hasMarkedText(), copyMode == nil else { return }
             let held = PaneView.mods(event.modifierFlags).rawValue & mod.rawValue != 0
             let sidePressed = rightMask.map { event.modifierFlags.rawValue & UInt($0) != 0 } ?? true
-            keyAction(held && sidePressed ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE, event: event)
+            _ = keyAction(held && sidePressed ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE, event: event)
         }
 
         func bindingFlags(paneView: PaneView, _ event: NSEvent, mods: NSEvent.ModifierFlags) -> ghostty_binding_flags_e? {

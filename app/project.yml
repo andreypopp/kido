@@ -82,6 +82,7 @@ targets:
         CURRENT_PROJECT_VERSION: "0.1.0"
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_CFBundleDisplayName: Kido
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
         SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/App/Shm.h"
       configs:
         Debug:

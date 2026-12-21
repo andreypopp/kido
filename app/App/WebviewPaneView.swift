@@ -226,17 +226,21 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         wantsLayer = true
         browser.navigationDelegate = self
         locationObservation = browser.observe(\.url, options: [.new]) { [weak self] _, _ in
-            guard let self, !stopped else { return }
-            if case .loaded(_, .finished) = document { reportShownRecord() }
-            guard locationReport == nil, case .page? = self.pane?.paneContent else { return }
-            let report = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                locationReport = nil
-                guard !stopped, let pane = self.pane, allowed(browser.url), let url = browser.url else { return }
-                try? self.client?.page(pane: pane.pane, url: url)
+            MainActor.assumeIsolated {
+                guard let self, !self.stopped else { return }
+                if case .loaded(_, .finished) = self.document { self.reportShownRecord() }
+                guard self.locationReport == nil, case .page? = self.pane?.paneContent else { return }
+                let report = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.locationReport = nil
+                        guard !self.stopped, let pane = self.pane, self.allowed(self.browser.url), let url = self.browser.url else { return }
+                        try? self.client?.page(pane: pane.pane, url: url)
+                    }
+                }
+                self.locationReport = report
+                DispatchQueue.main.async(execute: report)
             }
-            locationReport = report
-            DispatchQueue.main.async(execute: report)
         }
         browser.uiDelegate = self
         browser.allowsLinkPreview = false

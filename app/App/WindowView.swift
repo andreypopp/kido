@@ -879,7 +879,7 @@ final class WindowView: NSView {
 
     private func floatBecameKey(_ id: PaneID) {
         guard let entry = displayed(id), let host = floatWindows[id] else { return }
-        if PaneView.owner(host.firstResponder) == nil { host.makeFirstResponder(entry.view.inputResponder) }
+        if PaneView.owner(host.firstResponder) == nil { _ = host.makeFirstResponder(entry.view.inputResponder) }
         session?.selectPane(entry.view.pane)
         updateFocusTreatment()
     }

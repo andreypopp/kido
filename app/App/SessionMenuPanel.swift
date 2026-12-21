@@ -17,7 +17,7 @@ final class SessionMenuPanel: NSPanel {
         let textX: CGFloat
         let visible: NSRect
         let contentHeight: CGFloat
-        init?(title: Sidebar.SessionTitleButton, contentHeight: CGFloat) {
+        @MainActor init?(title: Sidebar.SessionTitleButton, contentHeight: CGFloat) {
             guard let host = title.window, let visible = host.screen?.visibleFrame else { return nil }
             bandBottom = host.frame.maxY - 44
             textX = host.convertToScreen(title.convert(NSRect(origin: title.textOrigin, size: .zero), to: nil)).minX

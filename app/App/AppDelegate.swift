@@ -581,7 +581,7 @@ import SidebarFeed
         case (.open, .newWindow), (.open, .newAgent):
             guard connection.validates(target) else { return }
             routeSession(.init(instance: target.instance, session: target.session, newWindow: action == .newAgent ? .agent : .shell), connection: connection, in: owner)
-        case (.closed, .reconnect), (.closed, .openWindow), (.closed, .rename), (.closed, .newWindow), (.closed, .newAgent): break
+        case (.closed, .reconnect), (.closed, .rename), (.closed, .newWindow), (.closed, .newAgent): break
         }
     }
 

@@ -1,7 +1,7 @@
 import AppKit
 import KoModel
 
-func miniSpinner() -> NSProgressIndicator {
+@MainActor func miniSpinner() -> NSProgressIndicator {
     let spinner = NSProgressIndicator()
     spinner.style = .spinning
     spinner.controlSize = .mini

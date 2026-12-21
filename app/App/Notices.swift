@@ -304,7 +304,9 @@ final class NoticesWindow: NSWindow {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.2
                     card.animator().alphaValue = 0
-                } completionHandler: { card.removeFromSuperview() }
+                } completionHandler: {
+                    MainActor.assumeIsolated { card.removeFromSuperview() }
+                }
             } else { card.removeFromSuperview() }
         }
         needsLayout = true
