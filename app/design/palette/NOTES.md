@@ -102,8 +102,8 @@ Root empty, root filtered "mwatch", root filtered "ren" (commands), no match, co
 An action that starts a new koa, beside New Window, which starts a
 shell.
 
-- **Where.** File > New Agent, ⇧⌘N, directly under New Window (⌘T);
-  ⇧⌘N is free in the app. The palette: the row "New Agent" with the
+- **Where.** File > New Agent, with no key (⇧⌘N belongs to koa's
+  page), directly under New Window (⌘T). The palette: the row "New Agent" with the
   detail "in session <name>", right after the "New Window" row, the
   same inline rows, found by the same query. The sidebar's session
   plus and the tab strip's plus keep their meaning (a shell window);

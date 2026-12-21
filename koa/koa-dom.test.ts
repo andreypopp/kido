@@ -2102,6 +2102,46 @@ test('Control Tab cycles live topics and new topic without opening or focusing t
   press();assert.equal(evaluate('activeTopic()'),undefined);press();assert.equal(evaluate('activeTopic()'),A);
   press(true);assert.equal(evaluate('activeTopic()'),undefined);press(true);assert.equal(evaluate('activeTopic()'),B);assert.equal(evaluate('editor.hasFocus()'),true);
 });
+test('Command-Shift-N goes to the new-topic composer from every view, keeps drafts and respects the guards', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`for(const record of records)apply(record);renderDirty();editor.focus();editor.setText('Alpha draft')`);
+  const press = (event: Record<string, unknown> = {}) => {
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key: 'N', code: 'KeyN', metaKey: true, shiftKey: true, target: app.context.document.activeElement, preventDefault() { prevented = true; }, ...event });
+    evaluate('renderDirty()');
+    return prevented;
+  };
+  const inNewTopic = () => evaluate("state.view.type==='root'&&allTopics()&&bottomEditor.hasFocus()&&!topicWalking");
+  assert.equal(press({ key: 'n', shiftKey: false, ctrlKey: true, metaKey: false }), false, 'Control-N stays the editor line move');
+  assert.equal(evaluate('activeTopic()'), A);
+  for (const modifiers of [{ ctrlKey: true }, { altKey: true }, { shiftKey: false }, { isComposing: true }, { key: 'j', code: 'KeyN' }]) {
+    assert.equal(press(modifiers), false); assert.equal(evaluate('activeTopic()'), A);
+  }
+  assert.equal(press(), true); assert.equal(inNewTopic(), true);
+  assert.equal(evaluate('editor.text()'), '', 'the new-topic composer shows its own draft');
+  evaluate("editor.setText('New draft');showTopic(A)"); assert.equal(evaluate('editor.text()'), 'Alpha draft');
+  assert.equal(press({ key: 'Т' }), true, 'a non-ASCII layout matches by code'); assert.equal(evaluate('editor.text()'), 'New draft');
+  evaluate("document.body.focus();window.mode=JSON.stringify(transcript.scroll.mode);window.shows=0;const show=topics.show;topics.show=(...args)=>{window.shows++;return show(...args)}");
+  assert.equal(press(), true); assert.equal(inNewTopic(), true);
+  assert.equal(evaluate('window.shows===0&&JSON.stringify(transcript.scroll.mode)===window.mode'), true, 'an Inbox already shown only takes the focus');
+  evaluate("fieldHost.focus()"); assert.equal(evaluate('mainMarked()'), true);
+  assert.equal(press(), true); assert.equal(inNewTopic(), true); assert.equal(evaluate('mainMarked()'), false, 'the main mark goes');
+  evaluate("element('items').focus()"); assert.equal(evaluate('rowsActive()'), true);
+  assert.equal(press(), true); assert.equal(inNewTopic(), true); assert.equal(evaluate('rowMode()'), false, 'the rows give the focus back');
+  evaluate("showTopic(A);renderDirty();element('items').focus()"); assert.equal(press(), true); assert.equal(inNewTopic(), true);
+  evaluate(`showTopic(A);{const [root]=records;const {topics:_t,merged:_m,...common}=root;viewTo('agent');applyState({...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}})}`);
+  assert.equal(evaluate('state.view.type'), 'subagent');
+  assert.equal(press(), true); assert.equal(inNewTopic(), true);
+  evaluate(`showTopic(A);{const [root]=records;const {topics:_t,merged:_m,...common}=root;applyState({...common,view:{id:'job',type:'job',record:'job-record',path:root.view.path,job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}})}document.body.focus()`);
+  assert.equal(evaluate('state.view.type'), 'job');
+  assert.equal(press(), true); assert.equal(inNewTopic(), true);
+  for (const [guard, undo] of [["state={...state,dialogs:[{id:'q',method:'confirm',title:'Go?'}]}", 'state={...state,dialogs:[]}'], ["pickerModel={kind:'thinking',choices:[],current:[],anchor:{left:0,top:0,bottom:0},search:''}", 'pickerModel=undefined'], ["sessionPicker='list'", "sessionPicker='closed'"], ["state={...state,edit:{editor:'nano',pane:'p'}}", 'state={...state,edit:undefined}'], ["document.body.append(node('div',undefined,'lightbox'))", "document.querySelector('.lightbox').remove()"]]) {
+    evaluate(`showTopic(A);${guard}`);
+    assert.equal(press(), true); assert.equal(evaluate('activeTopic()'), A, guard);
+    evaluate(undo);
+  }
+});
 test('topic drops cannot insert text in the composer but external text can', async () => {
   const app = await page({scroll:{positions:[]},topics: [[session, { type: 'topic', topic: A }]]}, 'raw'), evaluate = app.repl();
   Object.assign(app.context, {records: idleTopicRecords()});

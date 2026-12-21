@@ -43,8 +43,7 @@ import XCTest
         let agent = file.items[file.index(of: window) + 1]
         XCTAssertEqual(agent.title, "New Agent")
         XCTAssertEqual(agent.action, #selector(PaneView.runCommand(_:)))
-        XCTAssertEqual(agent.keyEquivalent, "N")
-        XCTAssertEqual(agent.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(agent.keyEquivalent, "", "Command-Shift-N belongs to the focused koa page")
         guard case .newWindow(.agent) = agent.representedObject as? PaneCommand else { return XCTFail("New Agent must make an agent window") }
         guard case .newWindow(.shell) = window.representedObject as? PaneCommand else { return XCTFail("New Window must make a shell window") }
     }

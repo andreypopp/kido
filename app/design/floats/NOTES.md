@@ -499,7 +499,7 @@ the Option drag, and the sidebar without the float's row.
   the item is grey and its key does nothing, neither in the main
   window nor in the float's program:
   - Kido: Hide Kido, Quit Kido (⌘Q): app-wide.
-  - File: New Session (⌘N), New Window (⌘T), New Agent (⇧⌘N):
+  - File: New Session (⌘N), New Window (⌘T), New Agent (no key):
     app-wide, as today: the new session or window is made on the
     float's server, shown in the main window, which becomes key.
     Close Window: disabled (it would close a window the user does

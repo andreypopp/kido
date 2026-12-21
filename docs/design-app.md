@@ -3413,7 +3413,7 @@ new session). The
 source pane is the pane that this client selected when the session's
 current window is the client's, else that window's `focus`: another
 client can move the document's focus. File → New Agent
-(Shift-Command-N) and an Option-click on the plus make the same
+(no key: Shift-Command-N belongs to koa's page, user decision) and an Option-click on the plus make the same
 window with `koa` in place of the shell (`NewPaneProgram` in
 `app/App/Ko/LayoutEditor.swift`); the button looks the same. The
 request's command is the typed `koa` command with a new session and

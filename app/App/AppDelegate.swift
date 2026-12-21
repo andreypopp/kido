@@ -954,7 +954,7 @@ import SidebarFeed
         let file = NSMenu(title: "File")
         let newWindow = item("New Window", #selector(PaneView.runCommand(_:)), "t", .command)
         newWindow.representedObject = PaneCommand.newWindow(.shell)
-        let newAgent = item("New Agent", #selector(PaneView.runCommand(_:)), "N", .command)
+        let newAgent = item("New Agent", #selector(PaneView.runCommand(_:)), "", [])
         newAgent.representedObject = PaneCommand.newWindow(.agent)
         file.items = [item("New Session", #selector(newSession), "n", .command), newWindow, newAgent,
                       item("Close Window", #selector(closeWindow), "", []), .separator(),

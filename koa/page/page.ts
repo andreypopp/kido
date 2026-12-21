@@ -2116,6 +2116,11 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
   }
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) void stop(); return; }
+  if (event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && !event.isComposing && (event.key.toLowerCase() === 'n' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyN')) {
+    event.preventDefault();
+    if (widgetRoot && !state.dialogs.length && !pickerModel && sessionPicker === 'closed' && !editing() && !document.querySelector('.lightbox')) { if (allTopics()) returnToComposer(); else showTopic('all'); }
+    return;
+  }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
   }

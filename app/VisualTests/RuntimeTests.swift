@@ -151,7 +151,7 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
             let found = palette.shown.map(\.entry)
             let newWindow = try XCTUnwrap(found.firstIndex { $0.title == "New Window" })
             XCTAssertEqual(found[newWindow + 1].title, "New Agent", "the query that finds New Window finds New Agent right after it")
-            XCTAssertEqual(found[newWindow + 1].shortcut, "⇧⌘N")
+            XCTAssertEqual(found[newWindow + 1].shortcut, "")
             image("palette-new")
             palette.field.stringValue = ""
             palette.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))

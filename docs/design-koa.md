@@ -2216,8 +2216,8 @@ it is the dock or the Inbox's first row, not a row of the list.
   case, which is WebKit's signal to enable the Copy menu item, so
   Kido.app's Copy needs no app change. A marked composer has no
   quote or copy.
-- Option-Up, Control-C, Control-G and Control-Tab act as in the
-  composer. Tab goes to the widget.
+- Option-Up, Control-C, Control-G, Control-Tab and Command-Shift-N
+  act as in the composer. Tab goes to the widget.
 
 The keys of the controls inside a row (links, paths, code copy,
 reply options, thumbnails, "show more") stay pointer keys.
@@ -3565,7 +3565,14 @@ today. Control-Tab and
 Control-Shift-Tab walk the Inbox and the live topics in the order
 that the list shows, from the bottom composer, a reply field or a
 mark; the focus goes to the bottom composer of the destination. A
-walk skips archived topics and wraps. koa gives the focus back to
+walk skips archived topics and wraps. Command-Shift-N goes from any
+view, also a subagent's or a job's, to the Inbox, the destination of
+the walk's "+ new topic" stop, and focuses its composer; on the
+Inbox it only focuses. Control-N stays the composer's line move.
+The key does nothing while a dialog, a lightbox, the model picker,
+the session picker or the Control-G editor is open. Kido.app's New Agent has no
+key, so the key reaches the page; a plain browser keeps it (user
+decision). koa gives the focus back to
 the composer after a pointer action of the widget and after a show.
 
 The list is a listbox with `aria-activedescendant`, and Tab reaches
