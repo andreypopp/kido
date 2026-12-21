@@ -224,15 +224,14 @@ import PaneGeometry
         let toy = try WebviewToy(path: directory.appendingPathComponent("records.sock").path)
         try await toy.start()
         defer { toy.stop() }
-        let config = directory.appendingPathComponent("all.yaml")
-        try "app: {sidebar: {sessions: all}}\n".write(to: config, atomically: true, encoding: .utf8)
-        try loadRuntime(configFile: config.path)
+        try loadRuntime()
         _ = try await KoServer.launch(dir: directory.path)
         let tree = recordPane(toy, initial: "")
         try await koPut(directory.path, #"[{"name":"a","windows":[{"name":"a","tree":\#(tree)}]},{"name":"b","windows":[{"name":"b","tree":\#(tree)}]}]"#)
         let app = AppDelegate(runtime: runtime)
         let source = try XCTUnwrap(app.open(.local, start: false))
         defer { app.owners.forEach { $0.close() } }
+        source.sidebar.list.chooseFilter(.all)
         source.connection.testServerDir = directory.path
         source.start()
         try await wait("the first owner and directory are ready") {

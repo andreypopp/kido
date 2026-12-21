@@ -286,7 +286,7 @@ final class SidebarCell: NSTableCellView {
         let numberFont = metrics.code
         if case .first(let number) = row.placement {
             let width = ("\(number)" as NSString).size(withAttributes: [.font: numberFont]).width
-            g.number = NSRect(x: 12 + metrics.numberColumn - width, y: y + metrics.regular.ascender - numberFont.ascender, width: width, height: metrics.titleLine)
+            g.number = NSRect(x: metrics.numberRight - width, y: y + metrics.regular.ascender - numberFont.ascender, width: width, height: metrics.titleLine)
         }
         g.second = NSRect(x: leading, y: y + metrics.titleLine, width: max(0, bounds.width - 10 - leading), height: metrics.detailLine)
         return g
@@ -405,10 +405,7 @@ final class SidebarCell: NSTableCellView {
                 NSRect(x: 0, y: gap, width: 3, height: g.content.height).fill()
             }
             if selected {
-                theme.accent.setStroke()
-                let outline = NSBezierPath(rect: g.content.insetBy(dx: 0.5, dy: 0.5))
-                outline.lineWidth = 1
-                outline.stroke()
+                Chrome.strokeSelection(g.content, color: theme.accent)
             }
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail

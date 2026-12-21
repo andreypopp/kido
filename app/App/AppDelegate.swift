@@ -7,6 +7,14 @@ import PaneGeometry
 import SidebarFeed
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
+    private let preferences: UserDefaults?
+    private(set) var sidebarFilter: SidebarFilter {
+        didSet {
+            guard sidebarFilter != oldValue else { return }
+            sidebarFilter.save(to: preferences)
+            for owner in owners where owner.alive { owner.sidebar.filter = sidebarFilter }
+        }
+    }
     private var runtime: GhosttyRuntime?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private(set) var owners: [WindowOwner] = []
@@ -39,6 +47,8 @@ import SidebarFeed
 
     override init() {
         routes = WindowRoutes()
+        preferences = .standard
+        sidebarFilter = SidebarFilter(preferences: preferences)
         super.init()
         observeRecentHosts()
     }
@@ -69,7 +79,9 @@ import SidebarFeed
     #if KIDO_VISUAL
     var testConfigureConnection: (Connection) -> Void = { _ in }
     var testStopAlert: ((NSAlert) -> NSApplication.ModalResponse)?
-    init(runtime: GhosttyRuntime? = nil, routes: WindowRoutes = WindowRoutes(), identities: IdentityStore? = nil) {
+    init(runtime: GhosttyRuntime? = nil, routes: WindowRoutes = WindowRoutes(), identities: IdentityStore? = nil, preferences: UserDefaults? = nil) {
+        self.preferences = preferences
+        sidebarFilter = SidebarFilter(preferences: preferences)
         self.runtime = runtime
         self.routes = routes
         if let identities { self.identities = identities }
@@ -320,12 +332,12 @@ import SidebarFeed
             owner.selectInitially(.init(instance: ServerInstance(model.instance), session: first.id))
         }
         owners.append(owner)
-        owner.sidebarContents = { [weak self, weak owner] current in
-            guard let self, let owner else { return .current(current) }
-            guard owner.sidebar.sessions == .all else { return .current(current) }
+        owner.sidebarContents = { [weak self] owner in
+            guard let self, sidebarFilter.grouped else { return .current(owner.currentSidebarContent) }
             refreshSidebars()
             return nil
         }
+        owner.sidebar.filter = sidebarFilter
         owner.sidebar.sessionMenuIsOpen = { [weak self, weak owner] in self?.sessionMenuFocus?.owner === owner }
         owner.sidebar.showSessionMenu = { [weak self, weak owner] in if let owner { self?.showSessionMenu(in: owner) } }
         owner.sidebar.sessionPresentationChanged = { [weak self, weak owner] in if self?.sessionMenuFocus?.owner === owner { self?.closeSessionMenu(.moved) } }
@@ -333,6 +345,7 @@ import SidebarFeed
             guard let self, let owner, let snapshot = owner.snapshot, let session = owner.navigation.session else { return nil }
             return sessionContextMenu(.init(place: owner.connection.id, instance: snapshot.serverInstance, session: session), in: owner)
         }
+        owner.sidebar.list.chooseFilter = { [weak self] in self?.sidebarFilter = $0 }
         owner.sidebar.list.activateDestination = { [weak self, weak owner] destination, focus in if let owner { self?.activateSession(destination, in: owner, focus: focus) } }
         owner.sidebar.list.locationAction = { [weak self, weak owner] action in if let owner { self?.locationAction(action, in: owner) } }
         owner.sidebar.list.locationMenu = { [weak self, weak owner] content in
@@ -416,6 +429,7 @@ import SidebarFeed
                 .init(id: connection.id, place: place, directory: connection.model.map { .init(instance: ServerInstance($0.instance), sessions: snapshot?.sessions ?? sessionNodes(model: $0)) }, state: connection.sessionPresentation)
             }
         }
+        enum Scope { case all, locations(Set<UUID>) }
         let places: [Place]
         let recent: [RecentLocation]
         let targets: [String: SessionMenuRow.Target]
@@ -441,7 +455,11 @@ import SidebarFeed
         }
     }
 
-    private func sessionPresentation() -> SessionPresentation {
+    private func sessionPresentation(_ scope: SessionPresentation.Scope = .all) -> SessionPresentation {
+        let connections = switch scope {
+        case .all: self.connections
+        case .locations(let ids): self.connections.filter { ids.contains($0.id) }
+        }
         let places = (connections.filter { $0.host == .local } + connections.filter { $0.host != .local && !$0.isHostAttempt }).map { connection -> SessionPresentation.Place in
             let snapshot = connection.model.flatMap { Snapshot(model: $0) }
             return .init(connection: connection, snapshot: snapshot, projection: PaneProjection(snapshot),
@@ -451,6 +469,7 @@ import SidebarFeed
             guard let snapshot = owner.snapshot, let session = owner.navigation.session else { return nil }
             return (owner.ownerID, .init(place: owner.connection.id, instance: snapshot.serverInstance, session: session))
         })
+        guard case .all = scope else { return .init(places: places, recent: [], targets: targets) }
         let recentHosts = routes.recent.entries.map(\.host)
         let recent = recentHosts.compactMap { host -> RecentLocation? in
             let connection = connections.first { $0.host == host }
@@ -468,24 +487,30 @@ import SidebarFeed
     }
     private var sidebarRefreshQueued = false
     private func refreshSidebars() {
-        guard !sidebarRefreshQueued, owners.contains(where: { $0.alive && $0.sidebar.sessions == .all }) else { return }
+        guard sidebarFilter.grouped, !sidebarRefreshQueued, owners.contains(where: \.alive) else { return }
         sidebarRefreshQueued = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             sidebarRefreshQueued = false
-            let owners = owners.filter { $0.alive && $0.sidebar.sessions == .all }
+            guard sidebarFilter.grouped else { return }
+            let owners = owners.filter(\.alive)
             guard !owners.isEmpty else { return }
-            let presentation = sessionPresentation()
-            for owner in owners {
-                owner.sidebar.list.show(sidebarContent(for: owner, current: owner.currentSidebarContent, presentation: presentation))
-            }
+            let presentation = sidebarFilter == .location ? sessionPresentation(.locations(Set(owners.map { $0.connection.id }))) : sessionPresentation()
+            for owner in owners { owner.sidebar.list.show(sidebarContent(for: owner, presentation: presentation)) }
         }
     }
 
-    private func sidebarContent(for owner: WindowOwner, current: SidebarContent.Current, presentation: SessionPresentation) -> SidebarContent {
-        guard owner.sidebar.sessions == .all else { return .current(current) }
+    private func sidebarContent(for owner: WindowOwner, presentation: SessionPresentation) -> SidebarContent {
+        let current = owner.currentSidebarContent
+        let places: [SessionPresentation.Place]
+        let recent: [RecentLocation]
+        switch sidebarFilter {
+        case .session: return .current(current)
+        case .location: (places, recent) = (presentation.places.filter { $0.connection.id == owner.connection.id }, [])
+        case .all: (places, recent) = (presentation.places, presentation.recent)
+        }
         let elsewhere = presentation.elsewhere(owner)
-        let sections = presentation.places.map { place -> SidebarSection in
+        let sections = places.map { place -> SidebarSection in
             let connection = place.connection
             let header = LocationHeader(host: connection.host, connection: connection.id, name: connection.host.label, state: connection.model == nil && connection.sessionPresentation == .ready ? .recovering : connection.sessionPresentation)
             guard let directory = place.snapshot else { return connection.host == .local ? .local(connection.id, header.state, []) : .location(header, []) }
@@ -512,7 +537,7 @@ import SidebarFeed
             }
             return connection.host == .local ? .local(connection.id, header.state, sessions) : .location(header, sessions)
         }
-        return .all(sections + presentation.recent.map { .recent($0) })
+        return .sections(sections + recent.map(SidebarSection.recent))
     }
 
     private func closeSidebarPane(_ target: SessionMenuRow.Target, _ row: SidebarRow, in owner: WindowOwner, force: Bool) {
@@ -914,6 +939,8 @@ import SidebarFeed
             item("Hide Sidebar", #selector(Sidebar.toggleSidebar(_:)), "S", [.command, .shift]),
             item("Focus Sidebar", #selector(Sidebar.focusSidebar(_:)), "s", .command),
             .separator(),
+        ] + sidebarFilter.menuItems(target: self, action: #selector(chooseSidebarFilter(_:))) + [
+            .separator(),
             item("Command Palette…", #selector(togglePalette), "p", .command),
             item("Theme…", #selector(showThemes), "", []),
         ]
@@ -1140,7 +1167,14 @@ import SidebarFeed
         routes.ordinaryOpen(cause: .newSession)
     }
 
+    @objc func chooseSidebarFilter(_ item: NSMenuItem) {
+        if let filter = item.representedObject as? SidebarFilter { sidebarFilter = filter }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(chooseSidebarFilter(_:)) {
+            item.state = (item.representedObject as? SidebarFilter) == sidebarFilter ? .on : .off
+        }
         guard CommandScope(item).isAvailable else { return false }
         return item.action != #selector(closeWindow) || (paletteFocus?.owner ?? current) != nil
     }

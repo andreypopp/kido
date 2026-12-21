@@ -311,12 +311,14 @@ The terminal client draws the list as session headers and pane rows
 in that order. Kido.app shows one session at a time, the session of
 its shown window, as window blocks of pane rows with indented, folded
 record rows, and picks the session from its title bar (design-app.md,
-"Sidebar"); its all-sessions mode lists every session (design-app.md,
-"All sessions").
+"Sidebar"); a filter at its foot also lists the sessions of the
+current location or of every location (design-app.md, "The list
+filter").
 
 Below the tree, pinned to the bottom of the sidebar, both clients
 list the runtimes of the configuration and of the current session
-(design-runtimes.md, "Clients"). In the terminal client they are the
+(design-runtimes.md, "Clients"); Kido.app only in its current-session
+filter, above the filter control. In the terminal client they are the
 last rows of the column, after one empty row, and they are read-only: a faint header with the count of up
 runtimes, then each name with its state at the right, a failed state
 in red. They have no colour, actions or selection, so the client stays

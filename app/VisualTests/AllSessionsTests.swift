@@ -13,12 +13,10 @@ import XCTest
         defer { WorkingDots.visualReduceMotion = motion }
         let board = NSPasteboard(name: .init("all-session-visual-" + UUID().uuidString))
         defer { board.releaseGlobally() }
-        let directory = try koServerDir()
-        let config = directory + "/config.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board))
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
+        owner.sidebar.filter = .all
         owner.window.setContentSize(NSSize(width: 940, height: state == .locations || state == .remoteSelected ? 780 : 720))
         owner.sidebar.isCollapsed = false
         owner.sidebar.splitView.setPosition(300, ofDividerAt: 0)
@@ -101,8 +99,8 @@ import XCTest
             if state != .empty { groups.append(.recent(recent)) }
             if state != .flatRecentHover { groups.append(.recent(.init(host: .remote("ahrefs-devbox-uk"), name: "ahrefs-devbox-uk", state: .idle))) }
         }
-        owner.sidebarContents = { _ in .all(groups) }
-        list.show(.all(groups))
+        owner.sidebarContents = { _ in .sections(groups) }
+        list.show(.sections(groups))
         if [.connecting, .failed].contains(state) { for section in remoteSections { list.toggleSession(section.target) } }
         if [.flatPane, .flatHeadHover].contains(state) { for section in sections.dropFirst() { list.toggleSession(section.target) } }
         if state == .locations || state == .remoteSelected, let website = sections.first(where: { $0.name == "website" }) { list.toggleSession(website.target) }
@@ -151,6 +149,273 @@ import XCTest
             }
         }
     }
+    func testFilterControlStates() async throws {
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let app = AppDelegate(runtime: runtime)
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        defer { owner.close() }
+        let sidebar = owner.sidebar
+        let list = sidebar.list
+        let filter = list.visualFilterControl
+        sidebar.isCollapsed = false
+        owner.window.setContentSize(NSSize(width: 940, height: 560))
+        sidebar.splitView.setPosition(256, ofDividerAt: 0)
+
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        let local = owner.connection.id, remote = UUID()
+        let nodes = (1...35).map { fixtureNode(UInt32($0), "Terminal \($0)", shellLifecycle()) }
+        let snapshot = fixtureSnapshot(window: 1, pane: 1, [("work", nodes)])
+        let target = SessionMenuRow.Target(place: local, instance: snapshot.serverInstance, session: snapshot.client.session)
+        let scope = try XCTUnwrap(fixtureScope(snapshot))
+        let current = SidebarContent.Current(target: target, snapshot: snapshot, scope: scope, projection: PaneProjection(snapshot))
+        let terminal = NSTextView()
+        sidebar.focusTerminal = { [weak owner] in owner?.window.makeFirstResponder(terminal) }
+        sidebar.content.addSubview(terminal)
+        let section = SessionSection(target: target, name: "work", place: .local, presence: .selected, snapshot: snapshot, scope: scope, projection: PaneProjection(snapshot))
+        let remoteTarget = SessionMenuRow.Target(place: remote, instance: snapshot.serverInstance, session: target.session)
+        let remoteSection = SessionSection(target: remoteTarget, name: "build", place: .remote("devbox"), content: .closed)
+        let localPreview = fixtureSnapshot(window: 1, pane: 1, [("work", [
+            fixtureNode(1, "review", piLifecycle(), mark: .running),
+            fixtureNode(2, "Terminal", shellLifecycle()),
+        ])])
+        let previewSection = SessionSection(target: target, name: "work", place: .local, presence: .selected, snapshot: localPreview,
+                                            scope: try XCTUnwrap(fixtureScope(localPreview)), projection: PaneProjection(localPreview))
+        let notes = SessionSection(target: .init(place: local, instance: snapshot.serverInstance, session: SessionID(number: 7)), name: "notes", place: .local, content: .closed)
+        let remotePreview = fixtureSnapshot(window: 1, pane: 1, [("build", [
+            fixtureNode(1, "make test", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make test", startedAt: fixtureSince))))), mark: .running),
+            fixtureNode(2, "Terminal", shellLifecycle()),
+        ])])
+        let remoteBuild = SessionSection(target: remoteTarget, name: "build", place: .remote("devbox"), presence: .selected, snapshot: remotePreview,
+                                         scope: try XCTUnwrap(fixtureScope(remotePreview)), projection: PaneProjection(remotePreview))
+        let remoteDocs = SessionSection(target: .init(place: remote, instance: snapshot.serverInstance, session: SessionID(number: 7)), name: "docs", place: .remote("devbox"), content: .closed)
+        let header = LocationHeader(host: .remote("devbox"), connection: remote, name: "devbox", state: .ready)
+        let recent = RecentLocation(host: .remote("recent"), name: "recent", state: .idle)
+        let localGroup = SidebarSection.local(local, .ready, [section])
+        let remoteGroup = SidebarSection.location(header, [remoteSection])
+        let footer = list.runtimeSection
+        let collapsed = footer.collapsed
+        defer { footer.collapsed = collapsed }
+        footer.rows = [.init(runtime: .init(kind: .ssh, name: "devbox", source: .config, state: .up), panes: 2, stopping: false)]
+        func key(_ code: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil,
+                                                       characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+            owner.window.firstResponder?.keyDown(with: event)
+        }
+        let view = try XCTUnwrap(app.mainMenu().items.first { $0.title == "View" }?.submenu)
+        let show = view.items.filter { $0.action == #selector(AppDelegate.chooseSidebarFilter(_:)) }
+        XCTAssertEqual(show.map(\.title), ["Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows"])
+        XCTAssertTrue(show.allSatisfy { $0.keyEquivalent.isEmpty && $0.target === app })
+        XCTAssertEqual(view.items.firstIndex { $0.action == #selector(AppDelegate.chooseSidebarFilter(_:)) }, 3)
+        let commands = PaletteEntry.commands(view, owner: nil, responder: nil).filter { show.map(\.title).contains($0.title) }
+        XCTAssertEqual(commands.map(\.title), show.map(\.title))
+        XCTAssertEqual(commands.indices.filter { index in commands[..<index].contains { $0.id == commands[index].id } }, [])
+
+        for dark in [false, true] {
+            let color = dark ? "dark" : "light"
+            runtime.previewTheme(dark ? "kido-dark" : "kido-light")
+            runtime.flushTheme()
+            try await drain(runtime)
+            owner.updateAppearance()
+            owner.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            func image(_ state: String) throws {
+                root.layoutSubtreeIfNeeded()
+                list.layoutSubtreeIfNeeded()
+                list.displayIfNeeded()
+                let bitmap = try XCTUnwrap(list.bitmapImageRepForCachingDisplay(in: list.bounds))
+                list.cacheDisplay(in: list.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / list.bounds.width
+                let ys = Int((filter.frame.midY - 6) * scale)..<Int((filter.frame.midY + 6) * scale)
+                let ink = (Int(28 * scale)..<Int(50 * scale)).first { x in
+                    ys.contains { y in
+                        guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                              let paper = bitmap.colorAt(x: Int(28 * scale), y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                        return abs(pixel.brightnessComponent - paper.brightnessComponent) > 0.12
+                    }
+                }
+                XCTAssertEqual(CGFloat(try XCTUnwrap(ink)) / scale, 32.5, accuracy: 0.5)
+                let name = "\(color)-\(state)"
+                checkSnapshot { record in
+                    withSnapshotTesting(record: record ? .all : .never) {
+                        verifySnapshot(of: list, as: .pixels, named: name, testName: "filter-control")
+                    }
+                }
+            }
+            view.performActionForItem(at: 3)
+            list.show(.current(current))
+            footer.collapsed = false
+            try image("session-runtimes-open")
+            XCTAssertEqual(list.bounds.width, 256, accuracy: 0.5)
+            XCTAssertEqual(footer.frame.maxY, filter.frame.minY)
+            XCTAssertEqual(filter.frame.maxY, list.bounds.maxY)
+            footer.collapsed = true
+            try image("session-runtimes-closed")
+            XCTAssertEqual(footer.frame.maxY, filter.frame.minY)
+
+            Sidebar.grantFocus(in: owner.window) { list.focus() }
+            list.table.selectRowIndexes([list.table.numberOfRows - 1], byExtendingSelection: false)
+            try key(125)
+            XCTAssertEqual(footer.selection, .header)
+            try key(125)
+            XCTAssertTrue(owner.window.firstResponder === filter)
+            try key(126)
+            XCTAssertEqual(footer.selection, .header)
+            footer.collapsed = false
+            try key(125)
+            XCTAssertEqual(footer.selection, .runtime(footer.rows[0].runtime.key))
+            try key(125)
+            XCTAssertTrue(owner.window.firstResponder === filter)
+            try key(126)
+            XCTAssertEqual(footer.selection, .runtime(footer.rows[0].runtime.key))
+            try key(125)
+            try image("keyboard")
+            try checkFilterMenuTracking(filter, window: owner.window)
+            XCTAssertTrue(owner.window.firstResponder === filter)
+            XCTAssertEqual(app.sidebarFilter, .session)
+            try key(53)
+            XCTAssertFalse(list.containsFocus)
+
+            list.table.scrollRowToVisible(list.table.numberOfRows - 1)
+            XCTAssertFalse(list.table.visibleRect.intersects(list.table.rect(ofRow: 0)))
+            let targetBefore = list.visualTarget
+            let clientBefore = list.position
+            app.chooseSidebarFilter(show[2])
+            list.show(.sections([localGroup, remoteGroup, .recent(recent)]))
+            XCTAssertEqual(list.visualTarget, targetBefore)
+            XCTAssertEqual(list.position, clientBefore)
+            try image("all")
+            XCTAssertEqual(list.visualRows.first?.focused, true)
+            XCTAssertTrue(list.table.visibleRect.contains(list.table.rect(ofRow: 1)))
+            XCTAssertTrue(footer.isHidden)
+            let scroll = list.visualScroll
+            list.table.scrollRowToVisible(list.table.numberOfRows - 1)
+            let clip = scroll.contentView
+            let endBounds = clip.constrainBoundsRect(NSRect(x: 0, y: list.table.frame.height, width: clip.bounds.width, height: clip.bounds.height))
+            clip.scroll(to: endBounds.origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            let end = list.table.rect(ofRow: list.table.numberOfRows - 1).maxY
+            let lastBottom = list.table.convert(NSPoint(x: 0, y: end), to: list).y
+            XCTAssertEqual(filter.frame.minY - lastBottom, 8, accuracy: 0.5)
+            try image("scroll-end")
+
+            let menu = list.visualFilterMenu()
+            XCTAssertEqual(menu.items.map(\.title), show.map(\.title))
+            XCTAssertEqual(menu.items.map(\.state), [.off, .off, .on])
+            menu.performActionForItem(at: 1)
+            XCTAssertEqual(app.sidebarFilter, .location)
+            for item in show { XCTAssertTrue(app.validateMenuItem(item)) }
+            XCTAssertEqual(show.map(\.state), [.off, .on, .off])
+            await mainQueueFence()
+            list.show(.sections([remoteGroup]))
+            try image("location")
+            XCTAssertEqual(list.table.rows(in: list.table.visibleRect), NSRange(location: 0, length: 2))
+            list.show(.sections([.local(local, .ready, [previewSection, notes])]))
+            XCTAssertEqual(list.visualEntries.last, .newSession(local))
+            try image("location-local")
+            let remotePreviewGroup = SidebarSection.location(header, [remoteBuild, remoteDocs])
+            sidebar.filter = .all
+            list.show(.sections([localGroup, remotePreviewGroup]))
+            list.table.scrollRowToVisible(list.table.numberOfRows - 1)
+            XCTAssertGreaterThan(scroll.contentView.bounds.minY, 500)
+            let remoteClient = list.position
+            sidebar.filter = .location
+            list.show(.sections([remotePreviewGroup]))
+            XCTAssertEqual(list.visualTarget, remoteTarget)
+            XCTAssertEqual(list.position, remoteClient)
+            XCTAssertEqual(list.visualEntries.first?.id, .location(header.host))
+            try image("location-remote")
+            XCTAssertTrue(list.table.visibleRect.contains(list.table.rect(ofRow: 2)))
+            let first = try XCTUnwrap(list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? LocationCell)
+            XCTAssertEqual(first.gap, 0)
+            XCTAssertFalse(first.hasSeparator)
+            let hover = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: filter.convert(NSPoint(x: 30, y: 15), to: nil), modifierFlags: [], timestamp: 0,
+                                                            windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+            filter.mouseEntered(with: hover)
+            try image("hover")
+            filter.mouseExited(with: hover)
+
+            Sidebar.grantFocus(in: owner.window) { list.focus() }
+            let last = list.table.numberOfRows - 1
+            list.table.selectRowIndexes([last], byExtendingSelection: false)
+            try key(125)
+            XCTAssertTrue(owner.window.firstResponder === filter)
+            try key(126)
+            XCTAssertEqual(list.table.selectedRow, last)
+            sidebar.isCollapsed = true
+            sidebar.focusSidebar(nil)
+            XCTAssertTrue(sidebar.isFloating)
+            list.table.keyboardSelection = false
+            try image("floating")
+            XCTAssertFalse((list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? LocationCell)?.hasSeparator ?? true)
+            sidebar.dismissFloating()
+            sidebar.isCollapsed = false
+        }
+    }
+
+    private var filterEscapeEvent: NSEvent?
+    private var trackedMenu: NSMenu?
+    private var escapeTimer: Timer?
+    private var trackingTimedOut = false
+
+    @objc private func filterMenuBegan(_ note: Notification) {
+        guard trackedMenu == nil, let menu = note.object as? NSMenu else { return }
+        trackedMenu = menu
+        let timer = Timer(timeInterval: 0, target: self, selector: #selector(escapeFilterMenu), userInfo: nil, repeats: false)
+        escapeTimer = timer
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    @objc private func escapeFilterMenu() {
+        if let filterEscapeEvent { NSApp.postEvent(filterEscapeEvent, atStart: true) }
+    }
+
+    @objc private func cancelFilterMenu() {
+        trackingTimedOut = true
+        if let trackedMenu { trackedMenu.cancelTracking() }
+        else { escapeFilterMenu() }
+    }
+
+    private func checkFilterMenuTracking(_ control: NSView, window: NSWindow) throws {
+        let policy = NSApp.activationPolicy()
+        let frame = window.frame
+        let appearance = NSApp.appearance
+        let wasActive = NSApp.isActive
+        defer {
+            window.orderOut(nil)
+            if !wasActive { NSApp.deactivate() }
+            window.setFrame(frame, display: false)
+            NSApp.appearance = appearance
+            NSApp.setActivationPolicy(policy)
+        }
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 30, y: screen.visibleFrame.minY + 40))
+        NSApp.appearance = window.appearance
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        let open = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        filterEscapeEvent = event
+        NotificationCenter.default.addObserver(self, selector: #selector(filterMenuBegan(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        let watchdog = Timer(timeInterval: 5, target: self, selector: #selector(cancelFilterMenu), userInfo: nil, repeats: false)
+        RunLoop.main.add(watchdog, forMode: .eventTracking)
+        defer {
+            NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+            watchdog.invalidate()
+            escapeTimer?.invalidate()
+            escapeTimer = nil
+            trackedMenu = nil
+            filterEscapeEvent = nil
+            trackingTimedOut = false
+        }
+        control.keyDown(with: open)
+        XCTAssertTrue(trackedMenu?.items.first?.target === control)
+        XCTAssertFalse(trackingTimedOut, "Escape did not dismiss the menu")
+    }
+
     func testLocationsDefault() async throws { try await render(.locations) }
     func testLocationsHover() async throws { try await render(.hover) }
     func testLocationsConnecting() async throws { try await render(.connecting) }
@@ -179,7 +444,7 @@ import XCTest
                 requests.append($0)
                 return app.locationContextMenu($0, in: owner)
             }
-            list.show(.all([.location(header, []), .recent(recent)]))
+            list.show(.sections([.location(header, []), .recent(recent)]))
             list.layoutSubtreeIfNeeded()
             list.table.tile()
             let row = try XCTUnwrap(list.visualEntries.firstIndex { $0.id == .location(connected ? devbox : buildbox) })

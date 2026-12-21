@@ -26,10 +26,11 @@ import XCTest
         defer { WorkingDots.visualReduceMotion = nil }
         for (mode, hex, foreground, appearance) in [("light", "fff9ec", "424242", NSAppearance.Name.aqua), ("dark", "171717", "c9c9c9", .darkAqua)] {
             let current = state == .menu || state == .pointedMenu || state == .titleStarting
-            try (configYAML(at: config, background: hex, foreground: foreground) + "  sidebar: {sessions: \(current ? "current" : "all")}\n").write(to: config, atomically: true, encoding: .utf8)
+            try configYAML(at: config, background: hex, foreground: foreground).write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
             let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { runtime.onConfigChange = {}; owner.close() }
+            owner.sidebar.filter = current ? .session : .all
             owner.window.appearance = NSAppearance(named: appearance)
             owner.window.setContentSize(NSSize(width: 900, height: 520))
             owner.testBanner.isHidden = true
@@ -51,7 +52,7 @@ import XCTest
                 .init(target: release, name: "release", place: .local, content: .closed),
             ]
             let list = owner.sidebar.list
-            list.show(.all([.local(place, .ready, sections)]))
+            list.show(.sections([.local(place, .ready, sections)]))
             owner.window.makeKeyAndOrderFront(nil)
             let root = try XCTUnwrap(owner.window.contentView?.superview)
             root.layoutSubtreeIfNeeded()

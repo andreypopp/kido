@@ -15,9 +15,7 @@ import XCTest
 
     private func scene(_ state: State, file: StaticString = #filePath, testName: String = #function) async throws {
         NSApp.appearance = NSAppearance(named: .aqua)
-        let config = directory.appendingPathComponent("config.yaml")
-        try "app: {sidebar: {sessions: all}}\n".write(to: config, atomically: true, encoding: .utf8)
-        try loadRuntime(configFile: config.path)
+        try loadRuntime()
         let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
         let docs = koPane("printf '\\033]2;@docs\\007'; exec /bin/sleep 60")
         _ = try await KoServer.launch(dir: directory.path)
@@ -26,6 +24,7 @@ import XCTest
         app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.sidebar.list.chooseFilter(.all)
         try await wait("the drag fixture is ready") { owner.testSession?.windows[WindowID(number: 1)]?.visualGeometryReady == true }
         owner.window.setContentSize(NSSize(width: 1100, height: 740))
         owner.sidebar.isCollapsed = false

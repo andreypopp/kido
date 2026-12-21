@@ -36,8 +36,7 @@
         },
         "sidebar": {
           "detail_font_size": 10.0,
-          "font_size": 14.0,
-          "sessions": "current"
+          "font_size": 14.0
         },
         "theme": {
           "dark": "kido-dark",
@@ -162,8 +161,7 @@
           "$ref": "#/$defs/SidebarSettings",
           "default": {
             "detail_font_size": 10.0,
-            "font_size": 14.0,
-            "sessions": "current"
+            "font_size": 14.0
           }
         },
         "theme": {
@@ -977,13 +975,6 @@
       "maximum": 20.0,
       "minimum": 10.0
     },
-    "SidebarSessions": {
-      "type": "string",
-      "enum": [
-        "current",
-        "all"
-      ]
-    },
     "SidebarSettings": {
       "type": "object",
       "properties": {
@@ -996,10 +987,6 @@
           "description": "The size of pane titles and runtime names in points.",
           "$ref": "#/$defs/SidebarFontSize",
           "default": 14.0
-        },
-        "sessions": {
-          "$ref": "#/$defs/SidebarSessions",
-          "default": "current"
         }
       },
       "additionalProperties": false

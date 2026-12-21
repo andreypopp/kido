@@ -309,16 +309,14 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 
     func testFloatingTitleItemOwnership() async throws {
-        let config = FileManager.default.temporaryDirectory.appendingPathComponent("floating-title-\(UUID().uuidString).yaml")
-        defer { try? FileManager.default.removeItem(at: config) }
-        let board = NSPasteboard(name: .init("floating-title-\(UUID().uuidString)"))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        for mode in ["current", "all"] {
-            try "app: {sidebar: {sessions: \(mode)}}\n".write(to: config, atomically: true, encoding: .utf8)
-            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        for mode in SidebarFilter.allCases {
             let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { owner.close() }
             let sidebar = owner.sidebar
+            sidebar.filter = mode
             owner.window.setContentSize(NSSize(width: 900, height: 560))
             sidebar.isCollapsed = false
             sidebar.splitView.setPosition(292, ofDividerAt: 0)

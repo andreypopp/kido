@@ -146,14 +146,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
 
     private final class ToolbarSectionHost: NSView {
-        enum Mode: Equatable { case docked(KoSchema.SidebarSessions), closed, floating }
+        enum Mode: Equatable { case docked, grouped, closed, floating }
         private static let chevronGap: CGFloat = 0
         private let title = ToolbarTitleHost()
         let button = SessionTitleButton(frame: .zero)
         let controls: ToolbarControlsHost
         private lazy var fixedWidth = widthAnchor.constraint(equalToConstant: 0)
         private lazy var minimumWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
-        var mode: Mode = .docked(.current) { didSet { if mode != oldValue { refreshSize() } } }
+        var mode: Mode = .docked { didSet { if mode != oldValue { refreshSize() } } }
         private var closedWidth: CGFloat { occupiedWidth(button.width(limitedTo: 200)) + controls.intrinsicContentSize.width }
         override var intrinsicContentSize: NSSize {
             NSSize(width: mode == .closed ? closedWidth : 10000, height: 28)
@@ -192,7 +192,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let size = controls.intrinsicContentSize
             controls.frame = NSRect(x: bounds.maxX - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
             controls.needsLayout = true
-            if mode == .docked(.all) { title.frame = .zero; return }
+            if mode == .grouped { title.frame = .zero; return }
             let available = max(0, controls.frame.minX - bounds.minX)
             var width = min(mode == .closed ? button.width(limitedTo: 200) : button.intrinsicContentSize.width, available)
             if occupiedWidth(width) > available {
@@ -211,12 +211,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             button.frame = buttonFrame(width: width)
         }
         func refreshSize() {
-            switch mode {
-            case .docked(.current): controls.mode = .session
-            case .docked(.all): controls.mode = .hidden
-            case .closed, .floating: controls.mode = .hidden
-            }
-            title.isHidden = mode == .docked(.all)
+            controls.mode = mode == .docked ? .session : .hidden
+            title.isHidden = mode == .grouped
             button.setAccessibilityElement(!title.isHidden)
             minimumWidth.constant = (title.isHidden ? 0 : button.chevronWidth + Self.chevronGap) + controls.intrinsicContentSize.width
             fixedWidth.constant = closedWidth
@@ -315,12 +311,21 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             }
         }
     }
-    enum Change { case layout, sessions }
+    enum Change { case layout, filter }
     var changed: (Change) -> Void = { _ in }
     var showSessionMenu: () -> Void = {}
     var sessionContextMenu: () -> NSMenu? = { nil }
     var sessionPresentationChanged: () -> Void = {}
-    private(set) var sessions = KoSchema.SidebarSessions.current
+    var filter: SidebarFilter {
+        get { list.filter }
+        set {
+            let previous = list.filter
+            guard previous != newValue else { return }
+            list.filter = newValue
+            if previous.grouped != newValue.grouped { view.needsLayout = true }
+            changed(.filter)
+        }
+    }
     var sessionMenuIsOpen: () -> Bool = { false }
     final class SessionTitleButton: MouseButton {
         private static let nameFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
@@ -470,11 +475,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var listBackground: NSColor? { didSet { view.needsLayout = true } }
 
     func updateAppearance(runtime: GhosttyRuntime) {
-        if sessions != runtime.values.sidebar.sessions {
-            sessions = runtime.values.sidebar.sessions
-            view.needsLayout = true
-            changed(.sessions)
-        }
         list.metrics = SidebarMetrics(runtime.values.sidebar)
         sessionTitle.detailFontSize = list.metrics.detail
         sidebarItem.maximumThickness = maxSidebarWidth
@@ -557,10 +557,10 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        let mode: ToolbarSectionHost.Mode = isFloating ? .floating : isCollapsed ? .closed : .docked(sessions)
+        let mode: ToolbarSectionHost.Mode = isFloating ? .floating : isCollapsed ? .closed : filter.grouped ? .grouped : .docked
         if toolbarSection.mode != mode {
             toolbarSection.mode = mode
-            if mode == .docked(.all) { sessionPresentationChanged() }
+            if mode == .grouped { sessionPresentationChanged() }
         }
         tabs.refreshHeader()
         if let root = view.window?.contentView?.superview, let glass = dockedGlass {

@@ -123,7 +123,7 @@ import KoModel
             window.colorSpace = .displayP3
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-            list.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current))
+            list.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18))
             list.captionDelay = 0
             list.terminalDark = dark
             window.contentView = list
@@ -222,7 +222,7 @@ import KoModel
                     section.mouseMoved(with: event)
                 }
                 XCTAssertEqual(section.height == 0, state == "none-hidden")
-                if state != "none-hidden" { XCTAssertEqual(section.frame.maxY, list.bounds.maxY - list.metrics.footerBottom) }
+                if state != "none-hidden" { XCTAssertEqual(section.frame.maxY, list.visualFilterControl.frame.minY) }
                 let name = "\(dark ? "dark" : "light")-\(state)"
                 if state == "pinned-long" {
                     list.visualTable.tile()

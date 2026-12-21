@@ -635,8 +635,9 @@ import XCTest
             let rect = list.table.rect(ofRow: index)
             return list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
         }
-        owner.sidebarContents = { [weak owner] current in
-            guard let owner, let snapshot = current.snapshot, let selected = current.target else { return .current(current) }
+        owner.sidebarContents = { owner in
+            let current = owner.currentSidebarContent
+            guard let snapshot = current.snapshot, let selected = current.target else { return .current(current) }
             let sections = snapshot.sessions.compactMap { nodes -> SessionSection? in
                 guard let windows = owner.testModel?.layout.layout.openSessions.first(where: { $0.id == nodes.id })?.windows,
                       let window = windows.first else { return nil }
@@ -644,7 +645,7 @@ import XCTest
                     presence: nodes.id == selected.session ? .selected : .unshown, snapshot: snapshot,
                     scope: .init(session: nodes.id, presentation: .selected(window: window.id, pane: snapshot.client), windows: windows.map(\.id)), projection: current.projection)
             }
-            return .all([.local(selected.place, .ready, sections)])
+            return .sections([.local(selected.place, .ready, sections)])
         }
         owner.refreshSidebar()
         owner.sidebar.list.layoutSubtreeIfNeeded()

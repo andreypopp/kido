@@ -50,11 +50,12 @@ struct SidebarMetrics: Equatable {
     var errorGlyph: CGFloat { (detail + 1).rounded() }
     var inset: CGFloat { detail - 3 }
     var innerInset: CGFloat { detail + 1 }
-    var footerBottom: CGFloat { detail - 1 }
+    var filterHeight: CGFloat { detail + 20 + locationLine }
     var footerHeader: CGFloat { 2 * detail + 7 }
     var footerRow: CGFloat { titleLine + 9 }
     var footerTextLine: CGFloat { titleLine - 1 }
-    var footerNameX: CGFloat { inset + innerInset + 24 }
+    var numberRight: CGFloat { 12 + numberColumn }
+    var paneTitleX: CGFloat { numberRight + 6 }
     var footerActionSlot: CGFloat { detail + 13 }
     var spinner: CGFloat { detail - 2 }
     var spinnerSlot: CGFloat { detail + 3 }
@@ -104,5 +105,5 @@ struct SidebarMetrics: Equatable {
         paneHeight + (row.secondText.isEmpty ? 0 : detailLine)
     }
 
-    func leading(_ row: SidebarRow) -> CGFloat { row.indent == 0 ? 12 + numberColumn + 6 : 38 + CGFloat(row.indent - 1) * title }
+    func leading(_ row: SidebarRow) -> CGFloat { row.indent == 0 ? paneTitleX : 38 + CGFloat(row.indent - 1) * title }
 }

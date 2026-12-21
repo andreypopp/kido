@@ -222,13 +222,11 @@ import XCTest
         XCTAssertEqual(try client.model().layout.layout.session(target.session)?.windows.count, 1)
     }
 
-    func testAllModeToolbarReloadKeepsFontsAndRestoresTitle() throws {
+    func testGroupedModeHidesAndRestoresToolbarControls() throws {
         let dir = try serverWithWindows([1])
-        let config = try stateDir() + "/toolbar.yaml"
-        try "app: {sidebar: {sessions: current}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init("toolbar-mode-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.closeSessionMenu(.moved); owner.close() }
@@ -240,8 +238,8 @@ import XCTest
         let metrics = sidebar.list.metrics
         app.showSessionMenu(in: owner)
         XCTAssertNotNil(app.sessionMenuPanel)
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        wait("all mode reload") { sidebar.sessions == .all && sidebar.list.visualEntries.contains(.newSession(owner.connection.id)) }
+        sidebar.list.chooseFilter(.location)
+        wait("grouped mode") { sidebar.filter == .location && sidebar.list.visualEntries.contains(.newSession(owner.connection.id)) }
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
         XCTAssertEqual(sidebar.list.metrics, metrics)
@@ -261,8 +259,8 @@ import XCTest
         XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
         sidebar.dismissFloating()
         sidebar.isCollapsed = false
-        try "app: {sidebar: {sessions: current}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        wait("current mode reload") { sidebar.sessions == .current }
+        sidebar.list.chooseFilter(.session)
+        XCTAssertEqual(sidebar.filter, .session)
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
         XCTAssertEqual(sidebar.list.metrics, metrics)
@@ -320,14 +318,13 @@ import XCTest
         let dir = try server()
         let pane = #"{"pane":{"new":{"command":{"type":"shell","command":"printf '\\033]133;C\\007'; exec /bin/sleep 60"}}}}"#
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"first","windows":[{"name":"one","tree":\#(pane)}]},{"name":"second","windows":[{"name":"two","tree":\#(pane)}]}]}}"#, dir: dir)
-        let config = try stateDir() + "/close-all.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init("close-all-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { owner.close() }
+        owner.sidebar.list.chooseFilter(.all)
         wait("both sidebar sessions") { owner.snapshot != nil && owner.sidebar.list.visualRows.count == 2 }
         let original = try XCTUnwrap(owner.snapshot?.client.session)
         let entry = try XCTUnwrap(owner.sidebar.list.visualEntries.first {
@@ -348,14 +345,13 @@ import XCTest
 
     func testRecentLocationsRenderWithoutConnecting() throws {
         let dir = try serverWithWindows([1])
-        let config = try stateDir() + "/locations.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init("locations-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.owners.forEach { $0.close() } }
+        owner.sidebar.list.chooseFilter(.all)
         wait("local directory") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 3 && owner.sidebar.list.visualEntries.last == .newSession(owner.connection.id) }
         app.routes.remember(.remote("recent-only"))
         mainQueueDrained()
@@ -410,14 +406,13 @@ import XCTest
 
     func testLocationCreateUsesAnEmptyDirectoryAndKeepsLocalFirst() throws {
         let local = try serverWithWindows([1]), remote = try server()
-        let config = try stateDir() + "/empty-location.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init("empty-location-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.owners.forEach { $0.close() } }
+        owner.sidebar.list.chooseFilter(.all)
         wait("local owner") { owner.snapshot != nil }
         let original = owner.connection
         app.routes.remember(.remote("empty"))
@@ -444,14 +439,13 @@ import XCTest
 
     func testAllSessionsReadsDirectoriesAndRoutesExactPane() throws {
         let local = try serverWithWindows([2]), remote = try serverWithWindows([2])
-        let config = try stateDir() + "/all.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init("all-sessions-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
-        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { connection in connection.testEndpoint = .unix((connection.host == .local ? local : remote) + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.closePalette(.moved); app.owners.forEach { $0.close() } }
+        owner.sidebar.list.chooseFilter(.all)
         wait("local all-session list") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 4 && owner.sidebar.list.visualEntries.last == .newSession(owner.connection.id) }
         app.connectMenuHost(.remote("directory-only"), in: owner)
         wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 8 }
@@ -464,6 +458,18 @@ import XCTest
         let target = SessionMenuRow.Target(place: directory.id, instance: ServerInstance(model.instance), session: session.id)
         let pane = try XCTUnwrap(session.windows.last?.panes.last)
         let window = try XCTUnwrap(model.layout.layout.windows.first { $0.panes.contains(pane) }?.id)
+        XCTAssertEqual(owner.snapshot?.client.session, target.session)
+        let list = owner.sidebar.list
+        let recent = Host.remote("recent-only")
+        app.routes.remember(recent)
+        mainQueueDrained()
+        XCTAssertEqual(list.visualEntries.last?.id, .location(recent))
+        owner.sidebar.list.chooseFilter(.location)
+        mainQueueDrained()
+        XCTAssertEqual(list.visualEntries.count, 4)
+        XCTAssertEqual(list.visualEntries.last, .newSession(owner.connection.id))
+        owner.sidebar.list.chooseFilter(.all)
+        mainQueueDrained()
         var changed = model
         let index = try XCTUnwrap(changed.panes.firstIndex { $0.id == pane })
         changed.panes[index].label = "Changed remote pane"
@@ -487,11 +493,17 @@ import XCTest
         XCTAssertNil(directory.model?.selection.pane)
         directory.testDirectoryEvent(.failed(code: KO_ERR_REFUSED, message: "Blocked by test"), generation: directory.generation)
         XCTAssertEqual(app.sessionContextMenu(target, in: owner).items.map(\.isEnabled), [false, false])
+        owner.sidebar.list.chooseFilter(.location)
         app.activateSession(.init(target: target, selection: .pane(.init(session: session.id, window: window, pane: pane))), in: owner)
         XCTAssertTrue(owner.connection === directory)
         XCTAssertFalse(owner.testBanner.isHidden)
+        mainQueueDrained()
+        XCTAssertEqual(list.visualEntries.first?.id, .location(directory.host))
+        XCTAssertFalse(list.visualEntries.contains { if case .recent = $0 { true } else { false } })
         app.locationAction(.reconnect(directory.id), in: owner)
         wait("exact remote pane selected") { owner.connection === directory && owner.snapshot?.client.pane == pane && owner.testBanner.isHidden }
+        mainQueueDrained()
+        XCTAssertEqual(list.visualEntries.compactMap { if case .session(let header) = $0 { header.target } else { nil } }, [target])
         XCTAssertEqual(app.connections.count, 2)
         XCTAssertEqual(app.owners.count, 1)
         let localModel = try XCTUnwrap(original.model)
@@ -517,6 +529,31 @@ import XCTest
         XCTAssertTrue(owner.alive)
         XCTAssertTrue(owner.connection === directory)
         XCTAssertEqual(directory.model?.layout.layout.session(target.session)?.windows.count, (windows ?? 0) + 1)
+    }
+
+    func testSidebarFilterPersistsAndUpdatesEveryWindow() throws {
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SidebarFilter(preferences: preferences), .session)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let app = AppDelegate(runtime: runtime, preferences: preferences)
+        let first = try XCTUnwrap(app.open(.local, start: false))
+        let second = try XCTUnwrap(app.open(.remote("second"), start: false))
+        defer { first.close(); second.close() }
+
+        second.sidebar.list.chooseFilter(.location)
+        XCTAssertEqual(app.sidebarFilter, .location)
+        XCTAssertEqual(first.sidebar.filter, .location)
+        XCTAssertEqual(second.sidebar.filter, .location)
+
+        let reopened = AppDelegate(runtime: runtime, preferences: preferences)
+        XCTAssertEqual(reopened.sidebarFilter, .location)
+        let later = try XCTUnwrap(reopened.open(.local, start: false))
+        defer { later.close() }
+        XCTAssertEqual(later.sidebar.filter, .location)
     }
 
     func testDirectoryWithoutAWindowDoesNotSelectOrCreate() throws {

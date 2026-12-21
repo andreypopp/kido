@@ -62,7 +62,7 @@ import XCTest
 
     func testEmptyLocalKeepsNewSessionEntry() throws {
         let local = UUID()
-        let content = SidebarContent.all([.local(local, .ready, [])])
+        let content = SidebarContent.sections([.local(local, .ready, [])])
         XCTAssertEqual(content.entries(folded: []), [.newSession(local)])
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.show(content)
@@ -78,12 +78,12 @@ import XCTest
     func testLocalNewSessionAvailabilityAndEmptyGap() throws {
         let local = UUID()
         for state in [SessionMenuRow.HeaderState.recovering, .needsUser("Disconnected")] {
-            XCTAssertEqual(SidebarContent.all([.local(local, state, [])]).entries(folded: []), [])
+            XCTAssertEqual(SidebarContent.sections([.local(local, state, [])]).entries(folded: []), [])
         }
-        XCTAssertEqual(SidebarContent.all([]).entries(folded: []), [])
+        XCTAssertEqual(SidebarContent.sections([]).entries(folded: []), [])
         let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
         let list = SidebarView(metrics: metrics)
-        list.show(.all([.local(local, .ready, [])]))
+        list.show(.sections([.local(local, .ready, [])]))
         XCTAssertEqual(list.tableView(list.table, heightOfRow: 0), metrics.newSessionHeight + 10)
     }
 
@@ -143,7 +143,7 @@ import XCTest
         window.contentView = list
         defer { window.close() }
         let host = Host.remote("recent")
-        list.show(.all([.recent(.init(host: host, name: "recent", state: .idle))]))
+        list.show(.sections([.recent(.init(host: host, name: "recent", state: .idle))]))
         list.layoutSubtreeIfNeeded(); list.table.tile()
         var connects = 0
         list.locationAction = { if case .connect = $0 { connects += 1 } }
@@ -174,7 +174,7 @@ import XCTest
         let first = Chrome.Theme(background: .white, foreground: .black, palette: [.black, .red, .green, .orange, .blue])
         let second = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
         list.theme = first
-        list.show(.all([.local(target.place, .ready, [section])]))
+        list.show(.sections([.local(target.place, .ready, [section])]))
         list.toggleSession(target)
         list.layoutSubtreeIfNeeded()
         list.table.tile()
@@ -224,15 +224,20 @@ import XCTest
         let header = LocationHeader(host: host, connection: remote, name: "user@host", state: .needsUser("Denied"))
         let recent = RecentLocation(host: recentHost, name: "recent", state: .idle)
         let third = section(remote, .remote("user@host"), 1)
-        let content = SidebarContent.all([.local(local, .ready, [first]), .location(header, [second, third]), .recent(recent)])
+        let content = SidebarContent.sections([.local(local, .ready, [first]), .location(header, [second, third]), .recent(recent)])
+        let current = SidebarContent.current(.init(target: first.target, snapshot: first.snapshot, scope: nil, projection: first.projection))
+        XCTAssertEqual(current.entries(folded: []), [])
+        XCTAssertTrue(current.showsRuntimes)
+        let remoteOnly = SidebarContent.sections([.location(header, [second, third])])
+        XCTAssertEqual(remoteOnly.entries(folded: [second.target]).map(\.id), [.location(host), .session(second.target), .session(third.target)])
         let entries = content.entries(folded: [second.target])
         XCTAssertEqual(entries.map(\.id), [.session(first.target), .newSession, .location(host), .session(second.target), .session(third.target), .location(recentHost)])
         XCTAssertEqual(content.targets, [first.target, second.target, third.target])
         XCTAssertEqual(content.selected, first.target)
         XCTAssertEqual(content.availability(for: second.target), .needsUser("Denied"))
-        XCTAssertEqual(SidebarContent.all([.location(header, [])]).entries(folded: []), [.location(header)])
+        XCTAssertEqual(SidebarContent.sections([.location(header, [])]).entries(folded: []), [.location(header)])
         XCTAssertEqual(SidebarEntry.recent(.init(host: host, name: "host", state: .connecting)).id, SidebarEntry.location(header).id)
-        XCTAssertEqual(SidebarContent.all([.local(local, .ready, [first])]).entries(folded: []), [.session(.init(target: first.target, name: "same", place: .local, presence: .selected, availability: .ready, disclosure: .open)), .newSession(local)])
+        XCTAssertEqual(SidebarContent.sections([.local(local, .ready, [first])]).entries(folded: []), [.session(.init(target: first.target, name: "same", place: .local, presence: .selected, availability: .ready, disclosure: .open)), .newSession(local)])
         var settings = try AppConfig.defaults().config.app.sidebar
         let metrics = SidebarMetrics(settings)
         let list = SidebarView(metrics: metrics)
@@ -311,7 +316,7 @@ import XCTest
                            snapshot: Snapshot(clock: .init(now: 0, local: 0), client: .init(session: $0.session, window: WindowID(number: 0), pane: PaneID(number: 0)), serverInstance: instance, sessions: []),
                            scope: SidebarScope(session: $0.session, presentation: .unselected, windows: []), projection: PaneProjection(nil))
         }
-        let content = SidebarContent.all([.local(first.place, .ready, sections)])
+        let content = SidebarContent.sections([.local(first.place, .ready, sections)])
         let entries = content.entries(folded: [first])
         XCTAssertEqual(entries.count, 3)
         XCTAssertEqual(Set(entries.map(\.id)).count, 3)
@@ -485,7 +490,7 @@ import XCTest
         }
         let location = LocationHeader(host: .remote("keyboard"), connection: second.place, name: "keyboard", state: .ready)
         let groups: [SidebarSection] = [.local(first.place, .ready, [sections[0]]), .location(location, [sections[1]]), .recent(.init(host: .remote("recent"), name: "recent", state: .idle))]
-        list.show(.all(groups))
+        list.show(.sections(groups))
         let rowID = SidebarRow.ID.pane(session, pane)
         list.setExpanded(first, rowID, true)
         XCTAssertEqual(list.visualEntries.count, 8)
@@ -496,12 +501,13 @@ import XCTest
         list.toggleSession(first)
         XCTAssertEqual(list.visualEntries.count, 6)
         list.show(.current(.init(target: first, snapshot: snapshot, scope: selected, projection: PaneProjection(snapshot))))
-        list.show(.all(groups))
+        list.show(.sections(groups))
         XCTAssertEqual(list.visualEntries.count, 6)
         XCTAssertTrue(list.isClosing(first, record.id))
         list.layoutSubtreeIfNeeded()
         XCTAssertTrue(list.runtimeSection.isHidden)
-        XCTAssertEqual(list.visualScroll.frame.maxY, list.bounds.maxY)
+        XCTAssertEqual(list.visualScroll.frame.maxY, list.visualFilterControl.frame.minY)
+        XCTAssertEqual(list.visualFilterControl.frame.maxY, list.bounds.maxY)
         list.table.deselectAll(nil)
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         list.table.keyDown(with: down)
@@ -513,12 +519,74 @@ import XCTest
         let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: remotePane, makeIfNecessary: true) as? SidebarCell)
         XCTAssertEqual(cell.appearanceState, .ready)
         let outage = LocationHeader(host: location.host, connection: location.connection, name: location.name, state: .recovering)
-        list.show(.all([.local(first.place, .ready, [sections[0]]), .location(outage, [sections[1]])]))
+        list.show(.sections([.local(first.place, .ready, [sections[0]]), .location(outage, [sections[1]])]))
         let dimmed = try XCTUnwrap(list.table.view(atColumn: 0, row: remotePane, makeIfNecessary: true) as? SidebarCell)
         XCTAssertEqual(dimmed.appearanceState, .outage)
-        list.show(.all(groups))
+        list.show(.sections(groups))
         let recovered = try XCTUnwrap(list.table.view(atColumn: 0, row: remotePane, makeIfNecessary: true) as? SidebarCell)
         XCTAssertEqual(recovered.appearanceState, .ready)
+    }
+
+    func testRuntimeRemovalMovesKeyboardSelectionToHeaderThenFilter() throws {
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 256, height: 360), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+
+        let footer = list.runtimeSection
+        let collapsed = footer.collapsed
+        defer { footer.collapsed = collapsed }
+        footer.collapsed = false
+        footer.rows = ["first", "second"].map {
+            .init(runtime: .init(kind: .ssh, name: $0, source: .config, state: .down), panes: 0, stopping: false)
+        }
+        list.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(footer))
+        footer.selection = .runtime(footer.rows[0].runtime.key)
+        footer.rows.removeFirst()
+        XCTAssertEqual(footer.selection, .header)
+        XCTAssertTrue(window.firstResponder === footer)
+        footer.rows.removeAll()
+        XCTAssertTrue(window.firstResponder === list.visualFilterControl)
+
+        let up = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                               context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 126))
+        window.firstResponder?.keyDown(with: up)
+        XCTAssertTrue(window.firstResponder === list.visualFilterControl)
+    }
+
+    func testLocationFilterClampsScrollWithoutASelectedSession() throws {
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 256, height: 360), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+
+        let local = UUID(), remote = UUID()
+        let instance = ServerInstance("1/1")
+        let host = Host.remote("devbox")
+        let header = LocationHeader(host: host, connection: remote, name: "devbox", state: .ready)
+        let remoteSession = SessionSection(target: .init(place: remote, instance: instance, session: SessionID(number: 0)), name: "build", place: .remote("devbox"), content: .closed)
+        let remoteGroup = SidebarSection.location(header, [remoteSession])
+        let localSessions = (0..<30).map { number in
+            SessionSection(target: .init(place: local, instance: instance, session: SessionID(number: UInt32(number))), name: "work \(number)", place: .local, content: .closed)
+        }
+
+        list.filter = .all
+        list.show(.sections([.local(local, .ready, localSessions), remoteGroup]))
+        list.layoutSubtreeIfNeeded()
+        list.table.tile()
+        list.table.scrollRowToVisible(list.table.numberOfRows - 1)
+        XCTAssertGreaterThan(list.visualScroll.contentView.bounds.minY, 360)
+        XCTAssertNil(list.visualTarget)
+
+        list.filter = .location
+        list.show(.sections([remoteGroup]))
+        list.layoutSubtreeIfNeeded()
+        list.table.tile()
+        XCTAssertEqual(list.visualEntries.map(\.id), [.location(host), .session(remoteSession.target)])
+        XCTAssertEqual(list.table.rows(in: list.table.visibleRect), NSRange(location: 0, length: 2), "The short location must be visible after scrolling the long list")
     }
 
     func testRemovingSessionClearsCaptionDeadline() throws {
@@ -533,7 +601,7 @@ import XCTest
         list.showFixture(snapshot("first"))
         list.showFixture(snapshot("changed"))
         XCTAssertNotNil(list.visualCaptionDeadline)
-        list.show(.all([]))
+        list.show(.sections([]))
         XCTAssertNil(list.visualCaptionDeadline)
     }
 

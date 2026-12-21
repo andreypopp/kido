@@ -132,7 +132,7 @@ mod tests {
         let server = "runtimes: {dev: {ssh: {destination: host}}}\nserver: {shell: /bin/sh}\n";
         let expected = parse(server).unwrap();
         for app in [
-            "{unknown: yes, sidebar: {sessions: broken}}",
+            "{unknown: yes, sidebar: {font_size: broken}}",
             "{unused: 18446744073709551616}",
             "[one, {two: three}]",
             "wrong",

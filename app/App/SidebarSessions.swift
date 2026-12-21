@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import KoModel
 import SidebarFeed
 
@@ -23,6 +23,42 @@ struct RecentLocation: Equatable {
     let host: Host
     let name: String
     let state: SessionMenuRow.HostState
+}
+
+enum SidebarFilter: String, CaseIterable {
+    case session, location, all
+
+    var grouped: Bool { self != .session }
+    var label: String {
+        switch self {
+        case .session: "current session"
+        case .location: "current location"
+        case .all: "all windows"
+        }
+    }
+    private var menuTitle: String {
+        switch self {
+        case .session: "Show Windows from the Current Session"
+        case .location: "Show Windows from the Current Location"
+        case .all: "Show All Windows"
+        }
+    }
+
+    @MainActor func menuItems(target: AnyObject, action: Selector) -> [NSMenuItem] {
+        Self.allCases.map { filter in
+            let item = NSMenuItem(title: filter.menuTitle, action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = filter
+            item.state = self == filter ? .on : .off
+            return item
+        }
+    }
+
+    private static let key = "sidebarFilter"
+    init(preferences: UserDefaults?) {
+        self = preferences?.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .session
+    }
+    func save(to preferences: UserDefaults?) { preferences?.set(rawValue, forKey: Self.key) }
 }
 
 enum SidebarSection {
@@ -93,22 +129,22 @@ enum SidebarContent {
         let projection: PaneProjection
     }
     case current(Current)
-    case all([SidebarSection])
-    var showsRuntimes: Bool { switch self { case .current: true; case .all: false } }
+    case sections([SidebarSection])
+    var showsRuntimes: Bool { switch self { case .current: true; case .sections: false } }
     var selected: SessionMenuRow.Target? {
-        switch self { case .current(let current): current.target; case .all(let sections): sections.lazy.flatMap(\.sessions).first { $0.presence == .selected }?.target }
+        switch self { case .current(let current): current.target; case .sections(let sections): sections.lazy.flatMap(\.sessions).first { $0.presence == .selected }?.target }
     }
     var targets: Set<SessionMenuRow.Target> {
-        switch self { case .current(let current): Set(current.target.map { [$0] } ?? []); case .all(let sections): Set(sections.lazy.flatMap(\.sessions).map(\.target)) }
+        switch self { case .current(let current): Set(current.target.map { [$0] } ?? []); case .sections(let sections): Set(sections.lazy.flatMap(\.sessions).map(\.target)) }
     }
     func snapshot(for target: SessionMenuRow.Target) -> Snapshot? {
-        switch self { case .current(let current): current.target == target ? current.snapshot : nil; case .all(let sections): sections.lazy.flatMap(\.sessions).first { $0.target == target }?.snapshot }
+        switch self { case .current(let current): current.target == target ? current.snapshot : nil; case .sections(let sections): sections.lazy.flatMap(\.sessions).first { $0.target == target }?.snapshot }
     }
     func projection(for target: SessionMenuRow.Target) -> PaneProjection {
-        switch self { case .current(let current): current.projection; case .all(let sections): sections.lazy.flatMap(\.sessions).first { $0.target == target }?.projection ?? PaneProjection(nil) }
+        switch self { case .current(let current): current.projection; case .sections(let sections): sections.lazy.flatMap(\.sessions).first { $0.target == target }?.projection ?? PaneProjection(nil) }
     }
     func availability(for target: SessionMenuRow.Target) -> SessionMenuRow.HeaderState {
-        switch self { case .current: return .ready; case .all(let sections):
+        switch self { case .current: return .ready; case .sections(let sections):
             for section in sections where section.sessions.contains(where: { $0.target == target }) {
                 switch section { case .local(_, let state, _): return state; case .location(let header, _): return header.state; case .recent: break }
             }
@@ -119,7 +155,7 @@ enum SidebarContent {
         case .current(let current):
             guard let target = current.target else { return [] }
             return captions(target, sidebarRows(current.snapshot, scope: current.scope, expanded: expanded[target] ?? [], shown: shown(target))).map { .pane(target, $0) }
-        case .all(let sections):
+        case .sections(let sections):
             return sections.flatMap { group -> [SidebarEntry] in
                 let prefix: [SidebarEntry]
                 let state: SessionMenuRow.HeaderState

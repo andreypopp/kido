@@ -17,12 +17,6 @@ import XCTest
         owner.window.makeKeyAndOrderFront(nil)
         try await wait("sidebar owner key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
         let snapshot = fixtureSnapshot(window: 1, pane: 10, [("main", [fixtureNode(10, window: 1, "Terminal", shellLifecycle())])])
-        let directory = try koServerDir()
-        let config = directory + "/all.yaml"
-        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let board = NSPasteboard(name: .init(UUID().uuidString))
-        defer { board.releaseGlobally() }
-        let allRuntime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board))
         let list = sidebar.list
         func firstRowTop(allSessions: Bool) async throws -> CGFloat {
             await mainQueueFence()
@@ -35,10 +29,10 @@ import XCTest
         }
         func checkDocked() async throws {
             for allSessions in [true, false] {
-                sidebar.updateAppearance(runtime: allSessions ? allRuntime : runtime)
+                sidebar.filter = allSessions ? .all : .session
                 if allSessions {
                     let target = SessionMenuRow.Target(place: owner.connection.id, instance: snapshot.serverInstance, session: snapshot.client.session)
-                    list.show(.all([.local(owner.connection.id, .ready, [.init(target: target, name: "main", place: .local, content: .closed)])]))
+                    list.show(.sections([.local(owner.connection.id, .ready, [.init(target: target, name: "main", place: .local, content: .closed)])]))
                 } else {
                     list.showFixture(snapshot)
                 }
@@ -583,7 +577,7 @@ import XCTest
 
     func testTrailingInkAlignment() throws {
         let defaults = try AppConfig.defaults().config.app.sidebar
-        for settings in [defaults, .init(detailFontSize: 13, fontSize: 18, sessions: .current)] {
+        for settings in [defaults, .init(detailFontSize: 13, fontSize: 18)] {
             let metrics = SidebarMetrics(settings)
             for dark in [false, true] {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("ink-\(UUID().uuidString).yaml")

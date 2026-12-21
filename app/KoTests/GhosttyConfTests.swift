@@ -213,7 +213,6 @@ import XCTest
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
         XCTAssertEqual(runtime.values.font.size, 13)
         XCTAssertTrue(runtime.configError?.problem.message.contains("size") == true)
-        XCTAssertEqual(runtime.values.sidebar.sessions, .current)
         func reload(_ text: String) {
             let done = expectation(description: "reload")
             runtime.onConfigChange = { done.fulfill() }
@@ -221,13 +220,10 @@ import XCTest
             wait(for: [done], timeout: 5)
             runtime.onConfigChange = {}
         }
-        reload("app: {font: {size: 20}, sidebar: {detail_font_size: 12, sessions: all}}\n")
+        reload("app: {font: {size: 20}, sidebar: {detail_font_size: 12}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
         XCTAssertEqual(runtime.values.sidebar.detailFontSize, 12)
         XCTAssertNil(runtime.configError)
-        XCTAssertEqual(runtime.values.sidebar.sessions, .all)
-        reload("app: {sidebar: {sessions: invalid}}\n")
-        XCTAssertEqual(runtime.values.sidebar.sessions, .all)
         reload("app: {font: {size: wrong}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
         XCTAssertEqual(runtime.values.sidebar.detailFontSize, 12)
@@ -235,12 +231,11 @@ import XCTest
         reload("")
         XCTAssertNil(runtime.configError)
         XCTAssertEqual(runtime.values.font.size, 13)
-        XCTAssertEqual(runtime.values.sidebar.sessions, .current)
     }
 
     func testFlatSidebarGeometry() throws {
         let defaults = try AppConfig.defaults().config.app.sidebar
-        for settings in [defaults, .init(detailFontSize: 13, fontSize: 18, sessions: .current)] {
+        for settings in [defaults, .init(detailFontSize: 13, fontSize: 18)] {
             let metrics = SidebarMetrics(settings)
             let list = SidebarView(metrics: metrics)
             list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
@@ -339,7 +334,7 @@ import XCTest
     }
 
     func testFoldMarksFitAtMaximumDetailSize() throws {
-        let metrics = SidebarMetrics(.init(detailFontSize: 16, fontSize: 20, sessions: .current))
+        let metrics = SidebarMetrics(.init(detailFontSize: 16, fontSize: 20))
         let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
         for expanded in [false, true] {
             var row = SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0, title: "Parent", second: .none, status: .quiet, focus: .none, root: .init(number: 0))
@@ -362,7 +357,7 @@ import XCTest
     }
 
     func testSidebarLaunchUsesConfiguredInsetsWithoutAMetricsUpdate() throws {
-        let list = SidebarView(metrics: SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current)))
+        let list = SidebarView(metrics: SidebarMetrics(.init(detailFontSize: 13, fontSize: 18)))
         list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
         list.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(list.table.enclosingScrollView)
@@ -417,7 +412,7 @@ import XCTest
         let oldWidth = cell.clockRect.width
         XCTAssertEqual(table.rect(ofRow: 0).height, 23)
         XCTAssertEqual(table.rect(ofRow: 1).height, 37)
-        XCTAssertEqual(list.runtimeSection.frame.height, 55 + 1 / owner.window.backingScaleFactor)
+        XCTAssertEqual(list.runtimeSection.frame.height, 56)
         func reload(_ text: String) throws {
             let changed = expectation(description: "sidebar config reload")
             runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
@@ -437,7 +432,7 @@ import XCTest
         XCTAssertEqual(scroll.contentInsets.bottom, 7)
         XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
-        XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
+        XCTAssertEqual(list.runtimeSection.frame.height, 67)
         XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)
         try reload("app: {sidebar: {font_size: bad}}\n")
         XCTAssertEqual(table.rect(ofRow: 0).height, 28)
@@ -592,7 +587,7 @@ import XCTest
         XCTAssertLessThanOrEqual(deepCell.disclosure.frame.maxX, deepCell.bounds.maxX)
         var summarized = base
         summarized.disclosure = .branch(expanded: false, hidden: Array(repeating: .init(status: .running), count: 9))
-        let metrics = SidebarMetrics(.init(detailFontSize: 11, fontSize: 14, sessions: .current))
+        let metrics = SidebarMetrics(.init(detailFontSize: 11, fontSize: 14))
         let cell = SidebarCell(metrics)
         cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
         cell.configure(summarized, now: 0)
@@ -640,11 +635,11 @@ import XCTest
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: section.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 0))
             section.mouseDown(with: event)
         }
-        section.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current))
+        section.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18))
         section.collapsed = false
         section.layoutSubtreeIfNeeded()
         XCTAssertEqual(section.rowRect(0).height, 33)
-        XCTAssertEqual(section.height, 66 + 1 / window.backingScaleFactor)
+        XCTAssertEqual(section.height, 67)
         try click(NSPoint(x: 30, y: 31))
         XCTAssertTrue(section.collapsed)
         try click(NSPoint(x: 30, y: 31))
@@ -656,8 +651,8 @@ import XCTest
         try click(NSPoint(x: action.midX, y: action.midY))
         XCTAssertEqual(actions, 1)
         section.configError = "Invalid runtime configuration"
-        XCTAssertEqual(section.rowRect(0).minY, 66 + 1 / window.backingScaleFactor)
-        XCTAssertEqual(section.height, 99 + 1 / window.backingScaleFactor)
+        XCTAssertEqual(section.rowRect(0).minY, 67)
+        XCTAssertEqual(section.height, 100)
         section.configError = nil
     }
 

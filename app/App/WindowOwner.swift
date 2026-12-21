@@ -622,8 +622,10 @@ private class AlertEscape: NSView {
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
         sidebar.changed = { [weak self] change in
-            self?.menuChanged()
-            if case .sessions = change { self?.refreshSidebar() }
+            switch change {
+            case .layout: self?.menuChanged()
+            case .filter: self?.refreshSidebar()
+            }
         }
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
@@ -1868,13 +1870,13 @@ private class AlertEscape: NSView {
         return SidebarScope(session: session, presentation: .selected(window: window, pane: snapshot?.client), windows: navigationModel.windows.map(\.id))
     }
 
-    var sidebarContents: (SidebarContent.Current) -> SidebarContent? = { .current($0) }
+    var sidebarContents: (WindowOwner) -> SidebarContent? = { .current($0.currentSidebarContent) }
     var currentSidebarContent: SidebarContent.Current {
         let target = snapshot.flatMap { snapshot in navigation.session.map { SessionMenuRow.Target(place: connection.id, instance: snapshot.serverInstance, session: $0) } }
         return SidebarContent.Current(target: target, snapshot: snapshot.map(reorder.state.project), scope: sidebarScope, projection: projection)
     }
     func refreshSidebar() {
-        if let content = sidebarContents(currentSidebarContent) { sidebar.list.show(content) }
+        if let content = sidebarContents(self) { sidebar.list.show(content) }
     }
 
     private func updateTabs(_ projected: Snapshot?? = nil) {

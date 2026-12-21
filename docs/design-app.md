@@ -82,7 +82,7 @@ never focused, which sends no selection, no size and no seen record,
 so it changes no pane's size or focus (docs/protocol.md, section 3).
 It sends an edit or a delete only for a direct action of the user on a
 session that no window of this connection must show: a rename, a close
-or a reorder from the all-sessions list ([All sessions](#all-sessions)).
+or a reorder from the grouped list ([The list filter](#the-list-filter)).
 It never sends one by itself: no repair, no selection and no creation
 of a session; the session on an empty server stays with the window's
 client. Each such command names its connection, server instance and
@@ -757,8 +757,8 @@ typed hosts, SSH and TLS, each with its last use. Every remote path,
 palette, URL or intent alike refreshes it, and a pairing that commits an
 identity adds its host. Clear Recent Hosts clears only the list; it
 forgets no identity, and it ends a host attempt in flight
-([All sessions](#all-sessions)). The session menu and the all-sessions
-list show the same list. There is no remote restore. The off-screen
+([The list filter](#the-list-filter)). The session menu and the
+`all windows` list show the same list. There is no remote restore. The off-screen
 `FileMenuTests` create inert window owners without a server.
 The native window title (the Window menu, Mission Control) is
 `SessionModel.title` (session and current window) locally; remote prefixes
@@ -2746,8 +2746,8 @@ the renderer stay.
 ## Sidebar
 
 The sidebar tree is a projection of the core's model:
-`Snapshot(model:)` in `SidebarFeed/Projection.swift`. In `current`
-mode ([All sessions](#all-sessions)) the sidebar shows one session at a
+`Snapshot(model:)` in `SidebarFeed/Projection.swift`. In the
+`current session` filter ([The list filter](#the-list-filter)) the sidebar shows one session at a
 time: the session of the window that the main window
 shows (`WindowOwner.model`), which the title bar names (below). A
 float of another window or session that has the input does not change
@@ -3265,9 +3265,9 @@ hierarchy: there are no tree guides and no brackets.
 
 The rows of one window touch; consecutive windows are 6pt apart, with
 no divider. With the sidebar floating, the list of the current-session
-mode starts 8pt under the title bar, and the list of the all-sessions
-mode at 0, because the first session header has its own gap above it.
-With the docked sidebar open, the list of both modes starts one pane
+filter starts 8pt under the title bar, and the list of the two grouped
+filters at 0, because the first session header has its own gap above it.
+With the docked sidebar open, the list of every filter starts one pane
 header (`Chrome.paneHeaderHeight`) below the top of the pane area, and
 its first row has no gap above it: the first row starts where the
 header of a page beside it ends. A page gets the same height as
@@ -3358,7 +3358,7 @@ Scroll anchors the first visible identity and its intra-row offset,
 falling back to pixels only if that row disappears.
 
 The sidebar never shows an error: the list starts at the top, and a
-failure goes to a card ([Notices](#notices)). The sidebar has no filter. Jump
+failure goes to a card ([Notices](#notices)). The sidebar has no text search. Jump
 failures leave focus intact; a successful jump from Return, or from a
 click outside sidebar focus, gives focus to the selected pane.
 Selection changes from other clients update the selection without taking
@@ -3419,7 +3419,9 @@ the active pane, as it would without sidebar focus; the menu's
 nil-target action otherwise finds no responder there. Right and Left
 open and fold a row with a fold mark and do nothing on another row ([Folded
 children](#folded-children)). Down from the last pane row goes to the Runtimes header when the
-section exists ([Runtimes section](#runtimes-section)). Only the first selected event after a request installs deferred
+section exists ([Runtimes section](#runtimes-section)), and from the
+section's last row, or from the last pane row without the section, to
+the filter control ([The list filter](#the-list-filter)); Up goes back. Only the first selected event after a request installs deferred
 focus; failures preserve focus. One monotonic UI-intent revision advances
 on selection/focus changes and navigation. Each request captures it; only
 a still-current completion leaves the sidebar or installs deferred focus.
@@ -3447,12 +3449,45 @@ done or error outcome becomes quiet when its pane's outcome is seen
 (the core's `records_seen`). Seen is not persisted across launches. The sidebar is visible by
 default; it does not automatically collapse at narrow widths.
 
-### All sessions
+### The list filter
 
-`app.sidebar.sessions` (`current`, the default, or `all`) selects what
-the list shows. The approved design, with its states, is "All sessions
-in the list" and "All sessions, grouped by location" in
-`app/design/sidebar/NOTES.md`. In `all` mode the list is a sequence of
+The control at the foot of the sidebar selects what the list shows,
+one of three filters (`SidebarFilter` in `app/App/SidebarSessions.swift`):
+`current session` (the default), the session that the window shows;
+`current location`, the sessions of the location of the window's
+connection; `all windows`, every location and the recent hosts. The
+approved design, with its states, is "What the list shows: the control
+at the foot", "All sessions in the list" and "All sessions, grouped by
+location" in `app/design/sidebar/NOTES.md`.
+
+The filter is an app preference, not a setting of the configuration:
+`AppDelegate.sidebarFilter` owns it, stores it in the user defaults
+(`sidebarFilter`, beside `sidebarCollapsed` and `runtimesCollapsed`),
+gives it to each new window and sends a change to every open window,
+so every window shows the same filter. The control's menu, the View
+menu's three items (after Focus Sidebar) and the palette's three
+commands set it; the two menus show a check on the filter in use. A change
+redraws the list at once and scrolls the focused pane's row into view.
+The filter changes only the projection: never the selection, the
+connection, the recent hosts, the session menu or the palette's
+sessions.
+
+The control is the last line of the sidebar, docked and floating, under
+a full-width line; it does not scroll, and the list (and the Runtimes
+footer) end at its line. A click anywhere on it opens a native menu
+above it. A click takes no keyboard focus
+([Sidebar focus](#sidebar-focus)); in sidebar focus, the arrow keys
+reach it after the last row, it shows the selection outline, Return or
+Space opens its menu, and Escape leaves the sidebar.
+
+A location is a connection of the registry. The `current location`
+filter shows the sections of the window's connection only: on Local,
+Local's sessions and the row "+ new session"; on a remote host, its
+location header, with no line above it because it is the first row,
+then its sessions; never a recent host. When the window changes to a
+session of another location, the list follows. The `all windows`
+filter shows every section, as below. The two are the grouped
+filters; everything below holds for both. In a grouped filter the list is a sequence of
 sections (`SidebarSection` in `app/App/SidebarSessions.swift`), in the
 session menu's order: Local's sessions first, with no location name,
 then the row "+ new session" (`SidebarEntry.newSession`); then each
@@ -3515,7 +3550,7 @@ the list, so the row goes and no location appears. Disconnect is the
 session menu's; the host then returns as a recent row.
 
 The window's own session is a projection of its owner's snapshot, as
-in `current` mode; every other session is a projection of its
+in the `current session` filter; every other session is a projection of its
 connection's directory model with an unselected scope
 (`SidebarScope` in `SidebarFeed/Rows.swift`), so the directory's
 fallback selection never marks a row. The entries
@@ -3555,11 +3590,11 @@ Session for its session, disabled during an outage. A rename and a
 close of a session that the window does not show go through the
 session's connection ([One ko client](#one-ko-client)).
 
-In `all` mode, with the docked sidebar open, the toolbar item
+In a grouped filter, with the docked sidebar open, the toolbar item
 (`ToolbarSectionHost`) has no title, no session menu and no `+`: only
 the sidebar toggle. The row "+ new session" takes the place of `+`. With the
-sidebar closed or floating, the title bar is the one of `current`
-mode. The mode has no runtimes footer.
+sidebar closed or floating, the title bar is the one of the
+`current session` filter. A grouped filter has no runtimes footer.
 
 ### Sidebar metrics
 
@@ -3651,12 +3686,15 @@ does not move the keyboard selection.
 ### Runtimes section
 
 `RuntimeSection` (`app/App/RuntimeSection.swift`) is a footer of
-`SidebarView` below the table in `current` mode only
-([All sessions](#all-sessions)), not rows of the table: the sessions
+`SidebarView` below the table, above the filter control, in the
+`current session` filter only ([The list filter](#the-list-filter)), not rows of the table: the sessions
 scroll above it and it never scrolls, so the state of the runtimes and
 the start and stop actions stay one click away in a long tree. The
-approved design, with its geometry and strings, is
-`app/design/runtimes-section/NOTES.md`; the snapshots of
+approved design, with its strings and states, is
+`app/design/runtimes-section/NOTES.md`; its geometry is the list's
+grid (a full-width line, the fold mark in the mark column, the swatch
+in the number column, the name at the titles' edge), from "What the
+list shows: the control at the foot" in `app/design/sidebar/NOTES.md`; the snapshots of
 `RuntimeSectionTests` pin each of its states in both themes.
 
 The rows are the model JSON's runtimes whose `section` is true, in
@@ -3930,7 +3968,7 @@ session, else `EnsureSession` names the first closed one.
 Command-P (View → Command Palette…) opens the palette and closes it.
 Shift-Command-P does the same. It is Ghostty's `toggle_command_palette`
 default, and from a pane it arrives through Ghostty's action hook. The sidebar
-has no filter; the fuzzy scorer belongs to the palette.
+has no text search; the fuzzy scorer belongs to the palette.
 
 `AppDelegate` owns the one palette: a `PalettePanel`, a borderless, floating
 `NSPanel` the size of its card, and the focus to restore (the anchor owner and

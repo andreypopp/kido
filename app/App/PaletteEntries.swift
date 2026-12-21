@@ -147,7 +147,7 @@ struct PaletteEntry {
         case newSession, switchSession, renameSession, closeSession, stopServer
         case newWindow, newAgent, closeWindow, historyBack, historyForward
         case splitRight, splitDown, closePane, forceClosePane, zoom, float, move
-        case connectLocal, connectRemote, sidebar, focusSidebar, fullscreen
+        case connectLocal, connectRemote, sidebar, focusSidebar, showCurrentSession, showCurrentLocation, showAllWindows, fullscreen
         case find, copyMode, prompt, resetClipboard, themes
     }
 
@@ -245,6 +245,13 @@ struct PaletteEntry {
         case #selector(AppDelegate.pairServer): (.connectRemote, .always)
         case #selector(Sidebar.toggleSidebar(_:)): (.sidebar, .window)
         case #selector(Sidebar.focusSidebar(_:)): (.focusSidebar, .window)
+        case #selector(AppDelegate.chooseSidebarFilter(_:)):
+            switch item.representedObject as? SidebarFilter {
+            case .session: (.showCurrentSession, .always)
+            case .location: (.showCurrentLocation, .always)
+            case .all: (.showAllWindows, .always)
+            case nil: nil
+            }
         case NSSelectorFromString("toggleFullScreen:"): (.fullscreen, .window)
         case #selector(PaneView.showFind(_:)): (.find, .pane)
         case #selector(PaneView.toggleCopyMode(_:)): (.copyMode, .pane)

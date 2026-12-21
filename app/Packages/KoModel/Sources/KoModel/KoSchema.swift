@@ -2747,24 +2747,16 @@ public enum KoSchema {
 
     public typealias SidebarFontSize = Double
 
-    public enum SidebarSessions: String, Codable, Equatable, Sendable {
-        case current
-        case all
-    }
-
     public struct SidebarSettings: Codable, Equatable, Sendable {
         public var detailFontSize: SidebarDetailFontSize
         public var fontSize: SidebarFontSize
-        public var sessions: SidebarSessions
-        public init(detailFontSize: SidebarDetailFontSize, fontSize: SidebarFontSize, sessions: SidebarSessions) {
+        public init(detailFontSize: SidebarDetailFontSize, fontSize: SidebarFontSize) {
             self.detailFontSize = detailFontSize
             self.fontSize = fontSize
-            self.sessions = sessions
         }
         private enum CodingKeys: String, CodingKey {
             case detailFontSize = "detail_font_size"
             case fontSize = "font_size"
-            case sessions
         }
     }
 

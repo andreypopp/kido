@@ -180,4 +180,11 @@ enum Chrome {
     static func runtimeStripe(_ tint: NSColor, focused: Bool) -> NSColor { tint.withAlphaComponent(focused ? 1 : 0.55) }
     static func runtimeStripeGap(_ stripe: NSColor) -> NSColor { stripe.withAlphaComponent(stripe.alphaComponent * 0.35) }
     static var runtimePillUnfocusedAlpha: CGFloat { 0.7 }
+
+    static func strokeSelection(_ rect: NSRect, color: NSColor) {
+        color.setStroke()
+        let path = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
+        path.lineWidth = 1
+        path.stroke()
+    }
 }

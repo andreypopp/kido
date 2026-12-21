@@ -11,7 +11,7 @@ import XCTest
         let place = UUID(), instance = ServerInstance("fixture")
         let first = SessionMenuRow.Target(place: place, instance: instance, session: .init(number: 7))
         let second = SessionMenuRow.Target(place: place, instance: instance, session: .init(number: 2))
-        let content = SidebarContent.all([.local(place, .ready, [
+        let content = SidebarContent.sections([.local(place, .ready, [
             .init(target: first, name: "notes", place: .local, content: .closed),
             .init(target: second, name: "release", place: .local, content: .opening),
         ])])
@@ -53,7 +53,7 @@ import XCTest
             if case .open = action { starts += 1 } else { XCTFail("Expected start") }
         }
         for starting in [false, true] {
-            list.show(.all([.local(place, .ready, [.init(target: target, name: "notes", place: .local, content: starting ? .opening : .closed)])]))
+            list.show(.sections([.local(place, .ready, [.init(target: target, name: "notes", place: .local, content: starting ? .opening : .closed)])]))
             list.layoutSubtreeIfNeeded()
             let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SessionHeaderCell)
             let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))

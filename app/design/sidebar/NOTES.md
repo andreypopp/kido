@@ -1234,8 +1234,11 @@ proposal until the user confirms it.
   shows Rename Session… and Close Session for the current session.
   The primary click still opens the session menu, which keeps both
   commands.
-- The setting is `app.sidebar.sessions: current | all`, default
-  `current` (the user, 2026-12-06).
+- The setting was `app.sidebar.sessions: current | all`, default
+  `current` (the user, 2026-12-06). The control at the sidebar's
+  foot replaces it (the user, 2026-12-21; "What the list shows:
+  the control at the foot"): `current` is its mode "current
+  session" and `all` its mode "all windows".
 - The user, 2026-12-06: keyboard movement does not change; a
   window cannot be dragged to another session; the mode has no
   runtimes footer.
@@ -1710,3 +1713,141 @@ a less pronounced tint"; of the two forms the user chose A.
 - The keyboard's outline, the hover ×, the marks and the alignment
   rules do not change. The floating card clips the paler band as it
   clips the strong one.
+
+## What the list shows: the control at the foot (`filter.html`; the user, 2026-12-21)
+
+The request (the user, through @ko): the setting
+`app.sidebar.sessions` (`current`, `all`) goes. A control at the
+bottom of the sidebar selects what the list shows, with a third
+mode, the current location. The captures are in `filter-shots/`,
+each with light at the left and dark at the right. The list, the
+strip and the Runtimes footer of the mockup are drawn to the
+measures of the shipped snapshots (kido-app/0.38.8); the Swift code
+is the reference for them. Only the control and its menu are new.
+
+### The three modes
+
+| Mode | The list | The strip (docked, open) | Runtimes footer |
+|---|---|---|---|
+| current session | today's `current` | title, ⌄, + | yes |
+| current location | the sections of today's `all` for one location | the toggle only | no |
+| all windows | today's `all` | the toggle only | no |
+
+The current location is the location of the session that the window
+shows. The mode adds no new row kind:
+
+- Local: Local's sessions, then the row "+ new session". No
+  location name, no other location, no recent host.
+- A remote host: the location header of `all` (the host's exact
+  name, its +, its "reconnecting" and reason lines), then its
+  sessions. No "+ new session" row, no recent host. The header is
+  the first row, so it has no line above it.
+- When the window changes to a session of another location, the
+  list follows.
+
+Session heads, folding, the click that changes the session, the
+keyboard, the outage states and the title bar with the sidebar
+closed or floating are those of `all`.
+
+### The control
+
+- The last line of the sidebar in every mode, docked and floating.
+  It does not scroll. The list, and the Runtimes footer in the
+  current-session mode, end at its line.
+- Height: 30 pt under a 1 pt full-width line in the divider colour
+  (the line of a location header). At another detail size D: D + 20.
+- Contents: the filter symbol (three centred bars of 9.6, 5.8 and
+  2.2 pt, 1.25 pt strokes with round ends, 3.3 pt apart; ink 11 pt
+  wide and 8 pt high) with its right edge at x = 26, the right edge
+  of the window numbers; then the label at x = 32, the edge of the
+  titles. The label is in the action font (D + 1, 11 pt), in the
+  secondary colour, lowercase: `current session`, `current
+  location`, `all windows`. The symbol has the label's colour. Its
+  ink spans the label's letters from the top of "l" to the baseline
+  (measured: symbol 541.0–549.0, label 540.75–549.5).
+- The label is cut at its end 8 pt before the right edge. All three
+  labels fit at the smallest width (256 pt).
+- The whole line is the target. Pointer on it, or the menu open:
+  symbol and label in the text colour; no fill, as for the other
+  text controls of the flat sidebar.
+- A click opens a native menu (`NSMenu`), its bottom 4 pt above the
+  line and its left edge 8 pt from the sidebar's edge. The mode in
+  use has the check mark. A choice changes the list at once, with
+  no animation, and the list scrolls so that the row of the focused
+  pane is visible.
+- Floating: the same line inside the card; the card's corners cut
+  the line's ends, not the symbol.
+- A long list is cut at the line. At its end the list has 8 pt
+  under its last row.
+
+### Keyboard, menus, palette
+
+- Down from the last row of the list goes to the Runtimes header
+  when the section exists, as today, and then through its rows to
+  the control. Without the section, Down from the last row goes to
+  the control. Up goes back.
+- On the control: the sidebar's selection outline (1 pt accent,
+  inside the line's box). Return or Space opens the menu; in the
+  menu the arrows and Return are the system's. Escape in the menu
+  closes it and keeps the control selected. Escape on the control
+  leaves the sidebar, as on a row.
+- View menu, after Focus Sidebar and a separator: the three
+  commands, with the check mark on the mode in use. No shortcuts.
+- The palette lists the same three commands, as it lists every menu
+  command.
+
+### Storage (designer's ruling)
+
+The choice is app-wide: every window shows the same mode, and a new
+window starts in it. It persists in the user defaults, beside
+`sidebarCollapsed` and `runtimesCollapsed`. `app.sidebar.sessions`
+goes from the configuration with no replacement key. The default is
+the current session.
+
+### The two choices (the user, 2026-12-21: "as recommended")
+
+The user chose A for the menu and B for the Runtimes footer. The
+user saw the rulings of "The three modes" and "Storage" in the same
+message and did not change them; they stay the designer's rulings.
+
+1. The words of the menu (`menu-a.png`, `menu-b.png`).
+   A: the three sentences of the request in title case, "Show
+   Windows from the Current Session", "Show Windows from the
+   Current Location", "Show All Windows". The View menu and the
+   palette use the same three, so one wording serves all places.
+   The menu is about 300 pt wide and extends over the pane.
+   B: a title "Show Windows From" and three short items; the View
+   menu and the palette still need the sentences.
+   Chosen: A.
+2. The Runtimes footer above the control (`rt-shipped.png`,
+   `rt-grid.png`). The footer is older than the flat list: its line
+   stops 7 pt before each edge, its label starts at x = 18, its
+   swatches at x = 23. A: as shipped. B: on the list's grid: a
+   full-width line, the label at x = 14.5 (the session names), the
+   fold mark in the mark column (8 pt from the edge), the swatch in
+   the number column, the name at x = 32. Chosen: B, because two
+   different lines 28 pt apart look like a fault. The footer's
+   texts, colours, row heights, states and actions do not change
+   (`app/design/runtimes-section/NOTES.md`); only these x positions
+   and the line do, docked and floating. The counts stay
+   right-aligned before the fold mark, as shipped, and move with
+   it: they end 28 pt before the edge (shipped: 36 pt), which
+   keeps the shipped gap of about 11 pt to the open mark.
+
+### Corrections from the review of the build (2026-12-21)
+
+- The label's ink starts on the titles' ink edge (x = 32.5 at
+  11 pt). A text field at x = 32 puts it at 34.5, because of the
+  cell's 2 pt inset; that is a fault.
+- The menu's place is a request (4 pt above the line, 8 pt from
+  the edge); AppKit decides the result. The build's captures show
+  4.5 pt and 7.5 pt, and both are accepted.
+- The first form of the mockup drew the footer's counts directly
+  after the label. The shipped footer has them right-aligned
+  before the fold mark; the mockup now agrees.
+
+### Not drawn
+
+The View menu and the palette rows; the control at another detail
+size; the list after a mode change with the focused row far down;
+fullscreen. The outage frames copy the approved states of `all`.

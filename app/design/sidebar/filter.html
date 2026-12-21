@@ -1,0 +1,186 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sidebar: what the list shows (the control at the bottom)</title>
+<style>
+/* Colours and lengths are those of the shipped flat sidebar, measured in the snapshots of
+   AllSessionsTests, FlatSidebarTests, ToolbarTests and RuntimeSectionTests (kido-app/0.38.8). */
+.th{--bg:#FFF9EC;--fg:#424242;--accent:#014CA6;--red:#A4002E;--green:#008550;--orange:#DC682A;--edge:color-mix(in srgb,var(--fg) 28%,var(--bg));
+  --shadow:rgba(0,0,0,.18);--menu:#f6f6f6;--menufg:#262626;--menusec:#7c7c7c;--menuedge:rgba(0,0,0,.18);--light:#d9d6ce;--lightedge:#c4c1ba}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--accent:#2466B5;--red:#D4003C;--green:#05AB69;--orange:#CCBC00;--edge:color-mix(in srgb,var(--fg) 18%,var(--bg));
+  --shadow:rgba(0,0,0,.4);--menu:#2c2c2c;--menufg:#e4e4e4;--menusec:#9a9a9a;--menuedge:rgba(255,255,255,.16);--light:#4a4a4a;--lightedge:#5a5a5a}
+.th{--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));--line:color-mix(in srgb,var(--fg) 18%,var(--bg));
+  --strong:color-mix(in srgb,var(--fg) 30%,var(--bg));--band:color-mix(in srgb,var(--accent) 12%,var(--bg));
+  --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",ui-monospace,Menlo,monospace}
+body{margin:0;font:13px/18px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee}
+main{padding:18px;display:flex;flex-direction:column;gap:22px}
+section>h2{font-size:15px;margin:0 0 2px;color:#fff}section>p{margin:0 0 10px;color:#eee;font-size:12px;max-width:900px;line-height:1.4}
+.pair{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0}figcaption{color:#fff;font-size:12px;margin:0 0 4px}figcaption i{font-style:normal;color:#ddd}
+body.single .controls,body.single section>h2,body.single section>p,body.single figcaption{display:none}body.single main{padding:14px;gap:0}
+
+/* the window: its left part only */
+.win{position:relative;display:flex;background:var(--bg);color:var(--fg);border-radius:16px 0 0 16px;overflow:hidden;font:13px/18px var(--prose);box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.side{position:relative;flex:none;display:flex;flex-direction:column;background:var(--bg);box-shadow:1px 0 0 var(--edge),4px 0 14px var(--shadow);z-index:2}
+.win:has(.menu){overflow:visible}.win:has(.menu) .side{border-radius:16px 0 0 16px}
+.pane{flex:none;width:170px;position:relative}
+.pane .ph{height:40px;box-sizing:border-box;border-bottom:1px solid var(--line);padding:11px 0 0 20px;font:600 15px/18px var(--prose);white-space:nowrap;overflow:hidden}
+.pane .ph i{font-style:normal;font-weight:400;color:var(--faint)}
+.pane p{margin:14px 0 0 20px;width:300px;color:var(--fg);font:13px/19px var(--prose)}
+.pane .tabs{height:40px;box-sizing:border-box;border-bottom:1px solid var(--line);display:flex;padding-left:308px;font:12px/40px var(--prose);color:var(--sec);white-space:nowrap}
+.pane .tabs span{padding:0 14px}.pane .tabs b{font-weight:400;color:var(--fg);padding:0 14px;background:var(--band);box-shadow:inset 0 -2px 0 var(--accent)}
+
+/* the strip */
+.strip{height:40px;flex:none;position:relative}
+.strip i{position:absolute;top:13px;width:14px;height:14px;border-radius:50%;background:var(--light);box-shadow:inset 0 0 0 .5px var(--lightedge)}
+.strip .name{position:absolute;left:86.5px;top:10.5px;font:600 14px/19px var(--prose);white-space:nowrap}
+.strip .name svg{fill:none;width:6.5px;height:5px;margin-left:5px;vertical-align:1px;stroke:var(--faint);stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+.strip .plus{position:absolute;right:58.5px;top:13.5px;width:13px;height:13px}
+.strip .plus::before,.strip .plus::after{content:"";position:absolute;background:var(--sec)}.strip .plus::before{left:0;right:0;top:5.75px;height:1.5px}.strip .plus::after{top:0;bottom:0;left:5.75px;width:1.5px}
+.strip>svg{position:absolute;right:18px;top:13px;width:18.5px;height:14.5px;stroke:var(--sec);fill:none;stroke-width:1.5}
+
+/* the list */
+.list{flex:1;min-height:0;overflow:hidden;position:relative}.list .end{height:8px}
+.sh{position:relative;height:34px;margin-top:10px;box-sizing:border-box;padding:6px 0 0 14px;white-space:nowrap}
+.list>.sh:first-child,.list>.loc:first-child{margin-top:0}
+.sh .n{font:600 16px/22px var(--prose);color:var(--fg)}
+.sh .p,.loc .p{position:absolute;right:7px;top:12px;font:10px/18px var(--code);color:var(--faint)}
+.sh .fold{position:absolute;right:25px;top:12px;display:flex;align-items:center;gap:4px;font:10px/18px var(--code);color:var(--faint)}
+.sh.other .n{color:var(--fg)}
+.new{height:22px;padding-left:14.5px;font:11px/22px var(--prose);color:var(--sec);white-space:nowrap}
+.loc{position:relative;height:26px;margin-top:10px;box-sizing:border-box;border-top:1px solid var(--line);padding-left:14px;font:10px/25px var(--code);color:var(--faint);white-space:nowrap;overflow:hidden}
+.loc.first{border-top-color:transparent}
+.loc .p{top:3px}
+.loc .st{margin-left:8px;font:11px/25px var(--prose)}
+.why{height:16px;padding-left:14px;font:11px/16px var(--prose);color:var(--red);white-space:nowrap}.why u{color:var(--accent);margin-left:10px;text-underline-offset:2px}
+.rec{height:26px;box-sizing:border-box;padding-left:14px;font:10px/25px var(--code);color:var(--faint)}.rec:not(.first){line-height:26px}
+.rec.first{margin-top:10px;border-top:1px solid var(--line)}
+.wn{margin-top:6px}.wn:first-child,.sh+.wn{margin-top:0}
+.r{position:relative;box-sizing:border-box;padding-top:1.5px;white-space:nowrap}
+.r .l1{height:19px;display:flex;align-items:center}
+.r .num{position:absolute;left:12px;top:3.5px;width:14px;text-align:right;font:10px/18px var(--code);color:var(--faint)}
+.r .t{margin-left:32px;font:14px/19px var(--prose);color:var(--fg);overflow:hidden;text-overflow:ellipsis}
+.r .t.q{color:var(--sec)}.r.err .t{color:var(--red)}
+.r .l2{height:14px;margin:1px 0 0 32px;font:10px/12px var(--prose);color:var(--sec);overflow:hidden;text-overflow:ellipsis}
+.r .mk{position:absolute;right:8px;top:1px;height:19px;display:flex;align-items:center;gap:6px;font:10px/18px var(--code);color:var(--faint)}
+.r.focus{background:var(--band)}.r.focus::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent)}
+.wn.on .r:not(.focus)::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--strong)}
+.r.sel{box-shadow:inset 0 0 0 1px var(--accent)}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--faint)}.dot.run{background:var(--green)}.dot.wait{background:var(--orange)}.dot.err{background:var(--red)}
+.dots3{display:inline-flex;gap:3px;align-items:center}.dots3 i{width:3px;height:3px;border-radius:50%;background:var(--faint);display:block}
+.dim{opacity:.5}.dark .dim{opacity:.65}
+
+/* the Runtimes footer, as shipped */
+.rt{flex:none;position:relative;padding-bottom:9px}
+.rt::before{content:"";position:absolute;left:7px;right:7px;top:0;height:1px;background:var(--line)}
+.rt .h{height:27px;position:relative;font:600 10px/27px var(--prose);color:var(--sec);padding-left:18px;white-space:nowrap}
+.rt .h span{position:absolute;right:36px;top:0;font:10px/27px var(--code);font-weight:400}
+.rt .h svg{position:absolute;right:16px;top:10px;width:9px;height:6px;stroke:var(--sec);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.rt .row{height:28px;position:relative;padding-left:42px;font:14px/28px var(--prose);white-space:nowrap}
+.rt .row::before{content:"";position:absolute;left:23px;top:11px;width:6px;height:6px;border-radius:50%;background:var(--c)}
+.rt .row span{font:10px/28px var(--prose);color:var(--sec);margin-left:6px}
+.rt.grid::before{left:0;right:0}.rt.grid .h{padding-left:14.5px}.rt.grid .h svg{right:8px}.rt.grid .h span{right:28px}.rt.grid .row::before{left:20px}.rt.grid .row{padding-left:32px}
+.rt.tight{padding-bottom:0}
+
+/* the control */
+.flt{flex:none;position:relative;height:31px;box-sizing:border-box;border-top:1px solid var(--line);color:var(--sec);white-space:nowrap}
+.flt svg{position:absolute;left:15px;top:10.5px;width:11px;height:9px;stroke:currentColor;fill:none;stroke-width:1.25;stroke-linecap:round}
+.flt span{position:absolute;left:32px;top:0;right:8px;font:11px/30px var(--prose);overflow:hidden;text-overflow:ellipsis}
+.flt.hot{color:var(--fg)}
+.flt.sel::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px var(--accent)}
+.flt.inset{border-top-color:transparent}.flt.inset::before{content:"";position:absolute;left:7px;right:7px;top:-1px;height:1px;background:var(--line)}
+.flt.none{border-top-color:transparent}
+.flt.caps svg{left:18px}.flt.caps span{left:35px}
+
+/* the native menu */
+.menu{position:absolute;z-index:6;left:8px;min-width:186px;padding:5px;border-radius:11px;background:var(--menu);color:var(--menufg);box-shadow:0 0 0 .5px var(--menuedge),0 10px 30px rgba(0,0,0,.28);font:13px/24px var(--prose);white-space:nowrap}
+.menu .hd{height:20px;padding:0 10px;font:600 11px/20px var(--prose);color:var(--menusec)}
+.menu div:not(.hd){position:relative;height:24px;padding:0 14px 0 26px;border-radius:7px}
+.menu .ck::before{content:"";position:absolute;left:9px;top:7px;width:9px;height:5px;border:solid currentColor;border-width:0 0 1.6px 1.6px;transform:rotate(-48deg);transform-origin:50% 50%}
+.menu .on{background:#2a6fe0;color:#fff}.dark .menu .on{background:#2f6fd6}
+.ptr{position:absolute;z-index:8;width:14px;height:20px}
+.ptr svg{display:block;width:14px;height:20px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+
+/* floating */
+.win.fl{display:block}
+.win.fl .pane{width:auto;position:absolute;inset:0}
+.win.fl .side{position:absolute;left:6px;top:6px;bottom:6px;border-radius:18px;box-shadow:0 0 0 1px var(--line),0 6px 22px var(--shadow);overflow:hidden}
+.win.fl .strip i{margin-left:-6px;margin-top:-6px}.win.fl .strip .name{left:80.5px;top:4.5px}.win.fl .strip>svg{right:18px;top:7px}
+.win.fl .strip{height:34px}.win.fl .list.cur{padding-top:8px}
+</style>
+<div class="controls"><b>Sidebar: what the list shows.</b> The user chose the recommended form of both choices on 2026-12-21: the menu's sentences (5 A) and the Runtimes footer on the list's grid (6 B). Every frame but 5 B and 6 A shows the chosen design. The list, the strip and the Runtimes footer are drawn to the measures of the shipped app; the control at the foot and its menu are new. A black arrow is the pointer.</div>
+<main></main>
+<script>
+const dot=s=>`<span class="dot ${s||''}"></span>`;
+const row=p=>`<div class="r ${p.focus?'focus':''} ${p.err?'err':''} ${p.sel?'sel':''}" style="height:${p.sub?37:23}px">${p.n?`<span class="num">${p.n}</span>`:''}<div class="l1"><span class="t ${p.q?'q':''}">${p.t}</span></div>${p.sub?`<div class="l2">${p.sub}</div>`:''}<span class="mk">${p.clock||''}${p.st?dot(p.st):''}</span></div>`;
+const wins=ws=>ws.map((w,i)=>`<div class="wn ${w.some(p=>p.focus)&&w.length>1?'on':''}">${w.map((p,j)=>row({...p,n:j?'':i+1})).join('')}</div>`).join('');
+const head=(n,fold)=>`<div class="sh"><span class="n">${n}</span>${fold?`<span class="fold">›${fold.map(dot).join('')}</span>`:''}<span class="p">+</span></div>`;
+const loc=(n,o={})=>`<div class="loc ${o.first?'first':''}">${n}${o.state=='re'?'<span class="st">reconnecting</span>':''}${o.state?'':'<span class="p">+</span>'}${o.state=='re'?'<span class="p" style="right:8px;top:4px"><span class="dots3"><i></i><i></i><i></i></span></span>':''}</div>${o.state=='need'?'<div class="why">Permission denied (publickey)<u>Reconnect</u></div>':''}`;
+const rec=(n,first)=>`<div class="rec ${first?'first':''}">${n}</div>`;
+const kido=f=>[[{t:'@ko',sub:'reviewing the sidebar unit',st:'run'}],[{t:'@review',sub:'running the visual tests',st:'run',focus:f==1},{t:'make verify',st:'run',clock:'6m08s'},{t:'Terminal',q:1}],[{t:'Terminal',q:1}],[{t:'npm run dev',st:'run',clock:'41m12s'},{t:'@docs',sub:'waiting for your answer',st:'wait'}]];
+const api=f=>[[{t:'@api',sub:'running the migration tests',st:'run',focus:f==1},{t:'psql',st:'run'}],[{t:'Terminal',err:1,st:'err'}]];
+const local=f=>head('kido')+wins(kido(f))+head('website',['wait','run',''])+'<div class="new">+ new session</div>';
+const remote=(f,o)=>loc('andrey@devbox',o)+`<div class="${o&&o.state?'dim':''}">`+head('api')+wins(api(f))+head('ingest')+wins([[{t:'nvim todo.md',st:'run'}]])+'</div>';
+const lists={
+ session:()=>wins(kido(1)),
+ local:()=>local(1),
+ remote:o=>remote(1,{first:1,...o}),
+ all:()=>local(1)+remote(0)+rec('andrey@buildbox',1)+rec('ahrefs-devbox-uk'),
+ long:()=>head('kido')+wins(kido(1))+head('website')+wins([[{t:'npm run dev',st:'run',clock:'2h04m'}],[{t:'@site',sub:'idle'}],[{t:'Terminal',q:1}]])+head('notes')+wins([[{t:'nvim todo.md',st:'run'}],[{t:'Terminal',q:1}]])+'<div class="new">+ new session</div>',
+};
+const labels={session:'current session',local:'current location',remote:'current location',all:'all windows',long:'current location'};
+const icon='<svg viewBox="0 0 11 9"><path d="M.7 1.2h9.6M2.6 4.5h5.8M4.4 7.8h2.2"/></svg>';
+const flt=(label,cls)=>`<div class="flt ${cls||''}">${icon}<span>${label}</span></div>`;
+const toggle='<svg viewBox="0 0 18.5 14.5"><rect x=".75" y=".75" width="17" height="13" rx="3"/><path d="M6.6.75v13"/></svg>';
+const strip=(mode,name)=>`<div class="strip"><i style="left:12px"></i><i style="left:35px"></i><i style="left:58px"></i>${mode=='session'||name?`<span class="name">${name||'kido'}<svg viewBox="0 0 6.5 5"><path d="M.7.9l2.55 3 2.55-3"/></svg></span>`:''}${mode=='session'&&!name?'<span class="plus"></span>':''}${toggle}</div>`;
+const rt=(open,cls)=>`<div class="rt ${cls||''}"><div class="h">Runtimes<span>1 up · 1 down</span><svg viewBox="0 0 9 6"><path d="${open?'M.8.8l3.7 4 3.7-4':'M2.5.3l3.4 2.7-3.4 2.7'}"/></svg></div>${open?'<div class="row" style="--c:#9b3fb5">buildbox<span>ssh · up · 3 panes</span></div><div class="row" style="--c:#3d7fa8">py311<span>container · down</span></div>':''}</div>`;
+const items={A:[['session','Show Windows from the Current Session'],['location','Show Windows from the Current Location'],['all','Show All Windows']],B:[['session','Current Session'],['location','Current Location'],['all','All Windows']]};
+const menu=(cur,hi,bottom,v='A')=>`<div class="menu" style="bottom:${bottom}px">${v=='B'?'<div class="hd">Show Windows From</div>':''}${items[v].map(([k,t])=>`<div class="${k==cur?'ck':''} ${k==hi?'on':''}">${t}</div>`).join('')}</div>`;
+const ptr=(x,y)=>`<i class="ptr" style="left:${x}px;top:${y}px"><svg viewBox="0 0 14 20"><path d="M1 1v15l3.7-3.4 2.5 5.7 2.3-1-2.5-5.6H12z" fill="#000" stroke="#fff" stroke-width="1"/></svg></i>`;
+const pane=m=>`<div class="pane"><div class="ph">@review</div><p>Two references differ.</p></div>`;
+// one window: o = {mode, h, w, rt, fltCls, extra, label, float, state}
+function win(o){
+ const w=o.w||292,mode=o.mode,key=mode=='session'?'session':mode;
+ const list=`<div class="list ${mode=='session'?'cur':''}">${o.scroll?`<div style="margin-top:-${o.scroll}px">`:''}${lists[key](o.state?{state:o.state}:undefined)}${o.scroll?'</div>':''}<div class="end"></div></div>`;
+ const side=`<div class="side" style="width:${w}px">${strip(mode,o.float?(mode=='remote'?'api':'kido'):'')}${list}${o.rt?rt(o.rt=='open',o.rtCls):''}${o.noflt?'':flt(o.label||labels[key],o.fltCls)}${o.extra||''}</div>`;
+ if(o.float) return `<div class="win fl" style="width:${w+176}px;height:${o.h||560}px"><div class="pane"><div class="tabs"><b>2 @review</b><span>3 Terminal</span></div></div>${side}</div>`;
+ return `<div class="win" style="height:${o.h||560}px">${side}${pane()}</div>`;
+}
+const both=(id,cap,o,note)=>({id,cap,note,html:th=>`<div class="th ${th}">${win(o)}</div>`});
+const cur=['session','location','all'];
+const frames=[
+ {t:'1 · The control, and the list in each of the three modes',p:'The control is the last line of the sidebar in every mode: the filter symbol and the name of what the list shows. The list above it scrolls; the control does not. The sidebar has no other new part.',f:[
+  both('session','Current session <i>the list and the strip of today\'s <b>current</b>; the Runtimes footer stands on the control</i>',{mode:'session',rt:'closed',rtCls:'tight grid'}),
+  both('local','Current location, Local <i>Local\'s sessions and “+ new session”; no other location, no recent host</i>',{mode:'local'}),
+  both('remote','Current location, a remote host <i>the host\'s name and its + first, then its sessions; no “+ new session” row</i>',{mode:'remote'}),
+  both('all','All locations <i>the list of today\'s <b>all</b></i>',{mode:'all',h:690}),
+ ]},
+ {t:'2 · The menu',p:'A click on the control opens a native menu over it. The mode in use has the check mark. While the menu is open, the control is in the text colour.',f:[
+  both('menu','The menu, from “current location” <i>the pointer is on All Locations</i>',{mode:'local',fltCls:'hot',extra:menu('location','all',35)+ptr(236,499)}),
+  both('hover','The pointer on the control <i>text colour, no fill; the whole line is the target</i>',{mode:'local',h:420,fltCls:'hot',extra:ptr(150,396)}),
+  both('key','The keyboard on the control <i>the sidebar\'s selection outline; Return or Space opens the menu</i>',{mode:'local',h:420,fltCls:'sel'}),
+ ]},
+ {t:'3 · The floating sidebar',p:'The card has the same control on its last line, inside the card\'s rounded foot. The card\'s strip keeps the session\'s title in every mode, as today.',f:[
+  both('float-session','Floating, current session',{mode:'session',float:1,h:420,rt:'closed',rtCls:'tight grid'}),
+  both('float-remote','Floating, current location (a remote host)',{mode:'remote',float:1,h:420}),
+ ]},
+ {t:'4 · The narrowest sidebar, a long host name, a long list, an outage',p:'At the smallest width (256 pt) every label fits. A long host name is cut at its end before the +. A list that is longer than the sidebar is cut at the control\'s line.',f:[
+  both('narrow','256 pt wide, the Runtimes footer open',{mode:'session',w:256,h:420,rt:'open',rtCls:'tight grid'}),
+  both('long','A long list, scrolled: a row is cut at the line',{mode:'long',h:330,scroll:128}),
+  both('long-end','A long list, at its end: 8 pt under the last row',{mode:'long',h:330,scroll:231}),
+  both('outage','Current location, the host reconnects',{mode:'remote',h:330,state:'re'}),
+  both('needs','Current location, the host needs the user',{mode:'remote',h:330,state:'need'}),
+ ]},
+ {t:'5 · The words of the menu (the user chose A)',p:'A: the three sentences of the request, as menu items. The View menu and the command palette have the same three commands, so one wording serves all three places. The menu is wider than a narrow sidebar and extends over the pane, as a native menu can. B: a title and three short items.',f:[
+  both('menu-a','A · the sentences (chosen)',{mode:'session',w:256,h:300,rt:'closed',rtCls:'tight grid',fltCls:'hot',extra:menu('session','location',35,'A')+ptr(240,247)}),
+  both('menu-b','B · a title and short items (not chosen)',{mode:'session',w:256,h:300,rt:'closed',rtCls:'tight grid',fltCls:'hot',extra:menu('session','location',35,'B')+ptr(150,247)}),
+ ]},
+ {t:'6 · The Runtimes footer and the grid of the list (the user chose B)',p:'The Runtimes footer is older than the flat sidebar. Its line stops 7 pt before each edge and its label starts 3 pt right of the list\'s text edge. Left: the footer as shipped, over the new control. Right: the footer on the list\'s grid (full-width line, label on the text edge, fold mark in the mark column, swatch and name in the number and title columns).',f:[
+  both('rt-shipped','A · the footer as shipped (not chosen)',{mode:'session',h:420,rt:'open',rtCls:'tight'}),
+  both('rt-grid','B · the footer on the list\'s grid (chosen)',{mode:'session',h:420,rt:'open',rtCls:'tight grid'}),
+ ]},
+];
+const q=new URLSearchParams(location.search),only=q.get('only'),theme=q.get('theme')||'';
+if(only){document.body.className='single';const f=frames.flatMap(s=>s.f).find(f=>f.id==only);document.querySelector('main').innerHTML=q.get('pair')?`<div class="pair" style="gap:14px">${f.html('')}${f.html('dark')}</div>`:(document.querySelector('main').style.padding=0,f.html(theme))}
+else document.querySelector('main').innerHTML=frames.map(s=>`<section><h2>${s.t}</h2><p>${s.p}</p>${s.f.map(f=>`<figure><figcaption>${f.cap}</figcaption><div class="pair" style="margin-bottom:14px">${f.html('')}${f.html('dark')}</div></figure>`).join('')}</section>`).join('');
+</script>

@@ -643,7 +643,8 @@ import PaneGeometry
             let noWindow = try XCTUnwrap(app.palettePanel)
             XCTAssertEqual(noWindow.palette.shown.compactMap { row -> String? in
                 if case .command = row.entry.id { row.entry.title } else { nil }
-            }, ["New Session", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…", "Theme…"])
+            }, ["New Session", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…",
+                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…"])
             image(noWindow.palette, "\(theme)-nowindow")
         }
     }
@@ -1596,7 +1597,8 @@ import PaneGeometry
         XCTAssertTrue(app.routes.recent.isEmpty)
         clear.sendEvent(try key(clear, "\u{7f}", code: 51))
         XCTAssertEqual(clear.palette.mode, .root)
-        XCTAssertEqual(clear.palette.shown.map(\.entry.title), ["New Session", "Switch to Session…", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…", "Theme…"])
+        XCTAssertEqual(clear.palette.shown.map(\.entry.title), ["New Session", "Switch to Session…", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…",
+                                                                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…"])
         clear.sendEvent(try key(clear, "\u{1b}", code: 53))
         XCTAssertNil(app.palettePanel)
     }
