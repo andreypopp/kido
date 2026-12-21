@@ -176,6 +176,37 @@ registerHooks({ resolve(specifier, context, next) {
   await assert.rejects(run(), { code: 1, stderr: /Server module outside app root/ });
 });
 
+test("run invalidates a cached page when its OpenAPI schema appears or changes", async t => {
+  const cwd = await scratch(t);
+  const cache = join(cwd, "cache"), slots = join(cache, "koapp");
+  const schema = join(cwd, "openapi.json");
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(join(cwd, "page.ts"), 'document.title = "Fixture";'),
+  ]);
+  const run = () => promisify(execFile)(process.execPath, [cli, "run", "page.ts", "--help"],
+    { cwd, env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 8000 });
+  await run();
+  const [key] = await readdir(slots);
+  const dir = join(slots, key);
+  const document = async () => {
+    const { tree } = JSON.parse(await readFile(join(dir, "current"), "utf8"));
+    return readFile(join(dir, "trees", tree, "index.html"), "utf8");
+  };
+  const initial = await document();
+  assert.doesNotMatch(initial, /__APP_SCHEMA__/);
+  let previous = buildId(initial);
+  for (const version of ["a".repeat(64), "b".repeat(64)]) {
+    await writeFile(schema, JSON.stringify({ info: { version } }));
+    await run();
+    const html = await document();
+    const build = buildId(html);
+    assert.ok(html.includes(`const __APP_BUILD__ = "${build}";\nconst __APP_SCHEMA__ = "${version}";\n`));
+    assert.notEqual(build, previous);
+    previous = build;
+  }
+});
+
 test("run keys slots by the ordered plugin list and invalidates a changed plugin", async t => {
   const cwd = await scratch(t);
   const cache = join(cwd, "cache"), slots = join(cache, "koapp");

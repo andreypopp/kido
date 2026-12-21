@@ -570,7 +570,10 @@ with the process's id, the hash of koa's wire schema and, under
 `koapp schema` writes from koa's types (design-node-app.md, "The
 schema") and koa's lint compares; the hash is its `info.version`.
 A client that was built from another schema refuses the feed; the
-page is of the host's own build and ignores it. The id
+page is of the host's own build and ignores it. The page document
+carries the same hash as `__APP_SCHEMA__` (design-node-app.md,
+"The build"), so a client sees the mismatch before it connects,
+also for a koa whose feed it cannot open. The id
 is the lifetime of the uploads ("Drafts"), and it ties a page to
 one process: a later `hello` with another id, after a `/restart`,
 reloads the page. The build identity of the runtime ties a page to

@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { join, relative } from "node:path";
 import { test } from "node:test";
-import { browserChild, buildId, sse } from "./app-fixture.ts";
+import { browserChild, buildId, scratch, sse } from "./app-fixture.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 
 const reload = "event: reload\ndata:\n\n";
@@ -177,6 +177,29 @@ syncBuiltinESMExports();
   await writeFile(page, browser("recovered"));
   assert.match(await resumed.text(), /event: reload/);
   assert.deepEqual(await read(await document("recovered")), { text: "after", count: 2, pid });
+});
+
+test("watch rebuilds the page after an OpenAPI schema edit", async t => {
+  const cwd = await scratch(t);
+  const schema = join(cwd, "openapi.json");
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(join(cwd, "page.ts"), 'document.title = "Fixture";'),
+    writeFile(schema, JSON.stringify({ info: { version: "a".repeat(64) } })),
+  ]);
+  const child = browserChild(t, process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+    { cwd, env: { XDG_CACHE_HOME: cwd } });
+  const url = await child.address();
+  const request = (path: string) => fetch(new URL(path, url), { signal: AbortSignal.timeout(5000) });
+  const before = buildId(await (await request("/")).text());
+  const stream = await request(`/@rpc/@dev?b=${before}`);
+  const version = "b".repeat(64);
+  await writeFile(`${schema}.tmp`, JSON.stringify({ info: { version } }));
+  await rename(`${schema}.tmp`, schema);
+  assert.match(await stream.text(), /event: reload/);
+  const html = await (await request("/")).text();
+  assert.notEqual(buildId(html), before);
+  assert.ok(html.includes(`const __APP_SCHEMA__ = "${version}";`));
 });
 
 test("a watch rebuilds on an imported text edit and freezes its handoff", async t => {

@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { documentHash, inlineDocument } from "../document.ts";
-import { assemble, buildApp, checkApp, writeApp } from "./build.ts";
+import { assemble, buildApp, checkApp, schemaPath, writeApp } from "./build.ts";
 import { prepareAppRestart, start } from "./lifecycle.ts";
 import type { RunInput } from "./run.ts";
 import { buildFlags, slot, sweep, watchDirectory } from "./slot.ts";
@@ -36,7 +36,7 @@ export async function watchRun(o: RunInput, args: string[],
   const appPath = (file: string) => relative(o.root, resolve(o.root, file));
   const inputs = ({ browserInputs, serverInputs, config }: State) => [...browserInputs, ...serverInputs.map(({ path }) => path), ...config.declarations];
   const { candidateHtml } = o;
-  const updateInputs = [candidateHtml, join(o.root, "tsconfig.json"), ...o.plugins];
+  const updateInputs = [candidateHtml, schemaPath(o.root), join(o.root, "tsconfig.json"), ...o.plugins];
   const pluginHash = async () => JSON.stringify(await Promise.all(o.plugins.map(path =>
     readFile(path).then(data => documentHash([data]), () => null))));
   async function build() {

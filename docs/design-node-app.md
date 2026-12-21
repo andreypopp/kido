@@ -322,7 +322,14 @@ pin of esbuild, the same version as koa's.
    install is one build" (docs/design-koa.md, "Reload, restart and
    failure"): there is no protocol version. The server bundle also
    carries the hash of its own code, the server hash, which tells
-   a page-only change from a server change.
+   a page-only change from a server change. When the app root has
+   the `openapi.json` of `koapp schema` ("The schema"), that file
+   is also an input of the build identity, and the page's script
+   declares its `info.version` as `__APP_SCHEMA__` after
+   `__APP_BUILD__`. A client that reads the document before it
+   connects, such as the phone at discovery, compares that hash with
+   the schema that it was built from: a missing or different hash
+   means that the app is of another wire.
 7. **The publication.** The install writes every file under a
    temporary name, then renames each into place, and the manifest
    `build.json` (the build identity and the server hash) last; it

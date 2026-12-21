@@ -10,7 +10,7 @@ import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 import { documentHash, inlineDocument } from "../document.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
-import { cacheDirectory, checkDir, type BuildFlags } from "./slot.ts";
+import { cacheDirectory, checkDir, missing, type BuildFlags } from "./slot.ts";
 
 type Kind = { type: "call"; uploads: number[] } | { type: "stream" } | { type: "bytes" };
 type ServerExport = { name: string; kind: Kind; values: number; line: number };
@@ -346,13 +346,26 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
   }
 }
 
+export const schemaPath = (root: string) => join(root, "openapi.json");
+
 export async function assemble(o: AppOptions, { script, style, code, serverMap, dir }: AppBuild) {
   const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
-  const build = documentHash([script, style, code, source]);
+  const path = schemaPath(o.root);
+  const schema = await readFile(path, "utf8").catch(missing);
+  const parts = [script, style, code, source];
+  let declaration = "";
+  if (schema !== undefined) {
+    const version: unknown = JSON.parse(schema)?.info?.version;
+    if (typeof version !== "string") throw new Error(`Missing or invalid info.version in ${path}`);
+    if (o.runtime === "source") o.inputs.add(path);
+    parts.push(schema);
+    declaration = `const __APP_SCHEMA__ = ${quote(version)};\n`;
+  }
+  const build = documentHash(parts);
   const identity = `const __APP_BUILD__ = ${quote(build)};\n`;
   const server = documentHash([code]);
   const preamble = `const __APP_SERVER__ = ${quote(server)};\n`;
-  return { build, server, document: inlineDocument(source, style, identity + script), code, serverMap, preamble,
+  return { build, server, document: inlineDocument(source, style, identity + declaration + script), code, serverMap, preamble,
     mapRoot: o.runtime !== "external" ? { root: o.root, dir } : undefined };
 }
 

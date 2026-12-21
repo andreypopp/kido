@@ -45,13 +45,13 @@ export async function run(o: RunInput, args: string[], watch?: {
   if (!process.execve) throw new Error("Node does not support starting this app in place");
   let tree = await hit(dir);
   if (!tree) {
-    const { assemble, buildApp, buildSources, writeApp } = await import("./build.ts");
+    const { assemble, buildApp, buildSources, schemaPath, writeApp } = await import("./build.ts");
     await mkdir(treesPath(dir), { recursive: true });
     const temporary = await mkdtemp(join(dir, ".build-")), stage = join(temporary, "app");
     try {
       const started = BigInt(Date.now()) * 1_000_000n + 999_999n;
       const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources, ...o.plugins]);
-      const optional = new Set([o.candidateHtml, join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
+      const optional = new Set([o.candidateHtml, schemaPath(o.root), join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
       const tracked = new Set<string>();
       const source = { ...o, runtime: "source", dir: temporary, inputs: tracked } as const;
       const result = await buildApp(source);
