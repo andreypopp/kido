@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
+import { createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 import { stub } from '../webview/app/app-fixture.ts';
 import type { Surface } from '../webview/index.ts';
@@ -34,9 +35,19 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   scope.after(() => stopChild(child, closed));
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+  const deadline = AbortSignal.timeout(5000);
   await pollUntil(async () => {
     if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
-    return (await stat(socket).catch(() => undefined))?.isSocket() === true;
+    const probe = createConnection(socket);
+    try {
+      await once(probe, 'connect', { signal: deadline });
+      return true;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED'))) throw error;
+      return false;
+    } finally {
+      probe.destroy();
+    }
   }, 5000, 'shared host to listen');
   async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string } } = {}) {
     const slot = join(dir, `tree-${++next}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');

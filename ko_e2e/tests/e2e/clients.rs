@@ -705,18 +705,18 @@ fn clearing_the_history_reaches_every_view_as_output_and_a_fresh_mirror_has_none
 #[test]
 fn terminal_resize_requests_keep_the_pane_grid_and_queries_reply_once() {
     let s = start(&[]);
-    let script = r#"import os,select,tty
+    let script = r#"import os,tty
 def check(query,expected):
     os.write(1,query)
     reply=b''
     while len(reply)<len(expected):
-        if not select.select([0],[],[],3)[0]: raise TimeoutError(reply)
-        reply+=os.read(0,64)
+        chunk=os.read(0,64)
+        if not chunk: raise EOFError(reply)
+        reply+=chunk
     if reply!=expected: raise ValueError(reply)
 tty.setraw(0)
 os.write(1,b'READY')
-if select.select([0],[],[],3)[0]: os.read(0,1)
-else: raise TimeoutError('start')
+if not os.read(0,1): raise EOFError('start')
 for seq in (b'\x1b[?40h\x1b[?3h',b'\x1b[?3l',b'\x1b[?40h\x1b[?3h\x1bc'):
     check(seq+b'\x1b[Habcdefghijklmnopqrstu\x1b[6n',b'\x1b[2;2R')
 check(b'\x1b[?15n\x1b[?4m\x1b[5n',b'\x1b[?13n\x1b[>4;1m\x1b[0n')
