@@ -105,21 +105,25 @@ export type WireRow = { key: string; seq: number } & (
   | { kind: 'bash'; item: number; at: number; command: string; excludeFromContext: boolean; result: BashResult; topic?: TopicId; sendId?: string }
   | { kind: 'card'; id: string; sendId?: string }
 );
-export type RowList = { scope: RowScope; from: number; more: boolean; rows: WireRow[]; live?: string };
-export type RowChange = { scope: RowScope; from: number; to?: number; rows: WireRow[]; live?: string; more?: boolean };
+export type RowLive = { row?: string; history: number[] };
+export type RowList = { scope: RowScope; from: number; more: boolean; rows: WireRow[]; live?: RowLive };
+export type RowChange = { scope: RowScope; from: number; to?: number; rows: WireRow[]; live?: RowLive };
 export type Thread = { topic: TopicId; rows: WireRow[] };
 export type WorkStep = { key: string; start: number; name: string; summary: string; post?: PostTarget; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
 export type RowWork = { scope: RowScope | { type: 'inbox' }; topic?: TopicId; steps: WorkStep[] };
+export type ScopeHistory = { scope: RowScope; history: { type: 'gone' } | { type: 'reopen'; from: number; more: boolean } | { type: 'stale'; from: number } | { type: 'own'; from: number; more: boolean } | { type: 'live'; live?: RowLive } };
 export type RowRecord =
   | { type: 'reset'; epoch: string; version: number; through: number; lists: RowList[]; threads: Thread[]; work: RowWork[] }
-  | { type: 'rows'; version: number; through: number; changes: RowChange[]; gone: RowScope[] }
+  | { type: 'rows'; version: number; through: number; changes: RowChange[]; scopes: ScopeHistory[] }
   | { type: 'text'; version: number; key: string; suffix: string }
   | { type: 'threads'; version: number; threads: Thread[] }
   | ({ type: 'work'; version: number } & RowWork)
   | { type: 'resume'; epoch: string; version: number };
 export type RowCursor = { epoch: string; version: number };
 export type RowFeedRecord = Exclude<PageRecord, { type: 'reset' | 'resume' | 'item' | 'patch' }> | RowRecord;
-export type RowsPage = { epoch: string; version: number; more: boolean; change: RowChange };
+export type RowsRequest = { type: 'page'; scope: RowScope; before: number } | { type: 'top'; scope: RowScope };
+export type RowsTop = { type: 'top'; epoch: string; version: number; change: RowChange };
+export type RowsPage = { type: 'page'; before: number; epoch: string; version: number; from: number; more: boolean; change: RowChange };
 export type Ref = { seq: number; revision: number; part?: number };
 export type RunsOperation = { refs: Ref[] } & ({ type: 'details' } | { type: 'find'; query: string } | { type: 'copy' });
 export type RunsRequest = RunsOperation & { sessionId: string | undefined; view?: string; epoch: string; topic?: TopicId | 'all' };

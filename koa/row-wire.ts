@@ -1,3 +1,4 @@
+import type { RowModel } from './row-client.ts';
 import type { RowScope, RowWork, RunPart, RunTime, WireItem, WireRow, WireRun } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import type { Store } from './row-store.ts';
@@ -24,9 +25,42 @@ export function waitingRow({ prompt, mode }: Pick<Extract<WireRow, { kind: 'wait
   return { kind: 'waiting', key: keyForSend(prompt.id), seq, prompt, mode };
 }
 
-export type RowCache = Map<string, { sig: string; json?: string; row: WireRow }>;
+export type RowCache = Map<string, { sig: string; json?: string; row: WireRow; highest?: number }>;
 
-export function encodeRows(view: View, annotations: Store['annotations'], from: number, cache?: RowCache): { rows: WireRow[]; live?: string } {
+export function highestSource(row: Extract<WireRow, { kind: 'run' }>): number | undefined {
+  let highest: number | undefined;
+  for (const part of row.parts) {
+    const seq = part.type === 'ref' ? part.ref.seq : part.step.source.seq;
+    highest = highest === undefined ? seq : Math.max(highest, seq);
+  }
+  return highest;
+}
+
+export function rowCut(rows: readonly WireRow[], index: number, highest = highestSource): boolean {
+  const row = rows[index], prior = rows[index - 1];
+  if (row?.kind !== 'user' && row?.kind !== 'text' && row?.kind !== 'notice') return false;
+  const source = prior?.kind === 'run' ? highest(prior) : undefined;
+  return source === undefined || source < row.seq;
+}
+
+export function liveKey(model: RowModel, scope: RowScope): string | undefined {
+  const entry = model.scopes.get(rowScopeKey(scope)), live = entry?.list.live;
+  if (!entry || !live) return;
+  const moving = new Set(live.history);
+  return entry.list.rows.find(row => row.seq < entry.owned && ('item' in row && moving.has(row.item)
+    || row.kind === 'run' && row.parts.some(part => moving.has(part.type === 'ref' ? part.ref.seq : part.step.source.seq))))?.key ?? live.row;
+}
+
+export function endRow(row: WireRow, from = row.seq): Extract<WireRow, { kind: 'waiting' | 'card' }> | undefined {
+  return row.kind === 'waiting' || row.kind === 'card' ? row.seq < from ? { ...row, seq: from } : row : undefined;
+}
+
+export function noticeRow(item: WireItem, key: string, seq: number): Extract<WireRow, { kind: 'notice' }> | undefined {
+  const notice = noticeOf(item);
+  return notice && { kind: 'notice', key, seq, item: item.seq, notice, sendId: 'sendId' in item ? item.sendId : undefined };
+}
+
+export function encodeRows(view: View, annotations: Store['annotations'], from: number, cache?: RowCache, displaced?: readonly WireRow[]): { rows: WireRow[]; live?: string } {
   const lookup = (seq: number) => view.items.get(seq);
   const run = ({ key, seq, summary, steps }: RunRow): WireRun => {
     const parts: RunPart[] = [];
@@ -87,8 +121,8 @@ export function encodeRows(view: View, annotations: Store['annotations'], from: 
         break;
       }
       case 'notice': if (item && !row.warning) {
-        const notice = noticeOf(item);
-        if (notice) rows.push({ kind, key, seq, item: item.seq, notice, sendId });
+        const encoded = noticeRow(item, key, seq);
+        if (encoded) rows.push(encoded);
       } break;
       case 'bash': if (item?.kind === 'bash') {
         const { at, command, excludeFromContext, result, topic } = item;
@@ -100,10 +134,13 @@ export function encodeRows(view: View, annotations: Store['annotations'], from: 
     if (rows.length !== length) {
       if (index >= view.live) live ??= key;
       const encoded = rows[length];
-      if (sig !== undefined && prior?.row !== encoded) cache?.set(key, { sig, json: JSON.stringify(encoded), row: encoded });
+      if (sig !== undefined && prior?.row !== encoded) cache?.set(key, { sig, json: JSON.stringify(encoded), row: encoded,
+        highest: encoded.kind === 'run' ? highestSource(encoded) : undefined });
     }
   }
-  if (cache && cache.size > rows.length) for (const key of cache.keys()) if (!view.index.has(key)) cache.delete(key);
+  if (cache && displaced) {
+    for (const row of displaced) if (!view.index.has(row.key)) cache.delete(row.key);
+  } else if (cache && cache.size > rows.length) for (const key of cache.keys()) if (!view.index.has(key)) cache.delete(key);
   return { rows, ...(live !== undefined && { live }) };
 }
 

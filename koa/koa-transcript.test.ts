@@ -321,7 +321,7 @@ test('counted wide rows set the cut but do not trim an own reply', t => {
   assert.deepEqual(page.items.map((row: WireItem) => row.kind), ['annotations', 'user']);
   assert.equal(page.from, atReply - 1); assert.equal(page.more, true);
   compareWindows(view, topics, [A, B]);
-  entry(MESSAGE, { type: 'post', call: 'post', topic: A, at: 2 }); view.retopic(2, A);
+  view.retopic(2, A, () => { entry(MESSAGE, { type: 'post', call: 'post', topic: A, at: 2 }); });
   compareWindows(view, topics, [A, B]);
 });
 
@@ -551,7 +551,7 @@ test('root output and streamed posts update with their topic and rebuild from su
   const B = parseTopicId('bbbbbbbb'); assert.ok(B);
   const move: SessionEntry = { type: 'custom', id: '00000005', parentId: '00000004', timestamp: new Date(6).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } };
   const movedLines = captureFeed(view, record);
-  entries.push(move); stepTopics(topics, move); view.retopic(1, B);
+  entries.push(move); view.retopic(1, B, () => stepTopics(topics, move));
   const movedModel = view.items()[0]; assert.ok(movedModel.kind === 'assistant');
   const movedBlock = movedModel.blocks[1]; assert.ok(movedBlock.type === 'tool');
   assert.deepEqual(movedBlock.post, { type: 'topic', topic: B });
@@ -689,7 +689,7 @@ test('Inbox history fills only older winners, including unread posts across the 
   const before = reset.items[0].seq;
   const inbox = () => view.page(before, 'all', true);
   assert.deepEqual(inbox().items.map((item: WireItem) => [item.kind, item.at]), [['user', 2], ['assistant', 3], ['assistant', 4]]);
-  stepTopics(topics, entry(MESSAGE, { type: 'user', topic: A, at: 2, index: 0 })); view.retopic(1, A);
+  view.retopic(1, A, () => stepTopics(topics, entry(MESSAGE, { type: 'user', topic: A, at: 2, index: 0 })));
   const moved = inbox();
   assert.deepEqual(moved.items.map((item: WireItem) => [item.kind, item.at]), [['assistant', 3], ['assistant', 4]]);
   assert.deepEqual([moved.from, moved.more, moved.epoch], [before, false, reset.epoch]);
@@ -711,7 +711,7 @@ test('a message move changes one user row and rebuild keeps the same projection'
   entries.push(execution); stepTopics(topics, execution); view.message(execution.message, 'end');
   const lines = captureFeed(view, record), epoch = view.epoch;
   const move = entry('00000008', MESSAGE, { type: 'user', topic: B, at: 7, index: 0 });
-  move.parentId = '00000007'; entries.push(move); stepTopics(topics, move); view.retopic(0, B);
+  move.parentId = '00000007'; entries.push(move); view.retopic(0, B, () => stepTopics(topics, move));
   const changes = lines().filter(row => row.type === 'item' && row.item.kind === 'retopic');
   assert.deepEqual(changes.map(row => row.item.ranges), [[[0, 0]]]);
   assert.deepEqual(captureFeed(view, record, { epoch: epoch, after: 2 })().filter(row => row.type === 'item'), changes);

@@ -213,6 +213,16 @@ compared rows, the reset bytes of both feeds and the stage's time for
 each flush. Use copies of sessions, never the files of
 `~/.pi/agent/sessions`; this mode does not run in CI.
 
+The page's model is the reference, with two known faults that unit 4
+of the plan fixes: the Inbox's answer and another topic's history
+change the filing and the run times of a topic in the page's one
+store. So a difference is accepted only under a named condition that
+the test checks: the reference's list before the Inbox load equals
+the subject (I); the reference's store projected with the index's
+filing equals the subject (F); or the subject equals a projection of
+all the session's items from its first cut (T). The test prints the
+count of each for each session, and any other difference fails.
+
 ## Fake ko and fake model
 
 `koa/testdata/fake_ko/` is a Rust program on ko's real protocol types,

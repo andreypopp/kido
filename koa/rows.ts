@@ -10,6 +10,7 @@ export type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
   { span?: Summary['span']; elapsed?: never } | { span?: never; elapsed: number });
 export const keyForSend = (id: string) => 's' + id;
 export const userKey = (seq: number, sendId?: string) => sendId ? keyForSend(sendId) : 'u' + seq;
+export const noticeKey = (seq: number) => 'n' + seq;
 export const textKey = (seq: number, block: number) => 't' + seq + '.' + block;
 export const replyKey = (topic: TopicId) => 'reply:' + topic;
 type Preview = { topic: TopicId; type: 'user' | 'read' | 'unread' };
@@ -28,6 +29,9 @@ export type Row =
   | { kind: 'log'; key: RowKey; seq: number };
 export type RunRow = Extract<Row, { kind: 'run' }>;
 type ThreadRange = { title: number; reply: number; topic: TopicId };
+export function movingItem(item: Input): boolean {
+  return item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running';
+}
 export function rowIsMoving(row: Row, moving: ReadonlySet<number>): boolean {
   return row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(step => moving.has(step.seq));
 }
@@ -35,7 +39,7 @@ export type View = {
   threads?: readonly ThreadRange[];
   rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
   messages: ReadonlyMap<number, readonly RowKey[]>; live: number; owners: ReadonlyMap<string, Source>;
-  open: ReadonlySet<string>; moving: ReadonlySet<number>; work?: Work;
+  open: ReadonlySet<string>; moving: ReadonlySet<number>; work?: Work; otherLive?: number;
 };
 type Work = { topic?: TopicId; steps: readonly Source[] };
 export type InboxTopic = { id: TopicId; unread: number };
@@ -47,7 +51,7 @@ export type SendPlacement = { after: number; work: readonly Source[]; local?: Lo
 export type Projection = {
   items: readonly WireItem[]; filing?: Filing; open?(closedAt: number | undefined): Open; queue: State['queue']; placements?: ReadonlyMap<string, SendPlacement>; scope: Scope;
   first: boolean; covered: number;
-  cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string;
+  cards: readonly Done[]; line: number | undefined; warnings: ReadonlySet<number>; heldSend?: string; trackLive?: boolean; wideFrom?: number;
   turn: number | undefined; job: boolean;
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
@@ -241,7 +245,7 @@ export function project(input: Projection): View {
   let list: readonly Input[] = display;
   if (scope.type === 'topic') {
     list = selectTopicRows(display.filter(item => 'local' in item || through(item) >= input.covered), item =>
-      item.kind === 'annotations' ? item.reply.seq : undefined, scope.topic, input.first ? 0 : undefined, filing)
+      item.kind === 'annotations' ? item.reply.seq : undefined, scope.topic, input.first ? 0 : input.wideFrom, filing)
       .map(item => 'local' in item ? item : shownInTopic(item, scope.topic));
   }
   const wire = list.filter((item): item is WireItem => !('local' in item));
@@ -353,19 +357,19 @@ export function project(input: Projection): View {
         if (block.type === 'text') { if (visibleText(block)) text(index); }
         else addRun(source);
       });
-      if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+      if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
     } else if (item.kind === 'work') {
       if (item.role === 'mixed') for (const part of item.parts) {
         if (part.type === 'text') text(part.index);
         else addRun({ kind: 'block', seq, index: part.index });
       } else for (const part of runParts(item)) if (part.kind === 'step') addRun(part.source);
-      if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+      if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
     } else if (item.kind === 'agent' || item.kind === 'job') { addRun({ kind: 'item', seq }); }
     else if (item.kind === 'bash') push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
     else {
       const part = firstRunPart(item);
       if (part?.kind === 'aside') addRun(part.source);
-      else if (shownNotice(item)) push({ kind: 'notice', key: 'n' + seq, seq });
+      else if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
     }
     if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
@@ -377,13 +381,20 @@ export function project(input: Projection): View {
     const merged = mergedOwners.get(sourceKey(owner));
     if (merged) owners.set(key, merged);
   }
-  const moving = new Set(list.flatMap(item => item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction'
-    && item.result.state.type === 'running' ? [item.seq] : []));
-  const last = work || cardsHere.length ? list.at(-1) : undefined;
+  const moving = new Set(list.filter(movingItem).map(item => item.seq));
+  const tail = list.at(-1), last = work || cardsHere.length ? tail : undefined;
+  const liveAt = (moving: ReadonlySet<number>, last: Input | undefined) => {
+    const local = last && 'local' in last && last.local.kind === 'local-user' ? keyForSend(last.local.prompt.id) : undefined;
+    const at = rows.findIndex(row => row.kind === 'card' || row.key === local || rowIsMoving(row, moving));
+    return at < 0 ? rows.length : at;
+  };
+  let otherLive: number | undefined;
+  if (input.trackLive) {
+    const alternate = !work || cardsHere.length ? tail : undefined;
+    otherLive = alternate && !('local' in alternate) ? liveAt(new Set([...moving, alternate.seq]), alternate) : liveAt(moving, alternate);
+  }
   if (last && !('local' in last)) moving.add(last.seq);
-  const localLive = last && 'local' in last && last.local.kind === 'local-user' ? keyForSend(last.local.prompt.id) : undefined;
-  let liveFrom = rows.findIndex(row => row.kind === 'card' || row.key === localLive || rowIsMoving(row, moving));
-  if (liveFrom < 0) liveFrom = rows.length;
+  const liveFrom = liveAt(moving, last);
   const sendId = (item: WireItem | undefined) => item && 'sendId' in item ? item.sendId : undefined;
   const sends = new Map<string, RowKey>();
   for (const row of rows) {
@@ -397,5 +408,5 @@ export function project(input: Projection): View {
     }
   }
   return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages,
-    live: liveFrom, owners, open, moving, ...(work ? { work } : {}) };
+    live: liveFrom, owners, open, moving, ...(work ? { work } : {}), otherLive };
 }

@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
-import { pathArg, type Annotation } from "./koa-records.ts";
+import { pathArg, through, type Annotation } from "./koa-records.ts";
 import { isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
 import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope } from "./koa-records.ts";
@@ -175,11 +175,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   let assistant: number | undefined, idle = true;
   const subscribers = new Set<Subscriber>(), rowSubscribers = new Set<Subscriber>();
   let stage: ReturnType<typeof createStage> | undefined, installed = 0, lastRowVersion = -1;
-  type RowTiming = { max: number; count: number; samples: { ms: number; scopes: number }[] };
+  type RowTiming = { max: number; count: number; samples: { ms: number; scopes: number }[]; maxScopes: ReturnType<typeof createStage>['scopeTimes'] };
   const rowTimes: { unchanged: RowTiming; changed: RowTiming } | undefined = metrics ? {
-    unchanged: { max: 0, count: 0, samples: [] }, changed: { max: 0, count: 0, samples: [] },
+    unchanged: { max: 0, count: 0, samples: [], maxScopes: [] }, changed: { max: 0, count: 0, samples: [], maxScopes: [] },
   } : undefined;
   let rowApplyMs = 0;
+  const rowMoves = metrics ? { corrected: 0, reopened: 0 } : undefined;
   const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
   const posts = new Map<string, Assistant>();
   const postStarts = new Map<string, number>();
@@ -336,6 +337,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const applyRowsInput = (record: Parameters<ReturnType<typeof createStage>['apply']>[0]) => {
     if (!stage) return;
     const start = rowTimes && performance.now();
+    const under = record.type === 'item' && record.item.kind !== 'retopic' && through(record.item) < stage.floor ? record.item.seq
+      : record.type === 'patch' && record.seq < stage.floor ? record.seq : undefined;
+    if (under !== undefined) {
+      const membership = history?.membership(under) ?? 'wide';
+      for (const scope of stage.scopes()) if (membership === 'wide' || membership !== 'none' && (scope.type === 'agent' || membership.includes(scope.topic))) stage.reopen(scope);
+    }
     stage.apply(record);
     if (start !== undefined) rowApplyMs += performance.now() - start;
   };
@@ -353,10 +360,10 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
   };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
-  const window = (before: number, selection?: RootSelection, until?: number) => {
+  const window = (before: number, selection?: RootSelection) => {
     before = head(before);
     if (history && selection) {
-      const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES, until);
+      const { rows, from, more } = history.window(before, selection, MAX_WEBVIEW_WINDOW_MESSAGES);
       return { items: published(rows), from: head(from), more };
     }
     const end = Math.min(before, items.length);
@@ -365,7 +372,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     while (start > 0 && firstRunPart(items[start])?.kind !== 'boundary') start--;
     for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row)); row = items[start]) start--;
     start = head(start);
-    return { items: published(items.slice(start, until === undefined ? end : Math.min(until, items.length)).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
+    return { items: published(items.slice(start, end).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
   };
   function* storedPosts() {
     if (bound) for (const [call, item] of posts) {
@@ -405,25 +412,30 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (!stage) return;
     const rootHistory = history, active = stage;
     const filing = rootHistory && (() => rootHistory.filing(active.seqs()));
-    const start = rowTimes && performance.now(), records = active.flush(filing);
-    let scopes = active.projectedScopes, verification = active.verifyMs;
+    const past = (scope: RowScope, before: number) => {
+      const seq = scope.type === 'topic' ? rootHistory?.lastVisible(scope.topic, before) : items[Math.min(before, items.length) - 1]?.seq;
+      return seq === undefined ? undefined : head(seq);
+    };
+    const start = rowTimes && performance.now(), records = active.flush(filing, past);
+    let scopes = active.projectedScopes, verification = active.verifyMs, scopeTimes = active.scopeTimes;
     const publish = (batch: typeof records) => {
       if (sendChanges && rowSubscribers.size) for (const record of batch) broadcastRecord(rowSubscribers, JSON.stringify(record), counters);
     };
     publish(records);
     if (stage === active && active.size > 2 * installed) {
-      const updates = active.rewindow(window(items.length), filing, rootHistory && inboxItems);
+      const updates = active.rewindow(window(items.length), filing, rootHistory && inboxItems, past);
       installed = active.size;
       scopes += active.projectedScopes; verification += active.verifyMs;
+      if (rowTimes) scopeTimes = [...scopeTimes, ...active.scopeTimes];
       publish(updates);
       records.push(...updates);
     }
     if (rowTimes && start !== undefined) {
       const ms = performance.now() - start + rowApplyMs - verification;
       rowApplyMs = 0;
-      const bucket = records.some(record => record.type === 'text' || record.type === 'rows' && (record.changes.length || record.gone.length))
+      const bucket = records.some(record => record.type === 'text' || record.type === 'rows' && (record.changes.length || record.scopes.length))
         ? rowTimes.changed : rowTimes.unchanged;
-      bucket.max = Math.max(bucket.max, ms);
+      if (ms > bucket.max) { bucket.max = ms; bucket.maxScopes = scopeTimes; }
       bucket.samples[bucket.count++ % 512] = { ms, scopes };
     }
   };
@@ -445,7 +457,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   };
   const ensureRows = () => {
     if (!stage) {
-      stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1 });
+      stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1, measure: metrics });
       if (currentState) applyRowsInput(currentState);
       installRows(snapshot());
     }
@@ -835,8 +847,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
   };
-  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>): void => {
+  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>, beforeItem?: () => void): void => {
     flush();
+    beforeItem?.();
     const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
     items.push(item); publish(item); flush();
   };
@@ -917,13 +930,51 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (inbox && history) return { epoch, items: inboxItems(before), from: before, more: false };
     return { epoch, ...window(before, topic) };
   };
-  const rowsPage = (scope: RowScope, before: number, until?: number) => {
+  const rowWindow = (scope: RowScope, from: number, end: number, more: boolean, selection = { until: from, seqs: new Set<number>() }) => {
+    const start = selection.until;
+    const selected = history && scope.type === 'topic'
+      ? [...history.between(scope.topic, start, end), ...history.inputs(start, end)]
+      : items.slice(start, end).map(item => item.seq);
+    for (const seq of selected) selection.seqs.add(seq);
+    selection.until = end;
+    const rows = published(selection.seqs);
+    return { items: rows, from, more, filing: history?.filing(rows.map(item => item.seq)) };
+  };
+  const pageUpper = (scope: RowScope, before: number, count: number): number => {
+    if (history && scope.type === 'topic') return history.countedNear(scope.topic, before, count) ?? items.length;
+    for (let seq = before + 1; seq < items.length; seq++) if (countedMessage(items[seq]) && --count === 0) return seq;
+    return items.length;
+  };
+  const rowsPage = (scope: RowScope, before: number) => {
     flush();
     const selection = scope?.type === 'topic' ? parseRootSelection(scope.topic) : undefined;
-    if (!Number.isSafeInteger(before) || before < 0 || until !== undefined && (!Number.isSafeInteger(until) || until < before)
-      || (topics ? selection?.type !== 'topic' : scope?.type !== 'agent')) throw Error('The history scope is invalid');
+    if (!Number.isSafeInteger(before) || before < 0 || (topics ? selection?.type !== 'topic' : scope?.type !== 'agent'))
+      throw Error('The history scope is invalid');
     if (!stage || !rowSubscribers.size) throw refuse('The row feed is not open', { kind: 'stale' });
-    return { epoch, ...stage.page(scope, window(before, selection, until), until) };
+    const covered = window(before, selection), selected = { until: covered.from, seqs: new Set<number>() };
+    for (let count = 2;; count *= 2) {
+      const upper = pageUpper(scope, before, count), b = rowWindow(scope, covered.from, upper, covered.more, selected);
+      const { answer, common } = stage.page(scope, before, b);
+      if (common || upper === items.length) return { epoch, ...answer };
+    }
+  };
+  const rowsTop = (scope: RowScope) => {
+    flush();
+    const active = stage, before = active?.ownedFrom(scope);
+    if (!active || before === undefined) throw refuse('The row feed is not open', { kind: 'stale' });
+    const ownUpper = pageUpper(scope, before, 2);
+    const upper = ownUpper < items.length ? ownUpper : history?.nextInput(before) ?? items.length;
+    const first = scope.type === 'topic' ? history?.firstVisible(scope.topic, before) : items.length && before ? 0 : undefined;
+    if (first === undefined) return { type: 'top' as const, epoch, version: active.version, change: { scope, from: before, to: before, rows: [] } };
+    for (let count = 1;; count *= 2) {
+      let from = first;
+      if (history && scope.type === 'topic') from = history.countedNear(scope.topic, before, -count) ?? first;
+      else for (let seq = Math.min(before, items.length) - 1, remaining = count; seq >= 0; seq--) {
+        if (countedMessage(items[seq]) && --remaining === 0) { from = seq; break; }
+      }
+      const answer = active.top(scope, rowWindow(scope, from, upper, false), before, from === first);
+      if (answer) return answer;
+    }
   };
   const imageFile = (id: string, key: { epoch: string; revision: number }): Promise<File> => {
     const image = images.get(id);
@@ -1037,16 +1088,36 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const item = items.findLast(row => row.kind === 'assistant' && countedMessage(row) && (!topics || target !== undefined && itemTopic(row) === target));
       return item?.kind === 'assistant' ? assistantText(item) : undefined;
     },
-    retopic(seq: number, topic: TopicId) {
+    retopic(seq: number, topic: TopicId, move: () => void) {
       flush();
       const row = items[seq], tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
+      const active = stage, source = active && seq < active.floor && row ? itemTopic(row) : undefined;
+      const scope = source && source !== topic ? { type: 'topic' as const, topic: source } : undefined;
+      const affected = new Set(scope ? history?.segmentTopics(seq) : []);
+      const lo = scope ? history?.countedNear(scope.topic, seq, -1) : undefined;
+      const upper = scope ? history?.countedNear(scope.topic, seq, 2) : undefined;
+      const before = scope && lo !== undefined && upper !== undefined ? active?.historyList(scope, rowWindow(scope, lo, upper, false)) : undefined;
+      move();
       if (tool) {
         if (!sent.has(tool.item.seq)) sent.set(tool.item.seq, { ...tool.item, topic: itemTopic(tool.item), blocks: tool.item.blocks.map(block => ({ ...block })) });
         tool.block.post = { type: 'topic', topic }; publish(tool.item);
       }
-      if (row?.kind === 'agent') publish(row);
-      append({ kind: 'retopic', ranges: [[seq, seq]], topic });
+      if (row?.kind === 'agent' || row?.kind === 'assistant' && !tool) publish(row);
+      append({ kind: 'retopic', ranges: [[seq, seq]], topic }, () => {
+        if (!scope || !active || stage !== active) return;
+        active.reopen({ type: 'topic', topic });
+        for (const id of history?.segmentTopics(seq) ?? []) affected.add(id);
+        for (const id of affected) if (id !== source && id !== topic) active.reopen({ type: 'topic', topic: id });
+        if (!before || lo === undefined || upper === undefined) {
+          active.reopen(scope);
+          if (rowMoves) rowMoves.reopened++;
+          return;
+        }
+        const result = active.correct(before, rowWindow(scope, lo, upper, false));
+        if (rowMoves && result) rowMoves[result]++;
+
+      });
     },
-    open, openRows, historyEntries, page, rowsPage, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
-    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes }; } };
+    open, openRows, historyEntries, page, rowsPage, rowsTop, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
 }

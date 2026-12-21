@@ -639,7 +639,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
       async history({ agent }, { topic }) { return agent.view.feed.historyEntries(topic); },
       async items({ agent }, { before, topic, inbox }) { return agent.view.feed.page(before, topic, inbox); },
-      async rows({ agent }, { scope, before, until }) { return agent.view.feed.rowsPage(scope, before, until); },
+      async rows({ agent }, request) {
+        return request.type === 'page' ? agent.view.feed.rowsPage(request.scope, request.before) : agent.view.feed.rowsTop(request.scope);
+      },
       async runs({ agent, valid }, value, signal) {
         const bad = () => { throw new Error('Invalid run address'); };
         const stale = () => { throw refuse('The transcript changed', { kind: 'stale' }); };

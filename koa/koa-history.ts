@@ -21,7 +21,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   } }) : [];
   const chats = new Map<TopicId, Chat>();
   const byTopic = new Map<TopicId, Set<number>>(), byOwner = new Map<TopicId, Set<Filed>>();
-  const segments = new Map<Segment, Filed>(), folded = new Map<number, Filed>();
+  const segments = new Map<Segment, Filed>(), postSegments = new Map<number, Segment>();
   const activity = new Map<TopicId, Order>(), maxima = new Map<TopicId, number>();
   const inputs = order(), wide = rows(), all = rows();
   let frontier = startFiling(new Set());
@@ -132,7 +132,7 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     segmentPostings(filed, false);
     link(byOwner, allOwner(undefined, filed.segment), filed, false);
     segments.delete(filed.segment);
-    if (filed.segment.end.type === 'posts') for (const post of filed.segment.end.messages) if (folded.get(post.seq) === filed) folded.delete(post.seq);
+    if (filed.segment.end.type === 'posts') for (const post of filed.segment.end.messages) if (postSegments.get(post.seq) === filed.segment) postSegments.delete(post.seq);
     for (const reply of filed.replies) {
       write(all.direct, reply, undefined);
       for (const id of filed.topics) write(chat(id).replies, reply, undefined);
@@ -140,15 +140,12 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   };
   const step = (state: ReturnType<typeof startFiling>, seq: number, entry: Entry, closing = false) => {
     if (metrics) metrics.steps++;
+    if (entry.role.type !== 'post') postSegments.delete(seq);
     fileStep(state, { seq, topic: entry.topic }, entry.role, addMember, (segment, previousOwner, owner, topic) => {
       changedSegment(segment, previousOwner, owner, topic);
-      if (entry.role.type === 'post' && segment.tailFrom !== undefined) folded.set(seq, getSegment(segment));
+      if (entry.role.type === 'post') postSegments.set(seq, segment);
     }, (segment, tail, members) => {
       clearSegment(getSegment(tail));
-      if (segment.tailFrom === members[0] && segment.end.type === 'posts') {
-        const filed = getSegment(segment);
-        for (const post of segment.end.messages) folded.set(post.seq, filed);
-      }
       for (const seq of members) addMember(segment, seq);
     }, closing);
     if (closing) return;
@@ -259,13 +256,53 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
   };
   const firstIn = (rows: Rows, from: number, end: number) => {
     const last = seek(rows.segments, from, 'previous'), members = last === undefined ? undefined : entries[last].segment?.members;
-    const segment = members?.[lowerBound(members, from, visitMember)] ?? seek(rows.segments, from, 'lower');
+    const segment = members?.[lowerBound(members.length, index => members[index], from, visitMember)] ?? seek(rows.segments, from, 'lower');
     const first = Math.min(segment ?? Infinity, seek(rows.direct, from, 'lower') ?? Infinity);
     return first < end ? first : undefined;
   };
+  const lastIn = (rows: Rows, before: number): number | undefined => {
+    const segment = seek(rows.segments, before, 'previous');
+    const members = segment === undefined ? undefined : entries[segment].segment?.members;
+    const member = members && members[lowerBound(members.length, at => members[at], before) - 1];
+    const direct = seek(rows.direct, before, 'previous');
+    return member === undefined ? direct : direct === undefined ? member : Math.max(member, direct);
+  };
   const hasBefore = (rows: Rows, end: number) => seek(rows.direct, end, 'previous') !== undefined || seek(rows.segments, end, 'previous') !== undefined;
-  const window = (before: number, selection: RootSelection, limit: number, until = before) => {
-    const end = Math.min(before, entries.length), collect = Math.min(until, entries.length), topic = selection.type === 'topic' ? selection.topic : undefined;
+  const collect = (streams: ReturnType<typeof stream>[], replies: Order | undefined, cut: number, end: number, allScopes: boolean) => {
+    const answer = new Set<number>(), retained = new Set<Filed>();
+    let firstRetained = Infinity;
+    const add = (seq: number) => {
+      firstRetained = Math.min(firstRetained, seq); answer.add(seq);
+      const entry = entries[seq], segment = postSegments.get(seq);
+      const tail = segment?.tailFrom !== undefined ? segments.get(segment) : undefined;
+      if (entry.segment && (allScopes || entry.role.type === 'work')) retained.add(entry.segment);
+      if (tail) retained.add(tail);
+    };
+    for (const source of streams) {
+      const start = Math.max(cut, source.start);
+      for (const seq of keys(source.rows.direct, start, end)) add(seq);
+      const previous = seek(source.rows.segments, start, 'previous');
+      const visit = (key: number) => {
+        const members = entries[key].segment?.members;
+        if (!members) return;
+        for (let i = lowerBound(members.length, index => members[index], start, visitMember); i < members.length && members[i] < end; i++) {
+          visitMember?.();
+          add(members[i]);
+        }
+      };
+      if (start < end && previous !== undefined) visit(previous);
+      for (const key of keys(source.rows.segments, start, end)) visit(key);
+    }
+    if (replies) for (const seq of keys(replies, cut, end)) add(seq);
+    for (const filed of retained) {
+      if (metrics) metrics.contexts++;
+      for (const seq of segmentContext(filed.segment)) answer.add(seq);
+    }
+    const rows = [...answer].sort((a, b) => a - b);
+    return { rows, firstRetained };
+  };
+  const window = (before: number, selection: RootSelection, limit: number) => {
+    const end = Math.min(before, entries.length), topic = selection.type === 'topic' ? selection.topic : undefined;
     const primary = topic !== undefined && topic === firstTopic(topics), selectedChat = topic && chats.get(topic);
     const firstOwn = selectedChat ? firstIn(selectedChat.own, 0, end) : undefined;
     const wideFrom = primary ? 0 : firstOwn;
@@ -293,42 +330,12 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     const trimWide = topic !== undefined && !primary;
     let ownStart = trimWide && selectedChat ? firstIn(selectedChat.own, cut, end) : undefined;
     if (trimWide && selectedChat && firstOwn !== undefined && ownStart === undefined) {
-      const own = selectedChat.own, segment = seek(own.segments, end, 'previous');
-      const members = segment === undefined ? undefined : entries[segment].segment?.members;
-      const last = Math.max(seek(own.direct, end, 'previous') ?? -Infinity, members?.[lowerBound(members, end, visitMember) - 1] ?? -Infinity);
-      cut = ownStart = last;
+      cut = ownStart = lastIn(selectedChat.own, end) ?? -Infinity;
     }
-    const answer = new Set<number>(), retained = new Set<Filed>();
-    let firstRetained = Infinity;
-    const add = (seq: number) => {
-      firstRetained = Math.min(firstRetained, seq); answer.add(seq);
-      const entry = entries[seq], tail = folded.get(seq);
-      if (entry.segment && (topic === undefined || entry.role.type === 'work')) retained.add(entry.segment);
-      if (tail) retained.add(tail);
-    };
-    for (const source of streams) {
-      const start = source.rows === wide && trimWide ? ownStart ?? collect : Math.max(cut, source.start);
-      for (const seq of keys(source.rows.direct, start, collect)) add(seq);
-      const previous = seek(source.rows.segments, start, 'previous');
-      const visit = (key: number) => {
-        const members = entries[key].segment?.members;
-        if (!members) return;
-        for (let i = lowerBound(members, start, visitMember); i < members.length && members[i] < collect; i++) {
-          visitMember?.();
-          add(members[i]);
-        }
-      };
-      if (start < collect && previous !== undefined) visit(previous);
-      for (const key of keys(source.rows.segments, start, collect)) visit(key);
-    }
-    if (replies) for (const seq of keys(replies, cut, collect)) add(seq);
-    for (const filed of retained) {
-      if (metrics) metrics.contexts++;
-      for (const seq of segmentContext(filed.segment)) answer.add(seq);
-    }
-    const rows = [...answer].sort((a, b) => a - b);
+    const chosen = streams.map(source => source.rows === wide && trimWide ? stream(wide, ownStart ?? end) : source);
+    const { rows, firstRetained } = collect(chosen, replies, cut, end, topic === undefined);
     if (topic === undefined) return { rows, from: cut > first && cut < end ? cut : 0, more: cut > first && cut < end };
-    const from = firstRetained < collect ? firstRetained : before;
+    const from = firstRetained < end ? firstRetained : before;
     return { rows, from, more: !!selectedChat && hasBefore(selectedChat.own, from) || primary && hasBefore(wide, from) };
   };
   const inbox = (before: number, unread: ReadonlyMap<TopicId, { at: number; first: number }>) => {
@@ -379,6 +386,40 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         const entry = entries[seq];
         if (entry.kind === 'user' || entry.postAt !== undefined) return seq;
       }
+    },
+    membership(seq: number): ReturnType<typeof topicMembership> {
+      let entry = entries[seq];
+      if (entry?.reply !== undefined) entry = entries[entry.reply];
+      return entry ? topicMembership({ ...entry, filed: entry.segment && segmentTopics(entry.segment.segment) }) : 'none';
+    },
+    segmentTopics(seq: number): readonly TopicId[] {
+      return segmentTopics(postSegments.get(seq) ?? entries[seq]?.segment?.segment) ?? [];
+    },
+    firstVisible(topic: TopicId, before: number): number | undefined {
+      const selected = chats.get(topic), own = selected && firstIn(selected.own, 0, before);
+      if (topic !== firstTopic(topics)) return own;
+      const shared = firstIn(wide, 0, before);
+      return own === undefined ? shared : shared === undefined ? own : Math.min(own, shared);
+    },
+    lastVisible(topic: TopicId, before: number): number | undefined {
+      const selected = chats.get(topic), own = selected && lastIn(selected.own, before), shared = lastIn(wide, before);
+      const reply = selected && seek(selected.replies, before, 'previous');
+      if (shared === undefined || topic !== firstTopic(topics) && (own === undefined || !selected || firstIn(selected.own, 0, shared + 1) === undefined)) return reply === undefined ? own : Math.max(own ?? -1, reply);
+      return Math.max(shared, own ?? -1, reply ?? -1);
+    },
+    nextInput(seq: number): number | undefined { return seek(inputs, seq + 1, 'lower'); },
+    inputs(from: number, until: number): number[] { return [...keys(inputs, from, until)]; },
+    between(topic: TopicId, from: number, end: number): number[] {
+      const selected = chats.get(topic), streams = selected ? [stream(selected.own, from), stream(wide, from)] : [stream(wide, from)];
+      return collect(streams, selected?.replies, from, end, false).rows.filter(seq => seq < end);
+    },
+    countedNear(topic: TopicId, seq: number, offset: number): number | undefined {
+      const direct = chats.get(topic)?.own.direct;
+      if (!direct) return;
+      const total = countBefore(direct, entries.length);
+      const target = offset > 0 ? countBefore(direct, seq + 1) + offset : countBefore(direct, seq) + offset + 1;
+      if (target < 1 || target > total) return;
+      return lowerBound(entries.length, index => countBefore(direct, index + 1), target);
     },
     filing(seqs: Iterable<number>): Filing {
       const segments = new Map<number, Segment>(), folded = new Set<Segment>();

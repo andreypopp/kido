@@ -88,12 +88,12 @@ export function* keys(order: Order, from: number, end: number): Generator<number
 export function* weights(order: Order): Generator<[number, number]> {
   for (const node of ordered(order, -Infinity, Infinity)) yield [node.key, node.weight];
 }
-export function lowerBound(values: readonly number[], key: number, visit?: () => void): number {
-  let low = 0, high = values.length;
+export function lowerBound(length: number, value: (index: number) => number, key: number, visit?: () => void): number {
+  let low = 0, high = length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     visit?.();
-    if (values[middle] < key) low = middle + 1;
+    if (value(middle) < key) low = middle + 1;
     else high = middle;
   }
   return low;

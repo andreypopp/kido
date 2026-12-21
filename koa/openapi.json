@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "29855a45d5e76a4d95f012fff16023928836998e7be627897da7132c09fb5226"
+    "version": "0bffb175f44d9ca8999b986699bb7e42a3a8eb39264c3f1d0e38176df77624c1"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -484,27 +484,53 @@
                 "type": "array",
                 "prefixItems": [
                   {
-                    "type": "object",
-                    "properties": {
-                      "sessionId": {
-                        "type": "string"
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "page"
+                          },
+                          "scope": {
+                            "$ref": "#/components/schemas/RowScope"
+                          },
+                          "before": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "scope",
+                          "before"
+                        ]
                       },
-                      "view": {
-                        "type": "string"
-                      },
-                      "scope": {
-                        "$ref": "#/components/schemas/RowScope"
-                      },
-                      "before": {
-                        "type": "number"
-                      },
-                      "until": {
-                        "type": "number"
+                      {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": "string"
+                          },
+                          "view": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "top"
+                          },
+                          "scope": {
+                            "$ref": "#/components/schemas/RowScope"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "scope"
+                        ]
                       }
-                    },
-                    "required": [
-                      "scope",
-                      "before"
                     ]
                   }
                 ],
@@ -520,7 +546,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RowsPage"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RowsPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RowsTop"
+                    }
+                  ]
                 }
               }
             }
@@ -6391,10 +6424,7 @@
             }
           },
           "live": {
-            "type": "string"
-          },
-          "more": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/RowLive"
           }
         },
         "required": [
@@ -7267,7 +7297,7 @@
             }
           },
           "live": {
-            "type": "string"
+            "$ref": "#/components/schemas/RowLive"
           }
         },
         "required": [
@@ -7275,6 +7305,23 @@
           "from",
           "more",
           "rows"
+        ]
+      },
+      "RowLive": {
+        "type": "object",
+        "properties": {
+          "row": {
+            "type": "string"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "history"
         ]
       },
       "RowRecord": {
@@ -7341,10 +7388,10 @@
                   "$ref": "#/components/schemas/RowChange"
                 }
               },
-              "gone": {
+              "scopes": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/RowScope"
+                  "$ref": "#/components/schemas/ScopeHistory"
                 }
               }
             },
@@ -7353,7 +7400,7 @@
               "version",
               "through",
               "changes",
-              "gone"
+              "scopes"
             ]
           },
           {
@@ -7535,10 +7582,19 @@
       "RowsPage": {
         "type": "object",
         "properties": {
+          "type": {
+            "const": "page"
+          },
+          "before": {
+            "type": "number"
+          },
           "epoch": {
             "type": "string"
           },
           "version": {
+            "type": "number"
+          },
+          "from": {
             "type": "number"
           },
           "more": {
@@ -7549,9 +7605,35 @@
           }
         },
         "required": [
+          "type",
+          "before",
           "epoch",
           "version",
+          "from",
           "more",
+          "change"
+        ]
+      },
+      "RowsTop": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "top"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          },
+          "change": {
+            "$ref": "#/components/schemas/RowChange"
+          }
+        },
+        "required": [
+          "type",
+          "epoch",
+          "version",
           "change"
         ]
       },
@@ -7847,6 +7929,100 @@
               "epoch"
             ]
           }
+        ]
+      },
+      "ScopeHistory": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/RowScope"
+          },
+          "history": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "gone"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "reopen"
+                  },
+                  "from": {
+                    "type": "number"
+                  },
+                  "more": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "from",
+                  "more"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "stale"
+                  },
+                  "from": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "type",
+                  "from"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "own"
+                  },
+                  "from": {
+                    "type": "number"
+                  },
+                  "more": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "type",
+                  "from",
+                  "more"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "live"
+                  },
+                  "live": {
+                    "$ref": "#/components/schemas/RowLive"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "scope",
+          "history"
         ]
       },
       "SeenTime": {

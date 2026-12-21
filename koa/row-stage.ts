@@ -1,23 +1,27 @@
-import { through, type PageRecord, type RowChange, type RowList, type RowRecord, type RowScope, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
+import { lowerBound } from './seq-index.ts';
+import { through, type PageRecord, type RowChange, type RowList, type RowLive, type RowRecord, type RowScope, type ScopeHistory, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import { canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
-import { appendText, encodeRows, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
-import { lastWorkTopic, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
-import { filedPlacement, fileSegments, filingRole, openWork, postTopic, runParts, sourceKey, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
+import { appendText, encodeRows, endRow, highestSource, noticeRow, rowCut, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
+import { lastWorkTopic, movingItem, noticeKey, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
+import { filedPlacement, fileSegments, filingRole, firstRunPart, openWork, postTopic, runParts, sourceKey, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
 import { stepsOf, workStep } from './steps.ts';
 
-type StageState = Pick<State, 'queue' | 'bash' | 'turn'> & Partial<Pick<RootState, 'topics' | 'first'>>;
+type StageState = Pick<State, 'queue' | 'bash'> & Partial<Pick<RootState, 'topics' | 'first'>> & { turn?: { from: number; topics: TopicId[] } };
 type Input = Extract<PageRecord, { type: 'reset' | 'item' | 'patch' | 'unread' | 'state' }>;
 type Window = { items: readonly WireItem[]; more: boolean };
+type PageWindow = Window & { from: number; filing?: Filing };
+type LiveKeys = { idle?: string; busy?: string };
+type Past = (scope: RowScope, before: number) => number | undefined;
 const emptyQueue: State['queue'] = { steering: [], followUp: [] };
 const base = { queue: emptyQueue, cards: [], turn: undefined, line: undefined, warnings: new Set<number>(), job: false };
 
 const itemTopic = (item: WireItem | undefined) => item && 'topic' in item ? item.topic : undefined;
 
-function change(old: RowList | undefined, next: RowList, cache: RowCache): RowChange | undefined {
-  if (!old) return { scope: next.scope, from: next.from, more: next.more, rows: next.rows, live: next.live };
+function change(old: RowList | undefined, next: RowList, cache: RowCache = new Map(), start = 0): RowChange | undefined {
+  if (!old) return { scope: next.scope, from: next.from, rows: next.rows, live: next.live };
   const previous = old.rows, current = next.rows;
-  let first = 0, oldEnd = previous.length, end = current.length;
+  let first = start, oldEnd = previous.length, end = current.length;
   const json = (row: WireRow) => {
     const cached = cache.get(row.key);
     return cached?.row === row ? (cached.json ??= JSON.stringify(row)) : JSON.stringify(row);
@@ -25,7 +29,7 @@ function change(old: RowList | undefined, next: RowList, cache: RowCache): RowCh
   const same = (a: WireRow, b: WireRow) => a === b || json(a) === json(b);
   while (first < oldEnd && first < end && same(previous[first], current[first])) first++;
   if (first === oldEnd && first === end) {
-    if (old.live !== next.live) return { scope: next.scope, from: next.from, to: next.from, rows: [], live: next.live };
+    if (!sameLive(old.live, next.live)) return { scope: next.scope, from: next.from, to: next.from, rows: [], live: next.live };
     return;
   }
   while (oldEnd > first && end > first && same(previous[oldEnd - 1], current[end - 1])) { oldEnd--; end--; }
@@ -35,23 +39,46 @@ function change(old: RowList | undefined, next: RowList, cache: RowCache): RowCh
   return { scope: next.scope, from, to: current[end]?.seq, rows: current.slice(first, end), live: next.live };
 }
 
+function sameLive(a: RowLive | undefined, b: RowLive | undefined): boolean {
+  return a?.row === b?.row && a?.history.length === b?.history.length && (a?.history.every((seq, i) => seq === b?.history[i]) ?? true);
+}
+
+function owned(list: Omit<RowList, 'live'> & { live?: string }, end: number): RowList {
+  const cut = list.rows.findIndex((_row, index, rows) => rowCut(rows, index));
+  const from = cut < 0 ? end : list.rows[cut].seq;
+  const rows = cut < 0 ? list.rows.flatMap(row => endRow(row, from) ?? []) : list.rows.slice(cut);
+  return { ...list, from, more: list.more || (cut < 0 ? list.rows.length > rows.length : cut > 0), rows, live: list.live && rows.some(row => row.key === list.live) ? { row: list.live, history: [] } : undefined };
+}
+
 const filingKind = (item: WireItem) => {
   const role = filingRole(item);
   return role.type === 'work' && role.terminal ? 'terminal' : role.type;
 };
 
-export function createStage({ verify = false, startVersion = 0 }: { verify?: boolean; startVersion?: number } = {}) {
+const runOnly = (item: WireItem) => item.kind === 'digest' || item.kind === 'work' && item.role !== 'mixed'
+  || item.kind === 'assistant' && !item.error && !item.blocks.some(visibleText);
+
+function commonPageTail(delta: RowChange | undefined, rows: readonly WireRow[]): boolean {
+  return rows.some(row => (!delta || delta.to !== undefined && row.seq >= delta.to) && (row.kind === 'user' || row.kind === 'text'));
+}
+
+export function createStage({ verify = false, startVersion = 0, measure = false }: { verify?: boolean; startVersion?: number; measure?: boolean } = {}) {
   const store = createStore();
-  const lists = new Map<ListKey, { list: RowList; cache: RowCache; signature?: string; work: RowWork }>();
+  const lists = new Map<ListKey, { list: RowList; cache: RowCache; leading: boolean; live: LiveKeys; tail?: number; work?: { value: RowWork; stamp: string } }>();
+  let lastWorkScopes = new Set<ListKey>(), workDirty = false, aliasRevision = 0;
+  type Fact = { scope: ReturnType<typeof topicMembership>; at: number; stamp: string; open: number };
+  let facts = new Map<number, Fact>(), projectedState: StageState | undefined;
   let currentInboxWork: RowWork | undefined;
+  const corrections: RowChange[] = [], reopened = new Set<ListKey>();
   type TextSlot = { type: 'list'; key: ListKey; index: number } | { type: 'thread'; index: number; thread: number };
   const texts = new Map<string, TextSlot[]>();
   let state: StageState = { queue: emptyQueue, bash: [] }, version = startVersion, projectedThrough = -1, more = false, dirty = true;
   let aliases: ReadonlyMap<TopicId, TopicId> = new Map();
   let unread: Extract<PageRecord, { type: 'unread' }> | undefined;
   let candidates: readonly WireItem[] | undefined, threads: Thread[] = [];
-  let inputsChanged = true, baseline = new Map<number, { open: boolean; filing: ReturnType<typeof filingKind> }>(), lastOpen = false;
+  let inputsChanged = true, baseline = new Map<number, { open: boolean; filing: ReturnType<typeof filingKind>; runOnly: boolean; moving: boolean }>(), lastOpen = false;
   let projectedScopes = 0, verifyMs = 0, nextWork: Filing['nextWork'];
+  let scopeTimes: { scope: RowScope; ms: number; rows: number; cut?: number }[] = [];
   let suffixes: { item: number; key: string; suffix: string }[] = [], threadsDirty = true;
   const floor = () => store.floor ?? 0;
   const install = (epoch: string, window: Window) => {
@@ -63,7 +90,7 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
       case 'reset':
         if (record.epoch !== store.epoch) { version = startVersion; projectedThrough = -1; }
         install(record.epoch, record);
-        lists.clear(); currentInboxWork = undefined; texts.clear(); threads = []; candidates = undefined; suffixes = []; dirty = true; threadsDirty = true; inputsChanged = true;
+        lists.clear(); facts.clear(); lastWorkScopes.clear(); projectedState = undefined; corrections.length = 0; reopened.clear(); currentInboxWork = undefined; texts.clear(); threads = []; candidates = undefined; suffixes = []; dirty = true; threadsDirty = true; inputsChanged = true;
         break;
       case 'item':
         if (through(record.item) < floor() && !store.items.has(record.item.seq)) break;
@@ -84,15 +111,18 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
       }
       case 'unread': unread = record; threadsDirty = true; inputsChanged = true; break;
       case 'state': {
-        const next: StageState = { queue: record.queue, bash: record.bash, turn: record.turn,
+        const next: StageState = { queue: record.queue, bash: record.bash,
+          turn: record.turn && { from: record.turn.from, topics: 'topics' in record ? record.turn.topics : [] },
           ...('topics' in record && { topics: record.topics, first: record.first }) };
         const merged = 'topics' in record ? record.merged : [];
         const resolved = new Map(merged);
         if (aliases.size !== resolved.size || [...aliases].some(([from, to]) => resolved.get(from) !== to)) {
-          aliases = resolved;
+          for (const [from, to] of resolved) if (aliases.get(from) !== to) reopened.add(to);
+          aliases = resolved; aliasRevision++;
           canonicalize(store, aliases);
           dirty = true; inputsChanged = true;
-          for (const entry of lists.values()) { entry.signature = undefined; entry.cache.clear(); }
+          for (const entry of lists.values()) entry.cache.clear();
+          projectedState = undefined;
         }
         const same = <T>(a: readonly T[] | undefined, b: readonly T[] | undefined, equal: (a: T, b: T) => boolean) =>
           a === b || a !== undefined && b !== undefined && a.length === b.length && a.every((value, i) => equal(value, b[i]));
@@ -102,6 +132,7 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
           || !same(next.queue.steering, state.queue.steering, (a, b) => a === b)
           || !same(next.queue.followUp, state.queue.followUp, (a, b) => a === b);
         dirty ||= changed;
+        workDirty ||= !same(next.turn?.topics, state.turn?.topics, (a, b) => a === b);
         inputsChanged ||= changed;
         state = next;
         break;
@@ -135,18 +166,30 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
   const cardsFor = (scope: RowScope) => state.bash.filter((card): card is Done => card.phase === 'completed' && (scope.type === 'agent' || card.topic === scope.topic));
   const closedAt = (cards: Done[]) => cards.length ? Math.max(...cards.map(card => card.ended)) : undefined;
   const toWorkSteps = (steps: Parameters<typeof stepsOf>[1]) => stepsOf(seq => store.items.get(seq), steps).map(workStep);
+  const workKeys = () => new Set<ListKey>(!state.turn ? [] : state.topics ? state.turn.topics : ['agent']);
+  const hasWork = (work: RowWork) => work.topic !== undefined || work.steps.length > 0;
   const projectScope = (scope: RowScope, items: readonly WireItem[], filing: Filing, open?: (closed: number | undefined) => Open, cache?: RowCache,
-    converted?: (open: Open | undefined) => WorkStep[]) => {
+    prefix?: { list: RowList; cut: number; index: number; live: LiveKeys; ownsBefore: boolean }) => {
     const topic = scope.type === 'topic' ? scope.topic : undefined;
-    const cards = cardsFor(scope);
-    const view = project({ ...base, items, filing, open, scope, first: topic !== undefined && state.first === topic, covered: floor(), queue: state.queue, turn: state.turn?.from,
-      cards });
-    return { list: { scope, from: floor(), more, ...encodeRows(view, store.annotations, floor(), cache) },
-      work: { scope, topic: view.work?.topic, steps: converted ? converted(open?.(closedAt(cards))) : toWorkSteps(view.work?.steps ?? []) } };
+    const cards = cardsFor(scope), from = prefix?.cut ?? floor();
+    const low = prefix ? lowerBound(items.length, index => items[index].seq, from) : 0;
+    const view = project({ ...base, items: prefix ? items.slice(low) : items, filing, open, scope,
+      first: topic !== undefined && state.first === topic, covered: from, queue: state.queue, turn: state.turn?.from, cards, trackLive: true, wideFrom: prefix?.ownsBefore ? from : undefined });
+    const tail = encodeRows(view, store.annotations, from, cache, prefix?.list.rows.slice(prefix.index));
+    const head = prefix?.list.rows.slice(0, prefix.index) ?? [];
+    const priorLive = prefix?.list.live;
+    const live = head.some(row => row.key === priorLive?.row) ? priorLive?.row : tail.live;
+    const otherAt = view.otherLive;
+    const other = otherAt === undefined ? undefined : tail.rows.find(row => (view.index.get(row.key) ?? -1) >= otherAt)?.key;
+    const keep = (key: string | undefined) => head.some(row => row.key === key) ? key : undefined;
+    const idle = keep(prefix?.live.idle) ?? (view.work ? other : tail.live);
+    const busy = keep(prefix?.live.busy) ?? (view.work ? tail.live : other);
+    return { live: { idle, busy }, list: { scope, from: floor(), more, rows: [...head, ...tail.rows], ...(live !== undefined && { live }) },
+      work: view.work };
   };
   const inboxWork = (items: readonly WireItem[]): RowWork => ({ scope: { type: 'inbox' }, topic: state.turn === undefined ? undefined : lastWorkTopic(items), steps: [] });
-  const flush = (indexedFiling?: () => Filing): RowRecord[] => {
-    projectedScopes = 0; verifyMs = 0;
+  const flush = (indexedFiling?: () => Filing, past?: Past, rewindow = false): RowRecord[] => {
+    projectedScopes = 0; verifyMs = 0; scopeTimes = [];
     let filing: Filing | undefined;
     const filingFor = (items: readonly WireItem[]) => indexedFiling?.() ?? fileSegments(items);
     const records: RowRecord[] = [];
@@ -168,9 +211,13 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
       records.push({ type: 'text', version: ++version, ...patch });
     }
     suffixes = [];
-    let reindex = false;
-    if (dirty) {
-      dirty = false;
+    const history: ScopeHistory[] = [];
+    const changes: RowChange[] = corrections.splice(0).map(delta => ({ ...delta, live: lists.get(rowScopeKey(delta.scope))?.list.live }));
+    const work: RowWork[] = [], gone: RowScope[] = [];
+    let reindex = false, throughChanged = false;
+    if (dirty || workDirty) {
+      const projectDirty = dirty;
+      dirty = false; workDirty = false;
       const items = sorted(store), turn = state.turn?.from;
       const openByEnd = new Map<number | undefined, Open>();
       const open = turn === undefined ? undefined : (closed: number | undefined) => {
@@ -201,79 +248,238 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
           const filing = filingKind(item);
           return prior ? prior.open && filing === prior.filing : filing !== 'terminal';
         });
-      threadsDirty ||= !workOnly;
-      const changes: RowChange[] = [], work: RowWork[] = [], gone: RowScope[] = [];
-      const active = scopes(), keys = new Set(active.map(rowScopeKey));
-      for (const [key, { list }] of lists) if (!keys.has(key)) {
+      threadsDirty ||= projectDirty && !workOnly;
+      const currentFiling = projectDirty && !workOnly ? filingFor(items) : undefined;
+      if (currentFiling) { filing = currentFiling; nextWork = filing.nextWork; }
+      const active = currentFiling ? scopes() : [], keys = new Set(active.map(rowScopeKey));
+      if (currentFiling) for (const [key, { list }] of lists) if (!keys.has(key)) {
         gone.push(list.scope); lists.delete(key); reindex = true;
       }
-      const currentFiling = workOnly ? undefined : filingFor(items);
-      if (currentFiling) { filing = currentFiling; nextWork = filing.nextWork; }
-      const hashes = new Map<TopicId, number>(), edges = new Map<Segment, string>();
-      let wide = 2166136261;
-      const hash = (value: number, fact: string) => {
-        for (let i = 0; i < fact.length; i++) value = Math.imul(value ^ fact.charCodeAt(i), 16777619);
-        return value;
+      const affected = new Map<ListKey, number>(), decorations = new Set<ListKey>(), turns = new Map<ListKey, number>();
+      const changed = [...store.changed];
+      const updatesMoving = changed.some(seq => {
+        const item = store.items.get(seq), prior = baseline.get(seq);
+        return !item || seq > projectedThrough || !prior || movingItem(item) !== prior.moving;
+      });
+      const liveUpdated = new Set<ListKey>();
+      const candidates = new Set<ListKey>(), settled = new Set<ListKey>();
+      let wideCandidate = false, wideSettled = false;
+      const canCut = (item: WireItem) => !runOnly(item) || item.kind === 'assistant' && baseline.get(item.seq)?.runOnly === false;
+      const sameState = projectedState === state;
+      const only = store.changed.size === 1 ? store.items.get([...store.changed][0]) : undefined;
+      const notice = only && only.seq > projectedThrough && sameState && !opened && !rewindow
+        && topicMembership(only) === 'wide' && firstRunPart(only)?.kind === 'notice'
+        ? noticeRow(only, noticeKey(only.seq), only.seq) : undefined;
+      const own = new Map<TopicId, number>();
+      let wide = Infinity, wideDecorations = false;
+      const prior = projectedState, changedTurn = prior?.turn?.from !== turn;
+      const mark = (key: ListKey, at: number) => affected.set(key, Math.min(affected.get(key) ?? Infinity, at));
+      const markFact = ({ scope, at }: Fact) => {
+        if (scope === 'wide') wide = Math.min(wide, at);
+        else if (scope !== 'none') for (const id of scope) mark(id, at);
       };
-      if (currentFiling && state.topics) {
-        const placed = filedPlacement(currentFiling);
-        for (const item of items) {
-          const member = item.kind === 'annotations' ? store.items.get(item.reply.seq) : item;
-          if (!member) continue;
-          const segment = currentFiling.segments.get(member.seq);
-          if (segment && !edges.has(segment)) {
-            const closing = segment.end.type === 'posts' ? segment.end.messages[0] : segment.end.type === 'input' ? segment.end.message : undefined;
-            edges.set(segment, JSON.stringify([segment.end.type, closing?.seq, closing?.topic, segment.tailFrom]));
+      if (currentFiling) {
+        const from = floor();
+        if (!prior) wide = from;
+        else {
+          if (changedTurn) {
+            const since = Math.min(prior.turn?.from ?? Infinity, turn ?? Infinity);
+            for (const key of state.topics ? [...prior.turn?.topics ?? [], ...state.turn?.topics ?? []] : ['agent' as const]) {
+              turns.set(key, since);
+            }
           }
-          const membership = topicMembership(placed(member));
-          const count = opened ? runParts(item).filter(part => part.kind !== 'boundary' && opened.open.has(sourceKey(part.source))).length : 0;
-          const fact = item.seq + ':' + item.revision + ':' + count + ':' + (segment && edges.get(segment) || '') + ';';
-          if (membership === 'wide') wide = hash(wide, fact);
-          else if (membership !== 'none') for (const id of membership) hashes.set(id, hash(hashes.get(id) ?? 2166136261, fact));
+          if (state.first !== prior.first) {
+            if (state.first) mark(state.first, from);
+            if (prior.first) mark(prior.first, from);
+          }
+          const markTopic = (topic: TopicId | undefined) => {
+            if (!state.topics) { decorations.add('agent'); mark('agent', from); }
+            else if (topic) { decorations.add(topic); mark(topic, from); }
+            else { wideDecorations = true; wide = from; }
+          };
+          const none = new Set<string>(), before = queuedRows(prior.queue, none), after = queuedRows(state.queue, none);
+          for (const id of new Set([...before.keys(), ...after.keys()])) {
+            const a = before.get(id), b = after.get(id);
+            if (a?.mode === b?.mode && a?.prompt.topic === b?.prompt.topic) continue;
+            if (a) markTopic(a.prompt.topic);
+            if (b) markTopic(b.prompt.topic);
+          }
+          const priorCards = new Map(prior.bash.filter(card => card.phase === 'completed').map(card => [card.id, card]));
+          const cards = new Map(state.bash.filter(card => card.phase === 'completed').map(card => [card.id, card]));
+          for (const id of new Set([...priorCards.keys(), ...cards.keys()])) {
+            const a = priorCards.get(id), b = cards.get(id);
+            if (a?.topic === b?.topic && a?.ended === b?.ended && a?.sendId === b?.sendId) continue;
+            if (a) markTopic(a.topic);
+            if (b) markTopic(b.topic);
+          }
         }
+        if (state.topics) {
+          const placed = filedPlacement(currentFiling), edges = new Map<Segment, string>(), updated = new Map<number, Fact>();
+          for (const item of items) {
+            const member = item.kind === 'annotations' ? store.items.get(item.reply.seq) : item;
+            if (!member) continue;
+            const segment = currentFiling.segments.get(member.seq);
+            if (segment && !edges.has(segment)) {
+              const closing = segment.end.type === 'posts' ? segment.end.messages[0] : segment.end.type === 'input' ? segment.end.message : undefined;
+              edges.set(segment, JSON.stringify([segment.end.type, closing?.seq, closing?.topic, segment.tailFrom]));
+            }
+            const scope = topicMembership(placed(member));
+            if (scope !== 'wide' && scope !== 'none') for (const id of scope) own.set(id, Math.min(member.seq, own.get(id) ?? Infinity));
+            if (store.changed.has(item.seq) && canCut(item)) {
+              if (scope === 'wide') wideCandidate = true;
+              else if (scope !== 'none') for (const id of scope) candidates.add(id);
+            }
+            const count = opened ? runParts(item).filter(part => part.kind !== 'boundary' && opened.open.has(sourceKey(part.source))).length : 0;
+            const stamp = item.revision + ':' + (segment && edges.get(segment) || '') + ':' + scope;
+            const post = segment?.end.type === 'posts' && segment.tailFrom !== undefined && member.seq >= segment.tailFrom ? segment.end.messages[0]?.seq : undefined;
+            const next = { scope, at: Math.min(member.seq, post ?? member.seq), stamp, open: count }, old = facts.get(item.seq);
+            updated.set(item.seq, next);
+            if (old && old.open > next.open) {
+              if (scope === 'wide') wideSettled = true;
+              else if (scope !== 'none') for (const id of scope) settled.add(id);
+            }
+            if (old?.stamp === next.stamp && old.open === next.open && !store.changed.has(item.seq)) continue;
+            if (old) markFact(old);
+            markFact(next);
+          }
+          for (const [seq, fact] of facts) if (!updated.has(seq)) markFact(fact);
+          facts = updated;
+        } else for (const seq of store.changed) {
+          const item = store.items.get(seq);
+          if (item && canCut(item)) candidates.add('agent');
+          mark('agent', item?.kind === 'annotations' ? item.reply.seq : seq);
+        }
+        projectedState = state;
       }
+      const last = items.at(-1), throughSeq = Math.max(projectedThrough, last ? through(last) : -1), end = throughSeq + 1;
       for (const scope of active) {
-        const key = rowScopeKey(scope), old = lists.get(key), cards = cardsFor(scope);
-        let signature = old?.signature;
-        if (currentFiling && scope.type === 'topic') {
-          const topic = scope.topic, prompts = (queue: State['queue']['steering']) => queue.filter(prompt => prompt.topic === topic).map(prompt => prompt.id);
-          signature = JSON.stringify([hashes.get(topic), wide, prompts(state.queue.steering), prompts(state.queue.followUp),
-            cards.map(({ id, sendId, ended }) => [id, sendId, ended]), state.first === topic, floor(), turn]);
-        }
-        let current: RowWork;
-        if (currentFiling && (!old || scope.type === 'agent' || old.signature !== signature)) {
-          projectedScopes++; reindex = true;
-          const cache: RowCache = old?.cache ?? new Map();
-          const { list, work: updated } = projectScope(scope, items, currentFiling, open, cache, workSteps);
-          let retained = list;
-          if (old && list.from > old.list.from) {
-            const keys = new Set(list.rows.map(row => row.key));
-            retained = { ...list, rows: [...old.list.rows.filter(row => row.seq < list.from && !keys.has(row.key)), ...list.rows] };
+        const key = rowScopeKey(scope), old = lists.get(key);
+        const noCut = old && !old.list.rows.some(row => !endRow(row));
+        const lowest = Math.min(wide, affected.get(key) ?? Infinity, noCut ? Infinity : turns.get(key) ?? Infinity);
+        if (!currentFiling) continue;
+        if (old && lowest === Infinity) {
+          if (changedTurn && !noCut) {
+            const live = turn === undefined ? old.live.idle : old.live.busy;
+            const next: RowLive | undefined = live && old.list.rows.some(row => row.key === live) ? { row: live, history: [] } : undefined;
+            if (!sameLive(old.list.live, next)) {
+              old.list = { ...old.list, live: next };
+              history.push({ scope, history: { type: 'live', live: next } });
+            }
           }
-          const delta = change(old?.list, retained, cache);
-          if (delta) changes.push(delta);
-          lists.set(key, { list, cache, signature, work: updated });
-          current = updated;
-        } else {
-          const opened = open?.(closedAt(cards));
-          current = { scope, topic: opened && nextWork?.topic, steps: workSteps(opened) };
-          if (old) lists.set(key, { ...old, work: current });
+          continue;
         }
-        if (JSON.stringify(old?.work) !== JSON.stringify(current)) work.push(current);
+        const leading = old && (lowest < old.list.from || noCut);
+        const start = measure ? performance.now() : undefined;
+        const stateRowsChanged = wideDecorations || decorations.has(key);
+        const onlyRuns = changed.length > 0 && !wideCandidate && !candidates.has(key);
+        const onlyTurn = changedTurn && !changed.length && turns.has(key);
+        if (old && noCut && !stateRowsChanged && !rewindow && (onlyRuns || onlyTurn || notice && !old.leading && !cardsFor(scope).length)) {
+          const show = notice && (scope.type === 'agent' || scope.topic === state.first || own.has(scope.topic));
+          const from = show ? notice.seq : end;
+          const rows = old.list.rows.map(row => ({ ...row, seq: from }));
+          history.push({ scope, history: { type: 'stale', from } });
+          if (show) changes.push({ scope, from, rows: [notice, ...rows] });
+          if (start !== undefined) scopeTimes.push({ scope, ms: performance.now() - start, rows: 0 });
+          const hasLeading = (onlyRuns || settled.has(key) || wideSettled) && (scope.type === 'agent' || scope.topic === state.first || own.has(scope.topic));
+          if (hasLeading && !old.list.more) history.push({ scope, history: { type: 'own', from, more: true } });
+          old.list = { ...old.list, from, more: old.list.more || hasLeading, rows: show ? [notice, ...rows] : rows };
+          liveUpdated.add(key);
+          if (show) old.live = { busy: notice.key };
+          old.leading ||= hasLeading;
+          continue;
+        }
+        projectedScopes++; reindex = true;
+        const cache: RowCache = old?.cache ?? new Map();
+        const cut = !cardsFor(scope).length && old?.list.rows.findLast((row, index, rows) => row.seq < lowest && rowCut(rows, index, run => {
+          const known = cache.get(run.key);
+          return known?.row === run ? known.highest : highestSource(run);
+        }))?.seq;
+        const prefix = old && typeof cut === 'number' && cut > floor() ? { list: old.list, cut, index: lowerBound(old.list.rows.length, i => old.list.rows[i].seq, cut), live: old.live, ownsBefore: scope.type === 'topic' && (own.get(scope.topic) ?? Infinity) < cut } : undefined;
+        const { list: projected, live } = projectScope(scope, items, currentFiling, open, cache, prefix);
+        const list = owned(projected, end);
+        const historical = old?.list.live?.history;
+        if (historical?.length) list.live = { row: list.live?.row, history: historical };
+        liveUpdated.add(key);
+        if (!old || (!leading && old.list.from !== list.from) || old.list.more !== list.more) history.push({ scope, history: { type: 'own', from: list.from, more: list.more } });
+        if (leading) history.push({ scope, history: { type: 'stale', from: list.from } });
+        const previous = prefix && !rewindow && list.from === old?.list.from ? old.list : old && { ...old.list, rows: old.list.rows.flatMap(row =>
+          endRow(row, list.from) ?? (row.seq >= list.from || !rewindow ? [row] : [])) };
+        const delta = change(previous, list, cache, previous === old?.list ? prefix?.index : undefined);
+        if (delta) changes.push(delta);
+        if (start !== undefined) scopeTimes.push({ scope, ms: performance.now() - start, rows: prefix ? projected.rows.filter(row => row.seq >= prefix.cut).length : projected.rows.length, cut: prefix?.cut });
+        lists.set(key, { list, cache, live, tail: old?.tail, leading: projected.rows.some(row => row.seq < list.from && !endRow(row)), work: old?.work });
       }
-      if (!workOnly && projectedScopes) {
-        baseline = new Map(items.map(item => [item.seq, { open: allOpen(item), filing: filingKind(item) }]));
+      if (changedTurn || liveUpdated.size || updatesMoving) {
+        const moving = items.filter(movingItem), place = filedPlacement(currentFiling ?? filingFor(items));
+        for (const [key, entry] of lists) {
+          const { list } = entry, { scope } = list;
+          if (!changedTurn && !updatesMoving && !liveUpdated.has(key)) continue;
+          if (state.turn || cardsFor(scope).length) {
+            if (past) entry.tail = past(scope, end);
+            else {
+              entry.tail = items.findLast(item => {
+                if (scope.type === 'agent') return true;
+                const membership = topicMembership(place(item));
+                return membership === 'wide' ? state.first === scope.topic || (own.get(scope.topic) ?? Infinity) <= item.seq
+                  : membership !== 'none' && membership.includes(scope.topic);
+              })?.seq;
+            }
+          } else entry.tail = undefined;
+          const historical = moving.flatMap(item => {
+            if (item.seq >= list.from) return [];
+            if (past) return past(scope, item.seq + 1) === item.seq ? [item.seq] : [];
+            if (scope.type === 'agent') return [item.seq];
+            const membership = topicMembership(place(item));
+            return (membership === 'wide' ? state.first === scope.topic || (own.get(scope.topic) ?? Infinity) <= item.seq
+              : membership !== 'none' && membership.includes(scope.topic)) ? [item.seq] : [];
+          });
+          if (entry.tail !== undefined && entry.tail < list.from && !list.rows.some(row => row.kind === 'waiting') && !historical.includes(entry.tail)) historical.push(entry.tail);
+          const row = list.live?.row;
+          const live = row !== undefined || historical.length ? { row, history: historical } : undefined;
+          if (!sameLive(list.live, live)) {
+            entry.list = { ...list, live };
+            history.push({ scope, history: { type: 'live', live } });
+          }
+        }
+      }
+      if (currentFiling) {
+        baseline = new Map(items.map(item => [item.seq, { open: allOpen(item), filing: filingKind(item), runOnly: runOnly(item), moving: movingItem(item) }]));
         lastOpen = allOpen(items.at(-1));
         inputsChanged = false;
       }
-      const inbox = state.topics ? inboxWork(items) : undefined;
-      if (inbox && JSON.stringify(currentInboxWork) !== JSON.stringify(inbox)) work.push(inbox);
-      currentInboxWork = inbox;
-      const last = items.at(-1), throughSeq = Math.max(projectedThrough, last ? through(last) : -1);
-      if (changes.length || gone.length || throughSeq !== projectedThrough) records.push({ type: 'rows', version: ++version, through: throughSeq, changes, gone });
+      const currentWorkScopes = workKeys();
+      for (const key of lastWorkScopes) if (!currentWorkScopes.has(key)) {
+        const old = lists.get(key);
+        if (old?.work) { work.push({ scope: old.list.scope, steps: [] }); old.work = undefined; }
+      }
+      for (const key of currentWorkScopes) {
+        const entry = lists.get(key);
+        if (!entry) continue;
+        const scope = entry.list.scope, opened = open?.(closedAt(cardsFor(scope))), topic = nextWork?.topic;
+        const stamp = aliasRevision + ':' + topic + ':' + opened?.steps.map(source => sourceKey(source) + ':' + store.items.get(source.seq)?.revision).join(';');
+        if (entry.work?.stamp === stamp) continue;
+        const current = { scope, topic, steps: workSteps(opened) };
+        if (hasWork(current)) { entry.work = { value: current, stamp }; work.push(current); }
+        else if (entry.work) { entry.work = undefined; work.push(current); }
+      }
+      lastWorkScopes = currentWorkScopes;
+      const inbox = state.topics && state.turn ? !currentFiling && currentInboxWork ? currentInboxWork : inboxWork(items) : undefined;
+      const inboxWithWork = inbox && hasWork(inbox) ? inbox : undefined;
+      if (inboxWithWork?.topic !== currentInboxWork?.topic) work.push(inboxWithWork ?? { scope: { type: 'inbox' }, steps: [] });
+      currentInboxWork = inboxWithWork;
+      throughChanged = throughSeq !== projectedThrough;
       projectedThrough = throughSeq;
-      for (const next of work) records.push({ type: 'work', ...next, version: ++version });
     }
+    const lifecycle: ScopeHistory[] = gone.map(scope => ({ scope, history: { type: 'gone' } }));
+    for (const key of reopened) {
+      const list = lists.get(key)?.list;
+      if (list) lifecycle.push({ scope: list.scope, history: { type: 'reopen', from: list.from, more: list.more } });
+    }
+    reopened.clear();
+    lifecycle.push(...history);
+    if (changes.length || lifecycle.length || throughChanged)
+      records.push({ type: 'rows', version: ++version, through: projectedThrough, changes: changes.map(delta => ({ ...delta, live: lists.get(rowScopeKey(delta.scope))?.list.live })), scopes: lifecycle });
+    for (const next of work) records.push({ type: 'work', ...next, version: ++version });
     if (threadsDirty) {
       threadsDirty = false;
       const next = encodeThreads();
@@ -292,28 +498,53 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
       for (const [key, { list }] of lists) list.rows.forEach((row, index) => addText(row, { type: 'list', key, index }));
       threads.forEach(({ rows }, thread) => rows.forEach((row, index) => addText(row, { type: 'thread', index, thread })));
     }
-    if (verify) {
+    if (verify && (filing || records.length || store.changed.size)) {
       const start = performance.now(), items = sorted(store);
       filing ??= filingFor(items);
+      const interests = workKeys();
       for (const scope of scopes()) {
         const key = rowScopeKey(scope), expected = projectScope(scope, items, filing);
         const actual = lists.get(key)?.list;
-        if (JSON.stringify(actual) !== JSON.stringify(expected.list)) {
-          const first = expected.list.rows.findIndex((row, i) => JSON.stringify(actual?.rows[i]) !== JSON.stringify(row));
-          throw Error(`Row stage list differs at ${key}: row ${first} ${actual?.rows[first]?.key ?? '-'} -> ${expected.list.rows[first]?.key ?? '-'}, lengths ${actual?.rows.length ?? 0}/${expected.list.rows.length}, live ${actual?.live ?? '-'} -> ${expected.list.live ?? '-'}, changed ${[...store.changed].slice(0, 8).join(',')}, projected ${projectedScopes}`);
+        const expectedList = owned(expected.list, actual?.from ?? projectedThrough + 1);
+        if (actual?.live?.history.length) expectedList.live = { row: expectedList.live?.row, history: actual.live.history };
+        if (JSON.stringify(actual) !== JSON.stringify(expectedList)) {
+          const first = expectedList.rows.findIndex((row, i) => JSON.stringify(actual?.rows[i]) !== JSON.stringify(row));
+          throw Error(`Row stage list differs at ${key}: row ${first} ${actual?.rows[first]?.key ?? '-'} -> ${expectedList.rows[first]?.key ?? '-'}, lengths ${actual?.rows.length ?? 0}/${expectedList.rows.length}, live ${actual?.live?.row ?? '-'} -> ${expectedList.live?.row ?? '-'}, coverage ${actual?.from}/${actual?.more} -> ${expectedList.from}/${expectedList.more}, changed ${[...store.changed].slice(0, 8).join(',')}, projected ${projectedScopes}`);
         }
-        if (JSON.stringify(lists.get(key)?.work) !== JSON.stringify(expected.work)) throw Error('Row stage work differs at ' + key);
+        const current = { scope, topic: expected.work?.topic, steps: toWorkSteps(expected.work?.steps ?? []) };
+        const target = interests.has(key) && hasWork(current) ? current : undefined;
+        if (JSON.stringify(lists.get(key)?.work?.value) !== JSON.stringify(target)) throw Error('Row stage work differs at ' + key);
       }
-      if (state.topics && JSON.stringify(currentInboxWork) !== JSON.stringify(inboxWork(items))) throw Error('Row stage Inbox work differs');
+      const inbox = state.topics ? inboxWork(items) : undefined;
+      if (JSON.stringify(currentInboxWork) !== JSON.stringify(inbox && hasWork(inbox) ? inbox : undefined)) throw Error('Row stage Inbox work differs');
       if (JSON.stringify(threads) !== JSON.stringify(encodeThreads())) throw Error('Row stage threads differ');
       verifyMs = performance.now() - start;
     }
     store.changed.clear();
     return records;
   };
+  const historyProjection = (scope: RowScope, window: PageWindow) => {
+    const temp = createStore();
+    installStore(temp, store.epoch, window.items);
+    const all = sorted(temp);
+    return (from: number): RowList => {
+      const items = scope.type === 'agent' ? all.filter(item => through(item) >= from) : all;
+      const view = project({ ...base, items, turn: state.turn?.from, filing: window.filing, scope, first: scope.type === 'topic' && state.first === scope.topic, covered: from });
+      const encoded = encodeRows(view, temp.annotations, from);
+      return { scope, from, more: window.more, rows: encoded.rows, live: encoded.live ? { row: encoded.live, history: [] } : undefined };
+    };
+  };
+  const historyList = (scope: RowScope, window: PageWindow) => historyProjection(scope, window)(window.from);
   return {
-    get epoch() { return store.epoch; }, get version() { return version; }, get verifyMs() { return verifyMs; }, get projectedScopes() { return projectedScopes; }, get size() { return store.items.size; }, get floor() { return floor(); }, seqs: () => store.items.keys(),
-    apply, threads(items: readonly WireItem[]) {
+    get epoch() { return store.epoch; }, get version() { return version; }, get verifyMs() { return verifyMs; }, get scopeTimes() { return scopeTimes; }, get projectedScopes() { return projectedScopes; }, get size() { return store.items.size; }, get floor() { return floor(); }, scopes, seqs: () => store.items.keys(),
+    apply, correct(before: RowList, window: PageWindow): 'corrected' | 'reopened' | undefined {
+      const after = historyList(before.scope, window), delta = change(before, after);
+      if (!delta) return;
+      if (commonPageTail(delta, after.rows)) { corrections.push(delta); return 'corrected'; }
+      reopened.add(rowScopeKey(before.scope)); return 'reopened';
+    },
+    reopen(scope: RowScope) { reopened.add(rowScopeKey(scope)); },
+    threads(items: readonly WireItem[]) {
       threadsDirty ||= items.length !== candidates?.length || items.some((item, index) => {
         const previous = candidates?.[index];
         return item.seq !== previous?.seq || itemTopic(item) !== itemTopic(previous)
@@ -322,20 +553,28 @@ export function createStage({ verify = false, startVersion = 0 }: { verify?: boo
       candidates = items;
     }, flush,
     reset(): Extract<RowRecord, { type: 'reset' }> { return { type: 'reset', epoch: store.epoch, version, through: projectedThrough, lists: [...lists.values()].map(({ list }) => list), threads,
-      work: [...[...lists.values()].map(({ work }) => work), ...(currentInboxWork ? [currentInboxWork] : [])] }; },
-    page(scope: RowScope, window: Window & { from: number }, until: number | undefined): Omit<RowsPage, 'epoch'> {
-      const temp = createStore();
-      installStore(temp, store.epoch, window.items);
-      const view = project({ ...base, items: sorted(temp), scope, first: scope.type === 'topic' && state.first === scope.topic, covered: window.from });
-      const { rows } = encodeRows(view, temp.annotations, window.from);
-      return { version, more: window.more, change: { scope, from: window.from, to: until, rows: rows.filter(row => row.seq >= window.from && (until === undefined || row.seq < until)) } };
+      work: [...[...lists.values()].flatMap(({ work }) => work ? [work.value] : []), ...(currentInboxWork ? [currentInboxWork] : [])] }; },
+    historyList, ownedFrom: (scope: RowScope) => lists.get(rowScopeKey(scope))?.list.from,
+    top(scope: RowScope, window: PageWindow, before: number, atStart = window.from === 0) {
+      const list = historyList(scope, window);
+      const cut = list.rows.findLast((row, i, rows) => row.seq < before && rowCut(rows, i));
+      if (!cut && !atStart) return;
+      const from = cut?.seq ?? window.from;
+      return { type: 'top' as const, epoch: store.epoch, version, change: { scope, from, to: before, rows: list.rows.filter(row => row.seq >= from && row.seq < before) } };
     },
-    rewindow(window: Window, indexedFiling?: () => Filing, inbox?: (floor: number) => readonly WireItem[]) {
+    page(scope: RowScope, before: number, b: PageWindow): { answer: Omit<RowsPage, 'epoch'>; common: boolean } {
+      const projection = historyProjection(scope, b), previous = projection(before), current = projection(b.from);
+      const delta = change(previous, current);
+      const common = commonPageTail(delta, current.rows);
+      return { answer: { type: 'page', before, version, from: b.from, more: b.more, change: delta ?? { scope, from: b.from, to: b.from, rows: [] } }, common };
+    },
+    rewindow(window: Window, indexedFiling?: () => Filing, inbox?: (floor: number) => readonly WireItem[], past?: Past) {
       install(store.epoch, window);
       if (inbox) candidates = inbox(floor());
       dirty = true; inputsChanged = true;
-      for (const entry of lists.values()) { entry.signature = undefined; entry.cache.clear(); }
-      return flush(indexedFiling);
+      projectedState = undefined;
+      for (const entry of lists.values()) entry.cache.clear();
+      return flush(indexedFiling, past, true);
     },
   };
 }

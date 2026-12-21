@@ -480,9 +480,10 @@ export function createView(options: ViewOptions) {
     const fallback = from ? '@' + utf8Prefix(replaceControlCharacters(from.name), 199) : 'from ko prompt';
     const place = (destination: string, ref = resolveTopicRef(topics, destination)) => {
       const topic = workTopic(destination, ref);
-      appendTopic(MESSAGE, { ...key, topic });
+      const move = () => appendTopic(MESSAGE, { ...key, topic });
       const seq = feed.inputSeq(key);
-      if (seq !== undefined) feed.retopic(seq, topic);
+      if (seq === undefined) move();
+      else feed.retopic(seq, topic, move);
       publish();
     };
     const placeFallback = () => place(fallback, fallbackTopic(topics, fallback));
@@ -640,8 +641,7 @@ export function createView(options: ViewOptions) {
           appendSeen({ type: 'topics', times: [{ topic: row.id, at: message.at }] });
         }
       }
-      appendTopic(MESSAGE, { ...message, topic: row.id });
-      feed.retopic(seq, row.id); publish();
+      feed.retopic(seq, row.id, () => appendTopic(MESSAGE, { ...message, topic: row.id })); publish();
       return { type: 'changed' };
     },
     get topics(): Topics { return topics; },
