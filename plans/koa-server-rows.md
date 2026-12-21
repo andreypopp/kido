@@ -357,9 +357,9 @@ One case differs from today while a send waits: sealed work that
 joins a run row which the client already had grows that row above
 the local row. Today those steps make a run under the send. When
 the send lands, the host's rows split the run at the send's place,
-as today. The open work, in the chip, is not affected. This is an
-open user decision ("Decisions"); the exact rule needs a list for
-one subscriber on the host and is a follow-up item.
+as today. The open work, in the chip, is not affected. The user
+accepted this difference ("Decisions"); the exact rule needs a
+list for one subscriber on the host and is a follow-up item.
 
 ### Cost
 
@@ -657,7 +657,62 @@ The shortest path from unit 3 to the page on the host's rows:
 
 The planner stays as the advisor of all units.
 
-### The parity check
+### The two briefs of unit 4
+
+Both start when 3b-2 is on `main`, each in its own worktree. No
+file belongs to both. The harness lands first.
+
+**4-harness** owns `koa/koa-dom.test.ts`, `koa/koa-page.test.ts`,
+`koa/koa-scroll.test.ts`, `koa/koa-replay.test.ts`,
+`koa/koa-feed-fixture.ts`, `koa/testdata/` and `koa/visual/`, and
+the new `koa/testdata/row-harness.ts`. It changes no product file.
+
+- `row-harness.ts` holds, for one test page, a transcript with its
+  stage (`koa/koa-transcript.ts`, `koa/row-stage.ts`), an item
+  store (`koa/row-store.ts`) and the reference projection
+  (`project` of `koa/rows.ts`). It takes the item records and the
+  `items` answers that the tests and scenarios give today and
+  returns the row records, the `rows` answers (`page` and `top`)
+  and the `runs` answers. The fixtures stay item fixtures.
+- The place where the DOM test wraps the page's `apply`, and the
+  streams and calls of `koa/testdata/replay.ts`, go through it. A
+  flag `rows`, off in this unit, chooses what the page gets: the
+  item records as today, or the row records.
+- The tests that read the page's item store or its projection
+  (`transcript.store.items`, `.store.epoch`, `.view.rows`,
+  `.view.items`, `.view.index`, `.view.owners`, `.view.messages`,
+  `.view.work`: about 190 places) read the harness's store and
+  reference projection. A DOM assertion stays as it is.
+- Check: the whole koa suite passes with the flag off; a test of
+  the harness alone replays `koa/testdata/rows-vectors.json`.
+
+**4-page** owns `koa/page/`, `koa/row-client.ts`, `koa/row-wire.ts`
+and the host files of the feed (`koa/koa-events.ts`,
+`koa/koa-main.ts`, `koa/koa-api.ts`) where the switch needs them.
+It edits no test file until the harness is on `main`; then it
+rebases, turns the flag on, and deletes the flag and the item path
+of the harness in the same unit.
+
+- `koa/page/transcript/engine.ts` holds a `RowModel`
+  (`koa/row-client.ts`) in place of the item store and `project`;
+  its view is made from the lists, the threads, the work entry and
+  the live value. The renderers (`row-run.ts`, `row-text.ts`,
+  `row-plain.ts`), `find.ts`, `copy.ts`, `mark.ts`, `unread.ts`
+  read wire rows and `Step`.
+- `koa/page/transcript-history.ts` and the history part of
+  `koa/page/page.ts` use `rows` (`page`, and `top` for a stale
+  scope that the page shows or holds) with the pending rule of the
+  reducer. The Inbox reads the threads.
+- Client rules, in the page: the local row and its place ("The
+  place of a send"), the warnings, the line and its choice of
+  `split`, the thread choice by the pending reads.
+- The page keeps `events` for `state`, `unread` and the job and
+  child views' records that are not rows; the item records of the
+  root and of a child are no longer read.
+- Check: `docs/dev-koa.md`, with the flag on; the copied real
+  sessions once; the visual references change only for the two
+  filing faults.
+
 
 Unit 3 adds `koa/koa-rows-parity.test.ts`. It runs two models side
 by side in Node and compares the rows of every scope after each
@@ -693,10 +748,10 @@ The user decided these. None is open.
    a send"). A place that the host keeps for the epoch for every
    client was rejected, because it changes what another client and
    a reload show.
-   **Open:** the client keeps the place alone, with one difference
-   while a send waits ("The place of a send"). The user decides
-   between that and the exact rule, which costs one more unit on
-   the host before unit 4.
+   The client keeps the place alone. The user accepted the one
+   difference while a send waits: sealed work that joins a run
+   above the local send grows that row above it ("The place of a
+   send").
 4. **The "new messages" line keeps its place** when a turn's only
    work is its tail: the run row carries `split` ("Rows"). This
    follows from the rule that the page does not change.
