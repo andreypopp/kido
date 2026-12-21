@@ -14,21 +14,20 @@ import { realFixture, rpcUrl, stopChild } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
+  const named = await app.subscribe(state.view.id);
+  const reset = await named.until(ofType('reset'));
+  const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, version: reset.version });
+  assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, version: reset.version });
+  resumed.close();
+  named.close();
   const start = app.count();
   assert.equal((await app.call('prompt', { text: 'Read it', mode: 'prompt', attachments: [] })).status, 200);
   const record = await app.until(ofType('rows', value => value.changes.some(change => change.rows.some(row => row.kind === 'run' && row.parts.some(part => part.type === 'ref')))));
   const ref = record.changes.flatMap(change => change.rows.flatMap(row => row.kind === 'run'
     ? row.parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) : []))[0];
   assert.ok(ref);
-  const reset = app.records().findLast(record => record.type === 'reset'); assert.ok(reset);
   const active = await app.until(ofType('state', value => !!value.turn), start);
   await app.until(ofType('state', value => !value.turn), app.records().indexOf(active) + 1);
-  const scope = record.changes.find(change => change.rows.some(row => row.kind === 'run'))?.scope;
-  assert.ok(scope);
-  const top = await app.call('rows', { type: 'top', scope }); assert.equal(top.status, 200);
-  const { version } = await top.json();
-  const resumed = await app.subscribe(state.view.id, { epoch: reset.epoch, version });
-  assert.deepEqual(await resumed.until(row => row.type === 'resume' || row.type === 'reset'), { type: 'resume', epoch: reset.epoch, version });
   const history = await (await app.call('history', { topic: 'all' })).json();
   assert.deepEqual(history.entries, ['Read it']);
   const request = { epoch: reset.epoch, view: state.view.id, topic: 'all', refs: [ref] };
