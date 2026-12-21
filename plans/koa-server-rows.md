@@ -742,7 +742,62 @@ do not run in CI. The manager runs them before unit 4 starts and
 again before unit 5 deletes the reference, and reports the count of
 compared rows and each difference.
 
-## Decisions
+### The brief of unit 5
+
+One koa unit, small track with one correctness reviewer. It only
+deletes; a behaviour change is a fault. It starts when the phone's
+unit reads the row feed, and it is a wire change: the schema's hash
+moves, and the phone regenerates its types in the same step.
+
+Delete:
+
+- The item records of the root's and a child's `events` stream
+  (`reset`, `item`, `patch` with items, the item cursor) in
+  `koa/koa-events.ts`, `koa/koa-feed.ts`, `koa/koa-transcript.ts`
+  and `koa/koa-main.ts`, with their types in `koa/koa-records.ts`.
+  `events` keeps `hello`, `state`, `unread`, `view_gone` and a
+  job's records with its cursor.
+- The `items` call (`koa/koa-api.ts`, `koa/koa-main.ts`,
+  `koa/koa-view.ts`) and the context rows of its answer.
+- The parity check: `koa/koa-rows-parity.test.ts`, the item
+  history beside it, and the conditions I, F and T.
+- What only the parity reference or the item path used: exports of
+  `koa/row-store.ts`, `koa/rows.ts`, `koa/runs.ts` and
+  `koa/page/transcript-history.ts` with no caller left, and the
+  item answers in `koa/testdata/scenario.ts` and
+  `koa/testdata/replay.ts`.
+
+Keep: `project`, the store and the filing as host modules (the
+stage reads them); `koa/testdata/row-harness.ts` and the item
+fixtures behind it; `koa/testdata/rows-vectors.json` (the phone
+replays it); the stage's `verify` oracle and its tests.
+
+Check:
+
+- No file of `koa/page/` imports `koa/rows.ts`, `koa/runs.ts` or
+  `koa/row-store.ts` for more than a key or a type. The helpers
+  that the page still uses (`runFold`, `runKey`, `refKey`,
+  `replyKey`, `userKey`, `keyForSend`, `sourceKey`, `decoration`)
+  move to `koa/row-wire.ts`, so the page's bundle holds no
+  projection. Compare the bundle's size before and after.
+- `koa/scripts/measure-feed.ts` loses its item-reset baseline; the
+  reset budget becomes the absolute bytes of the copied sessions
+  at unit 4.
+- A page of history still joins the list with no new projection
+  in the client: one host test, from the parity check's cases.
+- The regression cases that failed first in unit 3 and unit 4
+  stay as stage or reducer tests when the parity file goes.
+- The checks of docs/dev-koa.md, the visual stage once; no
+  reference changes.
+- `scripts/release.sh koa`: whether the removed call needs a minor
+  bump.
+- `ReaderAnchorLive` failed once under load in unit 4 (the line
+  was not shown while a reply mounted). One look at its wait, as
+  the rule for a flaky test says; no rerun.
+
+The manager writes docs/design-koa.md and docs/dev-koa.md from
+this plan and deletes the plan.
+
 
 The user decided these. None is open.
 
