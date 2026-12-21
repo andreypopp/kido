@@ -67,6 +67,42 @@ test('tail-only work has its own folded row before a plain reply, live and on re
     assert.equal(evaluate(`runMarks.get(openRun(${run}.querySelector('.transcript-run'))).steps.length`), 1);
   }
 });
+test('the restart post keeps one folded work row on a live page and on reload', async () => {
+  const [user, work, post, tail] = trailingRows('tool');
+  assert.ok(user.kind === 'user' && work.kind === 'assistant' && post.kind === 'assistant' && tail.kind === 'assistant');
+  const tool = tail.blocks[0];
+  assert.ok(tool.type === 'tool');
+  const call = { ...tool, id: 'post-a', name: 'post_message', post: { type: 'topic' as const, topic: A } };
+  const pending = { ...call, args: { text: '{}', cut: 0 }, state: { type: 'pending' as const } };
+  const start = { ...work, final: false, blocks: [...work.blocks, pending] };
+  const partial = { ...start, revision: 1, blocks: [...work.blocks, { ...pending, args: { text: '{"topic":"aaaaaaaa"}', cut: 0 } }] };
+  const full = { ...work, revision: 2, blocks: [...work.blocks, call] };
+  const notices: WireItem[] = [4, 5].map(seq => ({ ...tail, seq, at: seq * 1000, stop: 'stop',
+    blocks: [{ type: 'output', text: 'Noted that the topic is archived.', started: seq * 1000, ended: seq * 1000 + 500 }] }));
+  const state = idleTopicRecords().find(record => record.type === 'state');
+  assert.ok(state?.view.type === 'root' && 'topics' in state);
+  const general = { ...state, topics: state.topics.map(topic => topic.id === A ? { ...topic, name: 'General' } : { ...topic, archived: true }) };
+  const running = { ...general, turn: { since: user.at, from: user.seq, topics: [A] } };
+  const stored = { scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] };
+  const item = (value: WireItem): FixtureRecord => ({ type: 'item', item: value });
+  const args = [item(partial), item(full)], replies = notices.map(item);
+  for (const lateArgs of [false, true]) for (const lateNotices of [false, true]) {
+    const app = await page(stored, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { general });
+    evaluate("apply(general);apply({type:'reset',epoch:'restart',more:false,items:[]});renderDirty()");
+    const events = [running, item({ ...user, text: 'had to restart again, please resume' }), item(start),
+      ...(lateArgs ? [] : args), item({ ...post, blocks: [{ type: 'text', text: "I'm back. The restart interrupted two units." }] }), item(tail),
+      ...(lateNotices ? [] : replies), general, ...(lateArgs ? args : []), ...(lateNotices ? replies : [])];
+    for (const [index, event] of events.entries()) {
+      Object.assign(app.context, { event });
+      evaluate('apply(event);renderDirty()');
+      assert.equal(evaluate('activeTopic()'), A);
+      assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+      await assertReloadedRows(stored, evaluate, `late args: ${lateArgs}, late notices: ${lateNotices}, event: ${index} (${event.type})`);
+    }
+    assert.deepEqual(renderedTranscript(evaluate), [['u0', null], ['r1', 'Worked for 5s'], ['t2.0', null]]);
+  }
+});
 test('empty trailing output has no work row', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only').map(item => item.seq === 2 && item.kind === 'assistant' ? { ...item, blocks: [{ type: 'output', text: '' }] } : item) });
@@ -1378,6 +1414,21 @@ transcript.ctx.details=ref=> cachedDetails(ref) ?? fixtureDetails(harness, activ
   return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
+
+function renderedTranscript(evaluate: (code: string) => unknown): unknown {
+  return JSON.parse(String(evaluate(`JSON.stringify(rows().filter(row => row.dataset.seq !== undefined).map(row => {
+    const worked = row.querySelector('.worked');
+    return [row.dataset.key, worked ? rowText(worked).trim().replace(/ +/g, ' ') : null];
+  }))`)));
+}
+
+async function assertReloadedRows(stored: unknown, live: (code: string) => unknown, label: string) {
+  const fresh = await page(stored, 'raw'), evaluate = fresh.repl();
+  const records = live("[{...state,type:'state'},{type:'reset',epoch:harness.store.epoch,more:false,items:sorted(harness.store)}]");
+  Object.assign(fresh.context, { records });
+  evaluate('for (const record of records) apply(record);renderDirty()');
+  assert.deepEqual(renderedTranscript(live), renderedTranscript(evaluate), label);
+}
 
 for (const start of ['horizontal', 'short', 'vertical', 'scroller', 'zero over scroller', 'composer', 'attachment', 'pinch', 'zero with Ctrl', 'Inbox', 'child', 'topic switch'] as const) {
   test(`topic swipe: ${start}`, async () => {
