@@ -742,7 +742,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     for (const row of rows) for (const id of sendIds(row)) {
       const send = owner.get(id), placement = send?.placed;
       if (send && placement?.type === 'local') {
-        send.placed = { type: 'host', keys: placement.keys, id };
+        send.placed = { type: 'host', keys: placement.keys, from: placement.from, id };
         invalidateSendView(owner);
       }
     }
@@ -894,8 +894,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       clear: () => void, local?: LocalSend) {
       endSlide();
       const topic = local?.prompt.topic;
-      const initial = bound.type === 'root' && topic === undefined ? [] : model.scopes.get(topic ?? 'agent')?.list.rows ?? [];
-      sends.set(room.sendId, { clear, ...(local && { placed: { type: 'local', keys: new Set(initial.map(row => row.key)), local } }) });
+      const list = bound.type === 'root' && topic === undefined ? undefined : model.scopes.get(topic ?? 'agent')?.list;
+      sends.set(room.sendId, { clear,
+        ...(local && { placed: { type: 'local', keys: new Set(list?.rows.map(row => row.key)), from: list?.from ?? 0, local } }) });
       if (landing.type !== 'stay') {
         landSend(room, landing.from);
         if (landing.type === 'send') {

@@ -42,7 +42,7 @@ import { topicMark } from '../webview/ui/topic-row.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { encodeRows } from './row-wire.ts';
 import { present, type InboxVisit, type SendPlacement } from './page/transcript/view.ts';
-import { applyRows, createRowModel } from './row-client.ts';
+import { applyPage, applyRows, beginPage, createRowModel } from './row-client.ts';
 import type { RowScope, RowsPage, RowsRequest, WireRow } from './koa-records.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -1282,14 +1282,14 @@ test('a pending send keeps known keys above it through acknowledgement and deliv
   const scope = { type: 'agent' } as const, model = createRowModel();
   const run: Extract<WireRow, { kind: 'run' }> = { kind: 'run', key: 'r1', seq: 1, parts: [], sends: [], summary: { failed: false, aborted: false } };
   const earlier: WireRow = { kind: 'notice', seq: 0, item: 0, key: 'n0', notice: { key: 'n0', at: 0, name: 'note', content: { type: 'text', text: 'New' } } };
-  const waiting = { keys: new Set(['r1']), type: 'local', local: { kind: 'local-user', at: 5, prompt: { id: 'id', text: 'Hi', attachments: [] } } } satisfies SendPlacement;
+  const waiting = { keys: new Set(['r1']), from: 0, type: 'local', local: { kind: 'local-user', at: 5, prompt: { id: 'id', text: 'Hi', attachments: [] } } } satisfies SendPlacement;
   applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 1, threads: [], work: [],
     lists: [{ scope, from: 0, more: false, rows: [run] }] });
   applyRows(model, { type: 'rows', version: 1, through: 4, scopes: [], changes: [{ scope, from: 0,
     rows: [earlier, { ...run, summary: { time: { type: 'elapsed', ms: 8 }, failed: false, aborted: false } }] }] });
   const read = (placement: SendPlacement = waiting) => present(model, scope, { type: 'child', unread: new Set() }, [placement], undefined,
     () => undefined, { waiting: new Set(), users: new Map() }, undefined);
-  const host: SendPlacement = { type: 'host', keys: waiting.keys, id: 'id' };
+  const host: SendPlacement = { type: 'host', keys: waiting.keys, from: 0, id: 'id' };
   assert.deepEqual(read().rows.map(row => row.key), ['r1', 'sid', 'n0', 'end']);
   applyRows(model, { type: 'rows', version: 2, through: 4, scopes: [], changes: [{ scope, from: 4,
     rows: [{ kind: 'waiting', seq: 4, key: 'sid', mode: 'steer', prompt: waiting.local.prompt }] }] });
@@ -1297,6 +1297,23 @@ test('a pending send keeps known keys above it through acknowledgement and deliv
   applyRows(model, { type: 'rows', version: 3, through: 5, scopes: [], changes: [{ scope, from: 4,
     rows: [{ kind: 'user', seq: 5, item: 5, key: 'sid', sendId: 'id', at: 5, text: 'Hi', attachments: [], images: [], counted: true }] }] });
   assert.deepEqual(read(host).rows.map(row => [row.key, row.kind]), [['r1', 'run'], ['sid', 'user'], ['n0', 'notice'], ['end', 'ending']]);
+});
+
+test('an older history page that lands after a send stays above the sent row', () => {
+  const topic = topicId('aaaaaaaa'), scope = { type: 'topic', topic } as const, model = createRowModel();
+  const user = (seq: number, text: string, sendId?: string): Extract<WireRow, { kind: 'user' }> =>
+    ({ kind: 'user', seq, item: seq, key: sendId ? 's' + sendId : 'u' + seq, sendId, at: seq, text, attachments: [], images: [], counted: true, topic });
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 20, threads: [], work: [],
+    lists: [{ scope, from: 20, more: true, rows: [user(20, 'Recent')] }] });
+  const prompt = { id: 'om', text: 'Switch the memory model', attachments: [], topic };
+  const host: SendPlacement = { type: 'host', keys: new Set(['u20']), from: 20, id: 'om' };
+  applyRows(model, { type: 'rows', version: 1, through: 30, scopes: [], changes: [{ scope, from: 30, rows: [user(30, prompt.text, 'om')] }] });
+  const id = beginPage(model, { type: 'page', scope, before: 20 });
+  assert.ok(applyPage(model, id, { type: 'page', before: 20, epoch: 'e', version: 1, from: 10, more: false,
+    change: { scope, from: 10, to: 20, rows: [user(10, 'Current status?')] } }));
+  const read = () => present(model, scope, { type: 'child', unread: new Set() }, [host], undefined, () => undefined,
+    { waiting: new Set(), users: new Map() }, undefined).rows.map(row => row.key);
+  assert.deepEqual(read(), ['u10', 'u20', 'som', 'end']);
 });
 
 test('the new-messages line has no height and sits in the middle of the gap', () => {

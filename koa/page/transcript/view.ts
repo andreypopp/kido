@@ -24,7 +24,7 @@ export type View = {
   live: number;
 };
 export type ViewScope = RowScope | { type: 'inbox'; topics: readonly InboxTopic[] };
-export type SendPlacement = { keys: ReadonlySet<RowKey> } & ({ type: 'local'; local: LocalSend } | { type: 'host'; id: string });
+export type SendPlacement = { keys: ReadonlySet<RowKey>; from: number } & ({ type: 'local'; local: LocalSend } | { type: 'host'; id: string });
 export type InboxVisit = { waiting: Set<string>; users: Map<TopicId, Extract<WireRow, { kind: 'user' }>> };
 export const sourceSeq = (row: Row) => 'item' in row ? row.item : row.kind === 'waiting' || row.kind === 'card' ? undefined : row.seq;
 export const refsOf = (row: Extract<WireRow, { kind: 'run' }>): Ref[] => row.parts.flatMap(part => part.type === 'ref' ? [part.ref] : []);
@@ -91,7 +91,7 @@ export function present(model: RowModel, scope: ViewScope, ledger: Ledger, place
         if (!send) continue;
         const matching: WireRow[] = [], later: WireRow[] = [];
         for (const row of remaining) if (row !== host && !(row.kind === 'waiting' && row.prompt.id === id)) {
-          (placement.keys.has(row.key) ? matching : later).push(row);
+          (placement.keys.has(row.key) || row.seq < placement.from ? matching : later).push(row);
         }
         placed.push(...matching, send);
         remaining = later;
