@@ -103,7 +103,7 @@ import KoModel
         section.rows[0] = .init(runtime: up, panes: 3, stopping: true)
         try key(49)
         section.rows.removeFirst()
-        XCTAssertNil(section.selection)
+        XCTAssertEqual(section.selection, .header)
         try key(53)
         XCTAssertEqual(actions, ["stop buildbox", "open buildbox", "start py311", "previous", "leave"])
     }
