@@ -1295,7 +1295,8 @@ test('the native selection hook switches root topics locally and subscribes only
 test('a live root switch keeps the previous record until the next view commits', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate(`connect(); window.ready = {...records[0], sessionFile:undefined}; rootStream.source.take(window.ready); window.__koSelect('topic/bbbbbbbb');`);
+  evaluate(`connect(); window.ready = {...records[0], sessionFile:undefined}; rootStream.source.take(window.ready);
+    rootStream.source.take(records[1]); window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
   assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
   evaluate("rootStream.source.take({...window.ready, life:{type:'switching'}})");
   assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
@@ -1303,13 +1304,57 @@ test('a live root switch keeps the previous record until the next view commits',
   assert.equal(app.context.location.searchParams.get('record'), '');
 });
 
-test('record changes write the location immediately but anchor changes wait', async () => {
+test('a native topic pick reports the new record only with its painted transcript', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); flushLocation();
-    window.__koSelect('topic/bbbbbbbb');`);
+  evaluate("for (const record of records) apply(record); showTopic(A); renderDirty()");
+  const painted = () => ({ record: app.context.location.searchParams.get('record'),
+    alpha: evaluate("!!transcript.rowEl('u6')?.isConnected"), beta: evaluate("!!transcript.rowEl('u3')?.isConnected") });
+  assert.deepEqual(painted(), { record: 'topic/aaaaaaaa', alpha: true, beta: false });
+  evaluate("window.__koSelect('topic/bbbbbbbb')");
+  assert.deepEqual(painted(), { record: 'topic/aaaaaaaa', alpha: true, beta: false });
+  evaluate('renderDirty()');
+  assert.deepEqual(painted(), { record: 'topic/bbbbbbbb', alpha: false, beta: true });
+});
+
+test('a topic frame reports its record while history keeps the anchor landing', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`apply({...records[0],sessionFile:'/saved'}); apply(records[1]); showTopic(A); renderDirty()`);
+  let timer: (() => void) | undefined, requested: string | null = null;
+  const { setTimeout, clearTimeout } = app.context;
+  Object.assign(app.context, {
+    setTimeout(callback: () => void, delay: number) {
+      if (callback.name !== 'flushLocation') return setTimeout(callback, delay);
+      timer = callback; return 42;
+    },
+    clearTimeout(id: number) { if (id === 42) timer = undefined; else clearTimeout(id); },
+    rpc(_path: string, init?: { body?: string }) {
+      requested = JSON.parse(init?.body ?? '{}').topic;
+      return new Promise(() => {});
+    },
+  });
+  evaluate(`const url = new URLSearchParams(location.search); url.set('at','old-anchor');
+    history.replaceState(history.state,'','/?'+url); writeLocation(true)`);
+  assert.ok(timer);
+  evaluate(`element('scroll').scrollTop=0; transcriptHistory.use(historyCoverage({...records[1],more:true}));
+    window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
+  assert.equal(requested, B);
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'landing');
+  assert.equal(evaluate("element('transcript').style.visibility"), '');
+  assert.equal(evaluate("!!transcript.rowEl('u3')?.isConnected"), true);
+  timer?.();
+  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
+  assert.equal(timer, undefined);
+});
+
+test('record changes write the location in their frame but anchor changes wait', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); apply(records[1]);
+    window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
   assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb', 'the native pick reaches the URL before the timer');
-  evaluate("showTopic('all')");
+  evaluate("showTopic('all'); renderDirty()");
   assert.equal(app.context.location.searchParams.get('record'), '');
 
   let pending: (() => void) | undefined;
@@ -1326,7 +1371,7 @@ test('record changes write the location immediately but anchor changes wait', as
   assert.equal(app.context.location.searchParams.get('at'), '{"key":"u1","seq":1,"offset":8}');
   assert.ok(pending);
   pending();
-  assert.equal(app.context.location.searchParams.get('at'), 'following');
+  assert.equal(app.context.location.searchParams.get('at'), '{"key":"title:aaaaaaaa","offset":0}');
 });
 
 test('the held native topic pick wins over the saved selection at the first ready state', async () => {
@@ -1444,7 +1489,7 @@ test('ending a hold reports after writing a different record to the URL', async 
   evaluate('apply(records[0]); flushLocation()');
   const reports: (string | null)[] = [];
   Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.searchParams.get('record')) });
-  evaluate("window.__koSelect('topic/unlisted'); showTopic('aaaaaaaa')");
+  evaluate("apply(records[1]); window.__koSelect('topic/unlisted'); showTopic('aaaaaaaa'); renderDirty()");
   assert.deepEqual(reports, ['topic/aaaaaaaa']);
 });
 
@@ -1552,7 +1597,7 @@ test('root session and shown topic are written to the location without replacing
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty();flushLocation()');
   assert.equal(app.context.location.searchParams.get('session'), '/saved/session.jsonl');
-  evaluate('window.topicsShown.onShow("bbbbbbbb");flushLocation()');
+  evaluate('window.topicsShown.onShow("bbbbbbbb");renderDirty();flushLocation()');
   assert.equal(app.context.location.searchParams.get('topic'), B);
   assert.equal(app.context.history.state, null);
 });

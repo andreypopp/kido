@@ -241,7 +241,7 @@ function topicColour(id: TopicId | undefined) {
   if (rows !== coloured) { coloured = rows; colours = new Map(rows?.map(row => [row.id, row.colour])); }
   return String(id && rows ? colours.get(id) ?? 'new' : 0);
 }
-let latestShown: { unread: number } | undefined, locationPending = true;
+let latestShown: { unread: number } | undefined, locationPending = true, topicLocationPending = false;
 let resetHandoff = false;
 const handedOff = new Set<string>();
 let today = new Date(localDay(Date.now()));
@@ -323,7 +323,12 @@ function afterFrame() {
   const agent = topicsForm === 'narrow' && inboxTitle.querySelector('.ko-agent-title');
   if (agent) agent.classList.toggle('ko-agent-stuck', agent.getBoundingClientRect().bottom > (parseFloat(getComputedStyle(element('gauge')).top) || 0));
   topicsView.placeInboxMarks(element('items').querySelector('.ko-topic-stuck .ko-topic-group'));
-  if (locationPending && transcript.scroll.mode.kind !== 'landing' && !switching) { writeLocation(true); locationPending = false; }
+  const settled = transcript.scroll.mode.kind !== 'landing';
+  if (!switching && element('transcript').style.visibility !== 'hidden' && (topicLocationPending || locationPending && settled)) {
+    topicLocationPending = false;
+    if (settled) locationPending = false;
+    writeLocation(settled);
+  }
   const workTopic = transcript.view.work?.topic;
   if (unreadDirty || paintedWorkTopic !== workTopic) { topicsDirty = true; unreadDirty = false; }
   renderTopics();
@@ -874,7 +879,7 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId | undefined }[]
 let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
 function locationHeld() {
-  return holdingNativePick() || nativeSelection.type === 'reporting' && nativeSelection.after === 'switch' && switching !== undefined;
+  return topicLocationPending || holdingNativePick() || nativeSelection.type === 'reporting' && nativeSelection.after === 'switch' && switching !== undefined;
 }
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
@@ -943,7 +948,7 @@ function applyState(record: State, preparedCoverage?: HistoryCoverage, requested
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id;
   const bindSnapshot = state.sessionId === undefined && transcript.store.epoch !== '', wasFirst = 'topics' in state && state.first === activeTopic();
   const previousKey = draftKey(inputTarget()), scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-  if (scopeChanged) { topics.leaveInbox(); sendMetrics(); localTopicPaint = false; cancelTopicSend(); leaveView(); }
+  if (scopeChanged) { topics.leaveInbox(); sendMetrics(); localTopicPaint = false; topicLocationPending = false; cancelTopicSend(); leaveView(); }
   if (scopeChanged) { pathWarnings.clear(); pathWarningEpoch++; }
   if (listingChanged && !preparedCoverage && 'topics' in record && addsLive(priorRoot, record)) transcriptHistory.reopen();
   const previous = topics.aliases(record.sessionId);
@@ -1341,7 +1346,9 @@ function returnToRoot(selection?: RootSelection, minted = false) {
     const { selection: change, moves } = topics.show(minted && selection.type === 'topic' ? { type: 'provisional', topic: selection.topic } : selection);
     if (change) {
       saveBottomDraft(key);
-      localTopicPaint = true; topicChanged(change.to, moves);
+      localTopicPaint = true; topicLocationPending = true;
+      clearTimeout(locationTimer); locationTimer = undefined;
+      topicChanged(change.to, moves);
     }
   }
   writeLocation(); schedule();
