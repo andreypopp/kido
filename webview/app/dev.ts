@@ -60,7 +60,7 @@ export async function watchRun(o: RunInput, args: string[],
   const watcher = watchApp(rebuild, report);
   let checking: { task: Promise<void>; stop: AbortController } | undefined;
   function check() {
-    if (checking || !state) return;
+    if (watcher.closed || checking || !state) return;
     const stop = new AbortController();
     const task = (async () => {
       let checked = -1;
@@ -93,6 +93,7 @@ export async function watchRun(o: RunInput, args: string[],
         return;
       }
       const { assembled, newer } = await build();
+      if (watcher.closed) return;
       const added = watcher.update([...inputs(newer), ...updateInputs], "replace");
       if (await inputsChanged(added, started, false)) watcher.changed();
       if (!state || newer.server !== state.server) {
@@ -136,7 +137,14 @@ export async function watchRun(o: RunInput, args: string[],
     await sweeping;
     watcher.update([...files, ...updateInputs], "replace");
     const watching = {
-      stop() { watcher.close(); checking?.stop.abort(); runtime.close(); },
+      async stop() {
+        const rebuilding = watcher.close();
+        const pending = checking;
+        pending?.stop.abort();
+        runtime.close();
+        await rebuilding;
+        await pending?.task.catch(report);
+      },
       remove: work.remove,
       command(mode: RestartMode) {
         accessSync(cli, constants.R_OK);

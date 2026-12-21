@@ -51,7 +51,7 @@ test("run publishes and reuses a source install", { timeout: 20000 }, async t =>
   const document = async () => readFile(join(await tree(), "index.html"), "utf8");
   assert.match(await document(), /Fixture HTML/);
   assert.match(await document(), /resolved by root config/);
-  const child = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture", "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  await using child = browserChild(process.execPath, [cli, "run", page, "--name", "fixture", "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
   const [url, started] = await Promise.all([child.address(), child.stdout(/^pid=/)]);
   assert.equal(started, `pid=${child.pid} fixture --name fixture`);
   const served = await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
@@ -113,7 +113,7 @@ registerHooks({ resolve(specifier, context, next) {
   await run();
   assert.notEqual(await tree(), intermediate);
   assert.equal(await call("update", refreshed), "server");
-  const rebuilt = browserChild(t, process.execPath, [cli, "run", page, "--name", "fixture"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  await using rebuilt = browserChild(process.execPath, [cli, "run", page, "--name", "fixture"], { cwd, env: { XDG_CACHE_HOME: cache } });
   const rebuiltUrl = await rebuilt.address();
   const rebuiltReply = await fetch(new URL("/@rpc/rpc/read", rebuiltUrl), { method: "POST", body: "[]", signal: AbortSignal.timeout(2000),
     headers: { "Content-Type": "application/json", "X-App-Build": buildId(await document()) } });
@@ -168,7 +168,7 @@ registerHooks({ resolve(specifier, context, next) {
 
   const noServer = join(cwd, "browser.ts");
   await writeFile(noServer, 'document.title = "Browser only";');
-  const plain = browserChild(t, process.execPath, [cli, "run", noServer, "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  await using plain = browserChild(process.execPath, [cli, "run", noServer, "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
   const origin = await plain.address();
   assert.match(await (await fetch(origin, { signal: AbortSignal.timeout(2000) })).text(), /Browser only/);
   await writeFile(join(cwd, "outside.ts"), rpc);
@@ -256,7 +256,7 @@ test("watch restarts in place after a plugin edit", async t => {
     writeFile(join(cwd, "page.ts"), 'declare const TITLE: string; document.title = TITLE;'),
     writeFile(plugin, source("original page")),
   ]);
-  const child = browserChild(t, process.execPath, [cli, "run", "page.ts", "--ko-watch", "--ko-plugin=plugin.cjs", "--ko-browser"],
+  await using child = browserChild(process.execPath, [cli, "run", "page.ts", "--ko-watch", "--ko-plugin=plugin.cjs", "--ko-browser"],
     { cwd, env: { XDG_CACHE_HOME: join(cwd, "cache") } });
   const document = async (url: string) => (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
   assert.match(await document(await child.address()), /original page/);
@@ -289,7 +289,7 @@ export async function again(): Promise<void> {
   setImmediate(reply.resolve);
 }
 `);
-  const child = browserChild(t, process.execPath, [cli, "run", page], { cwd, env: { XDG_CACHE_HOME: cwd } });
+  await using child = browserChild(process.execPath, [cli, "run", page], { cwd, env: { XDG_CACHE_HOME: cwd } });
   const url = await child.address();
   const build = buildId(await (await fetch(url)).text());
   await writeFile(support, "new");

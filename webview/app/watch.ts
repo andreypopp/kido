@@ -21,14 +21,13 @@ export function watchApp(rebuild: (generation: number) => Promise<void>, report:
   const watchers = new Map<string, { watch: FSWatcher; names: Set<string> }>();
   let running = true, dirty = false, closed = false, generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let active: Promise<void> | undefined;
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(async () => {
+    timer = setTimeout(() => {
       running = true;
       dirty = false;
-      try { await rebuild(generation); }
-      catch (error) { report(error); }
-      finally { ready(); }
+      active = rebuild(generation).catch(report).finally(() => { active = undefined; ready(); });
     }, 50);
   }
   function changed() {
@@ -45,6 +44,7 @@ export function watchApp(rebuild: (generation: number) => Promise<void>, report:
     changed,
     ready,
     get generation() { return generation; },
+    get closed() { return closed; },
     update(files: string[], mode: "replace" | "extend") {
       if (closed) return [];
       const dirs = new Map<string, Set<string>>();
@@ -85,6 +85,7 @@ export function watchApp(rebuild: (generation: number) => Promise<void>, report:
       clearTimeout(timer);
       for (const record of watchers.values()) record.watch.close();
       watchers.clear();
+      return active;
     },
   };
 }

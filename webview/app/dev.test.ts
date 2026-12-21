@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join, relative } from "node:path";
@@ -86,7 +86,7 @@ childProcess.execFile = (file, args, options, done) => {
 syncBuiltinESMExports();
 `),
   ]);
-  const child = browserChild(t, process.execPath, ["--import", hook, join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch", "--resume"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  await using child = browserChild(process.execPath, ["--import", hook, join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch", "--resume"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   let origin = await child.address();
   const pid = child.pid;
   function request(path: string, init?: RequestInit) {
@@ -187,7 +187,7 @@ test("watch rebuilds the page after an OpenAPI schema edit", async t => {
     writeFile(join(cwd, "page.ts"), 'document.title = "Fixture";'),
     writeFile(schema, JSON.stringify({ info: { version: "a".repeat(64) } })),
   ]);
-  const child = browserChild(t, process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
     { cwd, env: { XDG_CACHE_HOME: cwd } });
   const url = await child.address();
   const request = (path: string) => fetch(new URL(path, url), { signal: AbortSignal.timeout(5000) });
@@ -200,6 +200,39 @@ test("watch rebuilds the page after an OpenAPI schema edit", async t => {
   const html = await (await request("/")).text();
   assert.notEqual(buildId(html), before);
   assert.ok(html.includes(`const __APP_SCHEMA__ = "${version}";`));
+});
+
+test("watch shutdown waits for the canceled type checker", async t => {
+  const cwd = await scratch(t);
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(join(cwd, "page.ts"), 'document.title = "Fixture";'),
+    writeFile(join(cwd, "hook.mjs"), `import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+let exited = false;
+childProcess.execFile = (_file, _args, { signal }) => {
+  const child = new EventEmitter();
+  signal.addEventListener('abort', async () => {
+    await readFile('page.ts');
+    exited = true;
+    child.emit('close');
+  }, { once: true });
+  process.stdout.write('checker started\\n');
+  return child;
+};
+process.on('exit', () => writeFileSync('checker-status', exited ? 'closed' : 'active'));
+syncBuiltinESMExports();`),
+  ]);
+  {
+    await using child = browserChild(process.execPath,
+      ["--import", "./hook.mjs", join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"],
+      { cwd, env: { XDG_CACHE_HOME: cwd } });
+    await child.stdout(/^checker started$/);
+  }
+  assert.equal(await readFile(join(cwd, "checker-status"), "utf8"), "closed");
 });
 
 test("a watch rebuilds on an imported text edit and freezes its handoff", async t => {
@@ -243,7 +276,7 @@ export async function preflight() {
 }`;
   await Promise.all([writeFile(notes, server), writeFile(page, `import { read, preflight } from './notes.ts'; void read(); void preflight();`),
     writeFile(label, 'original')]);
-  const child = browserChild(t, process.execPath, ['--import', './hook.mjs', './cli.mjs', 'run', page, '--ko-watch'],
+  await using child = browserChild(process.execPath, ['--import', './hook.mjs', './cli.mjs', 'run', page, '--ko-watch'],
     { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   let url = await child.address();
   const call = async (name: string) => {
@@ -277,7 +310,7 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   const entry = join(dir, "page.ts");
   await writeFile(entry, "export const = ;");
   await writeFile(join(dir, "server.ts"), '"use server"; export async function pid() { return process.pid; }');
-  const child = browserChild(t, process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   const firstUrl = await child.address();
   const get = (url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
   const placeholder = await (await get(firstUrl)).text();

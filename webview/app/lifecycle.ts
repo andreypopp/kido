@@ -156,7 +156,7 @@ async function fell(tree: Tree, halt: Halt) {
   tree.admission.stop();
   stopIfLast();
   if (reason === "failed" && binding.type === "own") report(halt.message);
-  const removeWatch = binding.type === "own" ? stopWatching() : undefined;
+  const stoppedWatch = binding.type === "own" ? stopWatching() : undefined;
   const expired = () => tree.state.type === "expired";
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(() => {
@@ -182,6 +182,7 @@ async function fell(tree: Tree, halt: Halt) {
   } finally { clearTimeout(timer); }
   if (binding.type === "own") await drain();
   const view = await tree.view?.catch(() => undefined);
+  const removeWatch = await stoppedWatch;
   if (replacement?.type !== "own" || replacement.mode !== "prepared") {
     try { removeWatch?.(); } catch (error) { report(error); }
   }

@@ -47,7 +47,7 @@ export function fakeBrowserPath(cwd: string, base = process.env.PATH ?? ''): str
   return base ? `${bin}:${base}` : bin;
 }
 
-export function browserChild(t: TestContext, command: string, args: string[], { cwd, env }: { cwd: string; env?: NodeJS.ProcessEnv }) {
+export function browserChild(command: string, args: string[], { cwd, env }: { cwd: string; env?: NodeJS.ProcessEnv }) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: fakeBrowserPath(cwd), ...env, TMPDIR: cwd };
   delete childEnv.KO_PANE;
   delete childEnv.KO_PANE_TOKEN;
@@ -55,12 +55,6 @@ export function browserChild(t: TestContext, command: string, args: string[], { 
     stdio: ["ignore", "pipe", "pipe"] } satisfies SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">);
   const closed = Promise.withResolvers<void>();
   child.once("close", () => closed.resolve());
-  t.after(async () => {
-    child.kill();
-    const stop = AbortSignal.timeout(5000);
-    const abort = once(stop, "abort").then(() => { throw new Error("Browser child did not exit"); });
-    await Promise.race([closed.promise, abort]);
-  });
   const stdout = createInterface({ input: child.stdout });
   const stderr = createInterface({ input: child.stderr });
   const errors: string[] = [];
@@ -76,6 +70,12 @@ export function browserChild(t: TestContext, command: string, args: string[], { 
     } finally { lines.off("line", listen); }
   }
   return {
+    async [Symbol.asyncDispose]() {
+      child.kill();
+      const stop = AbortSignal.timeout(5000);
+      const abort = once(stop, "abort").then(() => { throw new Error("Browser child did not exit"); });
+      await Promise.race([closed.promise, abort]);
+    },
     pid: child.pid,
     address: () => line(stdout, /^http:\/\/127\.0\.0\.1:\d+\/$/),
     stdout: (match: RegExp) => line(stdout, match),

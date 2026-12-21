@@ -461,7 +461,7 @@ async function runStream(response: ServerResponse, url: URL, { run, values }: Mo
 
 type Build = { build: string; server: string };
 export type RestartMode = "fresh" | "prepared";
-type Watching = { command(mode: RestartMode): string[]; stop(): void; remove(): void };
+type Watching = { command(mode: RestartMode): string[]; stop(): Promise<void>; remove(): void };
 type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
   | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
 let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
@@ -488,10 +488,10 @@ export function restartCommand(mode: RestartMode) {
   }
 }
 
-export function stopWatching() {
+export async function stopWatching() {
   const install = app?.install;
   if (install?.type !== "watch" && install?.type !== "placeholder") return;
-  install.watching.stop();
+  await install.watching.stop();
   return install.watching.remove;
 }
 
