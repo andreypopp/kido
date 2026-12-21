@@ -56,7 +56,8 @@ import PaneGeometry
         return koPane(script)
     }
 
-    private func recordPage(initial: String, keepHidden: Int = 4, check: (WindowOwner, WebviewToy) async throws -> Void) async throws {
+    private func recordPage(initial: String, keepHidden: Int = 4, withShell: Bool = false,
+                            check: (WindowOwner, WebviewToy) async throws -> Void) async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("record.sock").path)
         try await toy.start()
         defer { toy.stop() }
@@ -64,7 +65,8 @@ import PaneGeometry
         try "app: {webview: {keep_hidden: \(keepHidden)}}\n".write(to: config, atomically: true, encoding: .utf8)
         try loadRuntime(configFile: config.path)
         _ = try await KoServer.launch(dir: directory.path)
-        try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"records","tree":\#(recordPane(toy, initial: initial))}]}]"#)
+        let shell = withShell ? #",{"name":"shell","tree":\#(koPane("exec /bin/sh"))}"# : ""
+        try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"records","tree":\#(recordPane(toy, initial: initial))}\#(shell)]}]"#)
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         owner.connection.testServerDir = directory.path
         owner.start()
@@ -393,6 +395,39 @@ import PaneGeometry
             try await webviewEqual(replacement.browser, "selectCalls", "[\"x\"]")
             try await wait("the replacement reports x") { replacement.reportedRecord == .record("x") }
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+        }
+    }
+
+    func testHiddenRecordPageWaitsForPickedReport() async throws {
+        try await recordPage(initial: "x", withShell: true) { owner, toy in
+            let session = try XCTUnwrap(owner.testSession)
+            let pane = try XCTUnwrap(session.activePane)
+            let page = try XCTUnwrap(pane.webviewView)
+            let list = owner.sidebar.list
+            let y = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "y" }).id
+            let shell = try XCTUnwrap(owner.testModel?.layout.layout.windows.first { $0.name == "shell" }?.id)
+            toy.releaseDocuments()
+            try await wait("the page shows x") { page.reportedRecord == .record("x") && page.browser.alphaValue == 1 }
+            _ = try await webviewJS(page.browser, "(window.__koSelect=id=>selectCalls.push(id),true)")
+            try XCTUnwrap(owner.testClient).select(KO_SELECT_WINDOW, shell)
+            owner.showWindow(shell)
+            try await wait("the loaded record pane is hidden") { pane.isHiddenOrHasHiddenAncestor && pane.webviewView === page }
+
+            var alphaAtShow: CGFloat?
+            var liftedBySignal: Bool?
+            page.visualUncovered = { liftedBySignal = $0 }
+            session.visualShown = { _ in alphaAtShow = page.browser.alphaValue }
+            defer { session.visualShown = { _ in } }
+            list.press(y)
+            try await wait("the retained pane is shown") { session.activePane === pane && !pane.isHiddenOrHasHiddenAncestor }
+            XCTAssertEqual(alphaAtShow, 0, "The retained page must not show x when its window appears")
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, y)
+            try await webviewUntil(page.browser, "selectCalls[0] === 'y'")
+            XCTAssertEqual(page.reportedRecord, .record("x"))
+            XCTAssertEqual(page.browser.alphaValue, 0, "The page must stay covered before the report of y")
+            _ = try await webviewJS(page.browser, "(reportSelection(selectCalls[0]),true)")
+            try await wait("the page shows y") { page.reportedRecord == .record("y") && page.browser.alphaValue == 1 }
+            XCTAssertEqual(liftedBySignal, true, "The report of y must lift the cover, not the timeout")
         }
     }
 

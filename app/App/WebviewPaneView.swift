@@ -136,9 +136,20 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         return pane?.webviewFocused == true || window?.firstResponder === self
     }
     private var theme = ""
-    private enum Reshow { case shown, unhidden, covered(DispatchWorkItem) }
+    private enum Reshow {
+        struct Pick { let record: ShownRecord; let timeout: DispatchWorkItem }
+        case shown, unhidden, resizing(DispatchWorkItem), picking(Pick), resizingAndPicking(DispatchWorkItem, Pick)
+
+        var waits: (resize: DispatchWorkItem?, pick: Pick?) {
+            switch self {
+            case .shown, .unhidden: (nil, nil)
+            case .resizing(let resize): (resize, nil)
+            case .picking(let pick): (nil, pick)
+            case .resizingAndPicking(let resize, let pick): (resize, pick)
+            }
+        }
+    }
     private var reshow = Reshow.shown
-    private static let coverLimit = 0.5
     #if KIDO_VISUAL
     var visualFocus: ((Snapshot.Position) -> Void)?
     var visualAttended: Bool?
@@ -182,7 +193,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private(set) var reportedRecord: ShownRecord? {
-        didSet { if reportedRecord != nil || oldValue != nil { pane?.recordReported(reportedRecord) } }
+        didSet {
+            let (resize, pick) = reshow.waits
+            if let pick, reportedRecord == pick.record { cover(resize: resize, pick: nil, signalled: true) }
+            if reportedRecord != nil || oldValue != nil { pane?.recordReported(reportedRecord) }
+        }
     }
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
@@ -286,18 +301,23 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     override func viewDidHide() {
         super.viewDidHide()
-        uncover()
+        cover(resize: nil, pick: nil)
     }
 
-    private func uncover(signalled: Bool = false) {
-        if case .covered(let timeout) = reshow {
-            timeout.cancel()
-            #if KIDO_VISUAL
-            visualUncovered?(signalled)
-            #endif
+    private func cover(resize: DispatchWorkItem?, pick: Reshow.Pick?, signalled: Bool = false) {
+        let old = reshow.waits
+        if old.resize !== resize { old.resize?.cancel() }
+        if old.pick?.timeout !== pick?.timeout { old.pick?.timeout.cancel() }
+        switch (resize, pick) {
+        case (let resize?, let pick?): reshow = .resizingAndPicking(resize, pick)
+        case (let resize?, nil): reshow = .resizing(resize)
+        case (nil, let pick?): reshow = .picking(pick)
+        case (nil, nil): reshow = .shown
         }
-        reshow = .shown
-        browser.alphaValue = 1
+        browser.alphaValue = resize == nil && pick == nil ? 1 : 0
+        #if KIDO_VISUAL
+        if resize == nil, pick == nil, old.resize != nil || old.pick != nil { visualUncovered?(signalled) }
+        #endif
     }
 
     override func layout() {
@@ -306,24 +326,25 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.frame = bounds
         switch reshow {
         case .shown: break
-        case .unhidden, .covered:
-            if serving, resized { cover() }
+        case .unhidden, .resizing, .picking, .resizingAndPicking:
+            if serving, resized { waitForResize(limit: 0.5) }
             else if case .unhidden = reshow { reshow = .shown }
         }
         placeholder.frame = bounds
     }
 
-    private func cover() {
-        if case .covered(let previous) = reshow { previous.cancel() }
-        let timeout = DispatchWorkItem { [weak self] in self?.uncover() }
-        reshow = .covered(timeout)
-        browser.alphaValue = 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.coverLimit, execute: timeout)
+    private func waitForResize(limit: TimeInterval) {
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            cover(resize: nil, pick: reshow.waits.pick)
+        }
+        cover(resize: timeout, pick: reshow.waits.pick)
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: timeout)
         let script = "const deadline = Date.now() + limit; const matches = () => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1; while (!matches() && Date.now() < deadline) await new Promise(done => setTimeout(done, 16)); if (!matches()) return false; await new Promise(done => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 50) }); return true"
         let size = browser.safeAreaRect.size
-        browser.callAsyncJavaScript(script, arguments: ["width": size.width, "height": size.height, "limit": Self.coverLimit * 1000], in: nil, in: .page) { [weak self] result in
-            guard let self, case .covered(let current) = reshow, current === timeout, case .success(let matched) = result, matched as? Bool == true else { return }
-            uncover(signalled: true)
+        browser.callAsyncJavaScript(script, arguments: ["width": size.width, "height": size.height, "limit": limit * 1000], in: nil, in: .page) { [weak self] result in
+            guard let self, reshow.waits.resize === timeout, case .success(let matched) = result, matched as? Bool == true else { return }
+            cover(resize: nil, pick: reshow.waits.pick, signalled: true)
         }
     }
 
@@ -441,7 +462,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         loadingDeadline?.cancel()
         loadingDeadline = nil
         placeholder.cancel()
-        uncover()
+        cover(resize: nil, pick: nil)
         NotificationCenter.default.removeObserver(self, name: NSColor.systemColorsDidChangeNotification, object: nil)
         browser.stopLoading()
         for fetch in tasks.values { fetch.transfer?.cancel() }
@@ -595,10 +616,22 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         reportedRecord = ShownRecord(location: url)
     }
 
-    func applyRecordPick(_ record: ShownRecord) -> Bool {
+    func applyRecordPick(_ record: ShownRecord, revealTimeout: TimeInterval) -> Bool {
         guard !stopped, case .loaded(_, .finished) = document else { return false }
+        let matches = reportedRecord == record
+        let (resize, pick) = reshow.waits
+        if matches {
+            if pick != nil { cover(resize: resize, pick: nil, signalled: true) }
+        } else if pick != nil || isHiddenOrHasHiddenAncestor || window?.isVisible != true {
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                cover(resize: reshow.waits.resize, pick: nil)
+            }
+            cover(resize: resize, pick: .init(record: record, timeout: timeout))
+            DispatchQueue.main.asyncAfter(deadline: .now() + revealTimeout, execute: timeout)
+        }
         select(record, pick: pane?.recordPick())
-        return reportedRecord == record
+        return matches
     }
 
     private func select(_ record: ShownRecord, pick: RecordPick?) {

@@ -1786,7 +1786,7 @@ private class AlertEscape: NSView {
         }
         if let target = completedInitial?.target, case .pane(let position, let record?, _) = target.intent {
             pendingRecordPick = .init(key: .init(instance: target.instance, pane: position.pane), record: record)
-            if session?.views.lazy.compactMap({ $0.webview(position.pane) }).first?.applyRecordPick(record) == true {
+            if session?.views.lazy.compactMap({ $0.webview(position.pane) }).first?.applyRecordPick(record, revealTimeout: 1) == true {
                 pendingRecordPick = nil
             }
         }

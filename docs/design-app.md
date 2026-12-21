@@ -2579,7 +2579,9 @@ one point, and then two animation frames or 50 ms pass, whichever is
 first. WebKit does not run animation frames for an offscreen page, so
 the timer bounds that wait. A page that never matches shows after
 0.5 s. A new size while covered starts the cover again. A first load
-and a resize of a visible page are not covered. A
+and a resize of a visible page are not covered; a pick of another
+record covers a hidden page until its report ("An activation is a
+command to the page" under the sidebar's shown records). A
 released page loads again when its pane shows, in the same layout
 pass that adds it, so no frame shows its terminal, and until WebKit
 paints, the page shows the pane's paper.
@@ -3091,7 +3093,15 @@ by the state of its document: a document that starts to load gets it
 at document start (`window.ko.initialRecord`, which koa applies as
 its first held selection), a document that is already loading gets
 it through the hook `window.__koSelect` when it finishes, and a
-finished document gets the hook at once. The pick stays across a
+finished document gets the hook at once. The hook switches the view
+asynchronously, and the window that shows the pane appears in the same
+layout update, so a finished page that is not on screen and reports
+another record is covered with the pane's paper, as after a resize
+("Hidden pages"), until it reports the pick. After 1 s the page shows
+without that report, so a page that refuses the pick, has no hook or
+is slow cannot leave the pane blank. A page whose size also changed
+waits for both its report and its size. A later pick moves the cover to the new record,
+and a pick of the reported record ends it. The pick stays across a
 release of the webview and a reconnect to the same server instance,
 because a cold page can go before it applies it. The page's report
 of that record, a newer selection by the user, another place or
