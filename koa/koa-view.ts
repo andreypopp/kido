@@ -1,5 +1,5 @@
 import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit } from './koa-seen.ts';
-import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, JOB, type JobTopic, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -556,6 +556,7 @@ export function createView(options: ViewOptions) {
     },
     dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
     workTopic(text: string, use?: 'resolve') { return workTopic(text, resolveTopicRef(topics, text), use); },
+    fileJob(job: string, topic: TopicId) { appendTopic(JOB, { job, topic } satisfies JobTopic); publish(); },
     workStarted(topic: TopicId) { if (lookupTopic(topic)?.archived) { restoreTopic(topic); publish(); } },
     jobTopic(command: string, assign: (topic: TopicId) => void): TopicId | undefined {
       const ids = feed.turnTopicIds(), first = ids[0] ?? firstTopic(topics);

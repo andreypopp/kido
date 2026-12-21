@@ -8,7 +8,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import type { RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
+import type { RowFeedRecord, RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
 import type { RowModel } from "./row-client.ts";
 import { buildId } from './koa-build-fixture.ts';
 import { rpc, fresh, postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
@@ -632,4 +632,43 @@ test('two jobs and a child arriving together each arrive once with their explici
         : step.kind === 'job' && step.job && !step.detail.endsWith(' lines') ? [[step.job.name, topic]] : [])))).flat();
     assert.deepEqual(notices.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]], 'each notice row shows in the topic of its work');
   } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); app.provider.release('notice3'); }
+});
+
+test("a topic's time is its latest message or the latest start of root work filed in it, also after a restart", async t => {
+  const command = gatedCommand('release-times');
+  const app = await realFixture(t, { env: { KO_JOB_MOVE_MS: '1500' }, replies: [
+    { when: 'hello', text: 'hi' },
+    { when: 'start work', tools: [
+      { name: 'spawn_agent', args: { topic: 'aaaaaaaa', name: 'kid', task: 'wait child', model: 'fake/fake-model' } },
+      { name: 'spawn_agent', args: { topic: 'Kid only', name: 'lone', task: 'wait child', model: 'fake/fake-model' } },
+      { name: 'async_bash', args: { topic: 'bbbbbbbb', name: 'job-B', command } },
+      { name: 'async_bash', args: { topic: 'Job only', name: 'job-only', command } },
+    ] },
+    { when: 'start work', text: 'started' },
+    { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'move work', tools: [{ name: 'bash', args: { command } }] },
+    { when: 'move work', text: 'moved' },
+  ] });
+  const at = (record: Extract<RowFeedRecord, { type: 'state' }>, topic: string | undefined) => 'topics' in record ? record.topics.find(row => row.id === topic)?.at : undefined;
+  const prompt = async (topic: string, text: string) => { const cursor = app.count(); await app.call('prompt', { topic, text, mode: 'prompt', attachments: [] }); return cursor; };
+  const greeted = await app.until(ofType('state', record => !record.turn && at(record, 'aaaaaaaa') !== undefined), await prompt('aaaaaaaa', 'hello'));
+  const before = at(greeted, 'aaaaaaaa');
+  const names = ['kid', 'lone', 'job-B', 'job-only', 'moved'], jobs = new Set(['job-B', 'job-only', 'moved']);
+  await app.until(ofType('state', record => !record.turn && 'children' in record && record.children?.length === 4), await prompt('bbbbbbbb', 'start work'));
+  const started = await app.until(ofType('state', record => !record.turn && 'children' in record && names.every(name => record.children?.some(child => (child.name === name || name === 'moved' && child.kind === 'job' && child.topic === 'cccccccc') && child.started !== undefined))), await prompt('cccccccc', 'move work'));
+  assert.ok('children' in started);
+  const work = (name: string) => { const child = started.children?.find(row => row.name === name || name === 'moved' && row.kind === 'job' && row.topic === 'cccccccc'); assert.ok(child?.topic && child.started !== undefined); return { topic: child.topic, started: child.started }; };
+  assert.ok(before !== undefined && work('kid').started > before);
+  const shown = (record: Extract<RowFeedRecord, { type: 'state' }>, name: string) => at(record, work(name).topic);
+  const matches = (name: string, value: number | undefined) => value !== undefined && (jobs.has(name) ? value === work(name).started : Math.abs(value - work(name).started) < 1000);
+  assert.deepEqual(names.map(name => [name, matches(name, shown(started, name))]), names.map(name => [name, true]),
+    'each topic shows the start of its work: alone, after its last message, and a moved bash from its own start ' + JSON.stringify(names.map(name => [name, work(name).started, shown(started, name)])));
+  const filed = ['kid', 'job-B', 'moved'], kept = new Map(filed.map(name => [name, shown(started, name)]));
+  const urls = () => app.urls();
+  assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(() => urls().length === 2, 15000, 'the new koa incarnation');
+  const page = await fresh({ base: urls()[1] ?? '' }, t);
+  const ready = await page.until(ofType('state', record => record.life.type === 'ready'));
+  assert.deepEqual(filed.map(name => [name, (shown(ready, name) ?? 0) >= (kept.get(name) ?? Infinity)]), filed.map(name => [name, true]), 'a restart, which ends the work, keeps each start time');
 });

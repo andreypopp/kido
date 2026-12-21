@@ -149,7 +149,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await sample(run); await release('run-stale'); await stop(0);
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
+if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
@@ -334,6 +334,42 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       }
     }
     context.captured.add('geometry');
+    return;
+  }
+  if (context.fixture === 'TopicActivity') {
+    await context.until(web, "document.querySelectorAll('#items .ko-topic-title-row').length>=3");
+    await web.mouse.move(400, 50);
+    const now = 1700000012000, yesterday = now - 86400000 + 4 * 3600000;
+    const state = `push({...topicsState,
+      topics:[...topicsState.topics.map(row=>row.id==='aaaaaaaa'?{...row,at:${now - 30000}}:row),
+        {id:'f2f2f2f2',name:'Build the installer',colour:4,archived:false,at:${now - 60000}},
+        {id:'f3f3f3f3',name:'Overnight soak test',colour:5,archived:false,at:${yesterday}}],
+      children:[
+        {id:'topic/1/a/retry',view:'retry',kind:'agent',name:'retry-check',state:'working',topic:'aaaaaaaa',started:${now - 30000}},
+        {id:'topic/2/j/installer',view:'installer',kind:'job',name:'make installer',state:'working',topic:'f2f2f2f2',started:${now - 60000}},
+        {id:'topic/3/j/soak',view:'soak',kind:'job',name:'soak --hours 12',state:'working',topic:'f3f3f3f3',started:${yesterday}}]})`;
+    await push(state);
+    await context.until(web, "!!document.querySelector('#items>[data-key=\"title:f2f2f2f2\"]')&&document.querySelector('#topics>.ko-topics .ko-topic-day')?.textContent==='Yesterday'");
+    await web.locator('#topics>.ko-topics .ko-topic-name', { hasText: 'Release 0.32' }).click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'");
+    await web.locator('#topics>.ko-topics .ko-topic-all').click();
+    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+    await web.mouse.move(400, 50);
+    const widget = await web.locator('#topics>.ko-topics .ko-topic:not(.ko-topic-all,.ko-topic-archived) .ko-topic-name').allTextContents();
+    equal(widget.slice(0, 4), ['Release 0.32', 'Sidebar drag targets', 'Build the installer', 'Flaky e2e client_resume'], 'Topics order by the start of their work');
+    await ready(web);
+    await captureThemes(context, 'job');
+    await web.locator('#topics>.ko-topics .ko-topic-name', { hasText: 'Sidebar drag targets' }).click();
+    await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===1");
+    await web.mouse.move(400, 600);
+    await ready(web);
+    await captureThemes(context, 'selected');
+    await web.setViewportSize({ width: 850, height: 850 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+    await web.locator(topicPopupButton).first().click();
+    await context.until(web, "!!document.querySelector('.ko-popup .ko-topic-kid')");
+    await ready(web);
+    await captureThemes(context, 'narrow-open');
     return;
   }
   if (context.fixture === 'InboxTopicOrder') {

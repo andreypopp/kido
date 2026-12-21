@@ -7,7 +7,9 @@ import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type To
 import { contentText, isRecord, utf8Prefix } from './text.ts';
 import { adjustWeight, lowerBound, seek, setKey, weights, type Order } from './seq-index.ts';
 
-export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash';
+export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash', AGENT = 'koa.agent', JOB = 'koa.job';
+export type JobTopic = { job: string; topic: TopicId };
+type JobStart = { topic?: TopicId; at?: number; counted?: { topic: TopicId; at: number } };
 type MessageTopic = MessageKey & { topic: TopicId; at: number };
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
@@ -33,6 +35,7 @@ type Data = {
   receivers: Map<TopicId, TopicId>;
   bash: BashExecution[];
   markers: BashMarker[];
+  jobs: Map<string, JobStart>;
   firstEntry?: TopicId;
   first?: TopicId;
   sessionName?: string;
@@ -43,7 +46,7 @@ const topicName = (data: Data, row: TopicData): string | undefined => row.naming
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), deliveries: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, workTopics: new Set(), aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], markers: [] } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), deliveries: new Map(), merges: new Map(), members: new Map(), contributions: new Map(), knownMessages: 0, positions: [], firstPositions: {}, workTopics: new Set(), aliases: new Map(), names: new Map(), receivers: new Map(), bash: [], markers: [], jobs: new Map() } };
 }
 export type MessageKey = { type: 'user'; at: number; index: number } | { type: 'delivery'; at: number; index: number } | { type: 'post'; call: string };
 export const messageKey = (message: MessageKey) => message.type === 'post' ? `post:${message.call}` : `${message.type}:${message.at}:${message.index}`;
@@ -258,6 +261,14 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
     if (text !== undefined) data.firstLine ??= normalizeTopicName(text.split('\n')[0] ?? '').slice(0, 200);
     data.firstAt = Math.max(data.firstAt ?? at, at);
   }
+  function job(id: string, change: Pick<JobStart, 'topic' | 'at'>) {
+    let value = data.jobs.get(id);
+    if (!value) data.jobs.set(id, value = {});
+    Object.assign(value, change);
+    if (value.counted) adjustWeight(contributors(data, resolveTopic(topics, value.counted.topic)).order, value.counted.at, -1);
+    value.counted = value.topic !== undefined && value.at !== undefined ? { topic: value.topic, at: value.at } : undefined;
+    if (value.counted) adjustWeight(contributors(data, resolveTopic(topics, value.counted.topic)).order, value.counted.at, 1);
+  }
   function apply() {
   data.firstEntry ??= parseTopicId(entry.id);
   if (entry.type === 'custom') {
@@ -326,6 +337,12 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       if (hasTopic(topics, target)) data.knownMessages++;
       data.messages.set(key, message);
       if (!previous || target !== resolveTopic(topics, previous.topic)) changes.push({ type: 'message', key: message });
+    } else if (entry.customType === AGENT && isRecord(entry.data) && entry.data.role === 'subagent') {
+      const topic = parseTopicId(entry.data.topic), at = Date.parse(entry.timestamp);
+      if (topic && Number.isFinite(at)) adjustWeight(contributors(data, resolveTopic(topics, topic)).order, at, 1);
+    } else if (entry.customType === JOB && isRecord(entry.data)) {
+      const topic = parseTopicId(entry.data.topic);
+      if (topic && typeof entry.data.job === 'string') job(entry.data.job, { topic });
     } else if (entry.customType === BASH && isRecord(entry.data)) {
       const topic = parseTopicId(entry.data.topic);
       const at = Date.parse(entry.timestamp);
@@ -353,6 +370,10 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
     if (message.role === 'user') data.users.set(message.timestamp, userCount(topics, message.timestamp) + 1);
     if (message.role === 'user') claim(message.timestamp, contentText(message.content));
     if (message.role === 'assistant') claim(message.timestamp);
+    if (message.role === 'toolResult' && isRecord(message.details) && isRecord(message.details.job)) {
+      const { id, startedAt } = message.details.job;
+      if (typeof id === 'string' && typeof startedAt === 'number' && Number.isFinite(startedAt)) job(id, { at: startedAt });
+    }
     if (message.role === 'bashExecution') {
       const at = message.timestamp, last = data.bash.at(-1);
       const index = !last || at >= last.timestamp ? data.bash.length : lowerBound(data.bash.length, index => data.bash[index].timestamp, at + 1);

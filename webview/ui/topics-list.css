@@ -183,11 +183,10 @@
 .ko-topic-title-min { width: 6ch; }
 .ko-topics-line-rest { display: inline-flex; flex: none; align-items: center; gap: var(--s-4); margin-inline-start: auto; }
 .ko-topic-dots { display: inline-flex; flex: none; align-items: center; gap: var(--s-2); margin-inline-start: var(--s-4); }
-.ko-topic-dots-more, .ko-topic-kid-time { flex: none; color: var(--faint-text); font-variant-numeric: tabular-nums; }
 .ko-kid-works { background: var(--ok); }
 .ko-kid-waits { background: var(--warning); }
 .ko-kid-failed { background: var(--error); }
-.ko-kid-check { flex: none; width: var(--s-3); color: var(--ok); }
+.ko-kid-ended { background: none; }
 .ko-topic-kid, .ko-topic-kid-more {
   display: flex;
   align-items: center;

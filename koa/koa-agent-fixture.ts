@@ -467,7 +467,7 @@ export function createChannel(active = true) {
   const facts = hostFacts(process.env, process.cwd());
   const topics = foldTopics(['00000000', 'aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(topic => ({ type: 'custom', id: topic, parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
   const deliveries: { delivery: Delivery }[] = [];
-  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, jobTopic: () => undefined, workStarted() {}, workTopic(text: string) {
+  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, jobTopic: () => undefined, workStarted() {}, fileJob() {}, workTopic(text: string) {
     const ref = resolveTopicRef(topics, text);
     if (ref.type === 'known') return ref.topic;
     if (ref.type !== 'new') throw Error((ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown') + ' topic: ' + text + '\n' + allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n'));

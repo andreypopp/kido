@@ -3,7 +3,7 @@ import { scrollRow } from './scroll-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, archiveControl, initialTopicMark, nextTopicMark, type TopicStop, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
-const kidMark = (status: TopicKid['status']) => status === 'ended' ? <span className="ko-kid-check" role="img" aria-label="ended">✓</span> : <span className={`ko-dot ko-kid-${status}`} role="img" aria-label={status === 'works' ? 'works' : status === 'waits' ? 'waits for you' : 'failed'} />;
+const kidLabel = { works: 'works', waits: 'waits for you', failed: 'failed', ended: 'ended' } as const;
 export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; now: Date; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
@@ -93,7 +93,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   if (more !== undefined && more !== expanded) setMore(undefined);
   const kidRow = (kid: TopicKid) => {
     const current = child?.child === kid.id;
-    return <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} role="option" aria-selected={false} aria-current={current || undefined} style={{ paddingInlineStart: `calc(var(--ko-kid-start) + ${kid.depth} * var(--s-5))` }} onClick={current ? undefined : () => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>;
+    return <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} role="option" aria-selected={false} aria-current={current || undefined} style={{ paddingInlineStart: `calc(var(--ko-kid-start) + ${kid.depth} * var(--s-5))` }} onClick={current ? undefined : () => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-time ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}<span className={`ko-dot ko-kid-${kid.status}`} role="img" aria-label={kidLabel[kid.status]} /></div>;
   };
   const rendered = rows.map((row, index) => {
     const listed = row.type === 'listed' ? row : undefined;
@@ -122,7 +122,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
             else if (!wrote) props.onCloseName?.();
           }} />
           : <span className="ko-topic-name" onDoubleClick={listed && (() => { keyed.current = false; setEdit({ id: row.id, name: listed.name ?? '' }); })}>{listed?.name ?? 'New topic'}</span>}
-        {listed && row.id !== expanded && (() => { const { dots, more: rest } = kidDots(listed.kids); return dots.length > 0 && <span className="ko-topic-dots">{dots.map((status, at) => <span key={at} className={`ko-dot ko-kid-${status}`} />)}{rest > 0 && <span className="ko-topic-dots-more">+{rest}</span>}</span>; })()}
+        {listed && row.id !== expanded && (() => { const { dots, more: rest } = kidDots(listed.kids); return dots.length > 0 && <span className="ko-topic-dots">{dots.map((status, at) => <span key={at} className={`ko-dot ko-kid-${status}`} />)}{rest > 0 && <span className="ko-time">+{rest}</span>}</span>; })()}
         <span className="ko-topic-mark">
           <span className="ko-topic-mark-rest">{sign?.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign?.type === 'queued' ? 'queued' : sign?.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign?.type === 'time' && stamp !== undefined ? <time className="ko-time" {...dateAttributes(stamp)}>{sign.text}</time> : null}</span>
           {canArchive(row) && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={`${row.archived ? 'Restore' : 'Archive'} ${row.name ?? 'New topic'}`} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? 'restore' : 'archive'}</button>}

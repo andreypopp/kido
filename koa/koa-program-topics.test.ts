@@ -92,7 +92,7 @@ test('a child-only topic stays readable while its child is live', async t => {
     assert.ok('topics' in restored);
     const row = restored.topics.find(row => row.id === topic.id);
     assert.ok(row);
-    assert.equal(Object.hasOwn(row, 'at'), false);
+    assert.ok(row.at !== undefined && child.started !== undefined && Math.abs(row.at - child.started) < 1000, 'a child-only topic has the time of its spawn');
   } finally { app.provider.release('child'); }
 });
 

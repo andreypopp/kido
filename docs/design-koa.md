@@ -1423,7 +1423,8 @@ Every date and time that koa shows, a message's time, a waiting
 row's word, the widget's times and date headers, the
 session picker's dates and a job's start, is in the prose face with
 tabular digits, at its own size; durations stay as they are (user
-decision). Each one has the exact local date and time as its
+decision), except a child's duration in the widget, which has the
+type of the topic's time (design ruling). Each one has the exact local date and time as its
 `title`, from `Intl.DateTimeFormat` in the user's locale (a date
 header: the date alone). In a topic's chat the time sizes to its
 text, so no row has less room than before; the Inbox has a fixed
@@ -2594,9 +2595,10 @@ session does not know its id; the edit routes refuse an unknown id.
 No request has a "new" case and no answer returns an id.
 
 Everything that koa knows of topics is in the root's pi session, in
-three entry kinds that `koa/koa-topics.ts` names and parses: a
+four entry kinds that `koa/koa-topics.ts` names and parses: a
 message's topic (`MessageTopic`, `koa.message`), a topic's edit
-(`TopicEdit`) and the topic of a completed `!` command. All are plain
+(`TopicEdit`), the topic of a completed `!` command and a job's
+topic (`JobTopic`, `koa.job`). All are plain
 custom entries, so none is in the model's context and koa appends
 them at any time, also inside a run. What the types do not say:
 
@@ -2621,6 +2623,12 @@ them at any time, also inside a run. What the types do not say:
   koa that ends between the delivery and the answer leaves that one
   message with no topic. Such a message is never unread, and it does
   not count for the post reminder.
+- A job of the root gets its topic later than its start: at the
+  `async_bash` call, when a foreground command moves to the
+  background, or from the small model. The view appends `koa.job` at
+  each of these, and it is the only stored copy of a job's topic; the
+  topic that a stream batch or an end notice carries files that
+  notice only. A job without the entry is in no topic.
 
 The fold (`foldTopics`, and `stepTopics` for one entry) derives the
 rest from the branch: each topic's name, archived state, newest
@@ -3478,7 +3486,13 @@ record's path as its id, its view's id (the id that a request's
 `view` and `state.view.id` use) as the row's key, and the record's state; an ended job or a
 stopped subagent leaves the widget in the same state that removes its
 record. A subagent whose turn settled stays, with the state `done`.
-The page maps the state to a mark only for the look. The selected
+The page maps the state to a mark only for the look: a working or
+idle child has the green circle, a waiting child the warning
+circle, a failed child the error circle, and an ended child no mark
+in the same 6 px slot, so names and durations align; its row's
+label still says "ended" (design ruling). A child's duration and
+the folded "+N" have the type of the topic's time, and every status
+circle (`.ko-dot`) is 6 px at each font size. The selected
 topic lists its children as rows that open their views; another
 topic shows one mark for each child that works, waits or failed.
 Among those rows a child that is live, or has a live descendant,
@@ -3488,14 +3502,22 @@ folds only the rows after the sixth and after the last live one
 (`kidFold` in `webview/ui/topic-row.ts`).
 
 The order is the newest activity first, and it follows every
-activity. A topic's activity is the time of its newest message, which
-the session side gives as the topic's time in the state: a user's
+activity. A topic's activity is the later of the time of its newest
+message and the newest start of a subagent or job that the root
+agent started in it, which the session side gives as the topic's
+time in the state (`Topic.at`, so the phone and the sidebar's
+topics follow it too). A subagent starts at its `koa.agent` entry, a
+job at its `startedAt`, also when its topic comes later, so the
+time can be a few seconds before the filing. A start is not unread,
+and an end, a state change, a step and the work of a nested child
+are not activity (design ruling: a nested child keeps the topic of
+its ancestor that the root started). A message's time: a user's
 message from its send (also while it waits in pi's queue, by the
 queue record's send time), a post from its start (its stream is not
 new activity, and its entry keeps that start), and a notice that
 belongs to that topic alone. A run's steps, a session-wide row, a
 rename, an archive, a merge, a move and reading a topic are not
-activity; a merge's target stands by its newest message. A topic
+activity; a merge's target stands by its newest activity. A topic
 with no activity has no date in the widget and sorts after topics
 with activity. So every
 page and a reload see one order. The heading "Inbox" is always the

@@ -299,10 +299,10 @@ test('the selected topic lists its children as rows and the others show dots', (
   assert.doesNotMatch(markup, />@[hi]</);
   assert.match(markup, /class="ko-topic-kid-more">\+ 2 more</);
   assert.match(markup, /<span class="ko-topic-kid-name">@rg<\/span><span class="ko-dot ko-kid-waits"/, 'a waiting child has no time');
-  assert.match(markup, /ko-topic-kid ko-topic-kid-ended"[^>]*><span class="ko-topic-kid-name">@tests<\/span><span class="ko-topic-kid-time">1m05s<\/span><span class="ko-kid-check"/);
+  assert.match(markup, /ko-topic-kid ko-topic-kid-ended"[^>]*><span class="ko-topic-kid-name">@tests<\/span><span class="ko-time ko-topic-kid-time">1m05s<\/span><span class="ko-dot ko-kid-ended" role="img" aria-label="ended"/);
   assert.match(markup, /ko-topic-kid-failed"[^>]*><span class="ko-topic-kid-name">@lint/);
   const dots = markup.slice(markup.indexOf('ko-topic-dots'));
   assert.deepEqual([...dots.matchAll(/ko-kid-(works|waits|failed)"/g)].map(match => match[1]), ['failed', 'waits', 'works', 'works', 'works', 'works'], 'dots go failed, waits, works, six at most, with no ended child');
-  assert.match(dots, /ko-topic-dots-more">\+2</);
+  assert.match(dots, /<span class="ko-time">\+2</);
   assert.equal(markup.indexOf('ko-topic-dots'), markup.lastIndexOf('ko-topic-dots"'), 'the selected topic has rows, not dots');
 });

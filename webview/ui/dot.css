@@ -1,8 +1,8 @@
 .ko-dot {
   display: inline-block;
   flex: none;
-  width: var(--s-3);
-  height: var(--s-3);
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--faint-text);
 }

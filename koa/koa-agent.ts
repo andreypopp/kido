@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
-import { messageTopic, deliveryCount, topicLabel, allTopics, userCount } from './koa-topics.ts';
+import { messageTopic, deliveryCount, topicLabel, allTopics, userCount, AGENT } from './koa-topics.ts';
 import { agentDetails } from './koa-delivery.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiCallSync, KO_TIMEOUT_MS, type Reply, type CommandEnv, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
@@ -23,7 +23,6 @@ const PEER_RESULT_RULE = "independent peer; no report or ending notice";
 const VAR_KO_RUNTIME = "ko.runtime";
 const VAR_KEYS = [VAR_SESSION, VAR_NAME, VAR_ACTIVITY];
 
-const ENTRY_AGENT = "koa.agent";
 const ENTRY_WORK = "koa.work";
 const ENTRY_REPORT = "koa.report";
 const ENTRY_ENDED = "koa.ended";
@@ -1232,7 +1231,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       const index = registry.index++;
       if (entry?.type !== 'custom' || !isRecord(entry.data) || entry.data.owner !== ownSessionId) continue;
       const { customType, data } = entry;
-      if (customType === ENTRY_AGENT) {
+      if (customType === AGENT) {
         if (data.role === 'subagent' && typeof data.name === 'string') registry.spawned.set(data.name, index);
         const agent = agentOf(data);
         if (!agent) continue;
@@ -1311,7 +1310,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
             const facts: PeerData = { role: "peer", name: p.name || p.title, session: id, cwd: p.cwd, ...(p.kind?.type === "host" && p.runtime ? { runtime: { name: p.runtime } } : {}) };
             const previous = recorded.get(id);
             if (previous?.name === facts.name && previous.cwd === facts.cwd && previous.runtime?.name === facts.runtime?.name) continue;
-            append(ENTRY_AGENT, facts);
+            append(AGENT, facts);
           }
         }
         if (checkLinks) {
@@ -1602,6 +1601,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     if (ending.kind === "awaiting-first-turn") ending = { kind: "ended", text: "" };
   };
 
+  const fileJob = (job: { id: string; topic?: TopicId }, topic: TopicId): void => { job.topic = topic; host.self.view.fileJob(job.id, topic); };
   const workStarted = (): void => {
     turnEndedByControl = false;
     workGeneration++;
@@ -1741,11 +1741,14 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
             if (!job || isBackgroundJob(job) || job.state.type === "ended" || controller.signal.aborted) return false;
             try {
               const moving = job;
-              if (!host.self.parent) moving.topic = host.self.view.jobTopic(command, topic => {
-                if (moving.state.type !== 'running' || !isBackgroundJob(moving)) return;
-                moving.topic = host.self.view.workTopic(topic);
-                host.jobs.changed(moving);
-              });
+              if (!host.self.parent) {
+                const topic = host.self.view.jobTopic(command, topic => {
+                  if (moving.state.type !== 'running' || !isBackgroundJob(moving)) return;
+                  fileJob(moving, host.self.view.workTopic(topic));
+                  host.jobs.changed(moving);
+                });
+                if (topic) fileJob(moving, topic);
+              }
               const moved = promoteJob(jobRegistry(), moving, { type: "bash", move: reason });
               if (options.timeout !== undefined && !job.deadline) armJobDeadline(job, options.timeout, started + options.timeout * 1000);
               cleanup();
@@ -1959,7 +1962,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const recordPeer = (plan: Plan, placement: Api["Placement"]): void => {
     if (!recordsPeers) return;
-    append(ENTRY_AGENT, { role: "peer", name: plan.name ?? "", session: plan.session, cwd: plan.cwd, ...(plan.runtime?.mode === "routed" ? { runtime: { name: plan.runtime.name } } : {}) });
+    append(AGENT, { role: "peer", name: plan.name ?? "", session: plan.session, cwd: plan.cwd, ...(plan.runtime?.mode === "routed" ? { runtime: { name: plan.runtime.name } } : {}) });
     pendingPeers.set(plan.session, placement.pane);
     host.panesChanged();
   };
@@ -1969,7 +1972,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     const made = await host.spawn(plan);
     if ("error" in made) return made;
     if (!ownSessionId) return { error: "this session has no id" };
-    append(ENTRY_AGENT, { role: "subagent", ...(topic === undefined ? {} : { topic }), name: plan.name, session: plan.id, model: plan.model, cwd: plan.cwd, ...(plan.runtime ? { runtime: { name: plan.runtime } } : {}), fork: plan.fork });
+    append(AGENT, { role: "subagent", ...(topic === undefined ? {} : { topic }), name: plan.name, session: plan.id, model: plan.model, cwd: plan.cwd, ...(plan.runtime ? { runtime: { name: plan.runtime } } : {}), fork: plan.fork });
     if (topic) host.self.view.workStarted(topic);
     if (task) await made.extension?.receive({ kind: "user", text: task });
     return made;
@@ -2493,7 +2496,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
           void operations.exec(params.command, runtime?.cwd ?? ctx.cwd, {
             signal: controller.signal, onData: () => {},
             onStart(job) {
-              if (topic) job.topic = topic;
+              if (topic) fileJob(job, topic);
               cleanup();
               resolve(promoteJob(jobRegistry(), job, { type: "async_bash", stream: !!params.stream, service: !!params.service }, params.name));
             },

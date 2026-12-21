@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTopicName } from './records.ts';
 const { foldTopics: referenceFold, topicList: referenceList, firstTopic: referenceFirst } = await import('./testdata/reference-topics.ts');
-import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, BASH, noTopics, foldTopics, stepTopics, topicList, allTopics, messageTopic, resolveTopicRef, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, pairedBashTopic, nameable } from './koa-topics.ts';
+import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, BASH, AGENT, JOB, noTopics, foldTopics, stepTopics, topicList, allTopics, messageTopic, resolveTopicRef, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, pairedBashTopic, nameable } from './koa-topics.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
 assert.ok(A && B && C);
@@ -265,4 +265,24 @@ test('a naming deadline aborts the signal given to the completion', async () => 
   let signal: AbortSignal | undefined;
   await assert.rejects(nameTopic({ complete: async (_context, input) => { signal = input; return new Promise(() => {}); } }, 'Input', new AbortController().signal, 1), /timed out/);
   assert.equal(signal?.aborted, true);
+});
+
+test("a root job's start counts from its JobRef once a koa.job entry files it, moves with a refiling and a merge, and a spawn counts at its koa.agent entry", () => {
+  const result = (job: string, startedAt: number): SessionEntry => ({ type: 'message', id: String(++id).padStart(8, '0'), parentId: null, timestamp: new Date(id).toISOString(), message: { role: 'toolResult', toolCallId: 'c' + id, toolName: 'async_bash', content: [], details: { job: { id: job, startedAt } }, isError: false, timestamp: startedAt } });
+  const times = () => allTopics(topics).map(row => [row.id, row.at]);
+  const topics = foldTopics([made(A), made(B), made(C), entry(MESSAGE, { type: 'user', topic: A, at: 100, index: 0 }), result('j', 500)]);
+  assert.deepEqual(times(), [[A, 100], [B, undefined], [C, undefined]], 'an unfiled job moves no topic');
+  stepTopics(topics, entry(JOB, { job: 'j', topic: A }));
+  assert.deepEqual(times(), [[A, 500], [B, undefined], [C, undefined]], 'the time is the start, not the filing');
+  stepTopics(topics, entry(JOB, { job: 'j', topic: B }));
+  assert.deepEqual(times(), [[A, 100], [B, 500], [C, undefined]]);
+  stepTopics(topics, entry(TOPIC, { topic: B, change: { type: 'merge', into: C } }));
+  assert.deepEqual(times(), [[A, 100], [C, 500]]);
+  stepTopics(topics, { ...entry(AGENT, { role: 'subagent', topic: A, name: 'kid' }), timestamp: new Date(1000).toISOString() });
+  stepTopics(topics, { ...entry(AGENT, { role: 'peer', topic: C, name: 'peer' }), timestamp: new Date(2000).toISOString() });
+  assert.deepEqual(times(), [[A, 1000], [C, 500]]);
+  stepTopics(topics, entry(JOB, { job: 'k', topic: C }));
+  assert.deepEqual(times(), [[A, 1000], [C, 500]], 'a filed job moves no topic before its start is stored');
+  stepTopics(topics, result('k', 3000));
+  assert.deepEqual(times(), [[A, 1000], [C, 3000]], 'the filing first, then the tool result, as in production');
 });

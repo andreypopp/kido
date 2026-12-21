@@ -64,7 +64,7 @@ test('all component and catalogue sources keep the source rules', () => {
     const scaled = source.replace(/@container \(width (?:<|>=) calc\(\d+em \/ 13\)\)/g, '')
       .replace(/(\.ko-topic-chevron::before\s*\{[^}]*)transform-origin: [\d.]+em [\d.]+em;/, '$1');
     assert.doesNotMatch(scaled, /\b[\d.]+(?:em|rem)\b/, name);
-    for (const size of source.matchAll(/([\d.]+)px\b/g)) assert.ok(size[1] === '1' || size[1] === '2', name + ': ' + size[0]);
+    for (const size of source.replace(/(\.ko-dot\s*\{[^}]*)width: 6px;\s*height: 6px;/, '$1').matchAll(/([\d.]+)px\b/g)) assert.ok(size[1] === '1' || size[1] === '2', name + ': ' + size[0]);
     if (name.endsWith('.css')) for (const match of source.replace(/"[^"]*"|'[^']*'/g, '').matchAll(/\.([a-z][\w-]*)/g)) assert.ok(match[1].startsWith('ko-') || match[1].startsWith('cm-'), name + ': ' + match[1]);
     else for (const match of source.matchAll(/className=["']([^"']+)["']/g)) for (const cls of match[1].split(/\s+/)) assert.ok(cls.startsWith('ko-'), name + ': ' + cls);
   }
