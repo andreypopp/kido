@@ -71,6 +71,7 @@ export type Host = {
   epoch(): string;
   topicArchive(id: TopicId): { archived: boolean } | undefined;
   archiveTopic(id: TopicId, archived: boolean, keyboard: boolean): void;
+  markTopicRead(id: TopicId): void;
   topicName(id: TopicId): string;
   topicColour(id: TopicId | undefined): string;
   openInboxTopics(word: HTMLElement): void;

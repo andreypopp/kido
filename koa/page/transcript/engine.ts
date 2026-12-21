@@ -1007,16 +1007,31 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const measured = pending.mode.kind === 'reader' && last ? capture(last.top, last.viewport, last.origin, last.lead) : undefined;
       return { positions: remember(measured ? { ...pending, mode: { kind: 'reader', anchor: measured } } : pending) };
     },
-    archiveLanding(topic: TopicId) {
+    markTopicRead(topic: TopicId) {
+      if (!inInbox() || ledger.type !== 'root') return false;
+      const rows = model.threads.get(topic)?.rows;
+      if (!rows || !readPosts(ledger, epoch(), rows.filter(row => row.kind === 'text'), topic)) return false;
+      for (const row of rows) if (row.kind === 'text') expandedPreviews.delete(row.key);
+      env.unread(); schedule();
+      return true;
+    },
+    markedTopic() {
+      const active = activeMark(), at = active && view.index.get(active.key);
+      if (inInbox() && at !== undefined) return threadAt(view, at)?.topic;
+    },
+    threadLanding(topic: TopicId, action: 'archive' | 'read'): { key?: RowKey; landing?: Anchor } | undefined {
       const threads = view.threads, at = threads?.findIndex(row => row.topic === topic) ?? -1;
       if (!threads || at < 0 || !last) return;
       const thread = threads[at], next = threads.at(at + 1), previous = at > 0 ? threads.at(at - 1) : undefined;
-      const edge = last.top - last.origin + metrics.inset;
-      const covered = layout.tops[thread.title] < edge && edge < layout.tops[thread.reply] + layout.heights[thread.reply];
+      const offset = last.origin + layout.tops[thread.title] - last.top;
+      const covered = offset < metrics.inset
+        && last.top - last.origin + metrics.inset < layout.tops[thread.reply] + layout.heights[thread.reply];
+      if (action === 'read') return covered || offset >= metrics.inset && offset < last.viewport
+        ? { landing: { key: view.rows[thread.title].key, offset: Math.max(metrics.inset, offset), holdEnd: true } }
+        : undefined;
       const row = next ?? previous;
-      return { key: row && view.rows[row.title].key, landing: covered && next ? {
-        key: view.rows[next.title].key, offset: metrics.inset, holdEnd: true as const,
-      } : undefined };
+      return { key: row && view.rows[row.title].key, landing: covered && next
+        ? { key: view.rows[next.title].key, offset: metrics.inset, holdEnd: true } : undefined };
     },
     anchor(): Anchor | undefined {
       const mode = scroll.mode;

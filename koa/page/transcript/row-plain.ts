@@ -194,13 +194,17 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         button.onclick = () => ctx.host.showTopic(topic);
         title.append(chevron, button);
         if (row.unread) title.append(node('span', String(row.unread), 'ko-thread-count'));
+        const addAction = (text: string, label: string, click: (event: MouseEvent) => void) => {
+          const action = node('button', text, 'ko-topic-act ko-title-act');
+          action.type = 'button'; action.tabIndex = -1; action.setAttribute('aria-label', label);
+          action.onclick = event => { event.stopPropagation(); click(event); };
+          title.append(action);
+        };
         if (archive) {
           const label = archive.archived ? 'Restore' : 'Archive';
-          const action = node('button', label.toLowerCase(), 'ko-topic-act ko-title-act');
-          action.type = 'button'; action.tabIndex = -1; action.setAttribute('aria-label', label + ' ' + name);
-          action.onclick = event => { event.stopPropagation(); ctx.host.archiveTopic(topic, !archive.archived, event.detail === 0); };
-          title.append(action);
+          addAction(label.toLowerCase(), label + ' ' + name, event => ctx.host.archiveTopic(topic, !archive.archived, event.detail === 0));
         }
+        if (row.unread > 0) addAction('mark read', 'Mark ' + name + ' read', () => ctx.host.markTopicRead(topic));
         carrier.append(title); el.classList.add('ko-topic-title-row'); el.replaceChildren(carrier);
         return true;
       }

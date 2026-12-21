@@ -7843,6 +7843,48 @@ test('Reading Inbox does not report a read; sending opens the topic before placi
   await evaluate('window.reply');
 });
 
+for (const action of ['button', 'message mark', 'reply mark']) {
+  test('Inbox marks a thread read from its ' + action, async () => {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords(), posts: [unreadPost(B, 8), unreadPost(A, 9), unreadPost(A, 10)] });
+    evaluate(`for(const record of records)apply(record);
+      topicsView.row=id=>window.topicsShown?.rows.find(row=>row.id===id);
+      for(const item of posts)apply({type:'item',item});
+      apply({type:'unread',epoch:transcript.epoch,topics:[{topic:A,at:0,count:2,first:9},{topic:B,at:0,count:1,first:8}]});
+      element('scroll').clientHeight=400;renderDirty();
+      window.controls=id=>transcript.rowEl('title:'+id)?.querySelector('.ko-topic-group').children.slice(1).map(node=>node.getAttribute('aria-label')||node.children[0]?.textContent||node.textContent).join(',');
+      window.order=transcript.view.threads.map(thread=>thread.topic).join();
+      window.reports=[];callApi=async(path,body)=>{if(path==='/seen'){window.reports.push(body);return new Promise(()=>{})}return {}};`);
+    const key = (key: string) => {
+      app.listeners.get('keydown')?.({ key, target: app.context.document.activeElement, preventDefault() {} });
+      evaluate('renderDirty()');
+    };
+    if (action === 'button') {
+      assert.equal(evaluate('window.controls(A)'), 'Alpha,2,Archive Alpha,Mark Alpha read');
+      assert.equal(evaluate('window.controls("cccccccc")'), 'Gamma,Archive Gamma');
+      evaluate("topicsView.row=()=>undefined;transcript.refresh();renderDirty()");
+      assert.equal(evaluate('window.controls(A)'), 'Alpha,2,Mark Alpha read');
+      assert.equal(evaluate(`(()=>{let stopped=false;transcript.rowEl('title:'+A).querySelector('.ko-title-act').onclick({stopPropagation(){stopped=true}});renderDirty();return stopped})()`), true);
+    } else {
+      evaluate("bottomEditor.focus()"); key('m');
+      evaluate("document.body.focus()"); key('m');
+      assert.equal(evaluate("window.reports.length"), 0);
+      assert.equal(evaluate("transcript.setMark({key:'reply:cccccccc'})"), true);
+      key('m');
+      assert.equal(evaluate("window.reports.length"), 0);
+      const marked = action === 'reply mark' ? 'reply:' + A : String(evaluate("transcript.view.rows.find(row=>row.kind==='text'&&row.item===9).key"));
+      assert.equal(evaluate(`transcript.setMark({key:${JSON.stringify(marked)}})`), true);
+      key('M');
+      assert.equal(evaluate("markedRow()?.dataset.key"), action === 'reply mark' ? marked : evaluate("transcript.view.rows.find(row=>row.kind==='text'&&row.item===10).key"));
+    }
+    assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.reports)'))), [{ sessionId: session, topics: [{ topic: A, at: 10 }] }]);
+    assert.equal(evaluate("allTopics() && transcript.view.threads.map(thread=>thread.topic).join()===window.order"), true);
+    assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id===A).unread"), 0);
+    assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='text').map(row=>row.item+':'+row.preview.type).join()"), '10:read,8:unread');
+    assert.equal(evaluate("window.controls(A).includes('Mark Alpha read')"), false);
+  });
+}
+
 test('a second client clears the widget count and Latest number but not the line', async () => {
   const p = await flowPage(); p.monitor.enabled = false;
   Object.assign(p.app.context, { records: idleTopicRecords() });

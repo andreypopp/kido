@@ -182,7 +182,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   context.captured.add('anchor');
   return;
 }
-if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
+if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
@@ -203,6 +203,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       const name = /^\\/@rpc\\/koa-api\\/([^/]+)$/.exec(new URL(input, location.href).pathname)?.[1];
       if (['prompt','seen','topicsArchive'].includes(name)) {
         const body = JSON.parse(options.body)[0]; inboxRequests.push([name, body]);
+        if (name === 'seen' && ${context.fixture === 'InboxMarkRead'}) await new Promise(resolve => { window.finishRead = resolve; });
         return Response.json(name === 'prompt' ? { disposition: 'queued' } : {});
       }
       return realFetch(input, options);
@@ -531,10 +532,49 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     context.captured.add('dates');
     return;
   }
+  if (context.fixture === 'InboxMarkRead') {
+    const row = web.locator('#items>[data-key="title:bbbbbbbb"]'), title = row.locator('.ko-topic-group');
+    const control = title.getByRole('button', { name: 'Mark Release 0.32 read' });
+    const opacity = () => control.evaluate(node => getComputedStyle(node).opacity);
+    const scroll = (top: number) => web.locator('#scroll').evaluate((node, at) => { node.scrollTop = at; node.dispatchEvent(new Event('scroll')); }, top);
+    await control.waitFor();
+    equal(await opacity(), '0', 'The control is hidden at rest');
+    await captureThemes(context, 'rest');
+    await title.hover({ position: { x: 70, y: 12 } });
+    equal(await opacity(), '1', 'Hover reveals the control');
+    await captureThemes(context, 'hover');
+    await web.setViewportSize({ width: 420, height: 850 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
+    await title.hover({ position: { x: 70, y: 12 } });
+    equal(await opacity(), '1', 'Narrow hover reveals the control');
+    await captureThemes(context, 'narrow-hover');
+    await web.setViewportSize({ width: 1080, height: 550 });
+    await context.until(web, "document.querySelector('#topics').dataset.form==='wide'");
+    await scroll(requireValue(await row.boundingBox()).y + 60);
+    await context.until(web, "document.querySelector('[data-key=\"title:bbbbbbbb\"]')?.classList.contains('ko-topic-stuck')");
+    await title.hover({ position: { x: 70, y: 12 } });
+    equal(await opacity(), '1', 'Stuck title hover reveals the control');
+    await captureThemes(context, 'stuck-hover');
+    await control.click();
+    await control.waitFor({ state: 'detached' });
+    await ready(web);
+    near(requireValue(await row.boundingBox()).y, 0, .5, 'The read thread lands at the view top');
+    equal(await web.locator('#items>[data-seq="7"]').getAttribute('data-preview'), 'read', 'The last reply is a read preview');
+    equal(await web.locator('#items>[data-seq="6"]').count(), 0, 'The earlier reply leaves the Inbox');
+    equal(await js(web, "inboxRequests.filter(([name])=>name==='seen').map(([,body])=>body.topics)"),
+      [[{ topic: 'bbbbbbbb', at: 1700000010000 }]], 'Seen uses the time of the latest post');
+    await push(`push({type:'unread',epoch:'inbox',topics:[{topic:'cccccccc',
+      at:topicsState.topics.find(row=>row.id==='cccccccc').at-1,count:1,first:3}]});finishRead()`);
+    await web.setViewportSize({ width: 1080, height: 850 });
+    await scroll(0);
+    await web.mouse.move(70, requireValue(await title.boundingBox()).y + 12);
+    await captureThemes(context, 'after');
+    return;
+  }
   if (context.fixture === 'InboxArchive') {
-    await context.until(web, "document.querySelectorAll('#items .ko-topic-group .ko-title-act').length>=3");
+    await context.until(web, "document.querySelectorAll('#items .ko-topic-group button[aria-label^=Archive]').length>=3");
     const row = (topic: string) => web.locator('#items>.row[data-key="title:' + topic + '"]');
-    const control = (topic: string) => row(topic).locator('.ko-title-act');
+    const control = (topic: string) => row(topic).getByRole('button', { name: /^Archive / });
     const topicIds = await web.locator('#items .ko-topic-group').evaluateAll(groups => groups
       .map(group => group.closest<HTMLElement>('[data-key]')?.dataset.key?.split(':')[1]).filter(Boolean));
     const [first, second, third] = topicIds;

@@ -268,6 +268,7 @@ const transcript = createTranscript({
     return row?.type === 'listed' ? { archived: row.archived } : undefined;
   },
   archiveTopic(id, archived, keyboard) { archiveThread(id, archived, keyboard); },
+  markTopicRead,
   openInboxTopics(word) { topicsView.openInbox(word); },
   async openPath(code, seq, attachment) {
     const origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
@@ -1222,10 +1223,15 @@ function renderTopics() {
   });
   topicsView.placeInboxMarks(element('items').querySelector('.ko-topic-stuck .ko-topic-group'));
 }
-let archivePending: ({ session: string | undefined; topic: TopicId; key?: string; landing: NonNullable<ReturnType<typeof transcript.archiveLanding>>['landing'] }) | undefined;
-let archiveFocus: NonNullable<ReturnType<typeof transcript.archiveLanding>>['key'] | undefined;
+let archivePending: ({ session: string | undefined; topic: TopicId } & NonNullable<ReturnType<typeof transcript.threadLanding>>) | undefined;
+let archiveFocus: string | undefined;
+function markTopicRead(id: TopicId) {
+  if (!allTopics() || !topicUnread().get(id) || !transcript.markTopicRead(id)) return;
+  const landing = transcript.threadLanding(id, 'read')?.landing;
+  if (landing) transcript.navigate(landing, 'anchor');
+}
 function archiveThread(id: TopicId, archived: boolean, keyboard: boolean) {
-  const view = archived && allTopics() ? transcript.archiveLanding(id) : undefined;
+  const view = archived && allTopics() ? transcript.threadLanding(id, 'archive') : undefined;
   if (view) archivePending = { ...view, session: state.sessionId, topic: id, key: keyboard ? view.key : undefined };
   topicsView.archive(id, archived);
 }
@@ -2132,7 +2138,14 @@ document.addEventListener('keydown', event => {
       if (key === 'PageUp' || key === 'PageDown' || key === ' ') {
         event.preventDefault(); transcript.page(key === 'PageUp' || key === ' ' && event.shiftKey ? 'up' : 'down'); return;
       }
-      if (key.length === 1) { event.preventDefault(); return; }
+      if (key.length === 1) {
+        event.preventDefault();
+        if (key.toLowerCase() === 'm') {
+          const topic = transcript.markedTopic();
+          if (topic !== undefined) markTopicRead(topic);
+        }
+        return;
+      }
       if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Home' || key === 'End')) {
         event.preventDefault();
         const inbox = allTopics(), direction = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : key === 'Home' ? 'home' : 'end';

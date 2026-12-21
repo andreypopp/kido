@@ -2182,9 +2182,12 @@ it is the dock or the Inbox's first row, not a row of the list.
   view it shows the message's topic, where the composer has the
   focus. On a message of a chat it does nothing (user decision).
   Return never sends.
+- M on a marked message or reply row of an Inbox thread with unread
+  replies reads that thread, as its "mark read" control does; else
+  it does nothing (user decision).
 - Escape gives the focus to the main composer, from both forms, so
   Escape and Escape again is a round trip.
-- A printable key and a paste do nothing; no key of row mode reaches
+- Any other printable key and a paste do nothing; no key of row mode reaches
   a composer. Space, Shift-Space, Page Up and Page Down scroll the
   view by a page and keep the mark. The page prevents them and
   scrolls itself, because WebKit sends a native Space's text input
@@ -3363,6 +3366,19 @@ their place, and when its title was stuck the next title lands at
 the top; the room that this needs at the end goes only when its
 removal moves no row in view. A chat that archives its own topic
 stays and offers "restore".
+
+An Inbox thread with unread replies also has a "mark read" control
+on its title, after "archive" (directly after the count where the
+topic has no "archive"), in the same style and with the same
+visibility; its accessible name is "Mark NAME read". It reads the
+whole topic through the read path of a reply that the user reads:
+the page reports `seen` with the topic's newest post, and the thread
+becomes a read thread at once, as after another client's read. The
+title keeps its place, the rows below move up, and the Inbox keeps
+its order; when the title was stuck, it lands at the top. It has no
+undo, because the host keeps only a later read time, and there is no
+"mark all read" (user decisions, "Inbox: mark a topic read" in
+`app/design/koa2/NOTES.md`).
 
 Neither a topic title nor a stuck thread title shows a bar. The
 bars stay on messages. The Inbox's new-topic composer and reply
