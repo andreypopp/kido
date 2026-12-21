@@ -1907,8 +1907,9 @@ if (context.fixture === 'TopicsWidget') {
   await web.locator(topicPopupButton).click();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
+const topicReferenceDay = `window.Date=class extends Date{constructor(...args){super(...(args.length?args:[${Date.UTC(2026, 11, 20, 20)}]))}};`;
 if (context.fixture === 'KeyboardNav') {
-  const web = await context.start(browser, 'topic-messages', 'KeyboardNav', context.replayRoot(), { width: 1080, height: 600 }, []);
+  const web = await context.start(browser, 'topic-messages', 'KeyboardNav', context.replayRoot(), { width: 1080, height: 600 }, [topicReferenceDay]);
   await web.locator('#topics .ko-topic').filter({ hasText: 'Page' }).click();
   await context.until(web, `!!document.querySelector('#items>[data-seq="59"]')`);
   await ready(web);
@@ -2111,7 +2112,7 @@ if (context.fixture === 'TopicOrder') {
 if (context.fixture === 'TopicMessages') {
   const initial = `history.replaceState({scroll:{positions:[]},topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;
     const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.trailingSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.trailingState=record})}};`; 
-  const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
+  const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [topicReferenceDay, initial]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
   const openRun = async () => { await web.locator('#items .transcript-run > .ko-run-line').first().click(); };
   await context.until(web, "!!document.querySelector('.transcript-run>.ko-run-line')");
@@ -2163,7 +2164,7 @@ if (context.fixture === 'TopicMessages') {
 }
 if (context.fixture === 'Topics') {
   const initial = `history.replaceState({scroll:{positions:[]},topics:[[${JSON.stringify(session)},{type:'topic',topic:new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}}]]},'');Date.now=()=>${now};`;
-  const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
+  const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [topicReferenceDay, initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
   await context.until(web, "document.querySelector('#dock').dataset.topicColour==='0'&&!document.querySelector('#presentation')");

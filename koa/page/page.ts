@@ -244,7 +244,7 @@ function topicColour(id: TopicId | undefined) {
 let latestShown: { unread: number } | undefined, locationPending = true, topicLocationPending = false;
 let resetHandoff = false;
 const handedOff = new Set<string>();
-let today = new Date(localDay(Date.now()));
+let today = new Date(localDay(new Date().getTime()));
 const transcript = createTranscript({
   today: () => today,
   state: () => state, editor(key) {
@@ -2263,7 +2263,7 @@ function applyDockResize() {
 }
 for (const id of ['scroll', 'jobv', 'dock']) layoutObserver.observe(element(id));
 function checkDay() {
-  const day = localDay(Date.now());
+  const day = localDay(new Date().getTime());
   if (today.getTime() === day) return;
   today = new Date(day);
   inboxCache = undefined;
