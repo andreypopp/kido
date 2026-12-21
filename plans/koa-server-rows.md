@@ -313,6 +313,9 @@ A list's live row is a row that the feed owns, or the case
 zone that history owns. The stage knows only that the open work
 shows in the scope; the client finds the run, its last row under
 the feed's start, when it holds it.
+Between a turn's start and its first step, the last row of
+every scope is live, whatever its kind; the stage says so for each
+scope, so no client holds that rule.
 
 A change under the stage's window follows the page's three cases.
 A moved item leaves its old topic through the same difference of
