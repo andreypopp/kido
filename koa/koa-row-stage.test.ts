@@ -339,7 +339,7 @@ test('a topic outside the turn uses the session work', () => {
   stage.flush().forEach(record => applyRows(model, record));
   assert.deepEqual(workOf(model, scopeB)?.steps.map(step => step.key), ['1:0']);
   const view = () => present(model, scopeA, { type: 'child', unread: new Set() }, [], undefined, () => undefined,
-    { waiting: new Set(), users: new Map() }, undefined);
+    { waiting: new Set(), users: new Map() }, undefined, new Map());
   const before = view(), mark = { key: 'slater', seq: 0 };
   assert.deepEqual(resolveMark(before, mark, before), mark);
   stage.apply({ ...working, dialogs: [{ method: 'confirm', id: 'open', title: 'Continue', message: 'Continue?' }] });

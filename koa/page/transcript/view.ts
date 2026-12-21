@@ -38,7 +38,7 @@ export function sendIds(row: Row): readonly string[] {
 }
 
 export function present(model: RowModel, scope: ViewScope, ledger: Ledger, placements: readonly SendPlacement[], line: number | undefined,
-  warning: (seq: number) => string | undefined, visit: InboxVisit, held: string | undefined): View {
+  warning: (seq: number) => string | undefined, visit: InboxVisit, held: string | undefined, previous: View['index']): View {
   const rows: Row[] = [], sends = new Map<string, RowKey>(), messages = new Map<number, RowKey[]>();
   const posts = new Map<number, Extract<WireRow, { kind: 'text' }>>();
   let live: string | undefined;
@@ -90,8 +90,10 @@ export function present(model: RowModel, scope: ViewScope, ledger: Ledger, place
         const send = host ?? (local && (scope.type === 'agent' || local.prompt.topic === scope.topic) ? { ...local, key: keyForSend(id) } : undefined);
         if (!send) continue;
         const matching: WireRow[] = [], later: WireRow[] = [];
+        const prior = host && host.kind !== 'waiting' ? visible[visible.indexOf(host) - 1] : undefined, at = prior && previous.get(prior.key);
+        const before = prior?.kind === 'run' && (at === undefined || at < (previous.get(send.key) ?? Infinity)) ? prior : undefined;
         for (const row of remaining) if (row !== host && !(row.kind === 'waiting' && row.prompt.id === id)) {
-          (placement.keys.has(row.key) || row.seq < placement.from ? matching : later).push(row);
+          (placement.keys.has(row.key) || row.seq < placement.from || row === before ? matching : later).push(row);
         }
         placed.push(...matching, send);
         remaining = later;

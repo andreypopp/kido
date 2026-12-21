@@ -1159,7 +1159,13 @@ The place of a send belongs to one client, with no help from the
 host (user decision). The client holds the local row and the keys of
 the rows that it had at the submit; the local row stands after
 those, and a row with a new key goes under it. When the send's own
-row arrives, the local row goes. Another client and a reload show
+row arrives, the local row goes. A delivered send also keeps above
+it the run that stands directly before its row in the host's order,
+when the page has not shown that run under the send: the send's
+delivery cut that work, which was open at the submit and had no row,
+so under the send it would stand beside the next turn's run as a
+second "Worked for". A run that the page already showed under the
+send stays there, so no shown row moves. Another client and a reload show
 the session's order. One difference to an exact place was accepted
 (user decision): while a send waits, sealed work that joins a run
 row that the client already had grows that row above the local row.

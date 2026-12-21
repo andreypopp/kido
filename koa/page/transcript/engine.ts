@@ -279,7 +279,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     if (key === viewKey && list === projectedList && topics === projectedTopics && unread === projectedUnread) return false;
     viewKey = key; projectedList = list; projectedTopics = topics; projectedUnread = unread;
     const next = present(model, scope, ledger, [...sends.values()].flatMap(send => send.placed ? [send.placed] : []),
-      inInbox() ? undefined : line(), env.warning, visit, held);
+      inInbox() ? undefined : line(), env.warning, visit, held, view.index);
     if (!next.threads && !view.threads && next.rows.length === view.rows.length && next.rows.every((row, at) => {
       const prior = view.rows[at];
       return row === prior || row.kind === 'text' && prior.kind === 'text' && row.key === prior.key && row.final === prior.final

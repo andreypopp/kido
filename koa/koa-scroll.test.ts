@@ -29,7 +29,7 @@ function rowView(items: WireItem[], scope: RowScope, line?: number) {
   const model = createRowModel(), encoded = encodeRows(reference, new Map(), 0);
   applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: items.at(-1)?.seq ?? -1,
     lists: [{ scope, from: 0, more: false, rows: encoded.rows }], threads: [], work: [] });
-  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined);
+  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined, new Map());
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {

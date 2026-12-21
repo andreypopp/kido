@@ -41,7 +41,7 @@ import { createTopics, topicKids } from './page/topics.ts';
 import { topicMark } from '../webview/ui/topic-row.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { encodeRows } from './row-wire.ts';
-import { present, type InboxVisit, type SendPlacement } from './page/transcript/view.ts';
+import { present, type InboxVisit, type SendPlacement, type View } from './page/transcript/view.ts';
 import { applyPage, applyRows, beginPage, createRowModel } from './row-client.ts';
 import type { RowScope, RowsPage, RowsRequest, WireRow } from './koa-records.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
@@ -1260,7 +1260,7 @@ function shownView(items: readonly WireItem[], scope: RowScope, line?: number) {
   const model = createRowModel(), encoded = encodeRows(projection, new Map(), 0);
   applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: items.at(-1)?.seq ?? -1, threads: [], work: [],
     lists: [{ scope, from: 0, more: false, rows: encoded.rows }] });
-  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined);
+  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined, new Map());
 }
 
 test('Inbox keeps the earlier user preview until the next visit when a queue entry lands', () => {
@@ -1268,7 +1268,7 @@ test('Inbox keeps the earlier user preview until the next visit when a queue ent
   const prompt = { id: 'later', text: 'Next', attachments: [], topic };
   const old: Extract<WireRow, { kind: 'user' }> = { kind: 'user', seq: 1, item: 1, key: 'u1', at: 1, text: 'Previous', attachments: [], images: [], counted: true, topic };
   const deliver = { ...old, key: 'slater', seq: 2, item: 2, sendId: prompt.id, text: prompt.text };
-  const read = (visit: InboxVisit) => present(model, scope, { type: 'child', unread: new Set() }, [], undefined, () => undefined, visit, undefined)
+  const read = (visit: InboxVisit) => present(model, scope, { type: 'child', unread: new Set() }, [], undefined, () => undefined, visit, undefined, new Map())
     .rows.map(row => row.key);
   const visit = { waiting: new Set<string>(), users: new Map() };
   applyRows(model, { type: 'threads', version: 1, threads: [{ topic, rows: [old, { kind: 'waiting', key: 'slater', seq: 1, prompt, mode: 'steer' }] }] });
@@ -1288,7 +1288,7 @@ test('a pending send keeps known keys above it through acknowledgement and deliv
   applyRows(model, { type: 'rows', version: 1, through: 4, scopes: [], changes: [{ scope, from: 0,
     rows: [earlier, { ...run, summary: { time: { type: 'elapsed', ms: 8 }, failed: false, aborted: false } }] }] });
   const read = (placement: SendPlacement = waiting) => present(model, scope, { type: 'child', unread: new Set() }, [placement], undefined,
-    () => undefined, { waiting: new Set(), users: new Map() }, undefined);
+    () => undefined, { waiting: new Set(), users: new Map() }, undefined, new Map());
   const host: SendPlacement = { type: 'host', keys: waiting.keys, from: 0, id: 'id' };
   assert.deepEqual(read().rows.map(row => row.key), ['r1', 'sid', 'n0', 'end']);
   applyRows(model, { type: 'rows', version: 2, through: 4, scopes: [], changes: [{ scope, from: 4,
@@ -1312,8 +1312,47 @@ test('an older history page that lands after a send stays above the sent row', (
   assert.ok(applyPage(model, id, { type: 'page', before: 20, epoch: 'e', version: 1, from: 10, more: false,
     change: { scope, from: 10, to: 20, rows: [user(10, 'Current status?')] } }));
   const read = () => present(model, scope, { type: 'child', unread: new Set() }, [host], undefined, () => undefined,
-    { waiting: new Set(), users: new Map() }, undefined).rows.map(row => row.key);
+    { waiting: new Set(), users: new Map() }, undefined, new Map()).rows.map(row => row.key);
   assert.deepEqual(read(), ['u10', 'u20', 'som', 'end']);
+});
+
+const steerFixture = () => {
+  const topic = topicId('aaaaaaaa'), scope = { type: 'topic', topic } as const, model = createRowModel();
+  const user = (seq: number, text: string, sendId?: string): Extract<WireRow, { kind: 'user' }> =>
+    ({ kind: 'user', seq, item: seq, key: sendId ? 's' + sendId : 'u' + seq, sendId, at: seq, text, attachments: [], images: [], counted: true, topic });
+  const run = (seq: number): WireRow => ({ kind: 'run', key: 'r' + seq, seq, parts: [], sends: [], summary: { failed: false, aborted: false } });
+  const prompt = { id: 'ok', text: 'ok', attachments: [], topic };
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 15, threads: [], work: [],
+    lists: [{ scope, from: 3, more: true, rows: [user(3, 'Earlier')] }] });
+  const host: SendPlacement = { type: 'host', keys: new Set(['u3']), from: 3, id: 'ok' };
+  let view: View['index'] = new Map();
+  const read = () => {
+    const next = present(model, scope, { type: 'child', unread: new Set() }, [host], undefined, () => undefined,
+      { waiting: new Set(), users: new Map() }, undefined, view);
+    view = next.index;
+    return next.rows.map(row => row.key);
+  };
+  applyRows(model, { type: 'rows', version: 1, through: 16, scopes: [], changes: [{ scope, from: 16,
+    rows: [{ kind: 'waiting', seq: 16, key: 'sok', mode: 'steer', prompt }] }] });
+  assert.deepEqual(read(), ['u3', 'sok', 'end']);
+  return { model, scope, user, run, read };
+};
+
+test('a steer that cuts open work keeps the sealed run above the sent row', () => {
+  const { model, scope, user, run, read } = steerFixture();
+  applyRows(model, { type: 'rows', version: 2, through: 16, scopes: [], changes: [{ scope, from: 13, rows: [run(13), user(15, 'ok', 'ok')] }] });
+  assert.deepEqual(read(), ['u3', 'r13', 'sok', 'end']);
+  applyRows(model, { type: 'rows', version: 3, through: 20, scopes: [], changes: [{ scope, from: 16, rows: [run(16), user(19, 'Later')] }] });
+  assert.deepEqual(read(), ['u3', 'r13', 'sok', 'r16', 'u19', 'end']);
+});
+
+test('a run that the page showed under a waiting send stays under it after delivery', () => {
+  const { model, scope, user, run, read } = steerFixture();
+  applyRows(model, { type: 'rows', version: 2, through: 17, scopes: [], changes: [{ scope, from: 13,
+    rows: [run(13), { kind: 'waiting', seq: 17, key: 'sok', mode: 'steer', prompt: { id: 'ok', text: 'ok', attachments: [], topic: topicId('aaaaaaaa') } }] }] });
+  assert.deepEqual(read(), ['u3', 'sok', 'r13', 'end']);
+  applyRows(model, { type: 'rows', version: 3, through: 17, scopes: [], changes: [{ scope, from: 13, rows: [run(13), user(15, 'ok', 'ok')] }] });
+  assert.deepEqual(read(), ['u3', 'sok', 'r13', 'end']);
 });
 
 test('the new-messages line has no height and sits in the middle of the gap', () => {
