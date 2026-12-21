@@ -624,7 +624,18 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             let center = hostRoot.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil)
             XCTAssertTrue(hostRoot.hitTest(center) === title.superview, phase)
         }
+        let sidebarItem = sidebar.splitViewItems[0]
+        let thickness = (sidebarItem.minimumThickness, sidebarItem.maximumThickness)
+        (sidebarItem.minimumThickness, sidebarItem.maximumThickness) = (255.5, 255.5)
+        defer { (sidebarItem.minimumThickness, sidebarItem.maximumThickness) = thickness }
         try checkFullscreenTitle("fullscreen docked")
+        let toolbarWindow = try XCTUnwrap(sidebar.sessionTitle.window)
+        XCTAssertFalse(toolbarWindow === owner.window)
+        let separator = sidebar.visualSeparator
+        let line = owner.window.convertToScreen(separator.convert(separator.bounds, to: nil))
+        XCTAssertEqual(line.minX - owner.window.frame.minX, 255.5)
+        XCTAssertEqual(line.maxY, owner.window.frame.maxY)
+        XCTAssertFalse(toolbarWindow.frame.intersects(line), "the toolbar window \(toolbarWindow.frame) covers the sidebar separator \(line)")
         sidebar.toggleSidebar(nil)
         try await wait("fullscreen closed", within: 5) { sidebar.isCollapsed && sidebar.list.isHiddenOrHasHiddenAncestor }
         try checkFullscreenTitle("fullscreen closed")

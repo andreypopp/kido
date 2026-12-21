@@ -2958,7 +2958,10 @@ top edge uncovered. AppKit resizes the full-screen toolbar window by
 itself, without a layout of the sidebar, so the title item's host view
 observes that window's resize and applies the width again: with the
 docked sidebar open, the window ends at the sidebar's edge, or its
-white material covers the top of the panes. A floating backing paints only to the right of the
+white material covers the top of the panes. AppKit rounds that window's
+width up to whole points, so the window ends at the edge rounded down:
+with a half-point sidebar width it would otherwise cover the separator's
+top 40pt. A floating backing paints only to the right of the
 live sidebar glass edge, leaving AppKit's own sidebar glass uncovered up
 to the top of the screen; so the foot line spans the window with the
 sidebar closed and starts at the sidebar's edge when it floats.

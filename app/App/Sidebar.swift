@@ -674,7 +674,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private func toolbarBandWidth(in host: NSWindow) -> CGFloat {
         guard let window = view.window else { return host.frame.width }
         let right = hasPaneHeader ? window.frame.maxX : window.convertPoint(toScreen: dock.convert(NSPoint(x: dock.bounds.maxX, y: dock.bounds.maxY), to: nil)).x
-        return max(0, right - host.frame.minX)
+        // AppKit rounds the full-screen toolbar window's width up to whole points; a half-point sidebar edge would put the separator under that window.
+        return max(0, floor(right - host.frame.minX))
     }
 
     private var toolbarIdentifiers: [NSToolbarItem.Identifier] {
