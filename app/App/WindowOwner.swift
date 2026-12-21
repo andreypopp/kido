@@ -66,17 +66,21 @@ class OwnerWindow: NSWindow {
         let window = note.object as? NSWindow
         MainActor.assumeIsolated {
             guard let window, window === keyWindow else { return }
-            pendingResign?.cancel()
-            let repaint = DispatchWorkItem { changeKeyWindow(NSApp.keyWindow) }
-            pendingResign = repaint
-            DispatchQueue.main.async(execute: repaint)
+            scheduleResync()
         }
+    }
+    private static func scheduleResync() {
+        pendingResign?.cancel()
+        let repaint = DispatchWorkItem { changeKeyWindow(NSApp.keyWindow) }
+        pendingResign = repaint
+        DispatchQueue.main.async(execute: repaint)
     }
     private static let menuObservers = [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification].map { name in
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
-            let phase = notification.name == NSMenu.didBeginTrackingNotification ? "begin" : "end"
+            let end = notification.name == NSMenu.didEndTrackingNotification
             MainActor.assumeIsolated {
-                note("menu tracking \(phase) key=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none")")
+                note("menu tracking \(end ? "end" : "begin") key=\(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none")")
+                if end, NSApp.keyWindow !== keyWindow { scheduleResync() }
             }
         }
     }

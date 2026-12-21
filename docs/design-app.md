@@ -1461,6 +1461,10 @@ through the sheet's parents. A change of the input window, or of
 whether the input window itself is key, repaints every window's panes
 at once. A resign-key of the input window reads the key window one
 run-loop turn later, so a become-key in that turn takes precedence.
+A menu's window can become key while it tracks, and when the menu
+closes AppKit makes the owner window key again without a become-key;
+so the end of menu tracking reads the key window one run-loop turn
+later, as for a resign-key.
 The not-key rule applies only when neither a Kido window nor a sheet of
 one is key.
 

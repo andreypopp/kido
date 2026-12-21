@@ -161,20 +161,39 @@ import XCTest
 
     private var contextMenuOpened: XCTestExpectation?
     private var contextMenuMouseUp: NSEvent?
+    private var contextMenuKey = false
+    private var contextMenuTookKey = false
 
     @objc private func dismissContextMenu(_ note: Notification) {
         guard let menu = note.object as? NSMenu else { return }
+        let escape = Timer(timeInterval: 0.1, target: self, selector: #selector(escapeContextMenu), userInfo: nil, repeats: false)
+        RunLoop.main.add(escape, forMode: .eventTracking)
         contextMenuOpened?.fulfill()
         if let up = contextMenuMouseUp { NSApp.postEvent(up, atStart: false) }
-        if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                        windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
-            NSApp.postEvent(escape, atStart: false)
-        }
         let cancel = Timer(timeInterval: 1, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
         RunLoop.main.add(cancel, forMode: .eventTracking)
     }
 
-    func testWebviewContextMenuRestoresPaneFocus() async throws {
+    @objc private func escapeContextMenu() {
+        // On a user's Mac, WebKit's menu over a selection made its
+        // NSPopupMenuWindow key; in the guest the menu never takes key.
+        if contextMenuKey, let popup = NSApp.windows.first(where: { String(describing: type(of: $0)) == "NSPopupMenuWindow" && $0.isVisible }) {
+            popup.makeKey()
+            contextMenuTookKey = OwnerWindow.keyWindow === popup
+        }
+        if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+            NSApp.postEvent(escape, atStart: false)
+        }
+    }
+
+    func testWebviewContextMenuRestoresPaneFocus() async throws { try await checkWebviewContextMenu(menuKey: false) }
+
+    func testWebviewContextMenuThatTakesKeyRestoresPaneFocus() async throws { try await checkWebviewContextMenu(menuKey: true) }
+
+    private func checkWebviewContextMenu(menuKey: Bool) async throws {
+        contextMenuKey = menuKey
+        contextMenuTookKey = false
         let owner = try webviewOwner(split: true)
         let window = try XCTUnwrap(owner.window as? OwnerWindow)
         let policy = NSApp.activationPolicy()
@@ -236,8 +255,10 @@ import XCTest
         await fulfillment(of: [opened, closed], timeout: 5)
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 
+        XCTAssertEqual(contextMenuTookKey, menuKey, "the menu's popup window was visible and became the stored key window")
         XCTAssertTrue(OwnerWindow.keyWindow === window, "key window after the WebKit menu closes: \(String(describing: OwnerWindow.keyWindow)) (AppKit: \(String(describing: NSApp.keyWindow)))")
         XCTAssertTrue(OwnerWindow.inputWindow === window)
+        XCTAssertTrue(OwnerWindow.focusedPane === page, "the page keeps the focused look after the WebKit menu closes")
         let view = try XCTUnwrap(owner.shownWindow.flatMap { owner.testSession?.windows[$0] })
         XCTAssertFalse(view.visualPaneDragging)
         let rightClick = try await browser.evaluateJavaScript("window.topicRightClick === true") as? Bool
