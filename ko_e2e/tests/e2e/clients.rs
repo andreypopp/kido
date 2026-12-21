@@ -1,8 +1,8 @@
-use ko_sys::pid::signal_descendant;
+use ko_sys::pid::{Exit, signal_descendant};
 use ko_sys::signal::Signal;
 use serde_json::{Value, json};
 
-use crate::harness::{Server, decode, poll, quote, sh, size, size_request, start};
+use crate::harness::{Server, base64, decode, poll, quote, sh, size, size_request, start};
 use crate::layout::{
     consistent, leaves, new, old, ptys_follow, shape, split, tree, window_size, windows,
 };
@@ -716,16 +716,27 @@ def check(query,expected):
     if reply!=expected: raise ValueError(reply)
 tty.setraw(0)
 os.write(1,b'READY')
-if not os.read(0,1): raise EOFError('start')
+while (start := os.read(0,1)) != b'x':
+    if not start: raise EOFError('start')
 for seq in (b'\x1b[?40h\x1b[?3h',b'\x1b[?3l',b'\x1b[?40h\x1b[?3h\x1bc'):
     check(seq+b'\x1b[Habcdefghijklmnopqrstu\x1b[6n',b'\x1b[2;2R')
 check(b'\x1b[?15n\x1b[?4m\x1b[5n',b'\x1b[?13n\x1b[>4;1m\x1b[0n')
 os.write(1,b'\r\nALL CHECKS PASSED')"#;
-    let pane = s.pane(&format!("exec python3 -u -c {}", quote(script)));
+    let mut new = sh(&format!("exec python3 -u -c {}", quote(script)));
+    new["close"] = json!("keep");
+    let pane = s.new_pane(new);
     let (_client, _) = s.app_client(json!({"pane": pane}), true, (20, 8));
     wait_doc("the 20 column grid", &s, |d| window_size(d, 0) == (20, 8));
     s.screen_has(&pane, "READY");
-    s.text(&pane, "x");
+    let sent = s.ko(
+        &["api", "--input", "-", &format!("/panes/{pane}/input")],
+        &json!({"type": "text", "data": base64(b"x")}).to_string(),
+    );
+    assert!(
+        sent.exit == Exit::Exited(0) && sent.stderr.is_empty(),
+        "start input: {sent:?}; screen:\n{}",
+        s.screen(&pane)
+    );
     s.screen_has(&pane, "ALL CHECKS PASSED");
 }
 
