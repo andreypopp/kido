@@ -78,7 +78,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
   boundaries.send(state); boundaries.send(snapshot([nextUser], true), [hidden]); boundaries.page(4, 1, [report, hidden, laterWork, nextUser]);
   const pending = vector('pending read removes the older unread post'), inbox = [user, post, latest, annotation, other];
   pending.send(state); pending.send(snapshot([other], true), inbox);
-  pending.send({ type: 'unread', epoch, topics: [{ topic: A, at: 0, count: 2, first: 2 }] }, inbox);
+  pending.send({ type: 'unread', epoch, topics: [{ topic: A, at: 0, count: 2, first: 2, newest: latest.at }] }, inbox);
   add('waiting prompt', snapshot([user]), { ...state, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [] }], followUp: [] } });
   const leading = vector('top extends the run in a scope with no cut');
   leading.send({ ...state, first: B }, undefined, 'reset'); leading.send(snapshot([current], true));

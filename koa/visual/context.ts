@@ -144,8 +144,8 @@ export class Context {
     if (this.assets) rmSync(this.assets, { recursive: true, force: true });
     if (failures.length) throw new AggregateError(failures, "Fixture cleanup failed");
   }
-  async until(page: Page, condition: string, seconds = 10): Promise<void> {
-    try { await page.waitForFunction(condition, undefined, { polling: "raf", timeout: seconds * 1000 }); }
+  async until(page: Page, condition: string, seconds = 10, polling: 'raf' | number = 'raf'): Promise<void> {
+    try { await page.waitForFunction(condition, undefined, { polling, timeout: seconds * 1000 }); }
     catch (error) {
       const details = await js(page, "({alert:document.querySelector('[role=alert]')?.textContent,latest:document.querySelector('.koa-chip-latest')?.textContent,field:document.querySelector('#prompt .cm-placeholder')?.textContent,items:(document.querySelector('#items')?.textContent||'').slice(-400)})").catch(() => undefined);
       throw Error(`Webview condition deadline: ${condition} | ${JSON.stringify(details)}`, { cause: error });

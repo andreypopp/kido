@@ -104,7 +104,7 @@ test('row protocol vectors', () => {
   pending.step(state);
   const other: WireItem = { kind: 'user', seq: 5, revision: 1, at: 5000, final: true, text: 'Other topic', topic: B, images: [], attachments: [] };
   pending.step(snapshot([other], true), [user, post, latest, annotation, other]);
-  pending.step({ type: 'unread', epoch: 'rows-vectors', topics: [{ topic: A, at: 0, count: 2, first: 2 }] }, [user, post, latest, annotation, other]);
+  pending.step({ type: 'unread', epoch: 'rows-vectors', topics: [{ topic: A, at: 0, count: 2, first: 2, newest: latest.at }] }, [user, post, latest, annotation, other]);
   vectors.push(pending.vector);
   add('waiting prompt', [snapshot([user]), { ...state, queue: { steering: [{ id: 'later', text: 'Later', topic: A, attachments: [] }], followUp: [] } }]);
   const stage = createStage({ verify: true }), model = createRowModel(), scope: RowScope = { type: 'topic', topic: A };

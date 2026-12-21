@@ -36,7 +36,7 @@ export const scenarios: Scenarios = {
       expect({ on: { fn: 'topicsArchive', body: value => same(value, { view: state.view.id, sessionId: state.sessionId, topic: B, archived: true }) }, reply: { json: {} },
         after: [{ ...state, topics: state.topics.map(topic => topic.id === B ? { ...topic, archived: true } : topic) }] }),
       next([inboxState, { type: 'reset', epoch: 'keyboard-nav-inbox', more: false, items: [...items, unread, ...more.map((topic, index) => user(topic.id, 61 + index))] },
-        { type: 'unread', epoch: 'keyboard-nav-inbox', topics: [{ topic: A, count: 1, first: 60, at }] }]),
+        { type: 'unread', epoch: 'keyboard-nav-inbox', topics: [{ topic: A, count: 1, first: 60, at, newest: unread.at }] }]),
       next([{ type: 'item', item: { ...unread, seq: 68, topic: above.id, at: at + 68, post: { call: 'keynav-growth' },
         blocks: [{ type: 'text', text: 'New message in the thread above.' }] } }]),
     ], files: {} };

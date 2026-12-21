@@ -10,7 +10,8 @@ import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walk
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
 import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
   type ScrollMemory } from './scroll.ts';
-import { isUnread, postTopic, readPosts, readable, rootLedger, settleSeen, type Ledger, type RootLedger, type Unread } from './unread.ts';
+import { installRecord, isUnread, postTopic, readPosts, readThrough, readTimes, readable, rootLedger, type Ledger, type RootLedger,
+  type Unread } from './unread.ts';
 import { element, firstTextBox, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
 
@@ -274,7 +275,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const unread = topics && ledger.type === 'root' ? ledger.record : undefined;
     const list = scope.type === 'inbox' ? model.threads : model.scopes.get(rowScopeKey(scope))?.list;
     const key = JSON.stringify([model.epoch, scope.type, scope.type === 'topic' && scope.topic, held, line(),
-      topics && ledger.type === 'root' ? [...ledger.pending] : null]);
+      topics && ledger.type === 'root' ? readTimes(ledger) : null]);
     if (key === viewKey && list === projectedList && topics === projectedTopics && unread === projectedUnread) return false;
     viewKey = key; projectedList = list; projectedTopics = topics; projectedUnread = unread;
     const next = present(model, scope, ledger, [...sends.values()].flatMap(send => send.placed ? [send.placed] : []),
@@ -779,8 +780,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     slide = { type: 'pending', id: room.sendId, from: top === undefined ? { type: 'tail' } : { type: 'row', top } };
   }
   const setUnread = (target: RootLedger, record: Unread) => {
-    target.record = { epoch: record.epoch, topics: new Map(record.topics.map(row => [row.topic, row])) };
-    settleSeen(target, record.topics, 'accepted');
+    installRecord(target, record);
     env.unread(); schedule();
   };
 
@@ -1009,9 +1009,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     },
     markTopicRead(topic: TopicId) {
       if (!inInbox() || ledger.type !== 'root') return false;
-      const rows = model.threads.get(topic)?.rows;
-      if (!rows || !readPosts(ledger, epoch(), rows.filter(row => row.kind === 'text'), topic)) return false;
-      for (const row of rows) if (row.kind === 'text') expandedPreviews.delete(row.key);
+      const row = ledger.record?.topics.get(topic);
+      if (!row || !readThrough(ledger, epoch(), topic, row.newest)) return false;
+      for (const row of model.threads.get(topic)?.rows ?? []) if (row.kind === 'text') expandedPreviews.delete(row.key);
       env.unread(); schedule();
       return true;
     },

@@ -382,13 +382,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (!countedMessage(item)) continue;
       const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
       if (seen === undefined || at <= seen) continue;
-      if (row) { row.count++; row.first = Math.min(row.first, item.seq); }
-      else topics.set(topic, { topic, at: seen, count: 1, first: item.seq });
+      if (row) { row.count++; row.first = Math.min(row.first, item.seq); row.newest = Math.max(row.newest, at); }
+      else topics.set(topic, { topic, at: seen, count: 1, first: item.seq, newest: at });
     }
     const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
     if (unreadRecord?.epoch === epoch && unreadRecord.topics.length === topics.size && unreadRecord.topics.every(row => {
       const current = topics.get(row.topic);
-      return current?.at === row.at && current.count === row.count && current.first === row.first;
+      return current?.at === row.at && current.count === row.count && current.first === row.first && current.newest === row.newest;
     })) return;
     unreadRecord = record;
     if (notify) broadcast(record);

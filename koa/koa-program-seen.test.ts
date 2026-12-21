@@ -49,7 +49,7 @@ test('root streams share read times across reports, restore and tree navigation'
   assert.equal((await app.call('seen', report(A, -1))).status, 500);
   const first = await post(app, 'first', A, 'one');
   const root = await app.until(ofType('unread', row => row.topics.length));
-  assert.deepEqual(root.topics, [{ topic: A, at: 0, count: 1, first: first.seq }]);
+  assert.deepEqual(root.topics, [{ topic: A, at: 0, count: 1, first: first.seq, newest: first.at }]);
   assert.deepEqual(await peer.until(ofType('unread', row => row.topics.length)), root);
   const start = app.count(), remote = peer.records().length;
   assert.equal((await peer.call('seen', report(A, first.at))).status, 200);
@@ -65,7 +65,7 @@ test('root streams share read times across reports, restore and tree navigation'
   await app.until(ofType('state', row => row.life.type === 'ready'), before);
   const restored = posts(app.readRows()).find(row => row.text === second.text && row.at === second.at);
   assert.ok(restored);
-  const restoredUnread = { type: 'unread', epoch: snapshot.epoch, topics: [{ topic: A, at: first.at, count: 1, first: restored.item }] };
+  const restoredUnread = { type: 'unread', epoch: snapshot.epoch, topics: [{ topic: A, at: first.at, count: 1, first: restored.item, newest: second.at }] };
   assert.deepEqual(app.records()[app.records().indexOf(snapshot) - 1], restoredUnread);
   const page = await app.call('rows', { type: 'page', scope: { type: 'topic', topic: A }, before: Number.MAX_SAFE_INTEGER });
   assert.equal(page.status, 200);
@@ -81,7 +81,7 @@ test('root streams share read times across reports, restore and tree navigation'
   assert.ok(posts(app.readRows()).some(row => row.text === first.text && row.at === first.at));
   assert.deepEqual(topics(app), []);
   const third = await post(app, 'third', A, 'three');
-  assert.deepEqual(topics(app), [{ topic: A, at: first.at, count: 1, first: third.seq }]);
+  assert.deepEqual(topics(app), [{ topic: A, at: first.at, count: 1, first: third.seq, newest: third.at }]);
 });
 
 test('reports clamp to posts, and chained merges lower the read time only for unread source posts', async t => {
@@ -93,28 +93,29 @@ test('reports clamp to posts, and chained merges lower the read time only for un
   const marker = await post(app, 'marker', B);
   const read = app.count();
   assert.equal((await app.call('seen', { topics: [...report(A, readA.at).topics, ...report(C, readC.at).topics, ...report(B, marker.at + 100000).topics, ...report(D, marker.at).topics] })).status, 200);
-  assert.deepEqual((await app.until(unread, read)).topics, [{ topic: C, at: readC.at, count: 1, first: unreadC.seq }]);
+  assert.deepEqual((await app.until(unread, read)).topics, [{ topic: C, at: readC.at, count: 1, first: unreadC.seq, newest: unreadC.at }]);
   assert.deepEqual(seen(app).at(-1), { type: 'topics', times: [{ topic: A, at: readA.at }, { topic: C, at: readC.at }, { topic: B, at: marker.at }] });
   const move = app.count();
   assert.equal((await app.call('topicsTurn', { epoch: lastOf(app.records(), 'unread').epoch, seq: marker.seq, topic: C })).status, 200);
-  const source = [{ topic: C, at: readC.at, count: 2, first: unreadC.seq }];
+  const source = [{ topic: C, at: readC.at, count: 2, first: unreadC.seq, newest: marker.at }];
   assert.deepEqual((await app.until(unread, move)).topics, source);
   const unreadB = await post(app, 'unread B', B);
   const merge = app.count(), count = seen(app).length;
   assert.equal((await app.call('topicsMerge', { from: A, into: B })).status, 200);
   await app.until(ofType('state'), merge);
-  assert.deepEqual(topics(app), [...source, { topic: B, at: marker.at, count: 1, first: unreadB.seq }]);
+  assert.deepEqual(topics(app), [...source, { topic: B, at: marker.at, count: 1, first: unreadB.seq, newest: unreadB.at }]);
   assert.equal(seen(app).length, count);
   const chain = app.count();
   assert.equal((await app.call('topicsMerge', { from: C, into: A })).status, 200);
-  assert.deepEqual((await app.until(unread, chain)).topics, [{ topic: B, at: unreadC.at - 1, count: 3, first: unreadC.seq }]);
+  const combined = [{ topic: B, at: unreadC.at - 1, count: 3, first: unreadC.seq, newest: unreadB.at }];
+  assert.deepEqual((await app.until(unread, chain)).topics, combined);
   assert.deepEqual(seen(app).slice(count), [{ type: 'topics', times: [{ topic: B, at: unreadC.at - 1 }] }]);
   const readD = await post(app, 'read D', D), readTarget = app.count();
   assert.equal((await app.call('seen', report(D, readD.at))).status, 200);
-  assert.deepEqual((await app.until(unread, readTarget)).topics, [{ topic: B, at: unreadC.at - 1, count: 3, first: unreadC.seq }]);
+  assert.deepEqual((await app.until(unread, readTarget)).topics, combined);
   const onward = app.count(), before = seen(app).length;
   assert.equal((await app.call('topicsMerge', { from: B, into: D })).status, 200);
-  assert.deepEqual((await app.until(unread, onward)).topics, [{ topic: D, at: unreadC.at - 1, count: 4, first: unreadC.seq }]);
+  assert.deepEqual((await app.until(unread, onward)).topics, [{ topic: D, at: unreadC.at - 1, count: 4, first: unreadC.seq, newest: readD.at }]);
   assert.deepEqual(seen(app).slice(before), [{ type: 'topics', times: [{ topic: D, at: unreadC.at - 1 }] }]);
 });
 
@@ -137,7 +138,7 @@ test('merging fully read topics keeps the later read time', async t => {
 test('a read post stays read only when moved to a fully read topic', async t => {
   const app = await realFixture(t, { replies: [...posted(B, 'old'), ...posted(C, 'unread'), ...posted(A, 'read')] });
   const old = await post(app, 'old', B), pending = await post(app, 'unread', C), moved = await post(app, 'read');
-  const start = app.count(), waiting = [{ topic: C, at: 0, count: 1, first: pending.seq }];
+  const start = app.count(), waiting = [{ topic: C, at: 0, count: 1, first: pending.seq, newest: pending.at }];
   assert.equal((await app.call('seen', { topics: [...report(A, moved.at).topics, ...report(B, old.at).topics] })).status, 200);
   assert.deepEqual((await app.until(unread, start)).topics, waiting);
   const epoch = lastOf(app.records(), 'unread').epoch, firstMove = app.count(), before = seen(app).length;
@@ -147,7 +148,7 @@ test('a read post stays read only when moved to a fully read topic', async t => 
   assert.deepEqual(seen(app).slice(before), [{ type: 'topics', times: [{ topic: B, at: moved.at }] }]);
   const secondMove = app.count();
   assert.equal((await app.call('topicsTurn', { epoch, seq: moved.seq, topic: C })).status, 200);
-  assert.deepEqual((await app.until(unread, secondMove)).topics, [{ ...waiting[0], count: 2 }]);
+  assert.deepEqual((await app.until(unread, secondMove)).topics, [{ ...waiting[0], count: 2, newest: moved.at }]);
   assert.equal(seen(app).length, before + 1);
 });
 
@@ -169,7 +170,7 @@ test('a restart keeps new posts unread, but the first legacy post starts trackin
   assert.notEqual(snapshot.epoch, lastOf(original.records(), 'reset').epoch);
   const reply = posts(resumed.readRows()).find(row => row.text === old.text && row.at === old.at);
   assert.ok(reply);
-  assert.deepEqual(topics(resumed), [{ topic: A, at: 0, count: 1, first: reply.item }]);
+  assert.deepEqual(topics(resumed), [{ topic: A, at: 0, count: 1, first: reply.item, newest: reply.at }]);
   const legacy = await launch(true);
   assert.deepEqual(topics(legacy), []);
   assert.deepEqual(seen(legacy), []);
@@ -183,7 +184,7 @@ test('a restart keeps new posts unread, but the first legacy post starts trackin
   const next = await post(legacy, 'new');
   assert.ok(next.at > old.at, `new post ${next.seq} at ${next.at} must be after ${old.at}`);
   assert.deepEqual(seen(legacy), [{ type: 'floor', at: old.at }]);
-  assert.deepEqual(topics(legacy), [{ topic: A, at: old.at, count: 1, first: next.seq }]);
+  assert.deepEqual(topics(legacy), [{ topic: A, at: old.at, count: 1, first: next.seq, newest: next.at }]);
   await navigate('toolResult');
   assert.ok(posts(legacy.readRows()).some(row => row.text === old.text && row.at === old.at));
   assert.deepEqual(topics(legacy), []);

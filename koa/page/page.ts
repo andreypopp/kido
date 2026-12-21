@@ -43,7 +43,7 @@ import { mountWork } from './work-view.tsx';
 import type { WorkLine } from './work.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
-import { isUnread, seenReport, settleSeen } from './transcript/unread.ts';
+import { isUnread, markSent, readTimes, seenReport } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
 import type { Done, InboxTopic } from '../rows.ts';
 import { replyKey, userKey } from '../row-wire.ts';
@@ -1139,13 +1139,13 @@ function topicUnread(): ReadonlyMap<TopicId, number> {
   const root = widgetRoot, saved = transcript.root, ledger = saved?.ledger, loaded = saved?.model;
   if (!root || !ledger || !loaded || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId
     || !ledger.record || ledger.record.epoch !== loaded.epoch) return noUnread;
-  const pending = ledger.pending.size ? JSON.stringify([...ledger.pending]) : '', threads = pending ? loaded.threads : undefined;
+  const pending = ledger.pending.size ? JSON.stringify(readTimes(ledger)) : '', threads = pending ? loaded.threads : undefined;
   if (unreadMemo?.topics === root.topics && unreadMemo.record === ledger.record && unreadMemo.pending === pending && unreadMemo.threads === threads)
     return unreadMemo.counts;
   const counts = new Map<TopicId, number>(), live = liveTopics(root), local = new Set<TopicId>();
   for (const row of ledger.record.topics.values()) {
     if (!live.has(row.topic)) continue;
-    if ((ledger.pending.get(row.topic) ?? row.at) > row.at) local.add(row.topic);
+    if ((ledger.pending.get(row.topic)?.at ?? row.at) > row.at) local.add(row.topic);
     else counts.set(row.topic, row.count);
   }
   for (const topic of local) {
@@ -1177,16 +1177,16 @@ function reportSeen() {
   void (async () => {
     let retry = true;
     try {
-      await calls.seen({ sessionId, topics }, callSignal());
-      settleSeen(ledger, topics, 'accepted');
+      await calls.seen({ sessionId, topics: topics.map(({ topic, at }) => ({ topic, at })) }, callSignal());
+      markSent(ledger, topics);
     } catch (error) {
-      if (refusal(error)?.kind === 'stale') { settleSeen(ledger, topics, 'stale'); topicsDirty = true; renderTopics(); }
+      if (refusal(error)?.kind === 'stale') { ledger.pending.clear(); topicsDirty = true; renderTopics(); }
       else retry = false;
     } finally {
       seenSending = false;
       const current = transcript.root?.ledger;
       if (current && seenReport(current).some(row =>
-        retry || current !== ledger || !topics.some(sent => row.topic === sent.topic && row.at === sent.at))) schedule();
+        retry || current !== ledger || !topics.some(sent => sent.entry === row.entry))) schedule();
     }
   })();
 }

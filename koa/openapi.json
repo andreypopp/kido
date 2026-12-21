@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "debf12750c538ca54be9a906d70a2643a3b961549f319c900512761dbf151b31"
+    "version": "8c1ea00e19a2f5311caceb27a2c60d73f92c734538dd063b1235242b97d5d3ff"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -4173,13 +4173,17 @@
                     },
                     "first": {
                       "type": "number"
+                    },
+                    "newest": {
+                      "type": "number"
                     }
                   },
                   "required": [
                     "topic",
                     "at",
                     "count",
-                    "first"
+                    "first",
+                    "newest"
                   ]
                 }
               }

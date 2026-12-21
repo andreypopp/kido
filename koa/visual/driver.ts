@@ -157,7 +157,7 @@ if (context.fixture === 'ReaderAnchorLive') {
   const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[2],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
   await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Reply 43.')");
-  await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000046,count:1,first:47}]})`);
+  await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000046,count:1,first:47,newest:1700000000047}]})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Reply 47.')&&!!document.querySelector('.ko-unread')");
   await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));return true})()");
   await frames(4);
@@ -563,8 +563,8 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
     equal(await web.locator('#items>[data-seq="6"]').count(), 0, 'The earlier reply leaves the Inbox');
     equal(await js(web, "inboxRequests.filter(([name])=>name==='seen').map(([,body])=>body.topics)"),
       [[{ topic: 'bbbbbbbb', at: 1700000010000 }]], 'Seen uses the time of the latest post');
-    await push(`push({type:'unread',epoch:'inbox',topics:[{topic:'cccccccc',
-      at:topicsState.topics.find(row=>row.id==='cccccccc').at-1,count:1,first:3}]});finishRead()`);
+    await push(`const t=topicsState.topics.find(row=>row.id==='cccccccc').at;push({type:'unread',epoch:'inbox',topics:[{topic:'cccccccc',
+      at:t-1,count:1,first:3,newest:t}]});finishRead()`);
     await web.setViewportSize({ width: 1080, height: 850 });
     await scroll(0);
     await web.mouse.move(70, requireValue(await title.boundingBox()).y + 12);
@@ -1025,7 +1025,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
       ...(text ? [{ seq: 2 * index + 1, kind: 'assistant', at, topic: id, blocks: [{ type: 'text', text }], final: true, revision: 0,
         post: { call: 'check' }, stop: 'stop', error: '' }] : []),
     ]);
-    const unread = cases.flatMap(({ id, unread }, index) => unread ? [{ topic: id, at: at - 1, count: 1, first: 2 * index + 1 }] : []);
+    const unread = cases.flatMap(({ id, unread }, index) => unread ? [{ topic: id, at: at - 1, count: 1, first: 2 * index + 1, newest: at }] : []);
     await push(`push({...topicsState,sessionId:'inbox-cuts',topics:${JSON.stringify(topics)},turn:undefined});
       push({type:'reset',epoch:'inbox-cuts',items:${JSON.stringify(items)},more:false});
       push({type:'unread',epoch:'inbox-cuts',topics:${JSON.stringify(unread)}})`);
@@ -1217,7 +1217,7 @@ if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScr
   await field.fill('Account for the new flag');
   const top = () => field.evaluate(el => el.getBoundingClientRect().top);
   const before = await top();
-  await push("push({type:'item',item:{kind:'assistant',seq:160,revision:0,at:1700000012000,final:true,topic:'00000001',post:{call:'arrival'},blocks:[{type:'text',text:'The flag is in the command reference.'}],stop:'stop',error:''}});push({type:'unread',epoch:'inbox',topics:[{topic:'00000001',at:1700000009999,count:1,first:160}]})");
+  await push("push({type:'item',item:{kind:'assistant',seq:160,revision:0,at:1700000012000,final:true,topic:'00000001',post:{call:'arrival'},blocks:[{type:'text',text:'The flag is in the command reference.'}],stop:'stop',error:''}});push({type:'unread',epoch:'inbox',topics:[{topic:'00000001',at:1700000009999,count:1,first:160,newest:1700000012000}]})");
   await context.until(web, "document.querySelector('#items').textContent.includes('The flag is in the command reference.')");
   near(await top(), before, 1, 'A reply arrival does not move the focused field');
   await web.setViewportSize({ width: 850, height: 580 });
@@ -3591,7 +3591,7 @@ async function testKoaWebviewWorkLine() {
   await webviewJS(web, "(()=>{window.koaFocused=false;window.dispatchEvent(new Event('blur'));return true})()");
   await push(`push(view(root,[root]));push({type:'reset',epoch:'work-unread',more:false,items:[]})`);
   await frames(3);
-  await push(`push({type:'item',item:${JSON.stringify(item(0, [{ type: 'text', text: 'A reply that arrived while the pane was away.' }], { stop: 'stop', post: { call: 'unread-first' } }))}});push({type:'unread',epoch:'work-unread',topics:[{topic:${fixtureTopicJSON},at:${at(-1)},count:1,first:0}]})`);
+  await push(`push({type:'item',item:${JSON.stringify(item(0, [{ type: 'text', text: 'A reply that arrived while the pane was away.' }], { stop: 'stop', post: { call: 'unread-first' } }))}});push({type:'unread',epoch:'work-unread',topics:[{topic:${fixtureTopicJSON},at:${at(-1)},count:1,first:0,newest:${at(0)}}]})`);
   await capture('unread-first', "!!document.querySelector('#items .ko-unread')");
   const first = await webviewJS<{ height: number; middle: number; top: number; row: number }>(web, "(()=>{const unread=document.querySelector('#items>[data-key=\"new\"]'),line=unread.firstElementChild.getBoundingClientRect(),items=document.querySelector('#items').getBoundingClientRect(),row=document.querySelector('#items>[data-key=\"t0.0\"]').getBoundingClientRect();return {height:unread.getBoundingClientRect().height,middle:(line.top+line.bottom)/2,top:items.top,row:row.top}})()");
   equal(first.height, 0, 'The first-row new-messages line has no height');
@@ -4182,7 +4182,8 @@ echo release
             await webviewUntil(web, "!document.querySelector('#sessions').hidden&&!!document.querySelector('#sessions .ko-dots')")
         } else {
             const idle = `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`;
-            await webviewUntil(web, scenario === 'reveal' ? `(koaStep(0),${idle})` : idle)
+            const reveal = scenario === 'reveal';
+            await webviewUntil(web, reveal ? `(koaStep(0),${idle})` : idle, 10, reveal ? 16 : 'raf')
         }
         await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
         if (scenario == "reveal") {
@@ -4195,7 +4196,7 @@ echo release
             equal(opened, true, "A click expands the fence in place")
             await webviewJS(web,"(()=>{const scroll=document.querySelector('#scroll');scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:1,bubbles:true}));scroll.scrollTop=scroll.scrollHeight;scroll.dispatchEvent(new Event('scroll'));koaStep(0);window.koaFollowEnabled=true;return true})()");
             await advance(); await advance()
-            await webviewUntil(web, "(koaStep(0), document.querySelector('.ko-dots')&&document.querySelectorAll('.assistant')[1]?.querySelector('.reveal pre'))")
+            await webviewUntil(web, "(koaStep(0), document.querySelector('.ko-dots')&&document.querySelectorAll('.assistant')[1]?.querySelector('.reveal pre'))", 10, 16)
             await koaMeasured(web, ".hold,.reveal>*")
             await webviewJS(web, "(()=>{koaStep(16);return true})()")
             await webviewUntil(web, "document.querySelectorAll('.assistant')[1].querySelector('.reveal').style.maxHeight!=='0px'")

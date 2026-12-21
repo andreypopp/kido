@@ -43,7 +43,7 @@ export function createTopicHost() {
         if (!posts.some(item => item.at <= at)) return [row];
         changed = true;
         const rest = posts.filter(item => item.at > at);
-        return rest.length ? [{ topic: row.topic, at, count: rest.length, first: rest[0].seq }] : [];
+        return rest.length ? [{ ...row, at, count: rest.length, first: rest[0].seq }] : [];
       });
       return changed ? { status: 200, records: [{ ...unread, topics }] } : refuse(200);
     },

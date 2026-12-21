@@ -45,7 +45,7 @@ export const scenarios: Scenarios = {
       ] },
     ];
     return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/inbox.jsonl', first: A, topics, turn: { since, from: 8, topics: [A] } },
-      { type: 'unread', epoch: 'inbox', topics: [{ topic: B, at: at(B) - 1, count: 2, first: 6 }, { topic: C, at: at(C) - 1, count: 1, first: 3 }] },
+      { type: 'unread', epoch: 'inbox', topics: [{ topic: B, at: at(B) - 1, count: 2, first: 6, newest: at(B) }, { topic: C, at: at(C) - 1, count: 1, first: 3, newest: at(C) }] },
       { type: 'reset', epoch: 'inbox', items, more: false }], steps: [], files: {} };
   },
   ChildWidget: dir => {
@@ -72,7 +72,7 @@ export const scenarios: Scenarios = {
     const initial = [user('Make the server refuse to stop while clients are attached.'), reply('I asked @planner to check the flag and started the tests.')].map(item => ({ ...item, topic: A }));
     const posts = ['The protocol notes are ready.', 'The example uses the new flag.', 'I checked the command reference.'].map((text, index): WireItem =>
       ({ ...reply(text), seq: index + 2, topic: B, post: { call: 'docs' + index } }));
-    const unread: PageRecord = { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2 }] };
+    const unread: PageRecord = { type: 'unread', epoch: 'widget-root', topics: [{ topic: B, at: since - 1, count: 3, first: 2, newest: since }] };
     return {
       open: [root, reset('widget-root', initial)],
       steps: [

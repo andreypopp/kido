@@ -20,7 +20,7 @@ const stepsFromNextStateWithWorkingAndSinceFourth = (dir: string): Step[] => ([
     { type: "item", item: { seq: 14, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 14, revision: 2, at: 1794177120002, final: true, kind: "assistant", post: { call: '14' }, blocks: [{ type: "text", text: "Arrival 3. The sweep reads the pane rows, never a process, and every removal takes the pane's descendants in the same change. The cascade is the server's, so a child pane never outlives its parent.\n\nThe linger collection waits while a focused client shows the pane, and a start failure stays readable until the grace ends." }], stop: "stop", error: "", ended: 1794177120000 } },
     { ...stateIdleFourth(dir), turn: { since: 1794177120000, from: 0, topics: [] } },
-    { type: 'unread', epoch: 'epoch1', topics: [{ topic: fixtureTopic, at: 1794177119999, count: 3, first: 12 }] },
+    { type: 'unread', epoch: 'epoch1', topics: [{ topic: fixtureTopic, at: 1794177119999, count: 3, first: 12, newest: 1794177120002 }] },
     stateIdleFourth(dir),
     stateIdleFourth(dir),
   ]),

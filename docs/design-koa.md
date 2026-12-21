@@ -1731,10 +1731,15 @@ destination topic, never the unread replies of another topic; a
 send that makes a new topic reads nothing. A post of a topic that
 is not on the screen is unread until that topic shows it, and the
 topics list counts it. The page applies its own report at once,
-before the host's answer, so its counts and Latest never flash;
-a report stays pending until the host accepts it, so a later
-merge that gives the topic an older time shows its replies again; a
-failed report goes again with the next, and a 409 drops it.
+before the host's answer, so its counts and Latest never flash. A
+local time holds until an `unread` record confirms it: the record no
+longer lists the topic, or gives it a time at least as late. The
+host's answer to `seen` only stops the page from sending that time
+again, because the answer can come before the record. After the
+answer, a record that changes the topic's time also ends the local
+time, so a record that gives the topic an older time, as a merge
+can, shows its replies again. A failed report goes again with the
+next, and a 409 drops every local time.
 
 A child's view has no host state, because a page-local count costs
 less code (user decision): an agent message that arrives while the
@@ -1754,8 +1759,9 @@ clients the newest wins and no report makes a post unread, and
 appends one entry only when a time moves. The feed sends the
 `unread` record (`koa/koa-records.ts`) on every root stream before
 the rows of each reset, and again when it changes. It
-gives the count and the first unread seq of each topic with unread
-posts, so a client counts and lands also outside its window, and its
+gives the count, the first unread seq and the time of the newest
+unread post of each topic with unread posts, so a client counts,
+lands and marks a topic read also outside its window, and its
 size does not grow with the messages. A move keeps the post's time,
 so the target's time decides; a read post that moves into a topic
 with no unread post moves the target's time to its own, so it stays
@@ -3372,7 +3378,8 @@ on its title, after "archive" (directly after the count where the
 topic has no "archive"), in the same style and with the same
 visibility; its accessible name is "Mark NAME read". It reads the
 whole topic through the read path of a reply that the user reads:
-the page reports `seen` with the topic's newest post, and the thread
+the page reports `seen` with the newest post time of the topic's
+`unread` record, also when the page does not hold that post yet, and the thread
 becomes a read thread at once, as after another client's read. The
 title keeps its place, the rows below move up, and the Inbox keeps
 its order; when the title was stuck, it lands at the top. It has no
