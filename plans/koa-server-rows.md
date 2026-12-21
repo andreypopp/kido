@@ -252,10 +252,8 @@ base revision and the client has no gap case. The one race is a history answer a
 stream. The answer names its `version`. While a request is pending,
 the client holds the changes of that scope that lie under its
 history; after it installs the page, it applies those with a higher
-version. A reconnect sends the epoch and its version. The host
-keeps a ring of the newest encoded records (1 MiB, the feed's cap)
-and replays from the cursor; a cursor outside the ring gets a
-reset. A reset of the same epoch keeps heights, folds and anchors by
+version. A reconnect sends the epoch and its version; the host
+continues at an equal version and else sends a reset. A reset of the same epoch keeps heights, folds and anchors by
 key.
 
 ### Paging
@@ -346,21 +344,22 @@ before the host's answer: a thread must not change its cut twice.
 
 ### The place of a send
 
-`prompt` gets `place`: `after` (the last `through` that the client
-applied) and the sources of the open steps that its chip showed.
-The place belongs to one client, as today (user decision). The page
-mints a client id for its document and names it in `events` and in
-`place`. For a client with a placed send, the stage projects a
-second list of the send's scope with today's rule (`placements` in
-`project`) and sends that client its own changes; the other
-subscribers get the shared list. So `koa/koa-feed.ts` gets records
-for one subscriber. The place goes when that client's stream ends
-for good or the epoch changes, so another client and a reload show
-the session's order, as today. The client keeps only the
-local row, which stands after the rows that it had at the submit;
-rows with new keys go under it. One narrow case differs for a few
-milliseconds: a step that closes between the submit and the host's
-receipt can change a folded run's time above the local row once.
+The place of a send belongs to one client, as today (user
+decision), and the client keeps it with no help from the host: no
+client id, no `place` on `prompt` and no list for one subscriber.
+The client holds the local row and the keys of the rows that it
+had at the submit. The local row stands after those rows; a row
+with a new key goes under it. When the send's own row arrives, the
+local row goes and the lists show the session's order. Another
+client and a reload show the session's order, as today.
+
+One case differs from today while a send waits: sealed work that
+joins a run row which the client already had grows that row above
+the local row. Today those steps make a run under the send. When
+the send lands, the host's rows split the run at the send's place,
+as today. The open work, in the chip, is not affected. This is an
+open user decision ("Decisions"); the exact rule needs a list for
+one subscriber on the host and is a follow-up item.
 
 ### Cost
 
@@ -556,7 +555,7 @@ build until the phone adopts it. The wire changes are: unit 1 (the
 tags on the answer of `dialog` and the request of `editorPath`),
 unit 2 (the answer of `runs` `details`) and unit 5 (the item feed,
 `items` and the old cursor go). Unit 3 only adds. The phone's one
-unit starts when unit 4 is on `main` and adopts the wire of unit 5;
+unit starts when unit 3 is on `main` and adopts the wire of unit 5;
 unit 5 lands when the phone's unit is ready to merge. Between unit
 1 and that point a released koa and the current phone build do not
 work together. koa is released as usual in that time (user
@@ -597,8 +596,8 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
      threads, the `work` record, the parity check, the vectors and
      the measurement. A reconnect with another version gets a
      reset.
-   - **3c.** The client id, `place` on `prompt`, the list of one
-     subscriber and the replay ring.
+   Unit 3c is dropped: the place of a send is a client rule in
+   unit 4, and a reconnect with another version gets a reset.
 4. **The page shows the host's rows.** The page's store holds row
    lists; the engine, the renderers, find, copy, the history and the
    Inbox read them; the local row, the line and the thread choice
@@ -636,11 +635,27 @@ sees in the page. Each is a koa unit (docs/dev-koa.md), except unit
    page", "Limits") and docs/dev-koa.md, and this plan is deleted.
    It lands when the phone's unit is ready ("The phone",
    "Releases").
-6. **The phone**, on `ios-native`, by its own agents, after unit 4.
+6. **The phone**, on `ios-native`, by its own agents, beside unit 4.
    It is not a part of koa's verification.
 
-Units 1 and 2 can run in parallel in two worktrees. The planner
-stays as the advisor of all units.
+The shortest path from unit 3 to the page on the host's rows:
+
+- Unit 4 has one implementer for the page (`koa/page/`) and, in a
+  second worktree at the same time, one for the test harness: the
+  fakes and the DOM harness give the page the `feed` stream and
+  `rows` from the stage over their item fixtures, and the tests
+  that read `transcript.store.items` read the harness's store. The
+  harness lands first, in shadow, because it changes no product
+  code; the page switch then lands on it.
+- The phone's unit starts when 3b-2 is on `main`, beside unit 4:
+  the feed, `rows` and the vectors are on `main` in shadow from
+  then. A wire change of unit 4 reaches it through the schema's
+  hash and the generated types.
+- The copied real sessions run once, before unit 4 lands. Unit 4
+  adds no parity mode in the page.
+- Unit 5 only deletes. It waits for the phone and blocks nothing.
+
+The planner stays as the advisor of all units.
 
 ### The parity check
 
@@ -678,6 +693,10 @@ The user decided these. None is open.
    a send"). A place that the host keeps for the epoch for every
    client was rejected, because it changes what another client and
    a reload show.
+   **Open:** the client keeps the place alone, with one difference
+   while a send waits ("The place of a send"). The user decides
+   between that and the exact rule, which costs one more unit on
+   the host before unit 4.
 4. **The "new messages" line keeps its place** when a turn's only
    work is its tail: the run row carries `split` ("Rows"). This
    follows from the rule that the page does not change.
@@ -693,6 +712,13 @@ The user decided these. None is open.
    work.
 
 ## Follow-up items, not in this work
+
+- A replay ring for the row feed, so a reconnect after a short gap
+  gets the missed records and not a reset. A reset is at most 0.82
+  times today's on the copied sessions; the phone on a slow link is
+  the reason to add the ring.
+- The exact place of a send while it waits, through a list for one
+  subscriber on the host ("The place of a send").
 
 - The host trusts the shape of a request, because the page's types
   prove it. The phone's requests have no such proof.
