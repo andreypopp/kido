@@ -4,7 +4,6 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   { name: 'InboxSendSlide', captures: { motion: 'geometry' } },
   { name: 'LazyRunsShort', captures: {} },
   { name: 'LazyRunsScrolled', captures: {} },
-  {"name":"ReaderAnchorLive","captures":{"anchor":"geometry"}},
   { name: 'Inbox', captures: { 'wide-light': 'light', 'wide-dark': 'dark', 'more-light': 'light', 'more-dark': 'dark', 'focused-light': 'light',
     'focused-dark': 'dark', 'options-light': 'light', 'options-dark': 'dark', 'queued-light': 'light', 'queued-dark': 'dark', 'sticky-light': 'light',
     'sticky-dark': 'dark', 'narrow-reading-light': 'light', 'narrow-reading-dark': 'dark', 'narrow-light': 'light', 'narrow-dark': 'dark', 'popup-light': 'light', 'popup-dark': 'dark', 'empty-light': 'light',

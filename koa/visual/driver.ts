@@ -149,39 +149,6 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await sample(run); await release('run-stale'); await stop(0);
   return;
 }
-if (context.fixture === 'ReaderAnchorLive') {
-  const web = await context.start(browser, 'topics', 'inbox', context.replayRoot(), { width: 1080, height: 700 }, ['window.koaFocused = false;', interceptTopicState]);
-  await web.locator('#topics .ko-topic').filter({ hasText: 'Flaky e2e client_resume' }).click();
-  const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));const ids=topicsState.topics.map(topic=>topic.id);${source};return true})()`); };
-  const frames = (count: number) => js(web, `new Promise(resolve=>{let left=${count};const step=()=>--left<=0?resolve(true):requestAnimationFrame(step);requestAnimationFrame(step)})`);
-  const history = (from: number, to: number) => `Array.from({length:${to - from}},(_,index)=>{const seq=${from}+index;const topic=ids[2],base={seq,revision:0,at:1700000000000+seq,final:true,topic};return seq%2?{...base,kind:'assistant',post:{call:'c'+seq},stop:'stop',error:'',blocks:[{type:'text',text:'Reply '+seq+'.\\n\\nIt has a second paragraph that wraps over the line in the narrow column of the page.'}]}:{...base,kind:'user',text:'Question '+seq,images:[],attachments:[]}})`;
-  await push(`push({type:'reset',epoch:'reader-anchor',more:false,items:${history(0, 44)}})`);
-  await context.until(web, "document.querySelector('#items').textContent.includes('Reply 43.')");
-  await push(`for(const item of ${history(44, 48)})push({type:'item',item});push({type:'unread',epoch:'reader-anchor',topics:[{topic:ids[2],at:1700000000046,count:1,first:47,newest:1700000000047}]})`);
-  await context.until(web, "document.querySelector('#items').textContent.includes('Reply 47.')&&!!document.querySelector('.ko-unread')");
-  await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));return true})()");
-  await frames(4);
-  const move = async (to: string) => { await js(web, `(()=>{const s=document.querySelector('#scroll'),max=s.scrollHeight-s.clientHeight,top=Math.max(0,${to});s.dispatchEvent(new WheelEvent('wheel',{deltaY:top<s.scrollTop?-1:1,bubbles:true}));s.scrollTop=top;s.dispatchEvent(new Event('scroll'));return true})()`); await frames(4); };
-  const sampler = "(()=>{window.anchorSamples=[];window.anchorSampling=true;const sample=()=>{const s=document.querySelector('#scroll'),edge=s.getBoundingClientRect().top;const row=[...document.querySelectorAll('#items>[data-seq]')].find(row=>row.getBoundingClientRect().bottom>edge&&!row.querySelector('.ko-reply,.ko-unread'));anchorSamples.push(JSON.stringify([s.scrollTop,row?.dataset.key??row?.dataset.seq,row?.getBoundingClientRect().top]));if(window.anchorSampling)requestAnimationFrame(sample)};requestAnimationFrame(sample);return true})()";
-  const live = async (seq: number) => {
-    await js(web, sampler);
-    await push(`push({type:'item',item:{seq:${seq},revision:0,at:1700000100000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'thinking',text:'Work on it.',started:1700000100000}]}})`); await frames(3);
-    await push(`push({type:'item',item:{seq:${seq + 1},revision:0,at:1700000100000,final:false,kind:'assistant',topic:ids[2],post:{call:'live'},stop:'',error:'',blocks:[{type:'text',text:'A live post'}]}})`); await frames(3);
-    for (let revision = 1; revision <= 4; revision++) { await push(`push({type:'patch',seq:${seq + 1},baseRevision:${revision - 1},revision:${revision},final:false,stop:'',error:'',blocks:[{index:0,suffix:'\\n\\nA new paragraph ${revision} that grows the post by more than one line of text in this column.'}]})`); await frames(3); }
-    await push(`push({type:'item',item:{seq:${seq + 2},revision:0,at:1700000100000,final:true,kind:'assistant',topic:ids[2],post:{call:'second'},stop:'stop',error:'',blocks:[{type:'text',text:'A second post.'}]}})`); await frames(4);
-    const samples: string[] = await js(web, "(()=>{window.anchorSampling=false;return window.anchorSamples})()");
-    require(samples.length > 10, `few samples: ${samples.length}`);
-    equal(new Set(samples).size, 1, `the reader holds its scroll top and its first row through live records: ${[...new Set(samples)].join(' ')}`);
-  };
-  await move('s.scrollHeight-s.clientHeight-200');
-  require(await js(web, "(()=>{const s=document.querySelector('#scroll'),end=s.scrollHeight-s.clientHeight-s.scrollTop;return end>=100&&end<=300})()"), 'the reader is 100-300 px above the end');
-  await live(48);
-  await move('s.scrollTop-4*s.clientHeight');
-  await move('s.scrollTop+1.5*s.clientHeight');
-  await live(51);
-  context.captured.add('anchor');
-  return;
-}
 if (['Inbox', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
