@@ -6,6 +6,8 @@ import { TOPIC } from './koa-topics.ts';
 import { A, B, send, state, branch, finished } from './testdata/topic-program.ts';
 import type { RowModel } from './row-client.ts';
 import type { RunsReply } from './koa-records.ts';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const warnings = (model: RowModel) => [...model.scopes.values()].flatMap(({ list }) => list.rows.filter(row => row.kind === 'notice' && row.notice.name === 'notify' && row.notice.level === 'warning'));
 
@@ -64,4 +66,18 @@ test('off makes no small-model call or warning for names and peer messages', asy
   assert.ok(steps.some(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === 'Peer report')));
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
   assert.equal(warnings(app.readRows()).length, 0);
+});
+
+test('/reload applies a changed koa.topics.model to the next topic name', async t => {
+  let settings = '';
+  const app = await realFixture(t, { models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }, { provider: 'fake', id: 'small2' }], settings: { koa: { topics: { model: 'fake/small' } } }, setup: async ({ dir }) => { settings = join(dir, 'agent', 'settings.json'); }, replies: [...posted(A, 'A'), ...posted(B, 'B'), { model: 'small', when: 'Alpha context', text: 'Alpha named' }, { model: 'small2', when: 'Beta context', text: 'Beta named' }] });
+  await finished(app, 'Alpha context', A);
+  await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === A && row.name === 'Alpha named'); }, 5000, 'Alpha name');
+  await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), koa: { topics: { model: 'fake/small2' } } }));
+  assert.equal((await (await send(app, '/reload', A)).json()).row, false);
+  await finished(app, 'Beta context', B);
+  const small = () => app.provider.requests.filter(request => request.body.model !== 'fake-model').map(request => request.body.model);
+  await pollUntil(() => small().length === 2, 5000, 'second name request');
+  assert.deepEqual(small(), ['small', 'small2']);
+  await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === B && row.name === 'Beta named'); }, 5000, 'Beta name');
 });

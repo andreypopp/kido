@@ -497,6 +497,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             await member.session.reload();
             member.view.refresh();
           }
+          tree.reloadSettings();
         } catch (error) { failure = error ?? Error("reload failed"); }
         finally { release(); }
         if (v.life.type === "reloading") { v.life = { type: "ready" }; v.publish(); }

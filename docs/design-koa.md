@@ -3058,9 +3058,16 @@ post.
 
 `koa.topics.model` in pi's global settings names one small model
 (`provider/id`, or `off`); the tree builds one call path for it on
-the shared model runtime. It has three uses, each with the naming
-deadline, one warning for each process on a failure, and no call
-under `off`; `koa/koa-topics.ts` holds their prompts and parsers.
+the shared model runtime. Each tree reads the setting when it
+starts and again after each successful `/reload` and extension
+reload, so a change needs no `/restart`; on a shared host each
+tree reads it at its own start and reload. `/reload` cancels the
+calls in progress; an extension reload lets them end with the old
+model. The setting has three uses,
+each with the naming deadline, one warning for each tree on a
+failure (a reload re-arms it, so a new bad value warns again),
+and no call under `off`; `koa/koa-topics.ts` holds their prompts
+and parsers.
 
 A name. At the first user
 message of a topic that the model may name (no name, or the name of a

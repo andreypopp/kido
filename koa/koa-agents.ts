@@ -135,6 +135,7 @@ export type Tree = {
   exit(): void;
   openInbox(): void;
   freeze(): () => void;
+  reloadSettings(): void;
   start(selection: RootStart): Promise<void>;
   newSession(): Promise<{ cancelled: boolean }>;
   switchSession(file: string): Promise<{ cancelled: boolean }>;
@@ -286,23 +287,24 @@ export function createTree(options: TreeOptions): Tree {
   const trustStore = new pi.ProjectTrustStore(agentDir);
   const trustByCwd = new Map<string, boolean>();
   const startupSettings: SettingsManager = pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false });
-  const global: unknown = startupSettings.getGlobalSettings();
-  const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
-  const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
-  const modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
-  const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
-  const setting: { type: 'off' } | { type: 'model'; provider: string; id: string } | { type: 'invalid'; value: unknown } = modelName === 'off' ? { type: 'off' } : parts ? { type: 'model', provider: parts[1], id: parts[2] } : { type: 'invalid', value: modelName };
-  const selected = setting.type === 'off' ? undefined : setting;
-  const small: Small | undefined = selected === undefined ? undefined : { async complete(context, signal) {
-    if (selected.type === 'invalid') throw Error(`invalid koa.topics.model: ${JSON.stringify(selected.value)}`);
-    const runtime = await sdk.modelRuntime(), model = runtime.getModel(selected.provider, selected.id);
-    if (!model) throw Error(`unknown topic model ${selected.provider}/${selected.id}`);
-    const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
-    signal.throwIfAborted();
-    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage ?? reply.stopReason);
-    if (reply.content.some(block => block.type === 'toolCall')) throw Error('Topic model returned a tool call');
-    return contentText(reply.content);
-  } };
+  const smallModel = (global: unknown): Small | undefined => {
+    const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
+    const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
+    const modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
+    if (modelName === 'off') return undefined;
+    const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
+    return { async complete(context, signal) {
+      if (!parts) throw Error(`invalid koa.topics.model: ${JSON.stringify(modelName)}`);
+      const runtime = await sdk.modelRuntime(), model = runtime.getModel(parts[1], parts[2]);
+      if (!model) throw Error(`unknown topic model ${parts[1]}/${parts[2]}`);
+      const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
+      signal.throwIfAborted();
+      if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage ?? reply.stopReason);
+      if (reply.content.some(block => block.type === 'toolCall')) throw Error('Topic model returned a tool call');
+      return contentText(reply.content);
+    } };
+  };
+  let small = smallModel(startupSettings.getGlobalSettings());
   let topicWarned = false;
   const reserved = new Map<string, Agent>();
   const plans = new WeakMap<Agent, SpawnPlan>();
@@ -465,7 +467,7 @@ export function createTree(options: TreeOptions): Tree {
             return { cancelled: result.cancelled };
           },
           switchSession: (file, opts) => agent.parent ? rootOnly("resume") : replace(agent, "resume", () => runtime.switchSession(file, opts)),
-          reload: async () => { await session.reload(); view.refresh(); },
+          reload: async () => { await session.reload(); view.refresh(); tree.reloadSettings(); },
         },
         shutdownHandler: () => { setImmediate(() => { if (agent.parent) void stop(agent, "stopped"); else view.hooks.shutdown(); }); },
         onError: error => view.hooks.notify(`extension ${error.extensionPath}: ${error.event}: ${error.error}`, "error"),
@@ -677,7 +679,8 @@ export function createTree(options: TreeOptions): Tree {
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
-    topicModels: { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
+    reloadSettings() { small = smallModel(pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false }).getGlobalSettings()); topicWarned = false; },
+    topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     openInbox: () => {
       if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }
       const deliver = async (agent: Agent | undefined, message: InProcessMessage): Promise<"ack" | "refuse"> => {
